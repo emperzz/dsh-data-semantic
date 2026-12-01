@@ -1,0 +1,11 @@
+schema_version: "3.0"
+id: 01K00000000000000000000007
+name: 特斯拉单量
+type: derived
+parent_metric_ids: [01K00000000000000000000004]
+where:
+  conjunction: AND
+  conditions:
+    - field_id: 01K00000000000000000000002
+      operator: "="
+      value: { type: text, literal: 特斯拉 }

@@ -1,0 +1,11 @@
+schema_version: "4.1"
+id: mart.orders_daily
+kind: table
+database: mart
+table_name: orders_daily
+source_system: hive
+columns:
+  - name: order_count
+    data_type: bigint
+    field_id: 01M5HHCK406EQKQ7DR53NZ14D4
+    metric_id: 91K00000000000000000000001

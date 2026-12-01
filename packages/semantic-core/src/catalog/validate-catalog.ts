@@ -1,0 +1,106 @@
+
+import { readdirSync } from "node:fs";
+import { resolve } from "node:path";
+import type { CatalogError } from "../api-types.ts";
+import { checkChangeCatalog } from "../changes/catalog-validation.ts";
+import { asString } from "../document.ts";
+import { checkDomainDocument } from "../domain/checks.ts";
+import { checkFieldDocument } from "../fields/checks.ts";
+import { buildEntryIndex } from "../fs/entry-index.ts";
+import { isTolerantIdFileName } from "../fs/file-names.ts";
+import { checkMetricCatalog } from "../metrics/catalog-validation.ts";
+import type { KnowledgeKind } from "../validation/candidate.ts";
+import { getSchemaBundle } from "../validation/load-schema.ts";
+import type { SchemaBundle } from "../validation/types.ts";
+import { checkCatalogDocument } from "./checks.ts";
+import { scanDocuments, type CatalogEntry } from "./scan.ts";
+import type { CatalogDiagnostic, CatalogReport } from "./types.ts";
+
+export function validateCatalog(catalogRoot: string, bundle?: SchemaBundle): CatalogReport {
+  const counts = { asset: 0, field: 0, domain: 0, metric: 0, change: 0 };
+  const root = catalogRoot.trim() ? resolve(catalogRoot) : catalogRoot;
+  const diagnostics: CatalogDiagnostic[] = [];
+  try {
+    if (!root) throw new Error("An explicit catalog directory is required");
+    readdirSync(root);
+  } catch (error) {
+    return {
+      root, ok: false, total: 0, counts,
+      diagnostics: [{
+        kind: "catalog", source: root, code: "CATALOG_INPUT",
+        message: error instanceof Error ? error.message : String(error),
+      }],
+    };
+  }
+
+  const contract = bundle ?? getSchemaBundle();
+  function scan(kind: KnowledgeKind) {
+    const result = scanDocuments(root, kind, contract);
+    counts[kind] = result.total;
+    diagnostics.push(...result.diagnostics);
+    return result;
+  }
+  function report(kind: KnowledgeKind, entry: CatalogEntry, errors: CatalogError[]) {
+    diagnostics.push(...errors.map((error) => ({ ...error, kind, source: entry.source })));
+  }
+
+  const fields = scan("field");
+  const fieldNames = buildEntryIndex(fields.entries, ({ document }) => asString(document.name));
+  const fieldIds = new Set<string>();
+  for (const entry of fields.entries) {
+    if (!entry.schemaValid) continue;
+    const errors = checkFieldDocument(entry.document, {
+      byId: fields.byId, byName: fieldNames, fileName: entry.fileName,
+    });
+    report("field", entry, errors);
+    if (errors.length === 0) fieldIds.add(entry.id);
+  }
+
+  const metrics = checkMetricCatalog(scan("metric").entries, fieldIds);
+  diagnostics.push(...metrics.diagnostics);
+
+  const assets = scan("asset");
+  const assetDocuments = new Map<string, CatalogEntry["document"]>();
+  for (const [id, entries] of assets.byId) {
+    const [entry] = entries;
+    if (entries.length !== 1 || !entry.schemaValid) continue;
+    const { table_name, database } = entry.document;
+    if (id === (database ? String(database) + "." + String(table_name) : table_name)) {
+      assetDocuments.set(id, entry.document);
+    }
+  }
+  for (const entry of assets.entries) {
+    if (!entry.schemaValid) continue;
+    report("asset", entry, checkCatalogDocument(entry.document, {
+      documentsById: assetDocuments,
+      entriesById: assets.byId,
+      fieldIds,
+      metricIds: metrics.usableIds,
+      fileName: entry.fileName,
+    }));
+  }
+
+  const domains = scan("domain");
+  const domainIds = new Set<string>();
+  for (const [id, entries] of domains.byId) {
+    const [entry] = entries;
+    if (entries.length === 1 && entry.schemaValid && isTolerantIdFileName(entry.fileName, id)) domainIds.add(id);
+  }
+  for (const entry of domains.entries) {
+    if (!entry.schemaValid) continue;
+    report("domain", entry, checkDomainDocument(entry.document, {
+      entriesById: domains.byId, validIds: domainIds, fileName: entry.fileName,
+    }));
+  }
+
+  const changes = scan("change");
+  diagnostics.push(...checkChangeCatalog(changes.entries, contract, {
+    asset: new Set(assets.byId.keys()),
+    field: new Set(fields.byId.keys()),
+    domain: new Set(domains.byId.keys()),
+    metric: metrics.indexedIds,
+  }));
+
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  return { root, ok: diagnostics.length === 0, total, counts, diagnostics };
+}

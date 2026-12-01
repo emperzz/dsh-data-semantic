@@ -1,0 +1,26 @@
+schema_version: "1.0"
+id: 01K00000000000000000000006
+name: 站点订单数
+type: derived
+calculation:
+  type: aggregate
+  expression:
+    function_id: count_rows
+    operands: []
+where:
+  conjunction: OR
+  conditions:
+    - field_id: 01K00000000000000000000001
+      operator: "="
+      value: { type: number, literal: "258" }
+    - conjunction: AND
+      conditions:
+        - field_id: 01K00000000000000000000002
+          operator: ">="
+          value: { type: text, literal: "2026-04-09" }
+        - field_id: 01K00000000000000000000002
+          operator: "<"
+          value: { type: text, literal: "2026-06-01" }
+        - field_id: 01K00000000000000000000003
+          operator: "="
+          value: { type: text, literal: "28621" }

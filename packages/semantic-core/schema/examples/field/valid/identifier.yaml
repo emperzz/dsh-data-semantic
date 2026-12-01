@@ -1,0 +1,4 @@
+schema_version: "4.1"
+id: "01K00000000000000000000001"
+name: order_id
+semantic_type: identifier

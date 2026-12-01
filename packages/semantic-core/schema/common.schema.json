@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://myceloom.local/schema/common.schema.json",
+  "title": "Myceloom common definitions",
+  "description": "Shared definitions for the data asset and logical field contracts.",
+  "$defs": {
+    "AssetId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$",
+      "description": "Stable asset identity: database.table_name, or table_name when database is absent."
+    },
+    "ColumnName": {
+      "type": "string",
+      "pattern": "^(?!\\s+$)[A-Za-z0-9_\\- \\u0080-\\uD7FF\\uE000-\\uFFFF]+$"
+    },
+    "MetricId": { "type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+    "FieldId": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+      "description": "Immutable logical field identity encoded as a ULID."
+    },
+    "Tag": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "Status": {
+      "type": "string",
+      "enum": ["active", "deprecated", "draft"]
+    },
+    "RefreshFrequency": {
+      "type": "string",
+      "enum": [
+        "realtime",
+        "hourly",
+        "daily",
+        "weekly",
+        "monthly",
+        "quarterly",
+        "ad_hoc"
+      ]
+    },
+    "SemanticType": {
+      "type": "string",
+      "enum": [
+        "identifier",
+        "measure",
+        "dimension",
+        "enum",
+        "temporal",
+        "text",
+        "other"
+      ]
+    },
+    "EvidenceSource": {
+      "type": "string",
+      "enum": [
+        "ddl",
+        "documentation",
+        "data_owner",
+        "query_log",
+        "agent_inference",
+        "ticket",
+        "other"
+      ]
+    },
+    "Partitioning": {
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ColumnName"
+          }
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["keys"],
+      "additionalProperties": false
+    },
+    "UpstreamRef": {
+      "type": "object",
+      "description": "Upstream reference in exactly one of two forms: asset_id (already cataloged) or locator (real upstream not yet cataloged, physical database.table name).",
+      "properties": {
+        "asset_id": {
+          "$ref": "#/$defs/AssetId"
+        },
+        "locator": {
+          "$ref": "#/$defs/AssetId"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["asset_id"]
+        },
+        {
+          "required": ["locator"]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "KnownIssue": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "since": {
+          "type": "string",
+          "format": "date"
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["description"],
+      "additionalProperties": false
+    }
+  }
+}

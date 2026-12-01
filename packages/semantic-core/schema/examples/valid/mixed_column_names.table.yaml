@@ -1,0 +1,27 @@
+schema_version: "4.1"
+id: "prod.sales.mixed_names"
+kind: table
+table_name: mixed_names
+source_system: mysql
+database: prod.sales
+columns:
+  - field_id: 01M5HHCK406EQKQ7DR53NZ14D4
+    name: orderId
+    data_type: bigint
+  - field_id: 01M5HHCK41RPV4WA2HB6WW3ZQG
+    name: OrderId
+    data_type: bigint
+  - field_id: 01M5HHCK4148AKVGW5B8QE8TVP
+    name: order-id
+    data_type: date
+  - field_id: 01M5HHCK418HVTX3WNJW09TX1B
+    name: Order ID
+    data_type: decimal(18,2)
+  - field_id: 01M5HM6BP2GE3B7PRK6RZ469ZT
+    name: 订单号
+    data_type: varchar(64)
+grain_columns:
+  - [Order ID]
+partitioning:
+  keys: [order-id]
+  type: range

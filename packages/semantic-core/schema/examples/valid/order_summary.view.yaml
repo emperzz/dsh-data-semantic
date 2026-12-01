@@ -1,0 +1,20 @@
+schema_version: "4.1"
+id: "analytics.sales.order_summary"
+kind: view
+table_name: order_summary
+source_system: hive
+database: analytics.sales
+description: 按客户汇总的订单视图。
+domain: sales
+columns:
+  - field_id: 01M5HHCK41RPV4WA2HB6WW3ZQG
+    name: customer_id
+    data_type: bigint
+    nullable: false
+  - field_id: 01M5HHCK411CPF0M3XK3G1B307
+    name: order_count
+    data_type: bigint
+    nullable: false
+grain: 一行一个客户
+status: active
+refresh_frequency: daily

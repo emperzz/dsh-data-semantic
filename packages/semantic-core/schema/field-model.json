@@ -1,0 +1,166 @@
+{
+  "schema_version": "4.1",
+  "groups": [
+    {
+      "id": "identity",
+      "label": "身份",
+      "label_en": "Identity",
+      "description": "逻辑字段如何被稳定标识与检索。",
+      "fields": [
+        {
+          "path": "schema_version",
+          "label": "契约版本",
+          "description": "字段文档遵循的契约版本，当前固定为 4.1。"
+        },
+        {
+          "path": "id",
+          "label": "字段 ID",
+          "description": "不可变 ULID；由服务端创建时生成，物理列通过它绑定字段。"
+        },
+        {
+          "path": "name",
+          "label": "字段名",
+          "description": "全局唯一的规范名，使用小写 snake_case，例如 customer_id。"
+        },
+        {
+          "path": "aliases",
+          "label": "别名",
+          "description": "只用于检索，不承担身份；允许跨字段重复，也允许与另一个字段名相同。"
+        }
+      ]
+    },
+    {
+      "id": "semantic",
+      "label": "语义",
+      "label_en": "Semantics",
+      "description": "字段在业务语境中的含义。",
+      "fields": [
+        {
+          "path": "semantic_type",
+          "label": "语义类型",
+          "description": "字段在分析语义中的角色；枚举来自字段 JSON Schema。"
+        },
+        {
+          "path": "enum_values",
+          "label": "枚举取值",
+          "description": "仅 enum 字段使用：按顺序记录完整取值集合；非 enum 字段禁止出现。"
+        },
+        {
+          "path": "enum_values[].value",
+          "label": "取值",
+          "description": "枚举的编码或数值，非空且在同一字段内唯一。"
+        },
+        {
+          "path": "enum_values[].label",
+          "label": "标签",
+          "description": "取值的可读说明，可选。"
+        },
+        {
+          "path": "description",
+          "label": "描述",
+          "description": "字段的业务含义，维护一份，被所有绑定列共享。"
+        }
+      ]
+    }
+  ],
+  "semantic_types": [
+    {
+      "id": "identifier",
+      "label": "标识",
+      "description": "唯一标识一个实体或一条记录。",
+      "examples": [
+        "order_id",
+        "customer_id"
+      ],
+      "data_type_hints": [
+        "bigint",
+        "string",
+        "uuid"
+      ]
+    },
+    {
+      "id": "measure",
+      "label": "度量",
+      "description": "可加总、求均值或做算术运算的数值。",
+      "examples": [
+        "amount",
+        "quantity"
+      ],
+      "data_type_hints": [
+        "int",
+        "bigint",
+        "decimal",
+        "numeric",
+        "float",
+        "double"
+      ]
+    },
+    {
+      "id": "dimension",
+      "label": "维度",
+      "description": "用于分组、筛选或分类的属性；取值本身可理解，或由维表/字典表维护，或集合开放。",
+      "examples": [
+        "country",
+        "city_name",
+        "event_type"
+      ],
+      "data_type_hints": [
+        "string",
+        "int",
+        "boolean"
+      ]
+    },
+    {
+      "id": "enum",
+      "label": "枚举",
+      "description": "dimension 的特化：取值为编码或缩写，脱离取值清单无法理解；集合封闭可穷举，且数仓内无字典表。",
+      "examples": [
+        "order_status",
+        "gender"
+      ],
+      "data_type_hints": [
+        "string",
+        "int",
+        "bigint"
+      ]
+    },
+    {
+      "id": "temporal",
+      "label": "时间",
+      "description": "表示日期、时间点或时间区间。",
+      "examples": [
+        "order_date",
+        "created_at"
+      ],
+      "data_type_hints": [
+        "date",
+        "datetime",
+        "timestamp",
+        "time"
+      ]
+    },
+    {
+      "id": "text",
+      "label": "文本",
+      "description": "自由文本或非结构化描述。",
+      "examples": [
+        "comment",
+        "address"
+      ],
+      "data_type_hints": [
+        "string",
+        "varchar",
+        "text"
+      ]
+    },
+    {
+      "id": "other",
+      "label": "其他",
+      "description": "无法归入以上类别。",
+      "examples": [
+        "payload"
+      ],
+      "data_type_hints": []
+    }
+  ]
+}

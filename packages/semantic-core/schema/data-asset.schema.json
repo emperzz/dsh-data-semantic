@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://myceloom.local/schema/data-asset.schema.json",
+  "title": "Data asset knowledge document",
+  "description": "A single table or view with nested columns. Missing dimensions mean unknown, never a default value.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "kind",
+    "table_name",
+    "source_system",
+    "columns"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "4.1"
+    },
+    "id": {
+      "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/AssetId"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["table", "view"]
+    },
+    "table_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
+    },
+    "source_system": {
+      "type": "string",
+      "minLength": 1
+    },
+    "database": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_]([A-Za-z0-9_.-]*[A-Za-z0-9_-])?$"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/Tag"
+      }
+    },
+    "description": {
+      "type": "string",
+      "minLength": 10
+    },
+    "domain": {
+      "type": "string",
+      "minLength": 1
+    },
+    "business_process": {
+      "type": "string",
+      "minLength": 1
+    },
+    "usage_notes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "columns": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/Column"
+      }
+    },
+    "grain": {
+      "type": "string",
+      "minLength": 3
+    },
+    "grain_columns": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": {
+          "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/ColumnName"
+        }
+      }
+    },
+    "partitioning": {
+      "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/Partitioning"
+    },
+    "status": {
+      "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/Status"
+    },
+    "refresh_frequency": {
+      "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/RefreshFrequency"
+    },
+    "deprecated_at": {
+      "type": "string",
+      "format": "date"
+    },
+    "deprecation_reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "replaced_by": {
+      "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/AssetId"
+    },
+    "upstream": {
+      "type": "array",
+      "items": {
+        "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/UpstreamRef"
+      }
+    },
+    "known_issues": {
+      "type": "array",
+      "items": {
+        "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/KnownIssue"
+      }
+    },
+    "quality_notes": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": ["active", "draft"]
+          }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "properties": {
+                "deprecated_at": {}
+              },
+              "required": ["deprecated_at"]
+            },
+            {
+              "properties": {
+                "deprecation_reason": {}
+              },
+              "required": ["deprecation_reason"]
+            },
+            {
+              "properties": {
+                "replaced_by": {}
+              },
+              "required": ["replaced_by"]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Column": {
+      "type": "object",
+      "required": ["name", "data_type"],
+      "oneOf": [{ "required": ["field_id"] }, { "required": ["metric_id"] }],
+      "additionalProperties": false,
+      "properties": {
+        "field_id": {
+          "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/FieldId"
+        },
+        "metric_id": {
+          "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/MetricId"
+        },
+        "name": {
+          "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/ColumnName"
+        },
+        "data_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nullable": {
+          "type": "boolean"
+        },
+        "is_primary_key": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

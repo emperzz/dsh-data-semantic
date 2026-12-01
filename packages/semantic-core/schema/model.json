@@ -1,0 +1,253 @@
+{
+  "schema_version": "4.1",
+  "groups": [
+    {
+      "id": "identity",
+      "label": "身份",
+      "label_en": "Identity",
+      "description": "资产如何被稳定地标识与定位。",
+      "fields": [
+        {
+          "path": "schema_version",
+          "label": "契约版本",
+          "description": "文档遵循的数据资产契约版本，当前固定为 4.1。"
+        },
+        {
+          "path": "id",
+          "label": "资产 ID",
+          "description": "稳定标识：database.table_name；database 缺省时等于 table_name。大小写按物理名保留。"
+        },
+        {
+          "path": "kind",
+          "label": "资产类型",
+          "description": "表或视图；仅作为属性，不进入 id。"
+        },
+        {
+          "path": "table_name",
+          "label": "表名",
+          "description": "资产在源系统中的单段物理表名。"
+        },
+        {
+          "path": "source_system",
+          "label": "源系统",
+          "description": "资产所在的源系统，例如 mysql、hive、clickhouse。"
+        },
+        {
+          "path": "database",
+          "label": "数据库",
+          "description": "可选的命名空间前缀，可包含点分段；与 table_name 一起派生 id。"
+        },
+        {
+          "path": "display_name",
+          "label": "展示名",
+          "description": "面向人的名称。"
+        },
+        {
+          "path": "tags",
+          "label": "标签",
+          "description": "kebab-case 标签列表，元素唯一。"
+        }
+      ]
+    },
+    {
+      "id": "semantic",
+      "label": "语义",
+      "label_en": "Semantics",
+      "description": "资产在业务语境中的含义与使用方式。",
+      "fields": [
+        {
+          "path": "description",
+          "label": "描述",
+          "description": "资产的业务说明，有值时至少 10 个字符。"
+        },
+        {
+          "path": "domain",
+          "label": "业务域",
+          "description": "资产所属的业务域。"
+        },
+        {
+          "path": "business_process",
+          "label": "业务流程",
+          "description": "资产支撑的业务流程。"
+        },
+        {
+          "path": "usage_notes",
+          "label": "使用说明",
+          "description": "可多次录入的 Markdown 说明列表，每条可长可短。"
+        }
+      ]
+    },
+    {
+      "id": "structure",
+      "label": "结构",
+      "label_en": "Structure",
+      "description": "资产的字段、粒度与物理组织方式。",
+      "fields": [
+        {
+          "path": "columns",
+          "label": "字段列表",
+          "description": "资产的物理列，至少一列。每列恰好绑定一种：逻辑字段或已存储的指标结果，二者互斥。"
+        },
+        {
+          "path": "columns[].field_id",
+          "label": "逻辑字段 ID",
+          "description": "绑定的逻辑字段 ULID；语义、描述与别名由字段目录维护。"
+        },
+        {
+          "path": "columns[].metric_id",
+          "label": "指标结果 ID",
+          "description": "该列已存储的指标结果。指标的计算、输入与筛选由指标目录维护。"
+        },
+        {
+          "path": "columns[].name",
+          "label": "表内字段名",
+          "description": "资产内唯一的物理列名；允许字母、数字、空格、下划线与连字符（含中文），不允许点、引号、方括号、$ 等符号或全空白名。"
+        },
+        {
+          "path": "columns[].data_type",
+          "label": "数据类型",
+          "description": "保留 DDL 原样的数据类型字符串。"
+        },
+        {
+          "path": "columns[].nullable",
+          "label": "可空",
+          "description": "字段是否可空；缺省表示未知，不是 false。"
+        },
+        {
+          "path": "columns[].is_primary_key",
+          "label": "主键标记",
+          "description": "该字段是否为主键。"
+        },
+        {
+          "path": "columns[].notes",
+          "label": "本表说明",
+          "description": "本表相对逻辑字段规范定义的差异（取值格式、单位、二次加工、空值语义等）；只写不同之处，不复述字段定义，无差异则留空。"
+        },
+        {
+          "path": "grain",
+          "label": "粒度",
+          "description": "描述一行代表什么，至少 3 个字符。"
+        },
+        {
+          "path": "grain_columns",
+          "label": "粒度列组合",
+          "description": "每组物理列共同唯一标识一行，有多组时任一完整组合均可。"
+        },
+        {
+          "path": "partitioning",
+          "label": "分区",
+          "description": "物理分区方式。"
+        },
+        {
+          "path": "partitioning.keys",
+          "label": "分区键",
+          "description": "分区使用的字段名，至少一个且唯一。"
+        },
+        {
+          "path": "partitioning.type",
+          "label": "分区类型",
+          "description": "分区策略名称，例如 range、hash。"
+        }
+      ]
+    },
+    {
+      "id": "lifecycle",
+      "label": "生命周期",
+      "label_en": "Lifecycle",
+      "description": "资产的状态、刷新节奏与废弃信息。",
+      "fields": [
+        {
+          "path": "status",
+          "label": "状态",
+          "description": "资产生命周期状态；缺省表示未知，不是 active。"
+        },
+        {
+          "path": "refresh_frequency",
+          "label": "刷新频率",
+          "description": "资产数据的刷新节奏。"
+        },
+        {
+          "path": "deprecated_at",
+          "label": "废弃时间",
+          "description": "资产废弃日期；仅当 status 为 deprecated 时显示和允许出现。"
+        },
+        {
+          "path": "deprecation_reason",
+          "label": "废弃原因",
+          "description": "资产废弃的原因；可选，仅当 status 为 deprecated 或未知时允许出现。"
+        },
+        {
+          "path": "replaced_by",
+          "label": "替代资产",
+          "description": "替代该资产的资产 ID；可选，仅当 status 为 deprecated 或未知时允许出现。"
+        }
+      ]
+    },
+    {
+      "id": "lineage",
+      "label": "血缘",
+      "label_en": "Lineage",
+      "description": "资产的上游来源。",
+      "fields": [
+        {
+          "path": "upstream",
+          "label": "上游资产",
+          "description": "上游引用列表，每条恰选一种形态：已建档用 asset_id，真实存在但尚未建档的上游用 locator。下游由上游反推，不在此声明。"
+        },
+        {
+          "path": "upstream[].asset_id",
+          "label": "上游资产 ID",
+          "description": "已建档上游资产的稳定标识；与 locator 互斥，恰选其一。"
+        },
+        {
+          "path": "upstream[].locator",
+          "label": "未建档上游标识",
+          "description": "尚未纳入资产目录的上游物理库表名（格式与资产 ID 相同），表示上游真实存在但未建档；与完全不声明上游有区别。目标建档后应改用 asset_id 形态，目录校验会拦截此情形。"
+        },
+        {
+          "path": "upstream[].note",
+          "label": "上游备注",
+          "description": "关于该上游依赖的补充说明。"
+        }
+      ]
+    },
+    {
+      "id": "quality",
+      "label": "质量",
+      "label_en": "Quality",
+      "description": "已知的数据质量问题与补充说明。",
+      "fields": [
+        {
+          "path": "known_issues",
+          "label": "已知问题",
+          "description": "资产已知的数据质量问题列表。"
+        },
+        {
+          "path": "known_issues[].description",
+          "label": "问题描述",
+          "description": "质量问题的具体描述。"
+        },
+        {
+          "path": "known_issues[].severity",
+          "label": "严重程度",
+          "description": "问题严重程度。"
+        },
+        {
+          "path": "known_issues[].since",
+          "label": "起始日期",
+          "description": "问题开始出现的日期。"
+        },
+        {
+          "path": "known_issues[].reference",
+          "label": "参考链接",
+          "description": "问题相关的工单或文档引用。"
+        },
+        {
+          "path": "quality_notes",
+          "label": "质量说明",
+          "description": "对资产整体质量的补充说明。"
+        }
+      ]
+    }
+  ]
+}

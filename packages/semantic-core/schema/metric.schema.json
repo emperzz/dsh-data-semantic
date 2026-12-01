@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://myceloom.local/schema/metric.schema.json",
+  "title": "Metric definition document",
+  "description": "A maintained metric and its structured calculation and filters.",
+  "type": "object",
+  "required": ["schema_version", "id", "name", "type"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "enum": ["1.0", "2.0", "3.0"] },
+    "id": { "$ref": "#/$defs/MetricId" },
+    "name": { "type": "string", "pattern": "\\S" },
+    "aliases": { "type": "array", "items": { "type": "string" } },
+    "description": { "type": "string" },
+    "type": { "type": "string" },
+    "calculation": { "$ref": "#/$defs/Calculation" },
+    "where": { "$ref": "#/$defs/FilterGroup" },
+    "parent_metric_id": { "$ref": "#/$defs/MetricId" },
+    "parent_metric_ids": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/MetricId" }
+    },
+    "formula": { "$ref": "#/$defs/Formula" }
+  },
+  "if": { "properties": { "schema_version": { "const": "1.0" } }, "required": ["schema_version"] },
+  "then": {
+    "required": ["calculation"],
+    "properties": {
+      "type": { "$ref": "#/$defs/HistoricalMetricType" },
+      "parent_metric_id": false,
+      "parent_metric_ids": false,
+      "formula": false
+    }
+  },
+  "else": {
+    "if": { "properties": { "schema_version": { "const": "2.0" } }, "required": ["schema_version"] },
+    "then": { "$ref": "#/$defs/PreviousDefinitionShape" },
+    "else": { "$ref": "#/$defs/DefinitionShape" }
+  },
+  "$defs": {
+    "MetricId": { "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/MetricId" },
+    "HistoricalMetricType": { "enum": ["base", "derived", "composite"] },
+    "DefinitionShape": {
+      "type": "object",
+      "properties": {
+        "type": { "enum": ["atomic", "derived", "composite"] },
+        "parent_metric_id": false
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "atomic" } }, "required": ["type"] },
+          "then": {
+            "required": ["calculation"],
+            "properties": { "where": false, "parent_metric_ids": false, "formula": false }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "derived" } }, "required": ["type"] },
+          "then": {
+            "required": ["parent_metric_ids"],
+            "properties": { "calculation": false, "formula": false },
+            "if": {
+              "properties": { "parent_metric_ids": { "type": "array", "minItems": 1, "maxItems": 1 } },
+              "required": ["parent_metric_ids"]
+            },
+            "then": { "required": ["where"] }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "composite" } }, "required": ["type"] },
+          "then": {
+            "required": ["formula"],
+            "properties": { "calculation": false, "where": false, "parent_metric_ids": false }
+          }
+        }
+      ]
+    },
+    "PreviousDefinitionShape": {
+      "type": "object",
+      "properties": {
+        "type": { "$ref": "#/$defs/HistoricalMetricType" },
+        "parent_metric_ids": false
+      },
+      "if": { "properties": { "type": { "const": "base" } }, "required": ["type"] },
+      "then": {
+        "required": ["calculation"],
+        "properties": { "parent_metric_id": false, "formula": false }
+      },
+      "else": {
+        "if": { "properties": { "type": { "const": "derived" } }, "required": ["type"] },
+        "then": {
+          "required": ["parent_metric_id", "where"],
+          "properties": { "calculation": false, "formula": false }
+        },
+        "else": {
+          "required": ["formula"],
+          "properties": { "calculation": false, "where": false, "parent_metric_id": false }
+        }
+      }
+    },
+    "Formula": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": { "kind": { "enum": ["metric", "number", "binary"] } },
+      "if": { "properties": { "kind": { "const": "metric" } }, "required": ["kind"] },
+      "then": {
+        "required": ["metric_id"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {},
+          "metric_id": { "$ref": "#/$defs/MetricId" }
+        }
+      },
+      "else": {
+        "if": { "properties": { "kind": { "const": "number" } }, "required": ["kind"] },
+        "then": {
+          "required": ["value"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {},
+            "value": { "type": "string", "pattern": "^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$" }
+          }
+        },
+        "else": {
+          "required": ["operator", "left", "right"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {},
+            "operator": { "enum": ["+", "-", "*", "/"] },
+            "left": { "$ref": "#/$defs/Formula" },
+            "right": { "$ref": "#/$defs/Formula" }
+          }
+        }
+      }
+    },
+    "FieldId": {
+      "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/FieldId"
+    },
+    "Calculation": {
+      "type": "object",
+      "required": ["type", "expression"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["row", "aggregate", "window"] },
+        "expression": { "$ref": "#/$defs/Expression" },
+        "window": { "$ref": "#/$defs/Window" }
+      }
+    },
+    "Expression": {
+      "type": "object",
+      "required": ["function_id", "operands"],
+      "additionalProperties": false,
+      "properties": {
+        "function_id": { "type": "string", "minLength": 1 },
+        "operands": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Operand" }
+        }
+      }
+    },
+    "Operand": {
+      "type": "object",
+      "if": { "properties": { "field_id": true }, "required": ["field_id"] },
+      "then": { "$ref": "#/$defs/FieldOperand" },
+      "else": { "$ref": "#/$defs/Expression" }
+    },
+    "FieldOperand": {
+      "type": "object",
+      "required": ["field_id"],
+      "additionalProperties": false,
+      "properties": {
+        "field_id": { "$ref": "#/$defs/FieldId" }
+      }
+    },
+    "Window": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "partition_by": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/FieldId" }
+        },
+        "order_by": {
+          "type": "object",
+          "required": ["field_id", "direction"],
+          "additionalProperties": false,
+          "properties": {
+            "field_id": { "$ref": "#/$defs/FieldId" },
+            "direction": { "enum": ["ASC", "DESC"] }
+          }
+        }
+      }
+    },
+    "FilterGroup": {
+      "type": "object",
+      "required": ["conjunction", "conditions"],
+      "additionalProperties": false,
+      "properties": {
+        "conjunction": { "enum": ["AND", "OR"] },
+        "conditions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/FilterPredicate" }
+        }
+      }
+    },
+    "FilterPredicate": {
+      "type": "object",
+      "if": { "properties": { "conditions": true }, "required": ["conditions"] },
+      "then": { "$ref": "#/$defs/FilterGroup" },
+      "else": { "$ref": "#/$defs/FilterCondition" }
+    },
+    "FilterCondition": {
+      "type": "object",
+      "required": ["field_id", "operator"],
+      "additionalProperties": false,
+      "properties": {
+        "field_id": { "$ref": "#/$defs/FieldId" },
+        "operator": { "enum": ["=", "<>", ">", ">=", "<", "<=", "IS NULL", "IS NOT NULL"] },
+        "value": {
+          "type": "object",
+          "required": ["type", "literal"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "enum": ["text", "number"] },
+            "literal": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

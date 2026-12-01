@@ -1,0 +1,10 @@
+{
+  "atomic-with-filter.yaml": "false schema",
+  "duplicate-parent.yaml": "uniqueItems",
+  "empty-filter-group.yaml": "minItems",
+  "non-string-filter-literal.yaml": "type",
+  "single-parent-without-filter.yaml": "required",
+  "unknown-operand-property.yaml": "additionalProperties",
+  "unknown-formula-node-property.yaml": "additionalProperties",
+  "unsupported-version.yaml": "enum"
+}

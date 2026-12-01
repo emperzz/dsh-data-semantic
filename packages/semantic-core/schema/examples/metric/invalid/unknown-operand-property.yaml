@@ -1,0 +1,11 @@
+schema_version: "1.0"
+id: 01K00000000000000000000004
+name: 站点订单数
+type: base
+calculation:
+  type: row
+  expression:
+    function_id: abs
+    operands:
+      - field_id: 01K00000000000000000000001
+        label: 站点

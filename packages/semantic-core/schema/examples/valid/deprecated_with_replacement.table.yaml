@@ -1,0 +1,12 @@
+schema_version: "4.1"
+id: "prod.sales.old_customers"
+kind: table
+table_name: old_customers
+source_system: mysql
+database: prod.sales
+columns:
+  - field_id: 01M5HHCK41RPV4WA2HB6WW3ZQG
+    name: customer_id
+    data_type: bigint
+status: deprecated
+replaced_by: "prod.crm.customers"

@@ -1,0 +1,8 @@
+{
+  "summary-too-long.yaml": "maxLength",
+  "missing-body.yaml": "required",
+  "unknown-field.yaml": "additionalProperties",
+  "invalid-related-cards.yaml": "pattern",
+  "invalid-tag.yaml": "pattern",
+  "draft-status.yaml": "enum"
+}

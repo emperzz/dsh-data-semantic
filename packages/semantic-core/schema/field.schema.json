@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://myceloom.local/schema/field.schema.json",
+  "title": "Logical field document",
+  "description": "A globally maintained logical field. Physical columns bind to it by immutable id.",
+  "type": "object",
+  "required": ["schema_version", "id", "name", "semantic_type"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "4.1"
+    },
+    "id": {
+      "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/FieldId"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "aliases": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^\\S(?:.*\\S)?$"
+      }
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "semantic_type": {
+      "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/SemanticType"
+    },
+    "enum_values": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["value"],
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^\\S(?:.*\\S)?$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^\\S(?:.*\\S)?$"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["semantic_type"],
+        "properties": {
+          "semantic_type": {
+            "const": "enum"
+          }
+        }
+      },
+      "then": {
+        "required": ["enum_values"]
+      },
+      "else": {
+        "not": {
+          "required": ["enum_values"]
+        }
+      }
+    }
+  ]
+}

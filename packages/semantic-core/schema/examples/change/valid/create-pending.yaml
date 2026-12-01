@@ -1,0 +1,15 @@
+schema_version: "1.0"
+id: "01K00000000000000000000002"
+document: { type: field, id: "01K00000000000000000000001" }
+operation: create
+status: pending
+origin: agent
+proposal:
+  schema_version: "4.1"
+  id: "01K00000000000000000000001"
+  name: order_id
+  semantic_type: identifier
+rationale: Record the order identifier.
+evidence: [{ source: documentation }]
+proposer: sample
+created_at: "2026-12-01T00:00:00Z"

@@ -1,0 +1,49 @@
+schema_version: "4.1"
+id: "prod.sales.orders"
+kind: table
+table_name: orders
+source_system: mysql
+database: prod.sales
+display_name: 订单主表
+description: 订单履约的核心事实表，一行一个订单。
+domain: sales
+business_process: order_fulfillment
+tags: [core, finance]
+columns:
+  - field_id: 01M5HHCK406EQKQ7DR53NZ14D4
+    name: order_id
+    data_type: bigint
+    nullable: false
+    is_primary_key: true
+  - field_id: 01M5HHCK41RPV4WA2HB6WW3ZQG
+    name: customer_id
+    data_type: bigint
+    nullable: false
+  - field_id: 01M5HHCK4148AKVGW5B8QE8TVP
+    name: order_date
+    data_type: date
+    nullable: false
+  - field_id: 01M5HHCK418HVTX3WNJW09TX1B
+    name: amount
+    data_type: decimal(18,2)
+    nullable: false
+grain: 一行一个订单
+grain_columns:
+  - [order_id]
+partitioning:
+  keys: [order_date]
+  type: range
+usage_notes:
+  - 金额字段为含税金额。
+  - 退款订单仍保留原记录。
+status: active
+refresh_frequency: daily
+upstream:
+  - asset_id: "prod.oms.order_events"
+    note: 订单事件汇总
+known_issues:
+  - description: 历史分区存在少量重复 order_id
+    severity: medium
+    since: "2026-01-15"
+    reference: https://tickets.example.com/DATA-123
+quality_notes: 每日分区校验订单号唯一性。

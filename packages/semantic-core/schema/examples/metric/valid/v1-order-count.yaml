@@ -1,0 +1,7 @@
+schema_version: "1.0"
+id: "01K00000000000000000000004"
+name: Historical order count
+type: base
+calculation:
+  type: aggregate
+  expression: { function_id: count_rows, operands: [] }

@@ -1,0 +1,9 @@
+schema_version: "1.0"
+id: "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+title: "_di 表"
+summary: 按 dt 日分区的增量表；查询须带分区；不能复现历史某日切片
+status: active
+body: |
+  ## 定义
+
+  表名以 `_di` 结尾，通常表示按 `dt` 日分区的增量表。

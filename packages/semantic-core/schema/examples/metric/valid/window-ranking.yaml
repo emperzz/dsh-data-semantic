@@ -1,0 +1,16 @@
+schema_version: "1.0"
+id: 01K00000000000000000000005
+name: 站点排序
+aliases: [站点名次]
+description: 按站点分区，按订单数降序排名。
+type: derived
+calculation:
+  type: window
+  expression:
+    function_id: rank
+    operands: []
+  window:
+    partition_by: [01K00000000000000000000001]
+    order_by:
+      field_id: 01K00000000000000000000002
+      direction: DESC

@@ -18,6 +18,19 @@ npm run dev
 
 运行数据默认位于项目的 `.dsh/`，profile 位于 `.dsh/profiles/semantic-workbench/`，DSH 首次自动创建的默认工作区位于 `.dsh/deepseek-harness/default-workspace/`。可以用环境变量 `SEMANTIC_DSH_HOME` 指定专用目录，相对路径以仓库根目录为基准。验收时选择空目录以获得全新的 profile。
 
+## 知识契约校验
+
+在仓库根目录运行。
+
+```sh
+npm run validate:schema
+npm run validate:catalog -- "./path/to/catalog"
+```
+
+第一条命令编译五类文档契约，核对资产与字段模型清单，并验证合成正反例。第二条命令接受绝对路径或相对于当前目录的路径，直接指向存放 `assets/`、`fields/`、`metrics/`、`domain/`、`changes/` 的目录。各子目录可省略，已存在的空目录校验成功。路径无法读取或出现校验诊断时，命令以状态码 1 退出。两条命令可以独立于 DSH 运行，目录校验只读。
+
+工作区内可从 `dsh-semantic-core` 导入 `loadSchemaBundle`、`loadKnowledgeModels`、`validateCandidate` 和 `validateCatalog`。资源版本和示例见[知识契约说明](packages/semantic-core/schema/README.md)。
+
 ## 验证
 
 ```sh

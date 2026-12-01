@@ -1,0 +1,39 @@
+import { isPlainObject } from "../document.ts";
+import { isDeepStrictEqual } from "node:util";
+
+function positionsByName(columns: readonly unknown[]): Map<string, number> {
+  const positions = new Map<string, number>();
+  for (const [index, column] of columns.entries()) {
+    if (isPlainObject(column) && typeof column.name === "string") {
+      positions.set(column.name, positions.has(column.name) ? -1 : index);
+    }
+  }
+  return positions;
+}
+
+function isColumnValue(value: unknown): boolean {
+  return value === null || typeof value === "string" || typeof value === "boolean";
+}
+
+/** Check persisted intent against the associated proposal, including raw scans. */
+export function validColumnPatch(proposal: unknown, patch: unknown): boolean {
+  if (!isPlainObject(proposal) || !Array.isArray(proposal.columns) ||
+      !Array.isArray(patch) || patch.length === 0) return false;
+  const columns: unknown[] = proposal.columns;
+  const positions = positionsByName(columns);
+  const targets = new Set<string>();
+  return patch.every((entry: unknown) => {
+    if (!isPlainObject(entry) || Object.keys(entry).length !== 4) return false;
+    const { name, property, before, after } = entry;
+    if (typeof name !== "string" || typeof property !== "string" ||
+        property === "name" || !/^[a-z][a-z0-9_]*$/.test(property) ||
+        !isColumnValue(before) || !isColumnValue(after) || isDeepStrictEqual(before, after)) return false;
+    const target = JSON.stringify([name, property]);
+    const column = columns[positions.get(name) ?? -1];
+    if (targets.has(target) || !isPlainObject(column) || !isDeepStrictEqual(column[property] ?? null, after)) {
+      return false;
+    }
+    targets.add(target);
+    return true;
+  });
+}

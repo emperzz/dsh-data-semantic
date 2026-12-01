@@ -1,0 +1,13 @@
+schema_version: "1.0"
+id: 01K00000000000000000000004
+name: 订单差额
+type: composite
+calculation:
+  type: row
+  expression:
+    function_id: subtract
+    operands:
+      - field_id: 01K00000000000000000000001
+      - function_id: abs
+        operands:
+          - field_id: 01K00000000000000000000002

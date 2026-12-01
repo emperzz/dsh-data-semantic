@@ -1,0 +1,11 @@
+schema_version: "4.1"
+id: "prod.sales.orders"
+kind: table
+table_name: orders
+source_system: mysql
+database: prod.sales
+columns:
+  - field_id: 01M5HHCK406EQKQ7DR53NZ14D4
+    name: order_id
+    data_type: bigint
+contains_pii: false

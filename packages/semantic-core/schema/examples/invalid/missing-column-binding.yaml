@@ -1,0 +1,9 @@
+schema_version: "4.1"
+id: mart.orders_daily
+kind: table
+database: mart
+table_name: orders_daily
+source_system: hive
+columns:
+  - name: order_count
+    data_type: bigint

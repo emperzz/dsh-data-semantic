@@ -1,0 +1,12 @@
+schema_version: "4.1"
+id: "prod.sales.archived_orders"
+kind: table
+table_name: archived_orders
+source_system: mysql
+database: prod.sales
+columns:
+  - field_id: 01M5HHCK406EQKQ7DR53NZ14D4
+    name: order_id
+    data_type: bigint
+deprecated_at: "2026-12-31"
+deprecation_reason: 计划于 2026 年底停止写入，生命周期状态待业务确认。

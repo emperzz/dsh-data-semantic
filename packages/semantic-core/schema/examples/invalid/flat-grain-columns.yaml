@@ -1,0 +1,12 @@
+schema_version: "4.1"
+id: "prod.sales.minimal_orders"
+kind: table
+table_name: minimal_orders
+source_system: mysql
+database: prod.sales
+grain_columns:
+  - order_id
+columns:
+  - field_id: 01M5HHCK406EQKQ7DR53NZ14D4
+    name: order_id
+    data_type: bigint

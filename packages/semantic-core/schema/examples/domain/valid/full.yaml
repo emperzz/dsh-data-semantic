@@ -1,0 +1,23 @@
+schema_version: "1.0"
+id: "01BX5ZZKBKACTAV9WEVGEMMVRZ"
+title: "_da 表"
+aliases:
+  - 日切片表
+  - da表
+summary: 按 dt 日分区的切片表；先筛分区再筛业务日期；可复现历史某日情况
+status: active
+domain: 新零售-流量分析
+tags:
+  - naming
+  - partition
+related_cards:
+  - "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+owner: data-platform
+body: |
+  ## 定义
+
+  表名以 `_da` 结尾，通常表示按 `dt` 日分区的切片表。
+
+  ## 使用方式
+
+  先筛分区，再筛业务日期：`where dt = 'YYYY-MM-DD' and biz_date = ...`。
