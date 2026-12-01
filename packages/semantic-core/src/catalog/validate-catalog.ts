@@ -13,10 +13,14 @@ import type { KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import { checkCatalogDocument } from "./checks.ts";
-import { scanDocuments, type CatalogEntry } from "./scan.ts";
+import { scanDocuments, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import type { CatalogDiagnostic, CatalogReport } from "./types.ts";
 
 export function validateCatalog(catalogRoot: string, bundle?: SchemaBundle): CatalogReport {
+  return inspectCatalog(catalogRoot, bundle);
+}
+
+export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, write?: CatalogWrite): CatalogReport {
   const counts = { asset: 0, field: 0, domain: 0, metric: 0, change: 0 };
   const root = catalogRoot.trim() ? resolve(catalogRoot) : catalogRoot;
   const diagnostics: CatalogDiagnostic[] = [];
@@ -35,7 +39,7 @@ export function validateCatalog(catalogRoot: string, bundle?: SchemaBundle): Cat
 
   const contract = bundle ?? getSchemaBundle();
   function scan(kind: KnowledgeKind) {
-    const result = scanDocuments(root, kind, contract);
+    const result = scanDocuments(root, kind, contract, write?.kind === kind ? write : undefined);
     counts[kind] = result.total;
     diagnostics.push(...result.diagnostics);
     return result;

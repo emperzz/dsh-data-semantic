@@ -2,7 +2,7 @@
 import { join } from "node:path";
 import { asString, isPlainObject } from "../document.ts";
 import { buildEntryIndex } from "../fs/entry-index.ts";
-import { readYamlDirectory } from "../fs/yaml-directory.ts";
+import { readYamlDirectory, type YamlWrite } from "../fs/yaml-directory.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import type { CatalogDiagnostic } from "./types.ts";
@@ -23,12 +23,17 @@ export interface CatalogEntry {
   schemaValid: boolean;
 }
 
+export interface CatalogWrite extends YamlWrite {
+  kind: KnowledgeKind;
+}
+
 export function scanDocuments(
   root: string,
   kind: KnowledgeKind,
   bundle: SchemaBundle,
+  write?: YamlWrite,
 ) {
-  const scan = readYamlDirectory(join(root, catalogDirectories[kind]), kind);
+  const scan = readYamlDirectory(join(root, catalogDirectories[kind]), kind, write);
   const diagnostics: CatalogDiagnostic[] = [...scan.diagnostics];
   const entries: CatalogEntry[] = [];
   for (const { document, fileName, source } of scan.files) {

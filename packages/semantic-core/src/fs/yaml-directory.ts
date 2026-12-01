@@ -13,6 +13,11 @@ export interface YamlFile {
   document: unknown;
 }
 
+export interface YamlWrite {
+  fileName: string;
+  text: string;
+}
+
 interface YamlDirectoryScan {
   files: YamlFile[];
   total: number;
@@ -24,7 +29,7 @@ function messageOf(error: unknown): string {
 }
 
 /** Read files in name order and keep scanning after an individual file fails. */
-export function readYamlDirectory(directory: string, kind: KnowledgeKind): YamlDirectoryScan {
+export function readYamlDirectory(directory: string, kind: KnowledgeKind, write?: YamlWrite): YamlDirectoryScan {
   const files: YamlFile[] = [];
   const diagnostics: CatalogRuleDiagnostic[] = [];
   let entries: Dirent[];
@@ -39,19 +44,21 @@ export function readYamlDirectory(directory: string, kind: KnowledgeKind): YamlD
 
   const names = entries
     .filter((entry) => entry.isFile() && isYamlFileName(entry.name) && !isHiddenFile(entry.name))
-    .map((entry) => entry.name)
-    .sort();
+    .map((entry) => entry.name);
+  if (write && !names.includes(write.fileName)) names.push(write.fileName);
+  names.sort();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const maxBytes = 5 * 1024 * 1024;
   for (const fileName of names) {
     const source = join(directory, fileName);
     let text: string;
     try {
-      if (kind === "metric" && statSync(source).size > maxBytes) {
+      const proposed = write?.fileName === fileName ? write.text : undefined;
+      if (kind === "metric" && (proposed === undefined ? statSync(source).size : Buffer.byteLength(proposed)) > maxBytes) {
         diagnostics.push({ kind, source, code: "METRIC_FILE_TOO_LARGE", message: "File exceeds the " + maxBytes + "-byte limit" });
         continue;
       }
-      text = decoder.decode(readFileSync(source));
+      text = proposed ?? decoder.decode(readFileSync(source));
     } catch (error) {
       diagnostics.push({ kind, source, code: "CATALOG_READ_FILE", message: messageOf(error) });
       continue;

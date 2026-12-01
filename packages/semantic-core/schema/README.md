@@ -26,13 +26,13 @@ schema/
   examples/invalid/expectations.json
   examples/{field,domain,metric,change}/  # 字段、领域卡、指标、变更记录正反例
 catalog/fields/*.yaml         # 字段目录：一字段一文件，文件名 <id>.yaml 或 <id>.yml
-catalog/assets/                # 资产目录：校验器扫描 .yaml 和 .yml
+catalog/assets/                # 一资产一文件，校验器扫描 .yaml 和 .yml
 catalog/changes/*.yaml        # 变更日志：一变更一文件，文件名 <ULID>.yaml
 catalog/metrics/*.yaml        # 指标目录：一指标一文件，文件名 <id>.yaml 或 <id>.yml
 catalog/domain/*.yaml         # 一张领域卡一文件，文件名 <id>.yaml 或 <id>.yml
 ```
 
-资产写入时的命名规则由知识存储阶段定义。
+仓储新建字段、指标、领域卡和变更记录时使用 `<id>.yaml`。新建资产使用 `<kind>__<ID 前 160 字符>__<完整 ID 的 SHA-256>.yaml`，区分大小写不同的资产 ID。读取使用文档 ID，替换沿用已有文件的路径。
 
 ## 快速使用
 
@@ -65,6 +65,21 @@ const report = validateCandidate("asset", {}, { bundle, source: "asset draft" })
 
 JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致；4.1 的 `ColumnName` 使用 ASCII 字母/数字与 BMP 非 ASCII 区间，而不使用 `\p{...}`：后者在未加 `u` 标志的引擎中会退化为字面量，导致合法列名被拒绝。Python `re` 的 `$` 可在末尾换行前匹配、`\s` 集合也略有差异，Python 校验器不应依赖与 Ajv 完全相同的尾部/空白语义。
 
+## 文件仓储
+
+`new KnowledgeStore(catalogRoot)` 在显式目录下初始化五类子目录。`list(kind)` 和 `get(kind, id)` 从磁盘读取。找不到 ID 时 `get` 返回 `undefined`。仓储可以创建和替换文档，调用方按现行契约提供 ID。
+
+```js
+import { KnowledgeStore } from "dsh-semantic-core";
+
+const store = new KnowledgeStore(catalogRoot);
+store.create("field", fieldDocument);
+const field = store.get("field", fieldDocument.id);
+store.replace("field", field.id, { ...field, description: "订单的稳定标识" });
+```
+
+仓储在发布单个 YAML 前验证拟更新的整个目录。校验和写入冲突通过 `KnowledgeStorageError.diagnostics` 报告。并发调用者收到 `CATALOG_BUSY` 时可在锁释放后重试。`STORAGE_COMMITTED_LOCK` 表示文档已发布，写锁仍需处理。写入要求文件系统支持同目录硬链接和重命名。
+
 ## 核心原则
 
 1. **缺省 = 未知，不是默认值。** 未写 `status` 表示生命周期未知（不是 `active`）；未写 `columns[].nullable` 表示可空性未知（不是 `false`）；未写 `columns[].is_primary_key` 表示主键属性未知（不是 `false`）；未写 `refresh_frequency` 表示刷新频率未知（不是 `unknown`）。读取方不得补默认值。
@@ -77,7 +92,7 @@ JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致；4.1 的 `ColumnName`
 
 变更记录位于 `catalog/changes/<ULID>.yaml`，每条记录都必须显式包含 `operation`，可取 `update`、`create` 或 `delete`。`update` 的 `proposal` 是"顶层维度 → 新值"的对象，值为 `null` 表示删除该维度；应用时只写提案覆盖的维度。`create` 的 `proposal` 是完整文档，允许身份字段，目标必须不存在；`apply.before` 省略。`evidence[].source` 复用 `EvidenceSource` 枚举：`ddl | documentation | data_owner | query_log | agent_inference | ticket | other`。
 
-记录状态为 `pending | applying | applied | rejected`。当前领域包执行只读验证。审批请求的并发前置条件由提案与审批阶段定义，人工直接编辑与删除的写入规则由变更追踪阶段定义。
+记录状态为 `pending | applying | applied | rejected`。仓储可保存符合目录规则的单条记录。审批请求的并发前置条件由提案与审批阶段定义，人工直接编辑与删除的写入规则由变更追踪阶段定义。
 
 ## 逻辑字段字典
 

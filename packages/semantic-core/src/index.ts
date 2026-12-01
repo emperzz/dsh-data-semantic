@@ -16,5 +16,6 @@ export type {
 } from "./api-types.ts";
 export type { MetricDocument } from "./metrics/metric.ts";
 export { validateCatalog } from "./catalog/validate-catalog.ts";
+export { KnowledgeStore, KnowledgeStorageError } from "./catalog/knowledge-store.ts";
 export type { CatalogDiagnostic, CatalogReport, CatalogRuleDiagnostic } from "./catalog/types.ts";
 export type { ChangeRecord } from "./changes/types.ts";
