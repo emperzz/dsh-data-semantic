@@ -1,8 +1,8 @@
-schema_version: "2.0"
+schema_version: "3.0"
 id: 01K00000000000000000000005
 name: 成交单量
 type: derived
-parent_metric_id: 01K00000000000000000000004
+parent_metric_ids: [01K00000000000000000000004]
 where:
   conjunction: AND
   conditions:

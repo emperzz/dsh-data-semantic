@@ -1,8 +1,6 @@
 import type { CatalogError } from "../api-types.ts";
 
 export const METRIC_SCHEMA_VERSION = "3.0";
-export const PREVIOUS_METRIC_SCHEMA_VERSION = "2.0";
-export const LEGACY_METRIC_SCHEMA_VERSION = "1.0";
 export const METRIC_TREE_DEPTH = 128;
 
 export const METRIC_TYPES = {
@@ -108,25 +106,9 @@ export interface MetricCalculation {
   window?: MetricWindow;
 }
 
-export interface LegacyMetricDefinition extends MetricIdentity {
-  type: "base" | "derived" | "composite";
-  calculation: MetricCalculation;
-  where?: MetricFilterGroup;
-}
-
-export interface BaseMetricDefinition extends LegacyMetricDefinition {
-  type: "base";
-}
-
 export interface AtomicMetricDefinition extends MetricIdentity {
   type: "atomic";
   calculation: MetricCalculation;
-}
-
-export interface PreviousDerivedMetricDefinition extends MetricIdentity {
-  type: "derived";
-  parent_metric_id: string;
-  where: MetricFilterGroup;
 }
 
 export interface DerivedMetricDefinition extends MetricIdentity {
@@ -148,23 +130,10 @@ export interface CompositeMetricDefinition extends MetricIdentity {
 }
 
 export type MetricDefinition = AtomicMetricDefinition | DerivedMetricDefinition | CompositeMetricDefinition;
-export type ReadableMetricDefinition = MetricDefinition | LegacyMetricDefinition | PreviousDerivedMetricDefinition;
-
-export interface LegacyMetricDocument extends LegacyMetricDefinition {
+export type MetricDocument = MetricDefinition & {
   id: string;
-  schema_version: typeof LEGACY_METRIC_SCHEMA_VERSION;
-}
-
-export type MetricDocument = LegacyMetricDocument
-  | ((BaseMetricDefinition | PreviousDerivedMetricDefinition | CompositeMetricDefinition) & {
-      id: string;
-      schema_version: typeof PREVIOUS_METRIC_SCHEMA_VERSION;
-    })
-  | (MetricDefinition & { id: string; schema_version: typeof METRIC_SCHEMA_VERSION });
-
-export function isLegacyMetricPending(metric: MetricDocument): boolean {
-  return metric.schema_version === LEGACY_METRIC_SCHEMA_VERSION && metric.type !== "base";
-}
+  schema_version: typeof METRIC_SCHEMA_VERSION;
+};
 
 export interface MetricReference {
   metricId: string;
@@ -184,19 +153,16 @@ function visitFormulaLeaves(
   }
 }
 
-export function collectMetricParents(metric: ReadableMetricDefinition): MetricReference[] {
-  if ("parent_metric_ids" in metric) {
+export function collectMetricParents(metric: MetricDefinition): MetricReference[] {
+  if (metric.type === "derived") {
     return metric.parent_metric_ids.map((metricId, index) => ({ metricId, path: `/parent_metric_ids/${index}` }));
-  }
-  if ("parent_metric_id" in metric) {
-    return [{ metricId: metric.parent_metric_id, path: "/parent_metric_id" }];
   }
   return [];
 }
 
-export function collectMetricReferences(metric: ReadableMetricDefinition): MetricReference[] {
+export function collectMetricReferences(metric: MetricDefinition): MetricReference[] {
   const references = collectMetricParents(metric);
-  if ("formula" in metric) {
+  if (metric.type === "composite") {
     visitFormulaLeaves(metric.formula, "/formula", (leaf, path) => {
       if (leaf.kind === "metric") references.push({ metricId: leaf.metric_id, path: `${path}/metric_id` });
     });
@@ -253,7 +219,7 @@ function visitFilterConditions(
   }
 }
 
-export function collectMetricFieldReferences(metric: ReadableMetricDefinition): MetricFieldReference[] {
+export function collectMetricFieldReferences(metric: MetricDefinition): MetricFieldReference[] {
   const references: MetricFieldReference[] = [];
   function collectOperands(expression: MetricExpression, path: string) {
     for (const [index, operand] of expression.operands.entries()) {
@@ -266,7 +232,7 @@ export function collectMetricFieldReferences(metric: ReadableMetricDefinition): 
     }
   }
 
-  if ("calculation" in metric) {
+  if (metric.type === "atomic") {
     const { expression, window } = metric.calculation;
     collectOperands(expression, "/calculation/expression");
     for (const [index, fieldId] of (window?.partition_by ?? []).entries()) {
@@ -276,7 +242,7 @@ export function collectMetricFieldReferences(metric: ReadableMetricDefinition): 
       references.push({ fieldId: window.order_by.field_id, path: "/calculation/window/order_by/field_id" });
     }
   }
-  if ("where" in metric && metric.where) {
+  if (metric.type === "derived" && metric.where) {
     visitFilterConditions(metric.where, "/where", (condition, path) => {
       references.push({ fieldId: condition.field_id, path: `${path}/field_id` });
     });
@@ -286,7 +252,7 @@ export function collectMetricFieldReferences(metric: ReadableMetricDefinition): 
 
 /** Run after schema validation to check function, condition and reference rules. */
 export function validateMetricSemantics(
-  metric: ReadableMetricDefinition,
+  metric: MetricDefinition,
   validFieldIds?: ReadonlySet<string>,
 ): CatalogError[] {
   const errors: CatalogError[] = [];
@@ -347,8 +313,8 @@ export function validateMetricSemantics(
     }
   }
 
-  if ("calculation" in metric) checkCalculation(metric.calculation);
-  if ("formula" in metric) {
+  if (metric.type === "atomic") checkCalculation(metric.calculation);
+  if (metric.type === "composite") {
     const inputs = new Set(collectMetricReferences(metric).map(({ metricId }) => metricId));
     if (inputs.size < 2) {
       report("METRIC_FORMULA_INPUT_COUNT", "/formula", "复合指标至少需要引用 2 个不同的指标。");
@@ -359,7 +325,7 @@ export function validateMetricSemantics(
       }
     });
   }
-  if ("where" in metric && metric.where) {
+  if (metric.type === "derived" && metric.where) {
     visitFilterConditions(metric.where, "/where", ({ operator, value }, path) => {
       if (!conditionNeedsValue(operator)) {
         if (value) report("METRIC_UNEXPECTED_VALUE", `${path}/value`, "空值操作不需要比较值。");

@@ -107,7 +107,7 @@ export interface CatalogError {
 
 export type FieldDocument = Record<string, unknown>;
 
-export type MetricStatus = "ready" | "needs_definition" | "invalid";
+export type MetricStatus = "ready" | "invalid";
 
 export interface MetricDependencyEdge {
   from_metric_id: string;

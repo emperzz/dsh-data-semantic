@@ -14,10 +14,9 @@ interface ChangeCheckOptions {
     referencedId: string,
     resolveRenames: boolean,
   ) => boolean;
-  validateAfter: (
+  validateSnapshot: (
     type: ChangeDocumentType,
     document: Record<string, unknown>,
-    allowHistorical?: boolean,
   ) => ValidationError[];
   hasLaterDeletion?: (record: ChangeRecord) => boolean;
 }
@@ -144,8 +143,7 @@ export function checkChange(
   }
 
   if (operation === "delete" && record.apply) {
-    if (!hasValidDeletionSnapshot(record, (type, document) =>
-      options.validateAfter(type, document, record.status === "applied"))) {
+    if (!hasValidDeletionSnapshot(record, options.validateSnapshot)) {
       errors.push({
         code: "CHANGE_BEFORE_INVALID",
         path: "/apply/before",
@@ -153,7 +151,7 @@ export function checkChange(
       });
     }
   } else if (record.status === "applied" && record.apply) {
-    const schemaErrors = options.validateAfter(type, record.apply.after, true);
+    const schemaErrors = options.validateSnapshot(type, record.apply.after);
     if (schemaErrors.length > 0) {
       errors.push({
         code: "CHANGE_AFTER_INVALID",

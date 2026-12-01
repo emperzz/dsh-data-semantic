@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { stringify } from "yaml";
+import { parse, stringify } from "yaml";
 
 const id = (index) => "01K000000000000000000000" + String(index).padStart(2, "0");
 const at = (day) => "2026-11-" + String(day).padStart(2, "0") + "T00:00:00Z";
@@ -237,14 +237,55 @@ test("metric assessment propagates invalid dependencies to metrics and asset col
   ]) expectRule(report, { kind, source, code, path });
 });
 
-test("legacy metric branches remain usable and window rules use field paths", async (t) => {
+test("rejects older metric documents and applied snapshots", async (t) => {
   const { validateCatalog } = await import("dsh-semantic-core");
   const { root, put } = catalog(t);
   put("fields", field(1));
-  const legacy = { ...atomic(4), schema_version: "1.0", type: "base" };
-  put("metrics", legacy);
-  const { parent_metric_ids, ...current } = derived(5, 4);
-  put("metrics", { ...current, schema_version: "2.0", parent_metric_id: parent_metric_ids[0] });
+  const current = atomic(4);
+  put("metrics", current);
+  const old = { ...current, schema_version: "1.0", type: "base", id: id(5), name: "Old order count" };
+  const { parent_metric_ids, ...filtered } = derived(6, 4);
+  const previous = { ...filtered, schema_version: "2.0", parent_metric_id: parent_metric_ids[0] };
+  const sources = [put("metrics", old), put("metrics", previous)];
+  const snapshot = settled(10, undefined, { ...old, id: current.id }, 1, "create");
+  const changeSource = put("changes", { ...snapshot, document: { type: "metric", id: current.id } });
+  const report = validateCatalog(root);
+  for (const source of sources) {
+    assert.ok(report.diagnostics.some((issue) =>
+      issue.kind === "metric" && issue.source === source && issue.path === "/schema_version"),
+    JSON.stringify({ source, diagnostics: report.diagnostics }));
+  }
+  expectRule(report, { kind: "change", source: changeSource, code: "CHANGE_AFTER_INVALID", path: "/apply/after" });
+});
+
+test("the current metric examples form a catalog with usable asset bindings", async (t) => {
+  const { validateCatalog } = await import("dsh-semantic-core");
+  const { root, put } = catalog(t);
+  put("fields", field(1));
+  put("fields", field(2, "region"));
+  put("fields", field(3, "site"));
+  const examples = fileURLToPath(new URL("../packages/semantic-core/schema/examples/metric/valid/", import.meta.url));
+  for (const file of readdirSync(examples)) {
+    put("metrics", parse(readFileSync(join(examples, file), "utf8")));
+  }
+  put("assets", asset("orders", { columns: [
+    { name: "order_rate", data_type: "decimal", metric_id: id(6) },
+    { name: "tesla_orders", data_type: "bigint", metric_id: id(8) },
+    { name: "order_delta", data_type: "decimal", metric_id: id(9) },
+    { name: "site_orders", data_type: "bigint", metric_id: id(10) },
+    { name: "site_rank", data_type: "bigint", metric_id: id(11) },
+  ] }));
+
+  const report = validateCatalog(root);
+  assert.equal(report.ok, true, JSON.stringify(report.diagnostics));
+});
+
+test("current metric formulas reference derived definitions and window errors use field paths", async (t) => {
+  const { validateCatalog } = await import("dsh-semantic-core");
+  const { root, put } = catalog(t);
+  put("fields", field(1));
+  put("metrics", atomic(4));
+  put("metrics", derived(5, 4));
   put("metrics", {
     schema_version: "3.0", id: id(6), name: "Order share", type: "composite",
     formula: {
@@ -257,18 +298,6 @@ test("legacy metric branches remain usable and window rules use field paths", as
   }));
   const valid = validateCatalog(root);
   assert.equal(valid.ok, true, JSON.stringify(valid.diagnostics));
-
-  put("metrics", { ...legacy, type: "derived" });
-  const incomplete = validateCatalog(root);
-  expectRule(incomplete, {
-    kind: "metric", source: join(root, "metrics", id(5) + ".yaml"),
-    code: "METRIC_DEPENDENCY_NEEDS_DEFINITION", path: "/parent_metric_id",
-  });
-  expectRule(incomplete, {
-    kind: "metric", source: join(root, "metrics", id(6) + ".yaml"),
-    code: "METRIC_DEPENDENCY_INVALID", path: "/formula/left/metric_id",
-  });
-  put("metrics", legacy);
 
   const invalidWindow = put("metrics", {
     ...atomic(7, "Previous order"),
@@ -304,7 +333,7 @@ test("change history checks statuses, rename chains, snapshots and deletion with
   const middle = asset("orders_v2");
   const current = asset("orders_v3");
   put("assets", current);
-  put("changes", settled(10, undefined, { ...before, schema_version: "4.0" }, 1, "create"));
+  put("changes", settled(10, undefined, before, 1, "create"));
   put("changes", settled(11, { id: before.id }, middle, 2));
   put("changes", settled(12, middle, current, 3));
   const deleted = asset("obsolete");
@@ -338,6 +367,57 @@ test("change history checks statuses, rename chains, snapshots and deletion with
     ["asset", brokenYaml, "CATALOG_YAML", undefined],
   ]) expectRule(report, { kind, source, code, path });
   assert.deepEqual(fingerprint(root), beforeValidation);
+});
+
+test("rejects 4.0 applied asset and field snapshots and ignores invalid deletions in history", async (t) => {
+  const { validateCatalog } = await import("dsh-semantic-core");
+  const { root, put } = catalog(t);
+  const live = asset("orders");
+  const removed = asset("obsolete");
+  const logicalField = field(1);
+  put("assets", live);
+  put("fields", logicalField);
+  const assetAfter = put("changes", settled(10, undefined, { ...live, schema_version: "4.0" }, 1, "create"));
+  const earlier = put("changes", settled(11, undefined, removed, 1, "create"));
+  const assetBefore = put("changes", settled(12, { ...removed, schema_version: "4.0" }, {}, 2, "delete"));
+  const fieldAfter = put("changes", {
+    ...settled(13, logicalField, { ...logicalField, schema_version: "4.0" }, 1),
+    document: { type: "field", id: logicalField.id },
+  });
+  const fieldBefore = put("changes", {
+    ...settled(14, { ...logicalField, schema_version: "4.0" }, {}, 2, "delete"),
+    document: { type: "field", id: logicalField.id },
+  });
+
+  const report = validateCatalog(root);
+  for (const source of [assetAfter, fieldAfter]) {
+    expectRule(report, { kind: "change", source, code: "CHANGE_AFTER_INVALID", path: "/apply/after" });
+  }
+  for (const source of [assetBefore, fieldBefore]) {
+    expectRule(report, { kind: "change", source, code: "CHANGE_BEFORE_INVALID", path: "/apply/before" });
+  }
+  expectRule(report, { kind: "change", source: earlier, code: "CHANGE_UNKNOWN_DOCUMENT", path: "/document/id" });
+});
+
+test("only settled updates allow a proposal dimension outside the current contract", async (t) => {
+  const { validateCatalog } = await import("dsh-semantic-core");
+  const { root, put } = catalog(t);
+  const current = asset("orders");
+  put("fields", field(1));
+  put("assets", current);
+  const proposal = { former_dimension: "Recorded value" };
+  put("changes", change(10, {
+    proposal, status: "applied",
+    review: { by: "sample", at: at(2), outcome: "approved" },
+    apply: { at: at(2), after: current },
+  }));
+  const pending = put("changes", change(11, { proposal }));
+
+  const report = validateCatalog(root);
+  assert.equal(report.diagnostics.length, 1, JSON.stringify(report.diagnostics));
+  expectRule(report, {
+    kind: "change", source: pending, code: "CHANGE_PROPOSAL_UNKNOWN_FIELD", path: "/proposal/former_dimension",
+  });
 });
 
 test("catalog command accepts an explicit path and reports independent errors with exit 1", (t) => {

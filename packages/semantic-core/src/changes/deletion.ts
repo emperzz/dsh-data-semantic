@@ -1,5 +1,4 @@
 import { isCanonicalIdFileName } from "../fs/file-names.ts";
-import { HISTORICAL_MODEL_SCHEMA_VERSIONS } from "../contract.ts";
 import type { ValidationError } from "../api-types.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import {
@@ -11,45 +10,12 @@ import {
 import { documentIdOf } from "./rename-chain.ts";
 import type { ChangeDocumentType, ChangeRecord } from "./types.ts";
 
-/**
- * Settled records keep the contract version current when they were written.
- * Asset and field snapshots from the previous contract line are historical
- * facts and must not be re-judged against the current schema.
- */
-const historicalModelVersions = new Set<string>(
-  HISTORICAL_MODEL_SCHEMA_VERSIONS,
-);
-const HISTORICAL_DOCUMENT_VERSIONS: Partial<
-  Record<ChangeDocumentType, ReadonlySet<string>>
-> = {
-  asset: historicalModelVersions,
-  field: historicalModelVersions,
-};
-
-function isKnownHistoricalSnapshot(
-  type: ChangeDocumentType,
-  document: unknown,
-): boolean {
-  if (typeof document !== "object" || document === null) {
-    return false;
-  }
-  const version = (document as { schema_version?: unknown }).schema_version;
-  return (
-    typeof version === "string" &&
-    HISTORICAL_DOCUMENT_VERSIONS[type]?.has(version) === true
-  );
-}
-
 /** Validate a snapshot against its document schema. */
 export function documentSnapshotErrors(
   type: ChangeDocumentType,
   bundle: SchemaBundle,
   document: unknown,
-  options: { allowHistorical?: boolean } = {},
 ): ValidationError[] {
-  if (options.allowHistorical && isKnownHistoricalSnapshot(type, document)) {
-    return [];
-  }
   switch (type) {
     case "field": return validateFieldDocument(bundle, document).errors;
     case "domain": return validateDomainDocument(bundle, document).errors;
@@ -87,11 +53,7 @@ export function isDeletionSnapshotValid(
   record: ChangeRecord,
   bundle: SchemaBundle,
 ): boolean {
-  return hasValidDeletionSnapshot(record, (type, document) =>
-    documentSnapshotErrors(type, bundle, document, {
-      allowHistorical: record.status === "applied",
-    }),
-  );
+  return hasValidDeletionSnapshot(record, (type, document) => documentSnapshotErrors(type, bundle, document));
 }
 
 /**

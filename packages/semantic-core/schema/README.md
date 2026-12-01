@@ -6,7 +6,7 @@
 
 ## 来源与版本
 
-资源来自 Myceloom 提交 d0d83464a1377380dc2c533cbbbd7dbf6e4b2a91。六份 schema 和两份模型清单保留原始字节。文档契约采用 JSON Schema 2020-12。资产、字段及两份清单使用 4.1，领域卡和变更记录使用 1.0，指标当前版本为 3.0，兼容 1.0 和 2.0。逻辑 URI 在本地注册并解析。
+资源最初迁自 Myceloom 提交 d0d83464a1377380dc2c533cbbbd7dbf6e4b2a91。现行契约采用 JSON Schema 2020-12，资产、字段及两份清单使用 4.1，领域卡和变更记录使用 1.0，指标使用 3.0。逻辑 URI 在本地注册并解析。
 
 ## 文件布局
 
@@ -17,7 +17,7 @@ schema/
   field.schema.json           # 逻辑字段文档 schema
   change.schema.json          # 变更记录 schema
   domain.schema.json          # 领域卡片文档 schema
-  metric.schema.json          # 指标定义文档 schema，当前 3.0，兼容 1.0 和 2.0
+  metric.schema.json          # 指标定义文档 schema，版本 3.0
   model.json                  # 资产维度清单：分组、标签与说明
   field-model.json            # 字段编辑器清单：分组、语义类型标签/例子/类型提示
   README.md                   # 本文件：维度字典与约束说明
@@ -26,11 +26,13 @@ schema/
   examples/invalid/expectations.json
   examples/{field,domain,metric,change}/  # 字段、领域卡、指标、变更记录正反例
 catalog/fields/*.yaml         # 字段目录：一字段一文件，文件名 <id>.yaml 或 <id>.yml
-catalog/assets/*.yaml         # 资产目录：文件名 <kind>__<id>__<hash8>.yaml
+catalog/assets/                # 资产目录：校验器扫描 .yaml 和 .yml
 catalog/changes/*.yaml        # 变更日志：一变更一文件，文件名 <ULID>.yaml
 catalog/metrics/*.yaml        # 指标目录：一指标一文件，文件名 <id>.yaml 或 <id>.yml
 catalog/domain/*.yaml         # 一张领域卡一文件，文件名 <id>.yaml 或 <id>.yml
 ```
+
+资产写入时的命名规则由知识存储阶段定义。
 
 ## 快速使用
 
@@ -69,13 +71,13 @@ JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致；4.1 的 `ColumnName`
 2. **只允许契约中定义的字段。** 所有对象层级 `additionalProperties: false`，拼写错误会直接校验失败。
 3. **语义只维护一份。** 列的 `description`、`semantic_type` 与 aliases 属于逻辑字段；物理列只描述表内形状。跨表关系由共享 `field_id` 推导，不再有 `columns[].references`。
 4. **结构合法不等于知识完整或正确。** 本契约只保证结构与类型；完整性由独立规则评估，正确性与来源由变更日志与人工审核保障。
-5. **契约版本化。** 资产与字段文档必须声明 `schema_version: "4.1"`。领域卡和变更记录使用 `"1.0"`，新指标使用 `"3.0"`。不兼容变更通过提升版本号表达。
+5. **契约版本化。** 资产与字段文档必须声明 `schema_version: "4.1"`。领域卡和变更记录使用 `"1.0"`，指标使用 `"3.0"`。
 
 ## 变更记录
 
 变更记录位于 `catalog/changes/<ULID>.yaml`，每条记录都必须显式包含 `operation`，可取 `update`、`create` 或 `delete`。`update` 的 `proposal` 是"顶层维度 → 新值"的对象，值为 `null` 表示删除该维度；应用时只写提案覆盖的维度。`create` 的 `proposal` 是完整文档，允许身份字段，目标必须不存在；`apply.before` 省略。`evidence[].source` 复用 `EvidenceSource` 枚举：`ddl | documentation | data_owner | query_log | agent_inference | ticket | other`。
 
-记录状态：`pending | applying | applied | rejected`。人工直改自动生成 `applied` 记录，agent 提案以 `pending` 进入审核队列；审核以当前最新文档为对比对象。`update` 通过携带 `expectedHash`；`create` 通过携带 `expectedAbsent: true`，目标在审核期间出现时返回 `CHANGE_TARGET_EXISTS`。`create` 提案只能通过或驳回，不支持修改后通过。这些写入和审批语义来自 Myceloom 基线。当前领域包执行只读验证。
+记录状态为 `pending | applying | applied | rejected`。当前领域包执行只读验证。审批请求的并发前置条件由提案与审批阶段定义，人工直接编辑与删除的写入规则由变更追踪阶段定义。
 
 ## 逻辑字段字典
 
@@ -183,7 +185,7 @@ JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致；4.1 的 `ColumnName`
 
 | 字段 | 必填 | 规则 |
 |---|---|---|
-| `schema_version` | 是 | 新定义使用 `"3.0"`，目录和历史仍可读取 `"1.0"` 和 `"2.0"` |
+| `schema_version` | 是 | 常量 `"3.0"` |
 | `id` | 是 | 26 位大写 ULID `^[0-7][0-9A-HJKMNP-TV-Z]{25}$`；由服务端生成，创建后不可变 |
 | `name` | 是 | 至少包含一个非空白字符；目录内按去除首尾空白并 NFC 归一化后的小写值唯一 |
 | `aliases` | 否 | 字符串数组；用于检索 |
@@ -194,7 +196,7 @@ JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致；4.1 的 `ColumnName`
 | `where` | 单父级派生指标必填，多父级可选 | 有序递归条件组。派生文档保存本层新增条件，每层条件组整体以 AND 合并 |
 | `formula` | 复合指标 | 有序公式树，至少直接引用两个不同的指标 ID |
 
-公式节点包含 `kind`。指标节点用 `{kind: metric, metric_id}` 绑定 ID。常量节点用 `{kind: number, value}` 保存有限数值的十进制文本。运算节点用 `{kind: binary, operator, left, right}` 保存二元四则运算和左右操作数。公式树最多 128 层。1.0 保留原字段计算和可选筛选。2.0 保留基础指标（base），派生指标使用单数 parent_metric_id 并提供 where，复合指标使用公式。
+公式节点包含 `kind`。指标节点用 `{kind: metric, metric_id}` 绑定 ID。常量节点用 `{kind: number, value}` 保存有限数值的十进制文本。运算节点用 `{kind: binary, operator, left, right}` 保存二元四则运算和左右操作数。公式树最多 128 层。
 
 ### 计算口径
 
@@ -256,11 +258,11 @@ JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致；4.1 的 `ColumnName`
 
 指标目录的目录级规则：文件名与 `id` 一致；`id` 与归一化名称唯一；`calculation` 的函数必须属于对应计算类型，参数数量、去重字段、窗口分区/排序与 WHERE 字面量须通过语义校验；行级函数树与 WHERE 条件组各最多 128 层；所有字段引用必须指向有效逻辑字段。
 
-变更记录的文件名必须与 id 一致，目标存在性按操作和状态校验。pending create 要求目标不存在，applied create 和 update 要求目标存在，rejected create 允许目标不存在。已应用变更的 after 按目标文档的契约校验，已结算资产和字段快照兼容 4.0。删除记录核对 before 快照及目标 ID。applying 记录会产生待恢复诊断。
+变更记录的文件名必须与 id 一致，目标存在性按操作和状态校验。pending create 要求目标不存在，applied create 和 update 要求目标存在，rejected create 允许目标不存在。目录校验按目标文档契约检查已应用非删除记录的 `apply.after` 和删除记录的 `apply.before`，并核对删除目标 ID。这些快照中的资产和字段版本为 4.1，指标版本为 3.0。applying 记录会产生待恢复诊断。
 
-存在性判断会先沿重命名链解析：`applied` 的 update 记录若 `apply.before.id` 与 `apply.after.id` 不同，即构成一条重命名边。旧 id 按记录创建时间之后的边逐跳解析到当前 id；没有对应 applied 重命名记录的旧 id 仍视为不存在，因此重命名必须留痕。变更列表的 `documentId` 过滤同样按解析后的归属匹配。
+变更目标的存在性判断可沿重命名链解析。`applied` 的 update 记录在 `apply.before.id` 与 `apply.after.id` 不同时构成一条重命名边。旧 id 按记录创建时间之后的边逐跳解析到当前 id。后续已应用且快照有效的删除记录可以解释较早记录中目标的缺失。
 
-删除仍被资产列绑定的字段会被拒绝；允许字段暂时没有引用。alias 重复不产生错误。
+字段可以暂时没有引用，资产列绑定的字段必须存在且有效。字段删除的写入保护由变更追踪阶段验证。字段 alias 重复不产生错误。
 
 ## 样例
 
@@ -279,34 +281,10 @@ JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致；4.1 的 `ColumnName`
 - `examples/metric/valid/nested-row.yaml`：嵌套行级表达式。
 - `examples/metric/invalid/*.yaml`：每个只违反一条指标约束；预期失败关键字见 `expectations.json`。
 
-资产样例中的 `field_id` 引用仓库 `catalog/fields/` 内的字段；`validate:schema` 只检查 ULID 格式，存在性由 `validate:catalog` 在真实目录中检查。
-
-## 从 v4.0 迁移到 v4.1
-
-- `schema_version` 从 `"4.0"` 升到 `"4.1"`，资产与字段文档同步。
-- 删除资产级 `owner`、`sensitivity`、`contains_pii`、`access_notes` 与列级 `sensitivity`；模型清单移除 responsibility 与 governance 分组。
-- 物理列名规则放宽为 `^(?!\s+$)[A-Za-z0-9_\- \u0080-\uD7FF\uE000-\uFFFF]+$`，覆盖 camelCase、PascalCase、kebab-case、空格与中文；点、引号、方括号、`$` 等符号仍不合法。
-- 已结算变更记录保留 4.0 资产快照，不按 4.1 schema 回写；`change.schema.json` 直接引用的字段快照（`import_fields`、`apply.fields_after`）仅同步版本戳到 4.1。
-- 现行 `catalog/assets/` 与 `catalog/fields/` 文档迁移到 4.1。
-
-## 从 v3.0 迁移到 v4.0
-
-- `schema_version` 从 `"3.0"` 升到 `"4.0"`，资产与字段文档同步。
-- 删除文档内 `provenance`；来源、理由与验证记录改存 `catalog/changes/`。
-- `common.schema.json` 的 `ProvenanceSource` 改名为 `EvidenceSource`，仅用于变更记录。
-- 模型清单移除 provenance 分组；资产编辑器与字段编辑器不再提供溯源输入。
-- 每份现有文档生成一条初始 `applied` 变更记录，旧 provenance 转为该记录的 `evidence`。
-
-## 从 v2.0 迁移到 v3.0
-
-- 每列新增 `field_id`，指向 `catalog/fields/` 中已维护的字段。
-- 列级 `description`、`semantic_type` 上移到字段；同一概念只保留一个字段。
-- `columns[].references` 删除；跨表关系由共享 `field_id` 表达。
-- 列级 `tags` 删除；如需标签，继续使用资产级 `tags`。
-- `semantic_type: timestamp` 改为 `temporal`；`flag` 改为 `dimension` 或 `other`。
+样例中的引用使用合成 ID。`validate:schema` 检查 ID 形状，`validate:catalog` 在显式目录中检查引用是否指向有效文档。指标正例可以与测试中的逻辑字段和资产组成关联目录。
 
 ## 契约演进
 
-- 不兼容变更必须提升 `schema_version` 并更新对应 Schema 的版本规则。变更记录使用独立的 `change.schema.json`。
+- 改变现行文档形状或语义的非兼容调整应提升 `schema_version`。升版时根据项目实际记录明确旧版审计快照的读取和恢复规则。变更记录使用独立的 `change.schema.json`。
 - 新增可选字段属于兼容变更，仍需同步更新本 README、样例、模型清单与校验脚本。
 - 任何对维度语义的修订必须先更新 `openspec/changes/**` 中的设计/规格，再改 schema。

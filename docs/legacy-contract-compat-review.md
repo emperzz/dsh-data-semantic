@@ -2,7 +2,8 @@
 
 > 审查日期：2026-12-01
 > 审查范围：`packages/semantic-core/`（schema、校验器、目录规则、变更规则）及其配套测试与文档
-> 结论性质：本文只做定位与判断，**未产生任何代码改动**，也未创建 OpenSpec change
+> 结论性质：本文记录阶段 1 基线的审查。后续实施见[契约版本收窄归档](../openspec/changes/archive/2026-12-01-narrow-contracts-to-current-version/proposal.md)。下文源码行号、样例数量和放行实验均对应变更前基线。
+> Myceloom 的绝对路径来自原审查设备。本机复核使用 `E:\GitRepo\myceloom`，两处均以提交 `d0d83464a1377380dc2c533cbbbd7dbf6e4b2a91` 为准。
 
 ---
 
@@ -37,7 +38,7 @@
 > 旧实例的资产、会话、变更记录以及旧助手的读取和权限封装均在迁移范围之外。
 > —— `AGENTS.md:9`
 
-因此，Myceloom 的"读旧产物"分支在本项目**没有可作用的对象**。这些分支不产生缺陷，但会让契约、类型和错误码空间背上无谓的复杂度，并且会在后续阶段与新写的代码持续纠缠。
+因此，本项目的迁移范围无需接收 Myceloom 的旧产物。基线的候选和目录入口仍接受一部分旧输入，因此删除兼容会改变可观察的校验行为，需要通过 OpenSpec 收窄契约。
 
 ### 1.2 剩余迁移阶段
 
@@ -96,7 +97,7 @@
 ┌───────────────────────────────────────────────────────────────────┐
 │ 面向「过去」的兼容                                                │
 │   依据：Myceloom 已有存量目录，这些分支让存量文档继续可读        │
-│   本项目：目录恒空 → 分支不可达 → 死代码                          │
+│   本项目：从空目录起步，旧产物不在迁移范围内                       │
 │   识别信号：分支绑定到具体的、历史版本号                          │
 ├───────────────────────────────────────────────────────────────────┤
 │ 面向「未来」的兼容                                                │
@@ -115,8 +116,7 @@
 
 **最关键的一条分界线**：
 
-> **面向过去的兼容绑定具体版本号**（"4.0"、"1.0"、"2.0"）；**面向未来的兼容不绑定**。
-> 所以"删掉 `HISTORICAL_MODEL_SCHEMA_VERSIONS = ["4.0"]`"是清理历史，而"删掉结算记录的提案键豁免"是**误删未来能力**。
+> 以兼容行为服务的数据和读写边界为判据。具体版本号是调查线索。4.0 白名单服务于上游存量，结算记录的提案键豁免保护本项目未来的审计记录。
 
 ---
 
@@ -185,7 +185,7 @@ Myceloom 的现行规格（`openspec/specs/metric-catalog/spec.md:11, 203`）也
 > 新建和实质更新 SHALL 写入版本 `"3.0"`……**读取 SHALL 支持 1.0、2.0 和 3.0。**
 > 系统 SHALL 支持按旧版本只读解析目录和审计快照。
 
-**判定**：这套分支的存在前提是"Myceloom 目录里已经有 1.0 / 2.0 的存量指标文档，需要在不批量升级目录的前提下继续读取，并引导用户逐个升级"。本项目目录恒空，该前提不成立 → **纯历史兼容**。
+**判定**：这套分支服务于 Myceloom 已有的 1.0／2.0 指标文档，支持继续读取并按需逐个升级。本项目从空目录起步，迁移范围排除这些存量。
 
 #### 4.1.4 覆盖面
 
@@ -253,11 +253,12 @@ src/changes/catalog-validation.ts:49-50   目录级透传
 | --- | --- | --- |
 | applied create/update 的 `apply.after.schema_version = "4.0"` | 通过 | `CHANGE_AFTER_INVALID` |
 | applied delete 的 `apply.before.schema_version = "4.0"` | 通过 | `CHANGE_BEFORE_INVALID` |
-| pending / applying delete 的 `before = "4.0"` | **不通过**（放行只给 `status==="applied"`） | 不通过 |
+| applying delete 的 `before = "4.0"` | **不通过**（放行只给 `status==="applied"`） | 不通过 |
+| pending delete 的 `before = "4.0"` | **不通过**（外层记录 schema 拒绝 pending delete） | 不通过 |
 | 目录里的独立 asset / field 文档 4.0 | 不通过（`const: "4.1"`） | 不通过 |
 | domain / metric 类型传 `"4.0"` | **不通过**（白名单不含这两类） | 不通过 |
 
-即：**只有"已结算（applied）的变更记录里的快照"会被 4.0 放行**，目录中的任何活文档都过不了 `const`。
+4.0 放行作用于已应用非删除记录的 `apply.after` 及已应用删除记录的 `apply.before`。普通更新的 `apply.before` 仍可供重命名解析，只受外层对象约束。`applying` 非删除记录会产生待恢复诊断，基线不对其运行同样的后像校验。目录中的独立资产和字段仍受 4.1 的 `const` 约束。
 
 #### 4.2.3 判定依据（Myceloom 一手文档）
 
@@ -276,7 +277,7 @@ Risks 段：
 
 > 只对 `applied` / 已结算记录且 `schema_version` 命中**已知历史版本清单（当前为 `"4.0"`）**时放行。
 
-**判定**：`["4.0"]` 这个具体名单的唯一目的，是让 Myceloom 那 230 条老审计记录继续通过校验。本项目变更记录恒为空 → **纯历史兼容**。
+**判定**：`["4.0"]` 保护 Myceloom 存量审计记录中的相关快照。本项目的变更记录从空目录开始累积，4.0 快照不在迁移范围内。
 
 #### 4.2.4 一个值得记下的风险
 
@@ -338,8 +339,8 @@ Risks 段：
 
 ```
 写入一份 schema_version: "1.0" 的指标文档
-├─ 契约说 ok ──→ 写下去 ──→ 目录里多出一个永久 needs_definition 的指标
-│                  （依赖图 status() 判它 invalid；绑定它的资产报 CATALOG_MISSING_METRIC）
+├─ 契约说 ok ──→ 写下去 ──→ 目录里新增旧版指标
+│                  （合法 base 可被引用；1.0 非 base 的状态为 needs_definition，资产绑定会报 CATALOG_MISSING_METRIC）
 └─ 仓储自己补一道"只准 3.0" ──→ 契约的宽容成为误导，契约之外多一份真相
 ```
 
@@ -378,7 +379,7 @@ AGENTS.md 的纪律是"一个可独立验收的结果对应一个 OpenSpec chang
 
 1. **现在是唯一的干净窗口**——没有活跃 change、没有在制品、零存量记录。再往后做，所有 diff 都要和阶段 2/3/4 的新代码混在一起。
 2. **两条清理根因相同**（Myceloom 存量不可达），合并后论证一次、审阅一次、一个 spec delta。
-3. **两条清理会动同一片代码**——`src/changes/checks.ts` 里既有结论 B 的放行传参（`:148`、`:156`），也有结论 A 的 `METRIC_DEPENDENCY_NEEDS_DEFINITION` 错误码（`dependency-graph.ts:52-54`）与结算记录豁免（`:109-128`）。拆成两个 change 会让相邻两次 diff 互相干扰，且需要在同一个文件上反复区分"面向过去的"与"面向未来的"。
+3. **两条清理都影响目录快照验收**。指标快照经 `documentSnapshotErrors` 使用指标契约，同一目录入口也处理资产与字段的 4.0 放行。可在一个 change 中分别验证两项行为。
 
 ---
 
@@ -390,13 +391,13 @@ AGENTS.md 的纪律是"一个可独立验收的结果对应一个 OpenSpec chang
 
 1. **移除结论 B**：删掉 `src/contract.ts` 的 `HISTORICAL_MODEL_SCHEMA_VERSIONS`，以及 `src/changes/deletion.ts`、`src/changes/checks.ts`、`src/changes/catalog-validation.ts` 中的 `allowHistorical` 分支与传参；`tests/knowledge-catalog.test.mjs:307` 的 4.0 快照改回 4.1。
 2. **收敛结论 A**：
-   - `metric.schema.json` 的版本 enum 收敛为 `["3.0"]`，**删除根级 `if/then/else` 后必须把 `$defs/DefinitionShape` 的约束提升到根**（详见 6.2 风险 1）；
+   - `metric.schema.json` 的版本使用 `const: "3.0"`，将 `$defs/DefinitionShape` 的约束提升到根（详见 6.2 风险 1）；
    - `src/metrics/metric.ts` 删除 `PREVIOUS_` / `LEGACY_` 版本常量、`LegacyMetricDefinition`、`BaseMetricDefinition`、`PreviousDerivedMetricDefinition`、`LegacyMetricDocument`、`isLegacyMetricPending`；`ReadableMetricDefinition` 收敛为 `MetricDefinition`；`collectMetricParents` 去掉 `parent_metric_id` 单数分支；
    - `src/metrics/dependency-graph.ts` 去掉三处 `isLegacyMetricPending` 分支与 `parent_metric_id` 单数判断；
    - `src/metrics/catalog-validation.ts:79` 的路径判断收敛为常量；
    - `src/api-types.ts:110` 的 `MetricStatus` 去掉 `"needs_definition"`；
    - `src/validation/load-schema.ts:113-120` 的加载期断言改为只认 `"3.0"`；
-   - **7 份 legacy valid 样例改写为 3.0 等价形态**（不是删除，见 6.2 风险 3），4 份 legacy invalid 样例改写或删除，`expectations.json` 同步。
+   - 将覆盖独立能力的旧样例改写为 3.0。已有原子订单数及特斯拉筛选派生覆盖两份重复样例。四份旧反例改写为 3.0 并同步 `expectations.json`。
 3. **修正文档漂移**：`schema/README.md` 的 `:29` / `:78` / `:263` / `:284-306`，以及 `:9` / `:20` / `:186` / `:197` 的版本兼容表述。
 4. **spec delta**：修改 `openspec/specs/knowledge-contract-validation/spec.md:15`：
 
@@ -430,7 +431,7 @@ AGENTS.md 的纪律是"一个可独立验收的结果对应一个 OpenSpec chang
 
 `tests/knowledge-contract.test.mjs:96-102` 断言了 `expected === "enum<atomic|derived|composite>"` 与 `example === "atomic"`。已核对 `src/validation/error-details.ts:280-287`：这两个值取自 AJV 错误的 `params.allowedValues` 与 `allowed[0]`，**不依赖 schema 解析**，因此约束提升到根后断言仍然成立；`exampleFor` 的兜底值会从 `"text"` 变为 `"atomic"`，属预期变化。
 
-**风险 3 —— 样例改写而非删除（并已核实：不存在模型能力缺口）**
+**风险 3 —— 样例收敛时保留能力覆盖**
 
 `metric.schema.json` 中 `Calculation` / `Expression` / `Operand` / `Window` / `FilterGroup` / `FilterPredicate` 全是**版本无关**的 `$defs`，3.0 与 1.0 共用。因此四份"看起来无等价物"的 legacy 样例都有 3.0 等价写法：
 
@@ -441,13 +442,13 @@ AGENTS.md 的纪律是"一个可独立验收的结果对应一个 OpenSpec chang
 | `nested-where`（递归嵌套 where 组） | `derived` + 嵌套 `where` | `FilterPredicate` → `FilterGroup` 自递归（`:209-214`） |
 | `window-ranking`（window 计算） | `atomic` + `calculation.type: window` | `Window` 版本无关（`:183-195`） |
 
-改写而非删除的理由有二：保住能力覆盖，以及 `scripts/validate-schema.mjs:18` 的样例数量下限：
+嵌套行级、递归筛选、窗口计算和复合公式应有现行正例。用一个关联目录核对计算、依赖和字段引用，避免只靠单文档结构检查。`scripts/validate-schema.mjs:18` 还设置了样例数量下限：
 
 ```js
 const minimums = { asset: [8, 19], field: [1, 1], domain: [2, 5], metric: [3, 3], change: [1, 1] };
 ```
 
-metric 的 valid 下限是 **3**，而当前 10 份 valid 里只有 3 份是 3.0——**7 份 legacy 样例若直接删除，valid 数量正好卡在下限，零余量**。
+基线 10 份正例里只有 3 份是 3.0。直接删除旧样例仍可达到数量下限，但会失去嵌套行级、递归筛选、窗口和复合公式的样例覆盖。已有 3.0 原子指标与特斯拉派生可替代重复的旧样例。
 
 **风险 4 —— 不要顺手补 metric 的历史白名单**
 
@@ -464,9 +465,9 @@ metric 的 valid 下限是 **3**，而当前 10 份 valid 里只有 3 份是 3.0
 
 具体到本 change：
 
-1. `npm run validate:schema` 通过，且 metric 的 valid / invalid 样例数量高于下限；
+1. `npm run validate:schema` 通过，指标正反例覆盖现行能力和预期错误；
 2. 一份 1.0 指标与一份 2.0 指标在 `validateCandidate` 与 `validateCatalog` 下均被拒（错误可定位到 `/schema_version`）；
-3. 一份含 4.0 快照的 applied 变更记录被拒（`CHANGE_AFTER_INVALID` / `CHANGE_BEFORE_INVALID`）；
+3. 已应用的 4.0 资产和字段创建后像、删除前像被拒，分别报告 `CHANGE_AFTER_INVALID` 或 `CHANGE_BEFORE_INVALID`。无效删除无法解释较早记录中目标缺失，旧指标后像也应被拒；
 4. 3.0 指标的四项能力覆盖仍在：嵌套行级表达式、递归嵌套 where、window 计算、根级过滤（以 atomic + derived 两文档形式表达）；
 5. 目录校验对正常 3.0 目录的输出不变（错误码集合不因 `METRIC_DEPENDENCY_NEEDS_DEFINITION` 消失而误报）。
 

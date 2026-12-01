@@ -5,7 +5,7 @@ import { DOMAIN_SCHEMA_VERSION, MODEL_SCHEMA_VERSION } from "../contract.ts";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
 import type { FormatsPlugin } from "ajv-formats";
-import { LEGACY_METRIC_SCHEMA_VERSION, METRIC_SCHEMA_VERSION, PREVIOUS_METRIC_SCHEMA_VERSION } from "../metrics/metric.ts";
+import { METRIC_SCHEMA_VERSION } from "../metrics/metric.ts";
 import type { SchemaBundle } from "./types.ts";
 
 export class SchemaLoadError extends Error {
@@ -97,26 +97,19 @@ export function loadSchemaBundle(
   const fieldSchemaVersion = readSchemaVersion(fieldSchema, "field schema");
   const domainSchemaVersion = readSchemaVersion(domainSchema, "domain schema");
   const changeSchemaVersion = readSchemaVersion(changeSchema, "change schema");
+  const metricSchemaVersion = readSchemaVersion(metricSchema, "metric schema");
   for (const [resource, actual, expected] of [
     ["data-asset", schemaVersion, MODEL_SCHEMA_VERSION],
     ["field", fieldSchemaVersion, MODEL_SCHEMA_VERSION],
     ["domain", domainSchemaVersion, DOMAIN_SCHEMA_VERSION],
     ["change", changeSchemaVersion, "1.0"],
+    ["metric", metricSchemaVersion, METRIC_SCHEMA_VERSION],
   ]) {
     if (actual !== expected) {
       throw new SchemaLoadError(
         resource + '.schema.json schema_version must be "' + expected + '", got "' + actual + '"',
       );
     }
-  }
-  const metricProperties = asSchemaObject(metricSchema.properties, "metric schema properties");
-  const metricVersions = asSchemaObject(metricProperties.schema_version, "metric schema version").enum;
-  const supportedMetricVersions = [LEGACY_METRIC_SCHEMA_VERSION, PREVIOUS_METRIC_SCHEMA_VERSION, METRIC_SCHEMA_VERSION];
-  if (!Array.isArray(metricVersions) || metricVersions.length !== supportedMetricVersions.length ||
-    !supportedMetricVersions.every((version) => metricVersions.includes(version))) {
-    throw new SchemaLoadError(
-      `metric schema_version must accept ${supportedMetricVersions.map((version) => `"${version}"`).join(", ")}`,
-    );
   }
 
   const ajv = new Ajv2020({
@@ -157,7 +150,7 @@ export function loadSchemaBundle(
   return {
     schemaDir,
     schemaVersion,
-    metricSchemaVersion: METRIC_SCHEMA_VERSION,
+    metricSchemaVersion,
     assetSchema,
     fieldSchema,
     domainSchema,

@@ -1,6 +1,6 @@
 schema_version: "9.9"
 id: "01K00000000000000000000004"
-name: Historical order count
+name: Order count with an unsupported version
 type: atomic
 calculation:
   type: aggregate

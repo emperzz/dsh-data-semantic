@@ -32,7 +32,7 @@ const previousMetric = {
 };
 const cases = { asset, field, domain, change, metric };
 
-test("compiles five offline root contracts and enforces their version branches", async () => {
+test("compiles five offline root contracts and enforces their versions", async () => {
   const { loadSchemaBundle } = await import("dsh-semantic-core");
   const bundle = loadSchemaBundle();
   assert.equal(bundle.schemaVersion, "4.1");
@@ -45,11 +45,17 @@ test("compiles five offline root contracts and enforces their version branches",
     assert.equal(validate(cases[kind]), true, JSON.stringify(validate.errors));
     assert.equal(validate({ ...cases[kind], schema_version: "9.9" }), false, kind);
   }
-  assert.equal(bundle.validateMetric(oldMetric), true);
-  assert.equal(bundle.validateMetric(previousMetric), true);
   assert.equal(bundle.validateMetric({ ...previousMetric, schema_version: "3.0" }), false);
-  assert.equal(bundle.validateMetric({ ...oldMetric, parent_metric_id: fieldId }), false);
   assert.equal(bundle.validateChange({ ...change, evidence: [{ source: "other", attachment: {} }] }), false);
+});
+
+test("candidate validation rejects older metric versions at schema_version", async () => {
+  const { validateCandidate } = await import("dsh-semantic-core");
+  for (const document of [oldMetric, previousMetric]) {
+    const result = validateCandidate("metric", document);
+    assert.equal(result.ok, false, document.schema_version);
+    assert.ok(result.diagnostics.some(({ path }) => path === "/schema_version"), JSON.stringify(result));
+  }
 });
 
 test("a broken cross-file reference names the resource and reference", async (t) => {
@@ -85,17 +91,13 @@ test("candidate diagnostics identify the kind, input and failing property", asyn
     const result = validateCandidate("asset", { ...asset, columns: [column] });
     assert.ok(result.diagnostics.some(({ keyword, path }) => keyword === "oneOf" && path === "/columns/0"));
   }
-  for (const document of [oldMetric, previousMetric, metric]) {
-    assert.equal(validateCandidate("metric", document).ok, true);
-  }
-  assert.equal(validateCandidate("metric", { ...oldMetric, schema_version: "3.0" }).ok, false);
   const result = validateCandidate("change", { ...change, review: { by: "example", at, outcome: "approved" } });
   assert.ok(result.diagnostics.some(({ path }) => path === "/review"), JSON.stringify(result));
 });
 
-test("candidate repair hints use the active metric schema branch", async () => {
+test("candidate repair hints show the current metric types", async () => {
   const { validateCandidate } = await import("dsh-semantic-core");
-  const result = validateCandidate("metric", { ...oldMetric, schema_version: "3.0" });
+  const result = validateCandidate("metric", { ...metric, type: "base" });
   const issue = result.diagnostics.find(({ keyword, path }) => keyword === "enum" && path === "/type");
   assert.equal(issue.expected, "enum<atomic|derived|composite>");
   assert.equal(issue.example, "atomic");

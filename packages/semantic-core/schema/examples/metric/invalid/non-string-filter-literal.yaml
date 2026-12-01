@@ -1,10 +1,8 @@
-schema_version: "1.0"
-id: 01K00000000000000000000004
+schema_version: "3.0"
+id: 01K00000000000000000000005
 name: 站点订单数
-type: base
-calculation:
-  type: aggregate
-  expression: { function_id: count_rows, operands: [] }
+type: derived
+parent_metric_ids: [01K00000000000000000000004]
 where:
   conjunction: AND
   conditions:

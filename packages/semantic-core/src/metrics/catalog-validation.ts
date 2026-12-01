@@ -76,7 +76,7 @@ function assessCatalog(
       const relatedName = documents.get(peer.id)!.name;
       errors.push({
         code: "METRIC_DUPLICATE_DERIVATION",
-        path: "parent_metric_ids" in documents.get(id)! ? "/parent_metric_ids" : "/parent_metric_id",
+        path: "/parent_metric_ids",
         relatedId: peer.id,
         relatedName,
         message: `与指标「${relatedName}」（${peer.id}）的生效口径完全相同。`,

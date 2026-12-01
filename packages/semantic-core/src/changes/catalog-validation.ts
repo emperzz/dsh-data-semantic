@@ -46,8 +46,7 @@ export function checkChangeCatalog(
           : id;
         return targetIds[type].has(currentId);
       },
-      validateAfter: (type, document, allowHistorical) =>
-        documentSnapshotErrors(type, bundle, document, { allowHistorical }),
+      validateSnapshot: (type, document) => documentSnapshotErrors(type, bundle, document),
     });
     diagnostics.push(...errors.map((error) => ({ ...error, kind: "change" as const, source: entry.source })));
   }

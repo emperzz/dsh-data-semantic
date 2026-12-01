@@ -1,6 +1,6 @@
 import type { CatalogError, MetricDependencyEdge, MetricEffectiveDefinition, MetricStatus } from "../api-types.ts";
 import { metricConditionConflicts } from "./condition-comparison.ts";
-import { collectMetricReferences, isLegacyMetricPending, validateMetricSemantics, type MetricDocument } from "./metric.ts";
+import { collectMetricReferences, validateMetricSemantics, type MetricDocument } from "./metric.ts";
 
 export interface MetricDependencyIndex {
   outgoing: Map<string, MetricDependencyEdge[]>;
@@ -21,7 +21,7 @@ export function buildMetricDependencyIndex(metrics: Iterable<MetricDocument>): M
       const edge: MetricDependencyEdge = {
         from_metric_id: metric.id,
         to_metric_id: metricId,
-        kind: "formula" in metric ? "formula_input" : "parent",
+        kind: metric.type === "composite" ? "formula_input" : "parent",
         paths: [path],
       };
       edges.set(metricId, edge);
@@ -48,9 +48,6 @@ function checkReference(edge: MetricDependencyEdge, documents: ReadonlyMap<strin
   }
   if (edge.kind === "parent" && target.type === "composite") {
     return edgeError(edge, "METRIC_INVALID_PARENT_TYPE", "派生来源必须是原子指标或派生指标。");
-  }
-  if (isLegacyMetricPending(target)) {
-    return edgeError(edge, "METRIC_DEPENDENCY_NEEDS_DEFINITION", `被引用指标「${target.name}」需要先补全口径。`);
   }
 }
 
@@ -151,13 +148,13 @@ export function assessMetricDependencies(
     const parents = index.outgoing.get(id) ?? [];
     if (parents.some(({ to_metric_id }) => invalid.has(to_metric_id))) {
       invalid.add(id);
-    } else if ("calculation" in metric && !isLegacyMetricPending(metric)) {
+    } else if (metric.type === "atomic") {
       effective.set(id, {
         atomic_metric_id: id,
         effective_calculation: metric.calculation,
-        effective_where: "where" in metric && metric.where ? [{ metric_id: id, where: metric.where }] : [],
+        effective_where: [],
       });
-    } else if ("parent_metric_ids" in metric || "parent_metric_id" in metric) {
+    } else if (metric.type === "derived") {
       const first = effective.get(parents[0]!.to_metric_id)!;
       const sources = new Map<string, { filter: MetricEffectiveDefinition["effective_where"][number]; edge?: MetricDependencyEdge }>();
       for (const edge of parents) {
@@ -233,10 +230,7 @@ export function assessMetricDependencies(
   }
 
   function status(id: string): MetricStatus {
-    const metric = documents.get(id);
-    if (!metric) return "invalid";
-    if (isLegacyMetricPending(metric)) return "needs_definition";
-    return invalid.has(id) ? "invalid" : "ready";
+    return !documents.has(id) || invalid.has(id) ? "invalid" : "ready";
   }
 
   return { edgeIssue, errorsFor, status, effective };
