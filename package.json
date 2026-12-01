@@ -1,0 +1,27 @@
+{
+  "name": "dsh-data-semantic",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "build": "npm run build --workspace dsh-semantic-plugin",
+    "dev": "node scripts/dev.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "node --test tests/workbench.browser.mjs"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.5"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@types/react": "18.3.28",
+    "esbuild": "0.28.2",
+    "playwright": "1.58.2",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,3 @@
+- insert:
+    - id: semantic-workbench
+      name: dsh-semantic-plugin

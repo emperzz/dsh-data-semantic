@@ -1,4 +1,10 @@
-## ADDED Requirements
+# semantic-workbench Specification
+
+## Purpose
+
+在项目锁定的 DSH Web 宿主中提供可独立启动的语义工作台。用户可从原生侧栏打开工作台、读取宿主侧服务状态，再返回当前会话。
+
+## Requirements
 
 ### Requirement: 项目独立启动
 

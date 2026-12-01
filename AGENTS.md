@@ -4,7 +4,7 @@
 
 ## 从哪里开始
 
-在仓库根目录运行 `openspec list --json` 找到相关变更。续做时先读该变更的提案、设计、验收场景和未完成任务。阶段 0 处于规划阶段，待用户明确开始后再搭建宿主与插件。当前入口为[架构与迁移路线](openspec/changes/bootstrap-semantic-workbench/design.md)、[工作台验收场景](openspec/changes/bootstrap-semantic-workbench/specs/semantic-workbench/spec.md)和[阶段 0 待办](openspec/changes/bootstrap-semantic-workbench/tasks.md)。
+在仓库根目录运行 `openspec list --json` 找到相关变更。续做时先读该变更的提案、设计、验收场景和未完成任务。宿主的安装、启动和验收命令见 [README](README.md)。阶段 0 的入口为[架构与迁移路线](openspec/changes/archive/2026-12-01-bootstrap-semantic-workbench/design.md)、[工作台现行规格](openspec/specs/semantic-workbench/spec.md)和[阶段 0 验收记录](openspec/changes/archive/2026-12-01-bootstrap-semantic-workbench/verification.md)。
 
 从 Myceloom 迁移知识框架时，参考其契约、领域实现与相邻测试。新项目从空知识目录启动，使用临时目录和合成样例验收。旧实例的资产、会话、变更记录以及旧助手的读取和权限封装均在迁移范围之外。
 
