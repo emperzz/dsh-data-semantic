@@ -53,6 +53,9 @@
     "proposal": {
       "type": "object"
     },
+    "proposal_base": {
+      "$ref": "https://myceloom.local/schema/metric.schema.json"
+    },
     "column_patch": {
       "type": "array",
       "minItems": 1,
@@ -103,21 +106,9 @@
       "type": "string",
       "minLength": 1
     },
-    "thread": {
-      "type": "string",
-      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
-    },
     "dsh_session_id": {
       "type": "string",
       "pattern": "\\S"
-    },
-    "tool_call_id": {
-      "type": "string",
-      "minLength": 1
-    },
-    "tool_item_index": {
-      "type": "integer",
-      "minimum": 0
     },
     "created_at": {
       "type": "string",
@@ -183,9 +174,64 @@
         }
       },
       "then": {
+        "if": { "properties": { "origin": { "const": "agent" } } },
+        "then": {
+          "required": ["dsh_session_id"],
+          "properties": {
+            "operation": { "enum": ["create", "update"] },
+            "rationale": { "type": "string", "pattern": "\\S" },
+            "review": {
+              "type": "object",
+              "properties": {
+                "outcome": { "enum": ["approved", "rejected"] },
+                "automatic": { "const": false }
+              }
+            },
+            "apply": {
+              "type": "object",
+              "properties": {
+                "after": { "$ref": "https://myceloom.local/schema/metric.schema.json" }
+              }
+            }
+          },
+          "if": { "properties": { "operation": { "const": "update" } } },
+          "then": {
+            "required": ["proposal_base"],
+            "properties": {
+              "proposal": {
+                "type": "object",
+                "minProperties": 1,
+                "propertyNames": { "not": { "enum": ["schema_version", "id"] } }
+              },
+              "apply": {
+                "type": "object",
+                "required": ["before"],
+                "properties": {
+                  "before": { "$ref": "https://myceloom.local/schema/metric.schema.json" }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "proposal": { "$ref": "https://myceloom.local/schema/metric.schema.json" }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "status": { "enum": ["applying", "applied"] }
+          }
+        }
+      }
+    },
+    {
+      "if": { "required": ["proposal_base"] },
+      "then": {
         "properties": {
-          "origin": { "const": "human" },
-          "status": { "enum": ["applying", "applied"] }
+          "document": { "type": "object", "properties": { "type": { "const": "metric" } } },
+          "origin": { "const": "agent" },
+          "operation": { "const": "update" }
         }
       }
     },
@@ -291,9 +337,6 @@
           "anyOf": [
             {
               "required": ["proposal"]
-            },
-            {
-              "required": ["thread"]
             },
             {
               "required": ["dsh_session_id"]

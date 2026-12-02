@@ -1,5 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { KnowledgeStorageError, type KnowledgeStore } from 'dsh-semantic-core';
+import { evidenceParameter, rationaleParameter } from './proposal-tool-parameters.ts';
 
 export function assetProposalTool(store: KnowledgeStore) {
   return defineTool({
@@ -30,21 +31,8 @@ export function assetProposalTool(store: KnowledgeStore) {
           },
         },
       },
-      rationale: { type: 'string', required: true, description: 'Why the asset should be registered.' },
-      evidence: {
-        type: 'array', description: 'Available evidence for this candidate. Omit if unavailable.',
-        items: {
-          type: 'object', additionalProperties: false,
-          properties: {
-            source: {
-              type: 'string', required: true,
-              enum: ['ddl', 'documentation', 'data_owner', 'query_log', 'agent_inference', 'ticket', 'other'],
-            },
-            detail: { type: 'string', description: 'What the evidence supports.' },
-            locator: { type: 'string', description: 'Where to find the evidence.' },
-          },
-        },
-      },
+      rationale: rationaleParameter,
+      evidence: evidenceParameter,
     },
     output: {
       schema: {

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
-import { parse } from 'yaml';
+import { parse, stringify } from 'yaml';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
@@ -194,6 +194,152 @@ test('two proposals from a real DSH session can be reviewed and queried after re
     assert.equal(rejected.review.by, 'dsh-owner');
     assert.equal(rejected.apply, undefined);
     assert.equal(reopened.get('asset', declined.asset.id), undefined);
+    assert.equal(validateCatalog(catalogRoot).ok, true);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('real DSH tools submit metric creation and update for workbench review', { timeout: 150_000 }, async (t) => {
+  const { home, start } = await hostFixture(t);
+  const catalogRoot = join(home, 'isolated-catalog');
+  const store = new KnowledgeStore(catalogRoot);
+  const calculation = { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } };
+  const baseline = {
+    schema_version: '3.0', id: '01K00000000000000000000001', name: 'Order count',
+    description: 'Old description', type: 'atomic', calculation,
+  };
+  const unrelated = { ...baseline, id: '01K00000000000000000000002', name: 'Return count' };
+  const candidate = {
+    schema_version: '3.0', id: '01K00000000000000000000003',
+    name: 'Invoice count', type: 'atomic', calculation,
+  };
+  const recoveryCandidate = { ...candidate, id: '01K00000000000000000000004', name: 'Shipment count' };
+  store.create('metric', baseline);
+  store.create('metric', unrelated);
+  const proposals = {
+    'create-metric': {
+      operation: 'create', metric: candidate, rationale: 'Count invoices',
+      evidence: [{ source: 'documentation', locator: 'invoices.md' }],
+    },
+    'update-metric': {
+      operation: 'update', metric_id: baseline.id, proposal: { description: 'Count all orders' },
+      rationale: 'Clarify the definition', evidence: [{ source: 'data_owner', locator: 'orders-team' }],
+    },
+    'decline-metric': {
+      operation: 'update', metric_id: unrelated.id, proposal: { description: 'Count all returns' },
+      rationale: 'Clarify returns',
+    },
+    'resume-metric': {
+      operation: 'create', metric: recoveryCandidate, rationale: 'Count shipments',
+    },
+  };
+  const model = await proposalModel(t, proposals, 'submit_metric_proposal');
+  const environment = {
+    SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL,
+    DEEPSEEK_API_KEY: 'semantic-browser-test-key',
+  };
+  const host = start(0, environment);
+  const url = await host.ready;
+  const endpoint = new URL('api/semantic-workbench.metric-proposals', url);
+  assert.equal((await fetch(endpoint)).status, 401);
+  assert.equal((await fetch(endpoint, { method: 'POST' })).status, 401);
+  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+  try {
+    const page = await browser.newPage({ locale: 'en-US' });
+    await page.goto(url.href);
+    await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByRole('button', { name: 'New session', exact: true }).last().click();
+    const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
+    const session = await selected.getAttribute('data-row-key');
+    assert.match(session, /^session:.+/u);
+    const input = page.locator('[data-composer-input][contenteditable="true"]').first();
+    for (const [index, prompt] of Object.keys(proposals).entries()) {
+      await input.fill(prompt);
+      await input.press('Enter');
+      await page.getByText('Synthetic model turn finished.', { exact: true }).nth(index).waitFor();
+    }
+    assert.deepEqual(model.errors, []);
+    assert.deepEqual(model.turns, Object.keys(proposals).map((key) => ({ key, declared: true })));
+    assert.equal(model.results.filter(({ is_error }) => is_error !== true).length, 4, JSON.stringify(model.results));
+    assert.equal(store.listMetricProposals().length, 4);
+    assert.ok(store.listMetricProposals().every(({ status, dsh_session_id }) =>
+      status === 'pending' && dsh_session_id === session.slice('session:'.length)));
+    assert.equal(store.get('metric', candidate.id), undefined);
+    assert.deepEqual(store.get('metric', baseline.id), baseline);
+
+    const openWorkbench = () => page.getByRole('button', { name: '语义工作台', exact: true }).click();
+    const panel = page.getByRole('region', { name: '指标提案审阅' });
+    const detail = panel.getByRole('region', { name: '提案详情' });
+    const openDetail = (id) => panel.getByRole('button', { name: new RegExp(id, 'u') }).click();
+    const readDocument = async (label) => JSON.parse(await detail.getByRole('region', { name: label }).locator('pre').textContent());
+    const decide = async (action, note, confirm, status) => {
+      await detail.getByRole('button', { name: action, exact: true }).click();
+      await detail.getByLabel('审阅意见（可选）').fill(note);
+      await detail.getByRole('button', { name: confirm, exact: true }).click();
+      await detail.getByText(status, { exact: true }).waitFor();
+    };
+    await openWorkbench();
+    await openDetail(candidate.id);
+    await detail.getByText('invoices.md', { exact: true }).waitFor();
+    await detail.getByText(session.slice('session:'.length), { exact: true }).waitFor();
+    assert.deepEqual(await readDocument('新增指标候选'), candidate);
+    await decide('批准创建', '已核对发票口径', '确认批准', '已批准');
+    await openDetail(baseline.id);
+    await detail.getByText('Clarify the definition', { exact: true }).waitFor();
+    const updated = { ...baseline, description: 'Count all orders' };
+    assert.deepEqual(await readDocument('审阅基线'), baseline);
+    assert.deepEqual(await readDocument('提交的更新'), { description: 'Count all orders' });
+    assert.deepEqual(await readDocument('更新后指标候选'), updated);
+    await decide('批准更新', '已核对订单口径', '确认批准', '已批准');
+    await openDetail(unrelated.id);
+    const manual = { ...unrelated, description: 'Manually verified' };
+    store.replace('metric', unrelated.id, manual);
+    await detail.getByRole('button', { name: '批准更新', exact: true }).click();
+    await detail.getByRole('button', { name: '确认批准', exact: true }).click();
+    await detail.getByRole('alert').filter({ hasText: 'does not match the reviewed baseline' }).waitFor();
+    await detail.getByRole('button', { name: '取消', exact: true }).click();
+    await decide('拒绝提案', '退货口径待确认', '确认拒绝', '已拒绝');
+
+    // Simulate the persisted-intent boundary produced by an interrupted approval.
+    const pending = store.listMetricProposals().find(({ document }) => document.id === recoveryCandidate.id);
+    assert.ok(pending);
+    const firstReview = { by: 'dsh-owner', at: pending.created_at, outcome: 'approved', note: '发运口径已审阅' };
+    const applying = {
+      ...pending, status: 'applying', review: firstReview, apply: { at: firstReview.at, after: recoveryCandidate },
+    };
+    await writeFile(join(catalogRoot, 'changes', pending.id + '.yaml'), stringify(applying, { aliasDuplicateObjects: false }));
+    await panel.getByRole('button', { name: '刷新提案', exact: true }).click();
+    await openDetail(recoveryCandidate.id);
+    await detail.getByRole('button', { name: '继续批准', exact: true }).click();
+    await detail.getByRole('button', { name: '确认批准', exact: true }).click();
+    await detail.getByText('已批准', { exact: true }).waitFor();
+    await detail.getByText(firstReview.note, { exact: true }).waitFor();
+
+    const back = page.getByRole('button', { name: '返回会话', exact: true });
+    await back.click();
+    await back.waitFor({ state: 'hidden' });
+    assert.equal(await selected.getAttribute('data-row-key'), session);
+
+    assert.equal((await host.stop()).code, 130);
+    const restarted = start(Number(url.port), environment);
+    await page.goto((await restarted.ready).href);
+    await openWorkbench();
+    await openDetail(baseline.id);
+    await detail.getByText('已核对订单口径', { exact: true }).waitFor();
+    await openDetail(unrelated.id);
+    await detail.getByText('退货口径待确认', { exact: true }).waitFor();
+    const records = new Map(store.listMetricProposals().map((record) => [record.document.id, record]));
+    assert.deepEqual(records.get(candidate.id).apply.after, candidate);
+    assert.deepEqual(records.get(baseline.id).apply.before, baseline);
+    assert.deepEqual(records.get(baseline.id).apply.after, updated);
+    assert.equal(records.get(baseline.id).review.by, 'dsh-owner');
+    assert.equal(records.get(unrelated.id).apply, undefined);
+    assert.deepEqual(records.get(recoveryCandidate.id), { ...applying, status: 'applied' });
+    assert.deepEqual(store.get('metric', candidate.id), candidate);
+    assert.deepEqual(store.get('metric', baseline.id), updated);
+    assert.deepEqual(store.get('metric', unrelated.id), manual);
+    assert.deepEqual(store.get('metric', recoveryCandidate.id), recoveryCandidate);
     assert.equal(validateCatalog(catalogRoot).ok, true);
   } finally {
     await browser.close();

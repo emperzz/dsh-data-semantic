@@ -20,3 +20,5 @@ export { KnowledgeStore, KnowledgeStorageError } from "./catalog/knowledge-store
 export type { CatalogDiagnostic, CatalogReport, CatalogRuleDiagnostic } from "./catalog/types.ts";
 export type { ChangeEvidence, ChangeRecord } from "./changes/types.ts";
 export type { AssetCreationInput, AssetCreationRecord, AssetCreationReviewInput } from "./changes/asset-creation.ts";
+export { metricProposalCandidate } from "./changes/metric-proposal.ts";
+export type { MetricProposalInput, MetricProposalRecord } from "./changes/metric-proposal.ts";

@@ -61,5 +61,14 @@ export const PROPOSAL_KEYS = {
     "owner",
     "body",
   ],
-  metric: [],
+  metric: [
+    "name",
+    "aliases",
+    "description",
+    "type",
+    "calculation",
+    "where",
+    "parent_metric_ids",
+    "formula",
+  ],
 } as const satisfies Record<ChangeDocumentType, readonly string[]>;

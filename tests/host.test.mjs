@@ -143,3 +143,44 @@ test('owner approval resumes an applying record with the original review', async
   assert.deepEqual(await response.json(), { ...applying, status: 'applied' });
   assert.deepEqual(store.get('asset', asset.id), asset);
 });
+
+test('metric tool only proposes in a session and metric review requires the owner', async (t) => {
+  const { catalogRoot, connection, shared, tools, mount } = await setup(t);
+  const plugin = mount();
+  await plugin.await();
+  const tool = tools.get('submit_metric_proposal');
+  assert.ok(tool, 'the host registered the metric proposal tool');
+  const store = new KnowledgeStore(catalogRoot);
+  const metric = {
+    schema_version: '3.0', id: '01K00000000000000000000001', name: 'Order count',
+    type: 'atomic', calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } },
+  };
+  const args = { operation: 'create', metric, rationale: 'Register order counts' };
+  const sessionId = 'dsh-metric-session';
+  const exec = { agent: { session: { id: sessionId } }, signal: new AbortController().signal };
+  await assert.rejects(tool.execute(args, { ...exec, agent: undefined }), /session/iu);
+  await assert.rejects(tool.execute({ ...args, dsh_session_id: 'forged' }, exec), /dsh_session_id/u);
+  await assert.rejects(tool.execute({ ...args, review: { outcome: 'approved' } }, exec), /review/u);
+  await assert.rejects(tool.execute({ ...args, operation: 'delete' }, exec), /operation/u);
+  await assert.rejects(tool.execute({ ...args, operation: 'update', metric_id: metric.id }, exec), /update/u);
+  assert.deepEqual(store.listMetricProposals(), []);
+
+  const receipt = await tool.execute(args, exec);
+  const { id } = receipt;
+  assert.equal(receipt.status, 'pending');
+  assert.equal(store.get('metric', metric.id), undefined);
+  const url = 'http://127.0.0.1/api/semantic-workbench.metric-proposals';
+  const decision = (body, peer = connection.browserPeer) => shared.fetch(new Request(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), peer);
+  const detail = await (await shared.fetch(new Request(`${url}?id=${id}`), connection.browserPeer)).json();
+  assert.equal(detail.dsh_session_id, sessionId);
+  assert.deepEqual(detail.candidate, metric);
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  assert.equal((await decision({ id, decision: 'approve' }, guest)).status, 403);
+  assert.equal((await decision({ id, decision: 'approve', by: 'forged' })).status, 400);
+  assert.equal(store.getMetricProposal(id).status, 'pending');
+  assert.equal((await decision({ id, decision: 'approve' })).status, 200);
+  assert.equal(store.getMetricProposal(id).review.by, 'dsh-owner');
+  assert.deepEqual(store.get('metric', metric.id), metric);
+});

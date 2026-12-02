@@ -1,6 +1,7 @@
 import type { CatalogError, ValidationError } from "../api-types.ts";
 import { validColumnPatch } from "./column-patch.ts";
 import { hasValidDeletionSnapshot } from "./deletion.ts";
+import { isMetricProposal, matchesMetricApproval, metricProposalCandidate } from "./metric-proposal.ts";
 import { checkProposalKeys } from "./proposal-keys.ts";
 import { isCanonicalIdFileName } from "../fs/file-names.ts";
 import type { ChangeDocumentType, ChangeRecord } from "./types.ts";
@@ -29,6 +30,7 @@ const TYPE_LABELS: Record<ChangeDocumentType, string> = {
 };
 
 export function changeRequiresExistingTarget(record: ChangeRecord): boolean {
+  if (record.status === "rejected" && isMetricProposal(record)) return false;
   return record.operation !== "delete" &&
     (record.operation !== "create" || record.status === "applied");
 }
@@ -122,6 +124,20 @@ export function checkChange(
         code: issue.code,
         path: `/proposal/${issue.key}`,
         message: issue.message,
+      });
+    }
+  }
+
+  if (isMetricProposal(record)) {
+    const candidate = metricProposalCandidate(record);
+    for (const [path, snapshot] of [["/proposal", candidate], ["/proposal_base", record.proposal_base]] as const) {
+      if (snapshot && (snapshot.id !== documentId || options.validateSnapshot("metric", snapshot).length)) {
+        errors.push({ code: "METRIC_PROPOSAL_INVALID_SNAPSHOT", path, message: "指标定义无效或 ID 与提案目标不符。" });
+      }
+    }
+    if (record.apply && !matchesMetricApproval(record, candidate)) {
+      errors.push({
+        code: "METRIC_PROPOSAL_SNAPSHOT_MISMATCH", path: "/apply", message: "审批快照与指标提案及审阅记录不符。",
       });
     }
   }

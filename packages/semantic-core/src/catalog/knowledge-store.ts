@@ -9,6 +9,13 @@ import {
   type AssetCreationRecord,
   type AssetCreationReviewInput,
 } from "../changes/asset-creation.ts";
+import {
+  isMetricProposal,
+  matchesMetricApproval,
+  metricProposalCandidate,
+  type MetricProposalInput,
+  type MetricProposalRecord,
+} from "../changes/metric-proposal.ts";
 import type { ChangeRecord, ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
@@ -21,8 +28,8 @@ import type { CatalogDiagnostic } from "./types.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
 
 const knowledgeKinds = Object.keys(catalogDirectories) as KnowledgeKind[];
-// A proposal and its after snapshot each store a complete document.
-const assetCreationYaml = { aliasDuplicateObjects: false };
+// Snapshots can repeat objects from the proposal or baseline.
+const reviewYaml = { aliasDuplicateObjects: false };
 
 export class KnowledgeStorageError extends Error {
   readonly diagnostics: readonly CatalogDiagnostic[];
@@ -111,14 +118,14 @@ function asChange(entry: CatalogEntry): ChangeRecord {
   return entry.document as unknown as ChangeRecord;
 }
 
-function requireText(value: unknown, source: string, path: string): asserts value is string {
+function requireText(value: unknown, source: string, path: string, code?: string): asserts value is string {
   if (typeof value === "string" && value.trim()) return;
-  throw invalidMetadata(source, path, "Expected non-blank text");
+  throw invalidMetadata(source, path, "Expected non-blank text", code);
 }
 
-function invalidMetadata(source: string, path: string, message: string): KnowledgeStorageError {
+function invalidMetadata(source: string, path: string, message: string, code = "ASSET_CREATION_METADATA"): KnowledgeStorageError {
   return new KnowledgeStorageError([{
-    kind: "change", source, path, code: "ASSET_CREATION_METADATA", message,
+    kind: "change", source, path, code, message,
   }]);
 }
 
@@ -185,7 +192,7 @@ export class KnowledgeStore {
     if (dshSessionId !== undefined) requireText(dshSessionId, source, "/dsh_session_id");
     const candidate = this.#validateDocument("asset", asset);
     const id = asString(candidate.id);
-    const assetWrite = this.#projection("asset", fileNameFor("asset", id, candidate), candidate, assetCreationYaml);
+    const assetWrite = this.#projection("asset", fileNameFor("asset", id, candidate), candidate, reviewYaml);
 
     return this.#withCatalogWrite(() => {
       this.#checkAssetTarget(id, assetWrite);
@@ -211,7 +218,7 @@ export class KnowledgeStore {
         created_at: new Date(now).toISOString(),
       };
       this.#validateDocument("change", record);
-      const changeWrite = this.#projection("change", record.id + ".yaml", record, assetCreationYaml);
+      const changeWrite = this.#projection("change", record.id + ".yaml", record, reviewYaml);
       requireUnoccupiedPath("change", join(source, changeWrite.fileName));
       this.#validateProjection(assetWrite);
       this.#validateProjection(changeWrite);
@@ -227,6 +234,164 @@ export class KnowledgeStore {
 
   rejectAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {
     return this.#reviewAssetCreation(id, review, "rejected");
+  }
+
+  listMetricProposals(): MetricProposalRecord[] {
+    return this.#read("change").entries.map(asChange).filter(isMetricProposal);
+  }
+
+  getMetricProposal(id: string): MetricProposalRecord | undefined {
+    const entry = this.#read("change").byId.get(id)?.[0];
+    const record = entry && asChange(entry);
+    return record && isMetricProposal(record) ? record : undefined;
+  }
+
+  submitMetricProposal(input: MetricProposalInput): MetricProposalRecord {
+    const source = this.#directory("change");
+    const code = "METRIC_PROPOSAL_METADATA";
+    if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected a metric proposal", code);
+    const draft = this.#copy("change", input);
+    const { operation, proposer, rationale, evidence, dshSessionId } = draft;
+    requireText(proposer, source, "/proposer", code);
+    requireText(rationale, source, "/rationale", code);
+    requireText(dshSessionId, source, "/dsh_session_id", code);
+    if (operation !== "create" && operation !== "update") {
+      throw invalidMetadata(source, "/operation", "Expected create or update", code);
+    }
+    const proposal = operation === "create" ? this.#validateDocument("metric", draft.metric) : draft.proposal;
+    if (!isPlainObject(proposal)) throw invalidMetadata(source, "/proposal", "Expected a metric proposal object", code);
+    const id = operation === "create" ? asString(proposal.id) : draft.metricId;
+    requireText(id, source, "/document/id", code);
+
+    return this.#withCatalogWrite(() => {
+      const existing = this.#read("metric").byId.get(id)?.[0];
+      if (operation === "create" && existing) {
+        throw storageError("metric", existing.source, "METRIC_PROPOSAL_TARGET_EXISTS", `Metric "${id}" already exists`);
+      }
+      if (operation === "update" && !existing) {
+        throw storageError("metric", source, "METRIC_PROPOSAL_TARGET_MISSING", `Metric "${id}" does not exist`);
+      }
+      if (this.listMetricProposals().some((record) =>
+        record.document.id === id && (record.status === "pending" || record.status === "applying"))) {
+        throw storageError("change", source, "METRIC_PROPOSAL_PENDING", `Metric "${id}" already has an open proposal`);
+      }
+      const now = Date.now();
+      const common = {
+        schema_version: "1.0", id: generateUlid(now), document: { type: "metric", id },
+        status: "pending", origin: "agent", proposer, rationale, proposal, dsh_session_id: dshSessionId,
+        ...(evidence === undefined ? {} : { evidence }),
+        created_at: new Date(now).toISOString(),
+      } as const;
+      const record: MetricProposalRecord = existing
+        ? { ...common, operation: "update", proposal_base: existing.document }
+        : { ...common, operation: "create" };
+      this.#validateDocument("change", record);
+      const candidate = this.#validateDocument("metric", metricProposalCandidate(record));
+      const fileName = existing?.fileName ?? fileNameFor("metric", id, candidate);
+      if (!existing) requireUnoccupiedPath("metric", join(this.#directory("metric"), fileName));
+      const changeWrite = this.#projection("change", record.id + ".yaml", record, reviewYaml);
+      requireUnoccupiedPath("change", join(source, changeWrite.fileName));
+      this.#validateProjection(this.#projection("metric", fileName, candidate, reviewYaml));
+      this.#validateProjection(changeWrite);
+      this.#publish(changeWrite, "create");
+      return parse(changeWrite.text) as MetricProposalRecord;
+    });
+  }
+
+  approveMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {
+    return this.#reviewMetricProposal(id, review, "approved");
+  }
+
+  rejectMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {
+    return this.#reviewMetricProposal(id, review, "rejected");
+  }
+
+  #reviewMetricProposal(
+    id: string,
+    input: AssetCreationReviewInput,
+    outcome: "approved" | "rejected",
+  ): MetricProposalRecord {
+    return this.#withCatalogWrite(() => {
+      const entry = this.#read("change").byId.get(id)?.[0];
+      const record = entry && asChange(entry);
+      if (!entry || !record || !isMetricProposal(record)) {
+        throw storageError("change", this.#directory("change"), "METRIC_PROPOSAL_NOT_FOUND",
+          `Metric proposal "${id}" does not exist`);
+      }
+      if ((record.status === "applied" && outcome === "approved") ||
+          (record.status === "rejected" && outcome === "rejected")) return record;
+      if (record.status === "applying" && outcome === "approved") return this.#publishMetricApproval(entry, record);
+      if (record.status !== "pending") {
+        throw storageError("change", entry.source, "METRIC_PROPOSAL_REVIEW_CONFLICT",
+          `Cannot record a different decision for a proposal in state "${record.status}"`);
+      }
+      const review = this.#reviewDecision(input, entry.source, outcome, "METRIC_PROPOSAL_METADATA");
+      if (outcome === "rejected") {
+        const rejected: MetricProposalRecord = { ...record, status: "rejected", review };
+        const write = this.#projection("change", entry.fileName, rejected, reviewYaml);
+        this.#validateProjection(write);
+        this.#publish(write, "replace");
+        return rejected;
+      }
+      return this.#publishMetricApproval(entry, {
+        ...record, status: "applying", review,
+        apply: {
+          at: review.at, after: metricProposalCandidate(record),
+          ...(record.operation === "update" ? { before: record.proposal_base } : {}),
+        },
+      });
+    });
+  }
+
+  #publishMetricApproval(entry: CatalogEntry, applying: MetricProposalRecord): MetricProposalRecord {
+    const { document, apply, operation } = applying;
+    const continuing = entry.document.status === "applying";
+    const candidate = metricProposalCandidate(applying);
+    if (!apply || candidate.id !== document.id ||
+        (operation === "update" && applying.proposal_base.id !== document.id) ||
+        !matchesMetricApproval(applying, candidate)) {
+      throw storageError("change", entry.source, "METRIC_PROPOSAL_RECOVERY_CONFLICT",
+        "The stored approval does not match the metric proposal");
+    }
+    const existing = this.#read("metric").byId.get(document.id)?.[0];
+    const fileName = existing?.fileName ?? fileNameFor("metric", document.id, candidate);
+    const alreadyPublished = continuing && existing !== undefined &&
+      (operation === "update" || fileName === fileNameFor("metric", document.id, candidate)) &&
+      isDeepStrictEqual(existing.document, apply.after);
+    if (!alreadyPublished) {
+      if (operation === "create" && existing) {
+        throw storageError("metric", existing.source,
+          continuing ? "METRIC_PROPOSAL_RECOVERY_CONFLICT" : "METRIC_PROPOSAL_TARGET_EXISTS",
+          `Metric "${document.id}" already exists`);
+      }
+      if (operation === "update" && (!existing || !isDeepStrictEqual(existing.document, apply.before))) {
+        throw storageError("metric", existing?.source ?? this.#directory("metric"),
+          continuing ? "METRIC_PROPOSAL_RECOVERY_CONFLICT" : "METRIC_PROPOSAL_BASE_CONFLICT",
+          `Current metric "${document.id}" does not match the reviewed baseline`);
+      }
+      if (!existing) requireUnoccupiedPath("metric", join(this.#directory("metric"), fileName));
+    }
+    const metricWrite = this.#projection("metric", fileName, candidate, reviewYaml);
+    const applied: MetricProposalRecord = { ...applying, status: "applied" };
+    const settledWrite = this.#projection("change", entry.fileName, applied, reviewYaml);
+    this.#validateProjection(...(alreadyPublished ? [settledWrite] : [metricWrite, settledWrite]));
+    if (!continuing) this.#publish(this.#projection("change", entry.fileName, applying, reviewYaml), "replace");
+    if (!alreadyPublished) this.#publish(metricWrite, operation === "create" ? "create" : "replace");
+    this.#publish(settledWrite, "replace");
+    return applied;
+  }
+
+  #reviewDecision(
+    input: AssetCreationReviewInput,
+    source: string,
+    outcome: "approved" | "rejected",
+    code?: string,
+  ): ChangeReview {
+    if (!isPlainObject(input)) throw invalidMetadata(source, "/review", "Expected a review request", code);
+    const { by, note } = input;
+    requireText(by, source, "/review/by", code);
+    if (note !== undefined) requireText(note, source, "/review/note", code);
+    return { by, at: new Date().toISOString(), outcome, ...(note === undefined ? {} : { note }) };
   }
 
   #reviewAssetCreation(
@@ -250,14 +415,10 @@ export class KnowledgeStore {
         throw storageError("change", entry.source, "ASSET_CREATION_REVIEW_CONFLICT",
           `Cannot record a different decision for a proposal in state "${record.status}"`);
       }
-      if (!isPlainObject(input)) throw invalidMetadata(entry.source, "/review", "Expected a review request");
-      const { by, note } = input;
-      requireText(by, entry.source, "/review/by");
-      if (note !== undefined) requireText(note, entry.source, "/review/note");
-      const review: ChangeReview = { by, at: new Date().toISOString(), outcome, ...(note === undefined ? {} : { note }) };
+      const review = this.#reviewDecision(input, entry.source, outcome);
       if (outcome === "rejected") {
         const rejected: AssetCreationRecord = { ...record, status: "rejected", review };
-        const write = this.#projection("change", entry.fileName, rejected, assetCreationYaml);
+        const write = this.#projection("change", entry.fileName, rejected, reviewYaml);
         this.#validateProjection(write);
         this.#publish(write, "replace");
         return rejected;
@@ -278,14 +439,14 @@ export class KnowledgeStore {
         "The stored approval does not match the asset creation proposal");
     }
     const candidate = this.#validateDocument("asset", apply.after);
-    const assetWrite = this.#projection("asset", fileNameFor("asset", document.id, candidate), candidate, assetCreationYaml);
+    const assetWrite = this.#projection("asset", fileNameFor("asset", document.id, candidate), candidate, reviewYaml);
     const continuing = entry.document.status === "applying";
     const existing = this.#checkAssetTarget(document.id, assetWrite, continuing ? candidate : undefined);
     const applied: AssetCreationRecord = { ...applying, status: "applied" };
-    const settledWrite = this.#projection("change", entry.fileName, applied, assetCreationYaml);
+    const settledWrite = this.#projection("change", entry.fileName, applied, reviewYaml);
     this.#validateProjection(...(existing ? [settledWrite] : [assetWrite, settledWrite]));
 
-    if (!continuing) this.#publish(this.#projection("change", entry.fileName, applying, assetCreationYaml), "replace");
+    if (!continuing) this.#publish(this.#projection("change", entry.fileName, applying, reviewYaml), "replace");
     if (!existing) this.#publish(assetWrite, "create");
     this.#publish(settledWrite, "replace");
     return applied;
@@ -402,6 +563,11 @@ export class KnowledgeStore {
           (existing?.schemaValid && isAssetCreation(asChange(existing))))) {
         throw storageError(kind, existing?.source ?? directory, "ASSET_CREATION_WORKFLOW_REQUIRED",
           "Use the asset creation proposal and review workflow to write this record");
+      }
+      if (kind === "change" && (isMetricProposal(snapshot as unknown as ChangeRecord) ||
+          (existing?.schemaValid && isMetricProposal(asChange(existing))))) {
+        throw storageError("change", existing?.source ?? directory, "METRIC_PROPOSAL_WORKFLOW_REQUIRED",
+          "Use the metric proposal and review workflow to write this record");
       }
       const fileName = existing?.fileName ?? fileNameFor(kind, id, snapshot);
       if (operation === "create") requireUnoccupiedPath(kind, join(directory, fileName));

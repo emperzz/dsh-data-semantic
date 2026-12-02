@@ -211,7 +211,7 @@ test("cleans up after a busy directory or occupied path and permits retry", (t) 
 test("distinguishes a committed write from a validation failure when lock cleanup fails", (t) => {
   const root = storageRoot(t);
   const store = new core.KnowledgeStore(root);
-  const lock = join(root, ".write-lock");
+  const lock = join(fs.realpathSync.native(root), ".write-lock");
   const removeDirectory = rmdirSync;
   const blocked = t.mock.method(fs, "rmdirSync", (path) => {
     if (path === lock) throw Object.assign(new Error("lock directory is busy"), { code: "EBUSY" });

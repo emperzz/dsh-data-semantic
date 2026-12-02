@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stringify } from "yaml";
 
 const schemaDir = fileURLToPath(new URL("../packages/semantic-core/schema/", import.meta.url));
 const fieldId = "01K00000000000000000000001";
@@ -31,6 +32,31 @@ const previousMetric = {
   where: { conjunction: "AND", conditions: [{ field_id: fieldId, operator: "IS NOT NULL" }] },
 };
 const cases = { asset, field, domain, change, metric };
+
+test("project change records allow optional DSH provenance and reject old host keys", async (t) => {
+  const { KnowledgeStore, validateCandidate, validateCatalog } = await import("dsh-semantic-core");
+  const root = mkdtempSync(join(tmpdir(), "semantic-change-source-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new KnowledgeStore(root);
+  const path = join(root, "changes", change.id + ".yaml");
+  for (const record of [change, { ...change, dsh_session_id: "real-dsh-session" }]) {
+    writeFileSync(path, stringify(record));
+    assert.equal(validateCandidate("change", record).ok, true);
+    assert.equal(validateCatalog(root).ok, true);
+    assert.deepEqual(store.get("change", change.id), record);
+  }
+  rmSync(path);
+  for (const [key, value] of Object.entries({ thread: change.id, tool_call_id: "call", tool_item_index: 0 })) {
+    const record = { ...change, import_fields: [], [key]: value };
+    assert.equal(validateCandidate("change", record).ok, false, key);
+    assert.throws(() => store.create("change", record), (error) =>
+      error.diagnostics?.some(({ path }) => path === "/" + key));
+    assert.equal(store.get("change", change.id), undefined);
+    writeFileSync(path, stringify(record));
+    assert.equal(validateCatalog(root).ok, false, key);
+    rmSync(path);
+  }
+});
 
 test("compiles five offline root contracts and enforces their versions", async () => {
   const { loadSchemaBundle } = await import("dsh-semantic-core");

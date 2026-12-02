@@ -81,6 +81,7 @@ export interface ChangeRecord {
   status: ChangeStatus;
   origin: ChangeOrigin;
   proposal?: ProposalMap;
+  proposal_base?: ProposalMap;
   column_patch?: AssetColumnChange[];
   import_fields?: ProposalMap[];
   import_metrics?: MetricDocument[];
@@ -88,21 +89,8 @@ export interface ChangeRecord {
   rationale?: string;
   evidence?: ChangeEvidence[];
   proposer: string;
-  /**
-   * Source agent thread, injected server-side by the in-process write path.
-   * Absent on records predating the link and on HTTP-created proposals —
-   * readers MUST treat it as optional, never require it.
-   */
-  thread?: string;
-  /** Session identity supplied by DeepSeek Harness when the tool was executed. */
+  /** DSH session from the tool execution context. Phase 3A records omit it. */
   dsh_session_id?: string;
-  /**
-   * Trusted host-bound tool call that produced this record and the item's
-   * position in that call. Written before the receipt can be lost, so a
-   * replayed batch can recover the original change id instead of resubmitting.
-   */
-  tool_call_id?: string;
-  tool_item_index?: number;
   created_at: string;
   review?: ChangeReview;
   apply?: ChangeApply;

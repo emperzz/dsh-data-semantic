@@ -1,6 +1,6 @@
 # DSH 语义工作台
 
-从 DeepSeek Harness 的原生侧栏打开语义工作台。可在 DSH 会话中提议创建新资产，在工作台检查候选和证据、批准或拒绝，再返回原会话。
+从 DeepSeek Harness 的原生侧栏打开语义工作台。DSH 会话可提交资产创建和独立指标创建或更新提案。人工在工作台检查候选和证据、批准或拒绝，再返回原会话。
 
 ## 本地开发
 
@@ -22,9 +22,13 @@ npm run dev
 
 默认知识目录为本实例的 `<DSH_HOME>/knowledge`。设置 `SEMANTIC_CATALOG_ROOT` 可以指定其他目录，相对路径以仓库根目录为基准。用其他 DSH profile 装配 bundle 时，将 `semantic-workbench` 的 `config.catalogRoot` 设为知识目录的绝对路径。提案工具和工作台共用该目录。
 
+升级自定义知识目录前，检查变更记录是否含旧宿主字段 `thread`、`tool_call_id` 或 `tool_item_index`。如有命中，请在备份副本上处理并校验。[离线迁移步骤](packages/semantic-core/schema/README.md#自定义知识目录升级)
+
 在已配置模型的 DSH 会话中，请助手用 `submit_asset_creation` 提交完整的资产候选、提案理由和已有证据。候选引用的字段或指标应已在知识目录登记。提案保存当前 DSH 会话标识，工具返回待审变更 ID。
 
 从原生侧栏打开「语义工作台」，选择待审条目，核对新增资产全文、理由和证据。点击「批准创建」或「拒绝提案」，可填写审阅意见，再确认决定。批准会发布资产并保存创建后像。两种结果均可在同一面板查询。若看到「批准待结算」，使用「继续批准」按原审阅记录续做。
+
+独立指标使用 `submit_metric_proposal`。`operation: create` 提交完整的 `metric` 3.0 定义。`operation: update` 提交现有 `metric_id` 和只包含待修改顶层维度的 `proposal`，用 `null` 移除可选维度。两种操作都需要 `rationale`，也可附上 `evidence`。在「指标提案」中查看完整候选，更新还会显示提交时的指标基线和补丁。若批准时现有指标与基线不符，可以拒绝旧提案，再提交新的更新。批准会保存实际发布的完整快照。
 
 如果 DSH 异常退出且重试提示知识目录已被锁定（`The catalog is already locked for writing`），先停掉使用该目录的写入进程。确认 `<知识目录>/.write-lock` 是异常退出留下的空锁目录后，移除该锁目录，重启 DSH 并继续批准。
 
@@ -53,4 +57,4 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-`--version` 应输出 `0.2.2-rc.5`。配置输出应包含 `id: semantic-workbench`、`name: dsh-semantic-plugin` 和 `config.catalogRoot`。`npm test` 验证工作区 bundle 装配、端口冲突、停止重启及工具和接口生命周期。浏览器测试使用锁版 DSH、临时运行目录与本地合成模型响应，覆盖原生侧栏、状态读取、会话提案、人工审批和重启后的查询。若使用本机已安装的 Chrome，可设置 `SEMANTIC_BROWSER_CHANNEL=chrome` 后直接运行 `npm run test:browser`。
+`--version` 应输出 `0.2.2-rc.5`。配置输出应包含 `id: semantic-workbench`、`name: dsh-semantic-plugin` 和 `config.catalogRoot`。`npm test` 验证工作区 bundle 装配、端口冲突、停止重启及工具和接口生命周期。浏览器测试使用锁版 DSH、临时运行目录与本地合成模型响应，覆盖原生侧栏、状态读取、资产和指标会话提案、人工审批及重启查询。若使用本机已安装的 Chrome，可设置 `SEMANTIC_BROWSER_CHANNEL=chrome` 后直接运行 `npm run test:browser`。

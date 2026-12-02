@@ -246,13 +246,19 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 
 ## 变更记录约束（schema-level，已实现）
 
-1. `origin: agent` 时必须有 `proposal` 与 `rationale`；`origin: human` 时不得包含 `proposal`。
+1. `origin: agent` 时必须有 `proposal` 与 `rationale`。DSH 工具从执行上下文保存 `dsh_session_id`，阶段 3A 的记录可以省略该字段。人工记录禁止 `proposal` 和 `dsh_session_id`。
 2. `status: pending` 必须是 agent 提案，且不含 `review` 与 `apply`。
 3. `status: applying | applied` 必须包含 `apply`；agent 记录还必须包含 `review`，结果为 `approved` 或 `approved_with_edits`。
 4. `status: rejected` 必须包含 `review`，结果为 `rejected`，且不含 `apply`。
 6. `apply.after` 必填；初始导入记录可省略 `apply.before`。
 7. `operation: create` 时 `proposal` 为完整文档，`apply` 存在时不得包含 `apply.before`。
 8. `operation: update` 时 `proposal` 不得包含身份字段；`create` 允许身份字段。
+
+独立指标 Agent 提案必须记录 `dsh_session_id`，支持创建和更新，由人工批准或拒绝。更新额外保存完整的 3.0 `proposal_base`，批准时 `apply.before` 与基线相同，`apply.after` 保存实际发布的完整指标。
+
+#### 自定义知识目录升级
+
+变更 1.0 已移除旧宿主字段 `thread`、`tool_call_id`、`tool_item_index`。升级前暂停写入，备份整个知识目录，并用原版本校验。用 YAML 解析器检查 `changes/` 中的非隐藏 YAML。若有旧字段，在目录副本中只移除相应顶层键，并保留原件备份。核对记录数量、ID 和其它字段值，再用新版本运行 `npm run validate:catalog -- "<目录副本>"`。验证通过后将实例切换到校验后的目录。验证失败时继续使用原版本和原目录。
 9. 变更记录缺少 `operation` 时，schema 校验失败。
 
 ## Catalog-level 约束（由 `validate:catalog` 实现）
