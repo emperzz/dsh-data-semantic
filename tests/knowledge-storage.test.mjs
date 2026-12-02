@@ -33,9 +33,9 @@ const card = {
   status: "active", body: "## Order definitions",
 };
 const change = {
-  schema_version: "1.0", id: id(4), document: { type: "asset", id: asset.id },
+  schema_version: "1.0", id: id(4), document: { type: "domain", id: card.id },
   operation: "update", status: "pending", origin: "agent", proposer: "sample",
-  proposal: { display_name: "Orders" }, rationale: "Name the asset", created_at: "2026-12-01T00:00:00Z",
+  proposal: { title: "Order definitions" }, rationale: "Clarify the title", created_at: "2026-12-01T00:00:00Z",
 };
 
 function storageRoot(t) {
@@ -120,7 +120,7 @@ test("rejects invalid candidates and conflicting identities without changing fil
   const assetPath = join(root, "assets", assetName);
   const beforeAsset = readFileSync(assetPath);
   const dangling = { ...asset, columns: [{ name: "id", data_type: "bigint", field_id: id(9) }] };
-  assert.throws(() => store.replace("asset", asset.id, dangling),
+  assert.throws(() => store.editAsset({ id: id(4), assetId: asset.id, before: asset, after: dangling, by: "owner" }),
     expectDiagnostic("CATALOG_MISSING_FIELD", assetName));
   assert.deepEqual(readFileSync(assetPath), beforeAsset);
   assert.deepEqual(readFileSync(target), before);
@@ -171,7 +171,7 @@ test("serializes the validated data without invoking custom document conversion"
     value: () => ({ ...asset, id: "analytics.other", table_name: "other" }),
   });
 
-  store.replace("asset", asset.id, updated);
+  store.editAsset({ id: id(4), assetId: asset.id, before: asset, after: updated, by: "owner" });
   assert.equal(store.get("asset", "analytics.other"), undefined);
   assert.deepEqual(store.get("asset", asset.id), updated);
 });

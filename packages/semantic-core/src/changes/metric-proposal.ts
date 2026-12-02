@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { applyDimensionPatch } from "./proposal-keys.ts";
 import type { ChangeEvidence, ChangeRecord, ProposalMap } from "./types.ts";
 
 interface MetricProposalMetadata {
@@ -33,8 +34,7 @@ export function isMetricProposal(record: ChangeRecord): record is MetricProposal
 
 export function metricProposalCandidate(record: MetricProposalRecord): ProposalMap {
   if (record.operation === "create") return record.proposal;
-  return Object.fromEntries(Object.entries({ ...record.proposal_base, ...record.proposal })
-    .filter(([, value]) => value !== null));
+  return applyDimensionPatch(record.proposal_base, record.proposal);
 }
 
 export function matchesMetricApproval(record: MetricProposalRecord, candidate: ProposalMap): boolean {

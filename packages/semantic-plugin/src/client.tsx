@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client';
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import { useEffect, useState } from 'react';
+import { AssetEditor } from './asset-editor.tsx';
 import { ProposalReviews } from './proposal-reviews.tsx';
 import { isWorkbenchStatus, statusPath } from './status.ts';
 
@@ -54,7 +55,12 @@ function WorkbenchPanel({ backToSession }: InjectFace<PanelActions>) {
       </Button>
       <h1 style={{ fontSize: '1.5rem', fontWeight: 600, marginBlock: '24px 8px' }}>{title}</h1>
       <p role="status" style={{ margin: 0 }}>{message}</p>
-      {status === 'ready' && <><ProposalReviews kind="asset" /><ProposalReviews kind="metric" /></>}
+      {status === 'ready' && <>
+        <ProposalReviews kind="asset" />
+        <ProposalReviews kind="asset-update" />
+        <ProposalReviews kind="metric" />
+        <AssetEditor />
+      </>}
     </section>
   );
 }

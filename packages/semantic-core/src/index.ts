@@ -20,5 +20,8 @@ export { KnowledgeStore, KnowledgeStorageError } from "./catalog/knowledge-store
 export type { CatalogDiagnostic, CatalogReport, CatalogRuleDiagnostic } from "./catalog/types.ts";
 export type { ChangeEvidence, ChangeRecord } from "./changes/types.ts";
 export type { AssetCreationInput, AssetCreationRecord, AssetCreationReviewInput } from "./changes/asset-creation.ts";
+export { assetUpdateCandidate } from "./changes/asset-update.ts";
+export type { AssetEditInput, AssetEditRecord, AssetUpdateInput, AssetUpdateRecord } from "./changes/asset-update.ts";
+export { generateUlid } from "./changes/ulid.ts";
 export { metricProposalCandidate } from "./changes/metric-proposal.ts";
 export type { MetricProposalInput, MetricProposalRecord } from "./changes/metric-proposal.ts";

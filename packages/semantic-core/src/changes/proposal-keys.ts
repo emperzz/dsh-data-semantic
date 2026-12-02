@@ -62,3 +62,7 @@ export function checkProposalKeys(
   }
   return issues;
 }
+
+export function applyDimensionPatch(base: ProposalMap, proposal: ProposalMap): ProposalMap {
+  return Object.fromEntries(Object.entries({ ...base, ...proposal }).filter(([, value]) => value !== null));
+}

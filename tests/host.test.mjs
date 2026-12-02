@@ -184,3 +184,49 @@ test('metric tool only proposes in a session and metric review requires the owne
   assert.equal(store.getMetricProposal(id).review.by, 'dsh-owner');
   assert.deepEqual(store.get('metric', metric.id), metric);
 });
+
+test('asset update and manual edit bind the DSH session and owner separately', async (t) => {
+  const { catalogRoot, connection, shared, tools, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  store.create('field', field);
+  const asset = {
+    schema_version: '4.1', id: 'orders', kind: 'table', table_name: 'orders', source_system: 'mysql',
+    columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
+  };
+  store.create('asset', asset);
+  const tool = tools.get('submit_asset_update');
+  assert.ok(tool);
+  const args = { asset_id: asset.id, proposal: { description: 'Assistant proposal' }, rationale: 'Verified orders' };
+  const exec = { agent: { session: { id: 'update-session' } }, signal: new AbortController().signal };
+  await assert.rejects(tool.execute(args, { ...exec, agent: undefined }), /session/u);
+  await assert.rejects(tool.execute({ ...args, review: { outcome: 'approved' } }, exec), /review/u);
+  const { id } = await tool.execute(args, exec);
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  function call(path, body, peer = connection.browserPeer) {
+    return shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.' + path, body === undefined ? undefined : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }), peer);
+  }
+  const proposal = await (await call('asset-updates?id=' + id)).json();
+  assert.equal(proposal.dsh_session_id, 'update-session');
+  assert.deepEqual(proposal.candidate, { ...asset, description: 'Assistant proposal' });
+  const data = await (await call('asset-edits?id=orders')).json();
+  assert.deepEqual(data.asset, asset);
+  const after = { ...asset, display_name: 'Human title' };
+  const edit = { id: data.editId, assetId: asset.id, before: data.asset, after, note: 'Edited by owner' };
+  assert.equal((await call('asset-edits', edit, guest)).status, 403);
+  assert.equal((await call('asset-updates', { id, decision: 'approve' }, guest)).status, 403);
+  assert.equal((await call('asset-edits', { ...edit, by: 'forged' })).status, 400);
+  const saved = await call('asset-edits', edit);
+  assert.equal(saved.status, 200);
+  const record = await saved.json();
+  assert.equal(record.proposer, 'dsh-owner');
+  assert.deepEqual(record.apply.after, after);
+  assert.deepEqual((await (await call('asset-edits?id=orders')).json()).edits, [record]);
+  const stale = await call('asset-updates', { id, decision: 'approve' });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).diagnostics[0].code, 'ASSET_UPDATE_BASE_CONFLICT');
+  assert.equal((await call('asset-updates', { id, decision: 'reject' })).status, 200);
+});

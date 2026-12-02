@@ -10,12 +10,17 @@ import {
   type AssetCreationReviewInput,
 } from "../changes/asset-creation.ts";
 import {
+  assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, isAssetUpdateRecord,
+  type AssetEditInput, type AssetEditRecord, type AssetUpdateInput, type AssetUpdateRecord,
+} from "../changes/asset-update.ts";
+import {
   isMetricProposal,
   matchesMetricApproval,
   metricProposalCandidate,
   type MetricProposalInput,
   type MetricProposalRecord,
 } from "../changes/metric-proposal.ts";
+import { checkProposalKeys } from "../changes/proposal-keys.ts";
 import type { ChangeRecord, ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
@@ -129,6 +134,15 @@ function invalidMetadata(source: string, path: string, message: string, code = "
   }]);
 }
 
+function validateOpenAssetProposal(proposal: JsonObject, source: string): void {
+  const issues = checkProposalKeys("asset", proposal);
+  if (issues.length) {
+    throw new KnowledgeStorageError(issues.map(({ code, key, message }) => ({
+      kind: "change", source, code, path: "/proposal/" + key, message,
+    })));
+  }
+}
+
 /** File-backed knowledge storage for domain services. */
 export class KnowledgeStore {
   readonly #root: string;
@@ -234,6 +248,176 @@ export class KnowledgeStore {
 
   rejectAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {
     return this.#reviewAssetCreation(id, review, "rejected");
+  }
+
+  listAssetUpdates(): AssetUpdateRecord[] {
+    return this.#read("change").entries.map(asChange).filter(isAssetUpdateProposal);
+  }
+
+  getAssetUpdate(id: string): AssetUpdateRecord | undefined {
+    const entry = this.#read("change").byId.get(id)?.[0];
+    const record = entry && asChange(entry);
+    return record && isAssetUpdateProposal(record) ? record : undefined;
+  }
+
+  submitAssetUpdate(input: AssetUpdateInput): AssetUpdateRecord {
+    const source = this.#directory("change");
+    const code = "ASSET_UPDATE_METADATA";
+    if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset update proposal", code);
+    const { assetId, proposal, proposer, rationale, evidence, dshSessionId } = this.#copy("change", input);
+    requireText(assetId, source, "/document/id", code);
+    requireText(proposer, source, "/proposer", code);
+    requireText(rationale, source, "/rationale", code);
+    requireText(dshSessionId, source, "/dsh_session_id", code);
+    if (!isPlainObject(proposal)) throw invalidMetadata(source, "/proposal", "Expected an asset update object", code);
+
+    return this.#withCatalogWrite(() => {
+      const existing = this.#read("asset").byId.get(assetId)?.[0];
+      if (!existing) {
+        throw storageError("asset", this.#directory("asset"), "ASSET_UPDATE_TARGET_MISSING", `Asset "${assetId}" does not exist`);
+      }
+      if (this.listAssetUpdates().some((record) =>
+        record.document.id === assetId && (record.status === "pending" || record.status === "applying"))) {
+        throw storageError("asset", existing.source, "ASSET_UPDATE_PENDING", `Asset "${assetId}" already has an open update proposal`);
+      }
+      const now = Date.now();
+      const record: AssetUpdateRecord = {
+        schema_version: "1.0", id: generateUlid(now), document: { type: "asset", id: assetId },
+        operation: "update", status: "pending", origin: "agent", proposer, rationale, proposal,
+        proposal_base: existing.document, dsh_session_id: dshSessionId, created_at: new Date(now).toISOString(),
+        ...(evidence === undefined ? {} : { evidence }),
+      };
+      this.#validateDocument("change", record);
+      const candidate = this.#validateDocument("asset", assetUpdateCandidate(record));
+      const changeWrite = this.#projection("change", record.id + ".yaml", record, reviewYaml);
+      requireUnoccupiedPath("change", join(source, changeWrite.fileName));
+      this.#validateProjection(changeWrite);
+      this.#validateProjection(this.#projection("asset", existing.fileName, candidate, reviewYaml));
+      this.#publish(changeWrite, "create");
+      return parse(changeWrite.text) as AssetUpdateRecord;
+    });
+  }
+
+  approveAssetUpdate(id: string, review: AssetCreationReviewInput): AssetUpdateRecord {
+    return this.#reviewAssetUpdate(id, review, "approved");
+  }
+
+  rejectAssetUpdate(id: string, review: AssetCreationReviewInput): AssetUpdateRecord {
+    return this.#reviewAssetUpdate(id, review, "rejected");
+  }
+
+  listAssetEdits(id: string): AssetEditRecord[] {
+    return this.#read("change").entries.map(asChange).filter(isAssetEdit).filter(({ document }) => document.id === id);
+  }
+
+  editAsset(input: AssetEditInput): AssetEditRecord {
+    const source = this.#directory("change");
+    const code = "ASSET_EDIT_METADATA";
+    if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset edit request", code);
+    const { id, assetId, before, after, by, note } = this.#copy("change", input);
+    requireText(by, source, "/proposer", code);
+    if (note !== undefined) requireText(note, source, "/rationale", code);
+    const base = this.#validateDocument("asset", before);
+    const candidate = this.#validateDocument("asset", after);
+    const identity = base.id !== assetId ? "id" : changedAssetIdentity(base, candidate);
+    if (identity) {
+      throw new KnowledgeStorageError([{
+        kind: "asset", source: this.#directory("asset"), path: "/" + identity, code: "ASSET_UPDATE_IDENTITY",
+        message: `Asset edits must preserve ${identity}`,
+      }]);
+    }
+    if (isDeepStrictEqual(base, candidate)) {
+      throw storageError("asset", this.#directory("asset"), "ASSET_EDIT_NO_CHANGE", "The asset edit has no changes");
+    }
+
+    return this.#withCatalogWrite(() => {
+      const entry = this.#read("change").byId.get(id)?.[0];
+      if (entry) {
+        const record = asChange(entry);
+        if (isAssetEdit(record) && record.proposer === by && record.rationale === note &&
+            record.document.id === assetId && isDeepStrictEqual(record.apply.before, base) &&
+            isDeepStrictEqual(record.apply.after, candidate)) {
+          return this.#continueAssetEdit(entry, record);
+        }
+        throw storageError("change", entry.source, "ASSET_EDIT_REQUEST_CONFLICT", `Change "${id}" belongs to a different request`);
+      }
+      const at = new Date().toISOString();
+      const record: AssetEditRecord = {
+        schema_version: "1.0", id, document: { type: "asset", id: assetId },
+        operation: "update", origin: "human", workflow: "asset-edit", status: "applying",
+        proposer: by, created_at: at, apply: { at, before: base, after: candidate },
+        ...(note === undefined ? {} : { rationale: note }),
+      };
+      this.#validateDocument("change", record);
+      requireUnoccupiedPath("change", join(source, id + ".yaml"));
+      return this.#publishAssetUpdate(record, undefined, base, candidate);
+    });
+  }
+
+  resumeAssetEdit(id: string): AssetEditRecord {
+    return this.#withCatalogWrite(() => {
+      const entry = this.#read("change").byId.get(id)?.[0];
+      const record = entry && asChange(entry);
+      if (!entry || !record || !isAssetEdit(record)) {
+        throw storageError("change", this.#directory("change"), "ASSET_EDIT_NOT_FOUND", `Asset edit "${id}" does not exist`);
+      }
+      return this.#continueAssetEdit(entry, record);
+    });
+  }
+
+  #continueAssetEdit(entry: CatalogEntry, record: AssetEditRecord): AssetEditRecord {
+    return record.status === "applied" ? record : this.#publishAssetUpdate(record, entry, record.apply.before, record.apply.after);
+  }
+
+  #reviewAssetUpdate(id: string, input: AssetCreationReviewInput, outcome: "approved" | "rejected"): AssetUpdateRecord {
+    return this.#withCatalogWrite(() => {
+      const entry = this.#read("change").byId.get(id)?.[0];
+      const record = entry && asChange(entry);
+      if (!entry || !record || !isAssetUpdateProposal(record)) {
+        throw storageError("change", this.#directory("change"), "ASSET_UPDATE_NOT_FOUND", `Asset update "${id}" does not exist`);
+      }
+      if ((record.status === "applied" && outcome === "approved") ||
+          (record.status === "rejected" && outcome === "rejected")) return record;
+      if (record.status === "applying" && outcome === "approved") {
+        return this.#publishAssetUpdate(record, entry, record.proposal_base, assetUpdateCandidate(record));
+      }
+      if (record.status !== "pending") {
+        throw storageError("change", entry.source, "ASSET_UPDATE_REVIEW_CONFLICT",
+          `Cannot record a different decision for a proposal in state "${record.status}"`);
+      }
+      const review = this.#reviewDecision(input, entry.source, outcome, "ASSET_UPDATE_METADATA");
+      if (outcome === "rejected") {
+        const rejected: AssetUpdateRecord = { ...record, status: "rejected", review };
+        const write = this.#projection("change", entry.fileName, rejected, reviewYaml);
+        this.#validateProjection(write);
+        this.#publish(write, "replace");
+        return rejected;
+      }
+      const after = assetUpdateCandidate(record);
+      const applying: AssetUpdateRecord = {
+        ...record, status: "applying", review, apply: { at: review.at, before: record.proposal_base, after },
+      };
+      return this.#publishAssetUpdate(applying, entry, record.proposal_base, after);
+    });
+  }
+
+  #publishAssetUpdate<T extends AssetEditRecord | AssetUpdateRecord>(
+    applying: T, entry: CatalogEntry | undefined, before: JsonObject, after: JsonObject,
+  ): T {
+    if (isAssetUpdateProposal(applying)) {
+      validateOpenAssetProposal(applying.proposal, entry?.source ?? this.#directory("change"));
+    }
+    const id = applying.document.id;
+    const continuing = entry?.document.status === "applying";
+    const existing = this.#read("asset").byId.get(id)?.[0];
+    const alreadyPublished = continuing && existing !== undefined && isDeepStrictEqual(existing.document, after);
+    if (!existing || (!alreadyPublished && !isDeepStrictEqual(existing.document, before))) {
+      throw storageError("asset", existing?.source ?? this.#directory("asset"),
+        continuing ? "ASSET_UPDATE_RECOVERY_CONFLICT" : "ASSET_UPDATE_BASE_CONFLICT",
+        `Current asset "${id}" does not match the ${continuing ? "stored snapshots" : "editing baseline"}`);
+    }
+    const write = alreadyPublished ? undefined : this.#projection("asset", existing.fileName, after, reviewYaml);
+    return this.#settleDocumentChange(applying, entry, write, "replace");
   }
 
   listMetricProposals(): MetricProposalRecord[] {
@@ -371,14 +555,8 @@ export class KnowledgeStore {
       }
       if (!existing) requireUnoccupiedPath("metric", join(this.#directory("metric"), fileName));
     }
-    const metricWrite = this.#projection("metric", fileName, candidate, reviewYaml);
-    const applied: MetricProposalRecord = { ...applying, status: "applied" };
-    const settledWrite = this.#projection("change", entry.fileName, applied, reviewYaml);
-    this.#validateProjection(...(alreadyPublished ? [settledWrite] : [metricWrite, settledWrite]));
-    if (!continuing) this.#publish(this.#projection("change", entry.fileName, applying, reviewYaml), "replace");
-    if (!alreadyPublished) this.#publish(metricWrite, operation === "create" ? "create" : "replace");
-    this.#publish(settledWrite, "replace");
-    return applied;
+    const write = alreadyPublished ? undefined : this.#projection("metric", fileName, candidate, reviewYaml);
+    return this.#settleDocumentChange(applying, entry, write, operation === "create" ? "create" : "replace");
   }
 
   #reviewDecision(
@@ -442,12 +620,20 @@ export class KnowledgeStore {
     const assetWrite = this.#projection("asset", fileNameFor("asset", document.id, candidate), candidate, reviewYaml);
     const continuing = entry.document.status === "applying";
     const existing = this.#checkAssetTarget(document.id, assetWrite, continuing ? candidate : undefined);
-    const applied: AssetCreationRecord = { ...applying, status: "applied" };
-    const settledWrite = this.#projection("change", entry.fileName, applied, reviewYaml);
-    this.#validateProjection(...(existing ? [settledWrite] : [assetWrite, settledWrite]));
+    return this.#settleDocumentChange(applying, entry, existing ? undefined : assetWrite, "create");
+  }
 
-    if (!continuing) this.#publish(this.#projection("change", entry.fileName, applying, reviewYaml), "replace");
-    if (!existing) this.#publish(assetWrite, "create");
+  #settleDocumentChange<T extends ChangeRecord>(
+    applying: T, entry: CatalogEntry | undefined, write: CatalogWrite | undefined, operation: "create" | "replace",
+  ): T {
+    const fileName = entry?.fileName ?? applying.id + ".yaml";
+    const applied: T = { ...applying, status: "applied" };
+    const settledWrite = this.#projection("change", fileName, applied, reviewYaml);
+    this.#validateProjection(...(write ? [write, settledWrite] : [settledWrite]));
+    if (entry?.document.status !== "applying") {
+      this.#publish(this.#projection("change", fileName, applying, reviewYaml), entry ? "replace" : "create");
+    }
+    if (write) this.#publish(write, operation);
     this.#publish(settledWrite, "replace");
     return applied;
   }
@@ -558,6 +744,12 @@ export class KnowledgeStore {
       const existing = matches[0];
       if (operation === "replace" && !existing) {
         throw storageError(kind, directory, "STORAGE_NOT_FOUND", `Document "${id}" does not exist`);
+      }
+      if ((kind === "asset" && operation === "replace") ||
+          (kind === "change" && (isAssetUpdateRecord(snapshot as unknown as ChangeRecord) ||
+            (existing && isAssetUpdateRecord(asChange(existing)))))) {
+        throw storageError(kind, existing?.source ?? directory, "ASSET_UPDATE_WORKFLOW_REQUIRED",
+          "Use the asset update proposal or human edit workflow");
       }
       if (kind === "change" && (isAssetCreation(snapshot as unknown as ChangeRecord) ||
           (existing?.schemaValid && isAssetCreation(asChange(existing))))) {

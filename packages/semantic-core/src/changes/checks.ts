@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import type { CatalogError, ValidationError } from "../api-types.ts";
+import { changedAssetIdentity, isAssetEdit, isAssetUpdateProposal } from "./asset-update.ts";
 import { validColumnPatch } from "./column-patch.ts";
 import { hasValidDeletionSnapshot } from "./deletion.ts";
 import { isMetricProposal, matchesMetricApproval, metricProposalCandidate } from "./metric-proposal.ts";
-import { checkProposalKeys } from "./proposal-keys.ts";
+import { applyDimensionPatch, checkProposalKeys } from "./proposal-keys.ts";
 import { isCanonicalIdFileName } from "../fs/file-names.ts";
 import type { ChangeDocumentType, ChangeRecord } from "./types.ts";
 
@@ -30,7 +32,7 @@ const TYPE_LABELS: Record<ChangeDocumentType, string> = {
 };
 
 export function changeRequiresExistingTarget(record: ChangeRecord): boolean {
-  if (record.status === "rejected" && isMetricProposal(record)) return false;
+  if (record.status === "rejected" && (isMetricProposal(record) || isAssetUpdateProposal(record))) return false;
   return record.operation !== "delete" &&
     (record.operation !== "create" || record.status === "applied");
 }
@@ -107,25 +109,24 @@ export function checkChange(
     });
   }
 
-  if (record.proposal && operation !== "delete") {
-    for (const issue of checkProposalKeys(type, record.proposal, operation)) {
-      // Settled records are immutable history. A key that was valid when the
-      // proposal was made can become unknown after a contract change; rejecting
-      // it would make `validate:catalog` fail forever. Pending/applying records
-      // are still checked against the current contract.
-      if (
-        issue.code === "CHANGE_PROPOSAL_UNKNOWN_FIELD" &&
-        record.status !== "pending" &&
-        record.status !== "applying"
-      ) {
-        continue;
-      }
-      errors.push({
-        code: issue.code,
-        path: `/proposal/${issue.key}`,
-        message: issue.message,
-      });
+  const proposalIssues = record.proposal && operation !== "delete" ? checkProposalKeys(type, record.proposal, operation) : [];
+  for (const issue of proposalIssues) {
+    // Settled records are immutable history. A key that was valid when the
+    // proposal was made can become unknown after a contract change; rejecting
+    // it would make `validate:catalog` fail forever. Pending/applying records
+    // are still checked against the current contract.
+    if (
+      issue.code === "CHANGE_PROPOSAL_UNKNOWN_FIELD" &&
+      record.status !== "pending" &&
+      record.status !== "applying"
+    ) {
+      continue;
     }
+    errors.push({
+      code: issue.code,
+      path: `/proposal/${issue.key}`,
+      message: issue.message,
+    });
   }
 
   if (isMetricProposal(record)) {
@@ -140,6 +141,31 @@ export function checkChange(
         code: "METRIC_PROPOSAL_SNAPSHOT_MISMATCH", path: "/apply", message: "审批快照与指标提案及审阅记录不符。",
       });
     }
+  }
+
+  if (isAssetUpdateProposal(record)) {
+    let proposal = record.proposal;
+    if ((record.status === "applied" || record.status === "rejected") && proposalIssues.length) {
+      const unknownKeys = new Set(proposalIssues
+        .filter(({ code }) => code === "CHANGE_PROPOSAL_UNKNOWN_FIELD").map(({ key }) => key));
+      proposal = Object.fromEntries(Object.entries(proposal).filter(([key]) => !unknownKeys.has(key)));
+    }
+    const candidate = applyDimensionPatch(record.proposal_base, proposal);
+    if (candidate.id !== documentId || record.proposal_base.id !== documentId ||
+        options.validateSnapshot("asset", candidate).length) {
+      errors.push({ code: "ASSET_UPDATE_INVALID_SNAPSHOT", path: "/proposal", message: "资产候选无效或 ID 与提案目标不符。" });
+    }
+    if (record.apply && (record.review?.at !== record.apply.at ||
+        !isDeepStrictEqual(record.apply.before, record.proposal_base) ||
+        !isDeepStrictEqual(record.apply.after, candidate))) {
+      errors.push({ code: "ASSET_UPDATE_SNAPSHOT_MISMATCH", path: "/apply", message: "审批快照与资产提案及审阅记录不符。" });
+    }
+  }
+
+  if (isAssetEdit(record) && (record.apply.at !== record.created_at ||
+      record.apply.before.id !== documentId || record.apply.after.id !== documentId ||
+      changedAssetIdentity(record.apply.before, record.apply.after))) {
+    errors.push({ code: "ASSET_EDIT_SNAPSHOT_MISMATCH", path: "/apply", message: "人工编辑快照与资产目标或编辑记录不符。" });
   }
 
   if (record.status === "applying") {

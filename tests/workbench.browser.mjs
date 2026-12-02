@@ -8,6 +8,144 @@ import { parse, stringify } from 'yaml';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
+test('DSH reviews a refreshed asset proposal after an audited human edit', { timeout: 150_000 }, async (t) => {
+  const { home, start } = await hostFixture(t);
+  const catalogRoot = join(home, 'isolated-catalog');
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  const asset = {
+    schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
+    table_name: 'orders', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
+  };
+  store.create('field', field);
+  store.create('asset', asset);
+  const updated = { ...asset, display_name: 'Audited human title' };
+  const proposal = { description: 'Verified asset description' };
+  const model = await proposalModel(t, {
+    'submit-first-update': { asset_id: asset.id, proposal, rationale: 'Original evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }] },
+    'submit-fresh-update': { asset_id: asset.id, proposal, rationale: 'Refreshed evidence' },
+  }, 'submit_asset_update');
+  const environment = {
+    SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key',
+  };
+  const host = start(0, environment);
+  const url = await host.ready;
+  const endpoint = new URL('api/semantic-workbench.asset-edits', url);
+  assert.equal((await fetch(endpoint)).status, 401);
+  assert.equal((await fetch(endpoint, { method: 'POST' })).status, 401);
+
+  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+  try {
+    const page = await browser.newPage({ locale: 'en-US' });
+    await page.goto(url.href);
+    await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByRole('button', { name: 'New session', exact: true }).last().click();
+    const selectedSession = page.locator('[data-row-key^="session:"][aria-selected="true"]');
+    const session = await selectedSession.getAttribute('data-row-key');
+    assert.match(session, /^session:.+/u);
+    const input = page.locator('[data-composer-input][contenteditable="true"]').first();
+    const turnFinished = page.getByText('Synthetic model turn finished.', { exact: true });
+    const openWorkbench = page.getByRole('button', { name: '语义工作台', exact: true });
+    const back = page.getByRole('button', { name: '返回会话', exact: true });
+    const reviews = page.getByRole('region', { name: '资产更新审阅' });
+    const detail = reviews.getByRole('region', { name: '提案详情' });
+    const editor = page.getByRole('region', { name: '人工编辑资产' });
+    const assetChoice = editor.getByLabel('选择资产');
+    const decisions = (name) => detail.getByRole('button', { name, exact: true });
+
+    await input.fill('submit-first-update');
+    await input.press('Enter');
+    await turnFinished.nth(0).waitFor();
+    const [original] = store.listAssetUpdates();
+    assert.ok(original, JSON.stringify({ turns: model.turns, results: model.results, errors: model.errors }));
+    assert.equal(original.dsh_session_id, session.slice('session:'.length));
+    assert.deepEqual(store.get('asset', asset.id), asset);
+    await openWorkbench.click();
+    await reviews.getByRole('button', { name: /analytics\.orders.*待审/u }).click();
+    await detail.getByText('Original evidence', { exact: true }).waitFor();
+    await detail.getByText('orders.sql#L1', { exact: true }).waitFor();
+    const originalBase = await detail.getByRole('region', { name: '审阅基线' }).locator('pre').textContent();
+    assert.deepEqual(JSON.parse(originalBase), asset);
+
+    await assetChoice.selectOption(asset.id);
+    await editor.getByLabel('资产定义（JSON）').fill(JSON.stringify(updated, null, 2));
+    await editor.getByLabel('编辑说明（可选）').fill('确认展示名称');
+    await editor.getByRole('button', { name: '保存资产' }).click();
+    await editor.getByText('资产已保存。', { exact: true }).waitFor();
+    await editor.getByText('确认展示名称', { exact: true }).waitFor();
+    const [manual] = store.listAssetEdits(asset.id);
+    assert.equal(manual.proposer, 'dsh-owner');
+    assert.deepEqual(manual.apply.before, asset);
+    assert.deepEqual(manual.apply.after, updated);
+    // Reopen the durable state left by an interruption after the document was published.
+    const manualPath = join(catalogRoot, 'changes', manual.id + '.yaml');
+    await writeFile(manualPath, stringify({ ...manual, status: 'applying' }, { aliasDuplicateObjects: false }));
+    await editor.getByRole('button', { name: '重新读取资产', exact: true }).click();
+    await editor.getByRole('button', { name: '继续保存', exact: true }).click();
+    await editor.getByText('资产编辑已结算。', { exact: true }).waitFor();
+    assert.deepEqual(store.listAssetEdits(asset.id), [manual]);
+
+    await decisions('批准更新').click();
+    await decisions('确认批准').click();
+    await detail.getByRole('alert').filter({ hasText: 'editing baseline' }).waitFor();
+    assert.deepEqual(store.getAssetUpdate(original.id), original);
+    await decisions('取消').click();
+    await decisions('拒绝提案').click();
+    await decisions('确认拒绝').click();
+    await detail.getByText('已拒绝', { exact: true }).waitFor();
+
+    await back.click();
+    await back.waitFor({ state: 'hidden' });
+    assert.equal(await selectedSession.getAttribute('data-row-key'), session);
+    await input.fill('submit-fresh-update');
+    await input.press('Enter');
+    await turnFinished.nth(1).waitFor();
+    await openWorkbench.click();
+    await reviews.getByRole('button', { name: /analytics\.orders.*待审/u }).click();
+    await detail.getByText('Refreshed evidence', { exact: true }).waitFor();
+    const candidate = await detail.getByRole('region', { name: '更新后资产候选' }).locator('pre').textContent();
+    assert.deepEqual(JSON.parse(candidate), { ...updated, ...proposal });
+    await decisions('批准更新').click();
+    await detail.getByLabel('审阅意见（可选）').fill('按人工编辑后的基线批准');
+    await decisions('确认批准').click();
+    await detail.getByText('已批准', { exact: true }).waitFor();
+
+    await back.click();
+    await back.waitFor({ state: 'hidden' });
+    assert.equal(await selectedSession.getAttribute('data-row-key'), session);
+    assert.equal((await host.stop()).code, 130);
+    const restarted = start(Number(url.port), environment);
+    await page.goto((await restarted.ready).href);
+    await openWorkbench.click();
+    await reviews.getByRole('button', { name: /analytics\.orders.*已批准/u }).click();
+    await detail.getByText('按人工编辑后的基线批准', { exact: true }).waitFor();
+    await assetChoice.selectOption(asset.id);
+    await editor.getByText('确认展示名称', { exact: true }).waitFor();
+    assert.equal(store.listAssetUpdates().length, 2);
+    const applied = store.listAssetUpdates().find(({ status }) => status === 'applied');
+    assert.deepEqual(applied.apply.before, updated);
+    assert.deepEqual(applied.apply.after, { ...updated, ...proposal });
+    const approvalsFile = join(catalogRoot, 'changes', applied.id + '.yaml');
+    const [assetFile] = await readdir(join(catalogRoot, 'assets'));
+    const assetPath = join(catalogRoot, 'assets', assetFile);
+    const published = await readFile(assetPath);
+    await writeFile(approvalsFile, stringify({ ...applied, status: 'applying' }, { aliasDuplicateObjects: false }));
+    await reviews.getByRole('button', { name: '刷新提案', exact: true }).click();
+    await decisions('继续批准').click();
+    await decisions('确认批准').click();
+    await detail.getByText('已批准', { exact: true }).waitFor();
+    assert.deepEqual(store.getAssetUpdate(applied.id), applied);
+    assert.deepEqual(await readFile(assetPath), published);
+    assert.equal((await readdir(join(catalogRoot, 'changes'))).filter((name) => name.endsWith('.yaml')).length, 3);
+    assert.equal(store.listAssetEdits(asset.id).length, 1);
+    assert.equal(validateCatalog(catalogRoot).ok, true);
+    assert.deepEqual(model.errors, []);
+    assert.equal(model.results.filter(({ is_error }) => is_error !== true).length, 2);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('a fresh DSH session survives workbench status success and failure', { timeout: 120_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const host = start();

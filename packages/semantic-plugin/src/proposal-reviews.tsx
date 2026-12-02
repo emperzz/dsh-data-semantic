@@ -2,8 +2,8 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { AssetCreationRecord } from 'dsh-semantic-core';
 import { useEffect, useState, type CSSProperties } from 'react';
 import {
-  assetCreationsPath, metricProposalsPath, type AssetCreationSummary, type MetricProposalDetail,
-  type MetricProposalSummary, type ReviewDecision, type ReviewRequest,
+  assetCreationsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary, type AssetUpdateDetail,
+  type AssetUpdateSummary, type MetricProposalDetail, type MetricProposalSummary, type ReviewDecision, type ReviewRequest,
 } from './review-api.ts';
 
 const statusLabel = { pending: '待审', applying: '批准待结算', applied: '已批准', rejected: '已拒绝' };
@@ -15,28 +15,33 @@ const label: CSSProperties = { fontWeight: 600, margin: '16px 0 4px' };
 const text: CSSProperties = { margin: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' };
 
 type ReadState<Value> = { data: Value; error?: never } | { data?: never; error: string } | { data?: never; error?: never };
-type ProposalSummary = AssetCreationSummary | MetricProposalSummary;
-type ProposalDetail = AssetCreationRecord | MetricProposalDetail;
+type ProposalSummary = AssetCreationSummary | AssetUpdateSummary | MetricProposalSummary;
+type ProposalDetail = AssetCreationRecord | AssetUpdateDetail | MetricProposalDetail;
+const panels = {
+  asset: { path: assetCreationsPath, title: '资产创建提案', region: '资产创建审阅', list: '创建提案列表' },
+  'asset-update': { path: assetUpdatesPath, title: '资产更新提案', region: '资产更新审阅', list: '资产更新提案列表' },
+  metric: { path: metricProposalsPath, title: '指标提案', region: '指标提案审阅', list: '指标提案列表' },
+};
 
-async function request<Value>(url: URL, init?: RequestInit): Promise<Value> {
+export async function requestWorkbench<Value>(url: URL, init?: RequestInit): Promise<Value> {
   const response = await fetch(url, { cache: 'no-store', ...init });
   if (response.ok) return await response.json() as Value;
   const error = await response.json().catch(() => undefined) as {
     message?: string;
-    diagnostics?: { path?: string; message: string }[];
+    diagnostics?: { source?: string; path?: string; message: string }[];
   } | undefined;
-  const details = error?.diagnostics?.map(({ path, message }) => [path, message].filter(Boolean).join(' ')).join('\n');
+  const details = error?.diagnostics?.map(({ source, path, message }) => [source, path, message].filter(Boolean).join(' ')).join('\n');
   throw new Error(details || error?.message || `请求失败（${response.status}）。`);
 }
 
-function useReviewQuery<Value>(path: string, revision: number, id?: string) {
+export function useWorkbenchQuery<Value>(path: string, revision: number, id?: string) {
   const [state, setState] = useState<ReadState<Value>>({});
   useEffect(() => {
     const controller = new AbortController();
     const url = new URL(path, document.baseURI);
     if (id !== undefined) url.searchParams.set('id', id);
     setState({});
-    void request<Value>(url, { signal: controller.signal }).then(
+    void requestWorkbench<Value>(url, { signal: controller.signal }).then(
       (data) => { if (!controller.signal.aborted) setState({ data }); },
       (error: Error) => { if (!controller.signal.aborted) setState({ error: error.message }); },
     );
@@ -49,20 +54,18 @@ function dateLabel(date: string) {
   return new Date(date).toLocaleString();
 }
 
-export function ProposalReviews({ kind }: { kind: 'asset' | 'metric' }) {
-  const isMetric = kind === 'metric';
-  const path = isMetric ? metricProposalsPath : assetCreationsPath;
-  const title = isMetric ? '指标提案' : '资产创建提案';
+export function ProposalReviews({ kind }: { kind: keyof typeof panels }) {
+  const { path, title, region, list: listLabel } = panels[kind];
   const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
   const refresh = () => setRevision((current) => current + 1);
   const [selected, setSelected] = useState<string>();
-  const list = useReviewQuery<ProposalSummary[]>(path, revision);
+  const list = useWorkbenchQuery<ProposalSummary[]>(path, revision);
   const records = list.data?.toSorted((a, b) =>
     priority[a.status] - priority[b.status] || b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
 
   return (
-    <section aria-label={isMetric ? '指标提案审阅' : '资产创建审阅'} style={{ marginTop: 28, maxWidth: 1120, borderTop: line, paddingTop: 20 }}>
+    <section aria-label={region} style={{ marginTop: 28, maxWidth: 1120, borderTop: line, paddingTop: 20 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
         <h2 style={heading}>{title}</h2>
         <Button variant="outline" size="sm" disabled={saving} onClick={refresh}>刷新提案</Button>
@@ -72,7 +75,7 @@ export function ProposalReviews({ kind }: { kind: 'asset' | 'metric' }) {
       {records?.length === 0 && <p style={{ color: subdued }}>暂无{title}。</p>}
       {!!records?.length && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24, marginTop: 12, alignItems: 'flex-start' }}>
-          <ul aria-label={isMetric ? '指标提案列表' : '创建提案列表'} style={{ flex: '1 1 225px', listStyle: 'none', margin: 0, padding: 0 }}>
+          <ul aria-label={listLabel} style={{ flex: '1 1 225px', listStyle: 'none', margin: 0, padding: 0 }}>
             {records.map((record) => (
               <li key={record.id} style={{ borderBottom: line }}>
                 <Button variant={selected === record.id ? 'outline' : 'ghost'} aria-pressed={selected === record.id} disabled={saving}
@@ -107,13 +110,12 @@ interface ReviewControls {
 function ProposalDetails({ path, id, revision, refresh, ...controls }: ReviewControls & {
   path: string; id: string; revision: number; refresh: () => void;
 }) {
-  const detail = useReviewQuery<ProposalDetail>(path, revision, id);
+  const detail = useWorkbenchQuery<ProposalDetail>(path, revision, id);
   if (detail.error) return <p role="alert" style={text}>无法读取提案详情。{detail.error}</p>;
   if (!detail.data) return <p role="status">正在读取提案详情…</p>;
   const record = detail.data;
-  const candidateLabel = 'candidate' in record
-    ? (record.operation === 'create' ? '新增指标候选' : '更新后指标候选')
-    : '新增资产候选';
+  const subject = record.document.type === 'metric' ? '指标' : '资产';
+  const candidateLabel = record.operation === 'create' ? `新增${subject}候选` : `更新后${subject}候选`;
   return (
     <>
       <h3 style={{ ...heading, overflowWrap: 'anywhere' }}>{record.document.id}</h3>
@@ -155,7 +157,7 @@ function ProposalDetails({ path, id, revision, refresh, ...controls }: ReviewCon
   );
 }
 
-function ProposalDocument({ title, value }: { title: string; value: Record<string, unknown> }) {
+export function ProposalDocument({ title, value }: { title: string; value: Record<string, unknown> }) {
   return (
     <section aria-label={title}>
       <h4 style={label}>{title}</h4>
@@ -181,7 +183,7 @@ function ReviewActions({ path, record, onSettled, saving, setSaving }: ReviewCon
     setError(undefined);
     const body: ReviewRequest = { id: record.id, decision, ...(note.trim() && !applying ? { note: note.trim() } : {}) };
     try {
-      await request<unknown>(new URL(path, document.baseURI), {
+      await requestWorkbench<unknown>(new URL(path, document.baseURI), {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       onSettled();

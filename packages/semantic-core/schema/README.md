@@ -67,7 +67,7 @@ JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致；4.1 的 `ColumnName`
 
 ## 文件仓储
 
-`new KnowledgeStore(catalogRoot)` 在显式目录下初始化五类子目录。`list(kind)` 和 `get(kind, id)` 从磁盘读取。找不到 ID 时 `get` 返回 `undefined`。仓储可以创建和替换文档，调用方按现行契约提供 ID。
+`new KnowledgeStore(catalogRoot)` 在显式目录下初始化五类子目录。`list(kind)` 和 `get(kind, id)` 从磁盘读取。找不到 ID 时 `get` 返回 `undefined`。调用方按现行契约提供 ID。资产替换通过提案审阅或人工编辑进行。
 
 ```js
 import { KnowledgeStore } from "dsh-semantic-core";
@@ -92,7 +92,7 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 
 变更记录位于 `catalog/changes/<ULID>.yaml`，每条记录都必须显式包含 `operation`，可取 `update`、`create` 或 `delete`。`update` 的 `proposal` 是"顶层维度 → 新值"的对象，值为 `null` 表示删除该维度；应用时只写提案覆盖的维度。`create` 的 `proposal` 是完整文档，允许身份字段，目标必须不存在；`apply.before` 省略。`evidence[].source` 复用 `EvidenceSource` 枚举：`ddl | documentation | data_owner | query_log | agent_inference | ticket | other`。
 
-记录状态为 `pending | applying | applied | rejected`。仓储可保存符合目录规则的单条记录。审批请求的并发前置条件由提案与审批阶段定义，人工直接编辑与删除的写入规则由变更追踪阶段定义。
+记录状态为 `pending | applying | applied | rejected`。资产创建提案、资产更新记录和独立指标 Agent 记录通过专用领域入口写入。资产更新批准和人工编辑在同一目录写锁内核对基线、写入意图、发布资产并结算记录。
 
 ## 逻辑字段字典
 
@@ -250,11 +250,13 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 2. `status: pending` 必须是 agent 提案，且不含 `review` 与 `apply`。
 3. `status: applying | applied` 必须包含 `apply`；agent 记录还必须包含 `review`，结果为 `approved` 或 `approved_with_edits`。
 4. `status: rejected` 必须包含 `review`，结果为 `rejected`，且不含 `apply`。
-6. `apply.after` 必填；初始导入记录可省略 `apply.before`。
+6. `apply.after` 必填。新专用资产更新和指标更新的 `apply.before` 保存完整前像。未标识的既有通用更新可按原契约读取。
 7. `operation: create` 时 `proposal` 为完整文档，`apply` 存在时不得包含 `apply.before`。
 8. `operation: update` 时 `proposal` 不得包含身份字段；`create` 允许身份字段。
 
 独立指标 Agent 提案必须记录 `dsh_session_id`，支持创建和更新，由人工批准或拒绝。更新额外保存完整的 3.0 `proposal_base`，批准时 `apply.before` 与基线相同，`apply.after` 保存实际发布的完整指标。
+
+独立资产更新提案使用 4.1 的 `proposal_base`，记录 DSH 会话和原始补丁。人工直改记录使用 `workflow: asset-edit`，以 `proposer` 记录操作者。两种更新均采用完整的 4.1 前后像，保持身份及资产文件路径。
 
 #### 自定义知识目录升级
 
@@ -279,7 +281,7 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 
 指标目录的目录级规则：文件名与 `id` 一致；`id` 与归一化名称唯一；`calculation` 的函数必须属于对应计算类型，参数数量、去重字段、窗口分区/排序与 WHERE 字面量须通过语义校验；行级函数树与 WHERE 条件组各最多 128 层；所有字段引用必须指向有效逻辑字段。
 
-变更记录的文件名必须与 id 一致，目标存在性按操作和状态校验。pending create 要求目标不存在，applied create 和 update 要求目标存在，rejected create 允许目标不存在。目录校验按目标文档契约检查已应用非删除记录的 `apply.after` 和删除记录的 `apply.before`，并核对删除目标 ID。这些快照中的资产和字段版本为 4.1，指标版本为 3.0。applying 记录会产生待恢复诊断。
+变更记录的文件名必须与 id 一致，目标存在性按操作和状态校验。pending create 要求目标不存在，applied create 和 update 要求当前目标或可解释目标缺失的有效后续删除记录。rejected create 和被拒绝的专用资产、指标更新可指向不存在的目标。目录校验按目标文档契约检查已应用非删除记录的 `apply.after` 和删除记录的 `apply.before`，并核对删除目标 ID。这些快照中的资产和字段版本为 4.1，指标版本为 3.0。applying 记录会产生待恢复诊断。
 
 变更目标的存在性判断可沿重命名链解析。`applied` 的 update 记录在 `apply.before.id` 与 `apply.after.id` 不同时构成一条重命名边。旧 id 按记录创建时间之后的边逐跳解析到当前 id。后续已应用且快照有效的删除记录可以解释较早记录中目标的缺失。
 

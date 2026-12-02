@@ -18,7 +18,7 @@ export function checkChangeCatalog(
   const validRecords = entries.filter((entry) => entry.schemaValid).map((entry) => ({
     entry, record: entry.document as unknown as ChangeRecord,
   }));
-  // Historic applied updates can carry an id-only before snapshot.
+  // A settled update needs both IDs to contribute a rename edge.
   const renameEdges = collectRenameEdges(validRecords.map(({ record }) => record));
   const deletions = validRecords.flatMap(({ entry, record }) =>
     record.operation === "delete" && record.status === "applied" &&
