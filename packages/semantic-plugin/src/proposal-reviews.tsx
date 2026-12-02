@@ -1,6 +1,8 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { AssetCreationRecord } from 'dsh-semantic-core';
 import { useEffect, useState, type CSSProperties } from 'react';
+import { AssetDiff } from './asset-diff.tsx';
+import { readSelection, writeSelection } from './browser-state.ts';
 import {
   assetCreationsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary, type AssetUpdateDetail,
   type AssetUpdateSummary, type MetricProposalDetail, type MetricProposalSummary, type ReviewDecision, type ReviewRequest,
@@ -14,7 +16,9 @@ const heading: CSSProperties = { fontSize: '1rem', fontWeight: 600, margin: '0 0
 const label: CSSProperties = { fontWeight: 600, margin: '16px 0 4px' };
 const text: CSSProperties = { margin: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' };
 
-type ReadState<Value> = { data: Value; error?: never } | { data?: never; error: string } | { data?: never; error?: never };
+type ReadState<Value> = (
+  { data: Value; error?: never } | { data?: never; error: string } | { data?: never; error?: never }
+) & { refreshing?: boolean };
 type ProposalSummary = AssetCreationSummary | AssetUpdateSummary | MetricProposalSummary;
 type ProposalDetail = AssetCreationRecord | AssetUpdateDetail | MetricProposalDetail;
 const panels = {
@@ -23,30 +27,42 @@ const panels = {
   metric: { path: metricProposalsPath, title: '指标提案', region: '指标提案审阅', list: '指标提案列表' },
 };
 
+export interface WorkbenchDiagnostic {
+  code?: string;
+  source?: string;
+  path?: string;
+  message: string;
+}
+
+export class WorkbenchRequestError extends Error {
+  constructor(message: string, readonly diagnostics: WorkbenchDiagnostic[]) { super(message); }
+}
+
 export async function requestWorkbench<Value>(url: URL, init?: RequestInit): Promise<Value> {
   const response = await fetch(url, { cache: 'no-store', ...init });
   if (response.ok) return await response.json() as Value;
   const error = await response.json().catch(() => undefined) as {
     message?: string;
-    diagnostics?: { source?: string; path?: string; message: string }[];
+    diagnostics?: WorkbenchDiagnostic[];
   } | undefined;
   const details = error?.diagnostics?.map(({ source, path, message }) => [source, path, message].filter(Boolean).join(' ')).join('\n');
-  throw new Error(details || error?.message || `请求失败（${response.status}）。`);
+  throw new WorkbenchRequestError(details || error?.message || `请求失败（${response.status}）。`, error?.diagnostics ?? []);
 }
 
-export function useWorkbenchQuery<Value>(path: string, revision: number, id?: string) {
+export function useWorkbenchQuery<Value>(path: string, revision: number, id?: string, preserveData = false) {
   const [state, setState] = useState<ReadState<Value>>({});
   useEffect(() => {
     const controller = new AbortController();
     const url = new URL(path, document.baseURI);
     if (id !== undefined) url.searchParams.set('id', id);
-    setState({});
+    if (preserveData) setState((previous) => ({ ...previous, refreshing: true }));
+    else setState({});
     void requestWorkbench<Value>(url, { signal: controller.signal }).then(
       (data) => { if (!controller.signal.aborted) setState({ data }); },
       (error: Error) => { if (!controller.signal.aborted) setState({ error: error.message }); },
     );
     return () => controller.abort();
-  }, [path, id, revision]);
+  }, [path, id, revision, preserveData]);
   return state;
 }
 
@@ -54,12 +70,12 @@ function dateLabel(date: string) {
   return new Date(date).toLocaleString();
 }
 
-export function ProposalReviews({ kind }: { kind: keyof typeof panels }) {
+export function ProposalReviews({ kind, rememberSelection = false }: { kind: keyof typeof panels; rememberSelection?: boolean }) {
   const { path, title, region, list: listLabel } = panels[kind];
   const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
   const refresh = () => setRevision((current) => current + 1);
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState(() => rememberSelection ? readSelection(`proposal:${kind}`) : '');
   const list = useWorkbenchQuery<ProposalSummary[]>(path, revision);
   const records = list.data?.toSorted((a, b) =>
     priority[a.status] - priority[b.status] || b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
@@ -79,7 +95,10 @@ export function ProposalReviews({ kind }: { kind: keyof typeof panels }) {
             {records.map((record) => (
               <li key={record.id} style={{ borderBottom: line }}>
                 <Button variant={selected === record.id ? 'outline' : 'ghost'} aria-pressed={selected === record.id} disabled={saving}
-                  onClick={() => setSelected(record.id)} style={{ width: '100%', height: 'auto', padding: '10px 12px', textAlign: 'left', justifyContent: 'flex-start' }}>
+                  onClick={() => {
+                    setSelected(record.id);
+                    if (rememberSelection) writeSelection(`proposal:${kind}`, record.id);
+                  }} style={{ width: '100%', height: 'auto', padding: '10px 12px', textAlign: 'left', justifyContent: 'flex-start' }}>
                   <span style={{ display: 'grid', gap: 4, minWidth: 0 }}>
                     <strong style={{ overflowWrap: 'anywhere' }}>{record.document.id}</strong>
                     <span style={{ color: subdued, fontSize: '.8rem', whiteSpace: 'normal' }}>
@@ -107,15 +126,23 @@ interface ReviewControls {
   setSaving: (saving: boolean) => void;
 }
 
-function ProposalDetails({ path, id, revision, refresh, ...controls }: ReviewControls & {
-  path: string; id: string; revision: number; refresh: () => void;
+export function ProposalDetails({ path, id, revision, refresh, showAssetDiff = false, ...controls }: ReviewControls & {
+  path: string; id: string; revision: number; refresh: () => void; showAssetDiff?: boolean;
 }) {
-  const detail = useWorkbenchQuery<ProposalDetail>(path, revision, id);
+  const detail = useWorkbenchQuery<ProposalDetail>(path, revision, id, showAssetDiff);
   if (detail.error) return <p role="alert" style={text}>无法读取提案详情。{detail.error}</p>;
   if (!detail.data) return <p role="status">正在读取提案详情…</p>;
   const record = detail.data;
   const subject = record.document.type === 'metric' ? '指标' : '资产';
   const candidateLabel = record.operation === 'create' ? `新增${subject}候选` : `更新后${subject}候选`;
+  const candidate = 'candidate' in record ? record.candidate : record.proposal;
+  const documents = <>
+    {'candidate' in record && record.operation === 'update' && <>
+      <ProposalDocument title="审阅基线" value={record.proposal_base} />
+      <ProposalDocument title="提交的更新" value={record.proposal} />
+    </>}
+    <ProposalDocument title={candidateLabel} value={candidate} />
+  </>;
   return (
     <>
       <h3 style={{ ...heading, overflowWrap: 'anywhere' }}>{record.document.id}</h3>
@@ -138,11 +165,12 @@ function ProposalDetails({ path, id, revision, refresh, ...controls }: ReviewCon
           ))}
         </ul>
       ) : <p style={{ ...text, color: subdued }}>未提供证据。</p>}
-      {'candidate' in record && record.operation === 'update' && <>
-        <ProposalDocument title="审阅基线" value={record.proposal_base} />
-        <ProposalDocument title="提交的更新" value={record.proposal} />
-      </>}
-      <ProposalDocument title={candidateLabel} value={'candidate' in record ? record.candidate : record.proposal} />
+      {showAssetDiff && record.operation === 'update' && record.document.type === 'asset' && record.proposal_base
+        ? <>
+          <AssetDiff before={record.proposal_base} after={candidate} />
+          <details className="sw-snapshots"><summary>审阅基线、提交补丁与完整候选</summary>{documents}</details>
+        </>
+        : documents}
       {record.review && (
         <>
           <h4 style={label}>审阅记录</h4>
@@ -151,7 +179,8 @@ function ProposalDetails({ path, id, revision, refresh, ...controls }: ReviewCon
         </>
       )}
       {(record.status === 'pending' || record.status === 'applying') && (
-        <ReviewActions path={path} record={record} onSettled={refresh} {...controls} />
+        <ReviewActions key={record.status} path={path} record={record} onSettled={refresh}
+          refreshing={detail.refreshing ?? false} {...controls} />
       )}
     </>
   );
@@ -168,8 +197,8 @@ export function ProposalDocument({ title, value }: { title: string; value: Recor
   );
 }
 
-function ReviewActions({ path, record, onSettled, saving, setSaving }: ReviewControls & {
-  path: string; record: ProposalDetail; onSettled: () => void;
+function ReviewActions({ path, record, onSettled, saving, setSaving, refreshing }: ReviewControls & {
+  path: string; record: ProposalDetail; onSettled: () => void; refreshing: boolean;
 }) {
   const [decision, setDecision] = useState<ReviewDecision>();
   const [note, setNote] = useState('');
@@ -178,7 +207,7 @@ function ReviewActions({ path, record, onSettled, saving, setSaving }: ReviewCon
   const actions: CSSProperties = { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 16 };
 
   async function submit() {
-    if (!decision || saving) return;
+    if (!decision || saving || refreshing) return;
     setSaving(true);
     setError(undefined);
     const body: ReviewRequest = { id: record.id, decision, ...(note.trim() && !applying ? { note: note.trim() } : {}) };
@@ -197,10 +226,10 @@ function ReviewActions({ path, record, onSettled, saving, setSaving }: ReviewCon
   if (!decision) {
     return (
       <div style={actions}>
-        <Button variant="primary" onClick={() => setDecision('approve')}>
+        <Button variant="primary" disabled={saving || refreshing} onClick={() => setDecision('approve')}>
           {applying ? '继续批准' : record.operation === 'update' ? '批准更新' : '批准创建'}
         </Button>
-        {!applying && <Button variant="outline" onClick={() => setDecision('reject')}>拒绝提案</Button>}
+        {!applying && <Button variant="outline" disabled={saving || refreshing} onClick={() => setDecision('reject')}>拒绝提案</Button>}
       </div>
     );
   }
@@ -216,7 +245,7 @@ function ReviewActions({ path, record, onSettled, saving, setSaving }: ReviewCon
       )}
       {error && <p role="alert" style={text}>{error}</p>}
       <div style={actions}>
-        <Button variant="primary" disabled={saving} onClick={() => void submit()}>
+        <Button variant="primary" disabled={saving || refreshing} onClick={() => void submit()}>
           {saving ? '正在保存…' : decision === 'approve' ? '确认批准' : '确认拒绝'}
         </Button>
         <Button variant="outline" disabled={saving} onClick={() => { setDecision(undefined); setError(undefined); }}>取消</Button>

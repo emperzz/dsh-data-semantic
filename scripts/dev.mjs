@@ -5,10 +5,10 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const root = resolve(import.meta.dirname, '..');
-const profile = 'semantic-workbench';
 const host = '127.0.0.1';
 const cli = join(root, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
-const plugin = 'dsh-semantic-plugin';
+const profile = 'semantic-workbench-fullpage';
+const plugin = 'dsh-semantic-fullpage';
 
 async function initializeManifest(path, contents) {
   const pending = `${path}.${randomUUID()}.tmp`;
@@ -72,9 +72,9 @@ try {
   let args = ['--version'];
   if (!values.version) {
     if (!values['dump-config']) {
-      for (const entry of ['host.js', 'client.js']) {
+      for (const [packageName, entry] of [['dsh-semantic-plugin', 'host.js'], [plugin, 'client.js']]) {
         try {
-          await access(join(root, 'node_modules', plugin, 'lib', entry));
+          await access(join(root, 'node_modules', packageName, 'lib', entry));
         } catch (error) {
           if (error.code !== 'ENOENT') throw error;
           throw new Error('Missing semantic workbench build. Run npm ci and npm run build first.');

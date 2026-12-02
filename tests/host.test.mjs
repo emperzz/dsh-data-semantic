@@ -79,6 +79,9 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
 
   const receipt = await tool.execute(args, exec);
   const { id } = receipt;
+  const assetQuery = (id, peer = connection.browserPeer) => shared.fetch(new Request(`http://127.0.0.1/api/semantic-workbench.assets${id ? `?id=${id}` : ''}`), peer);
+  assert.deepEqual(await (await assetQuery()).json(), []);
+  assert.equal((await assetQuery('analytics.missing')).status, 404);
   assert.match(id, /^[0-9A-HJKMNP-TV-Z]{26}$/u);
   assert.equal(receipt.status, 'pending');
   assert.equal((await query('does-not-exist')).status, 404);
@@ -98,6 +101,7 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   const approve = { id, decision: 'approve', note: 'Verified against DDL' };
   const guest = connection.createPeer({ principal: { kind: 'guest' } });
   assert.equal((await decision(approve, guest)).status, 403);
+  assert.equal((await assetQuery(undefined, guest)).status, 403);
   assert.equal((await decision({ ...approve, by: 'forged' })).status, 400);
   assert.equal((await decision({ ...approve, decision: 'delete' })).status, 400);
   assert.equal(store.getAssetCreation(id).status, 'pending');
@@ -111,6 +115,14 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   assert.equal((await decision({ id, decision: 'reject' })).status, 409);
   assert.deepEqual(store.getAssetCreation(id), settled);
   assert.deepEqual(store.get('asset', asset.id), asset);
+  assert.deepEqual(await (await assetQuery()).json(), [{
+    id: asset.id, table_name: asset.table_name, database: asset.database, kind: 'table',
+  }]);
+  const history = await (await assetQuery(asset.id)).json();
+  assert.deepEqual(history, [{
+    id, kind: 'asset', status: 'applied', created_at: settled.created_at, proposer: 'dsh-assistant',
+    rationale: args.rationale, review: settled.review,
+  }]);
 
   await plugin.dispose();
   assert.equal((await query()).status, 404);

@@ -310,6 +310,12 @@ export class KnowledgeStore {
     return this.#read("change").entries.map(asChange).filter(isAssetEdit).filter(({ document }) => document.id === id);
   }
 
+  listAssetWorkflow(id: string): (AssetCreationRecord | AssetUpdateRecord | AssetEditRecord)[] {
+    return this.#read("change").entries.map(asChange)
+      .filter((record) => record.document.id === id)
+      .filter((record) => isAssetCreation(record) || isAssetUpdateProposal(record) || isAssetEdit(record));
+  }
+
   editAsset(input: AssetEditInput): AssetEditRecord {
     const source = this.#directory("change");
     const code = "ASSET_EDIT_METADATA";

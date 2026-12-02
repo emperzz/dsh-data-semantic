@@ -9,7 +9,7 @@ import { metricProposalTool } from './metric-proposal-tool.ts';
 import {
   assetCreationsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
   type AssetUpdateDetail, type AssetUpdateSummary, type AssetEditorDetail,
-  type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest,
+  type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
 } from './review-api.ts';
 import { statusPath, type WorkbenchStatus } from './status.ts';
 
@@ -144,6 +144,26 @@ async function assetEditRequest(request: Request, store: KnowledgeStore): Promis
   }
 }
 
+function assetDirectoryRequest(request: Request, store: KnowledgeStore): Response {
+  try {
+    const id = new URL(request.url).searchParams.get('id');
+    if (id !== null) {
+      if (!store.get('asset', id)) return json({ message: '找不到资产。' }, 404);
+      return json(store.listAssetWorkflow(id).map((record): AssetHistoryEntry => ({
+        id: record.id,
+        kind: record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
+        status: record.status, created_at: record.created_at, proposer: record.proposer,
+        rationale: record.rationale, review: record.review,
+      })));
+    }
+    return json(store.list('asset').map(({
+      id, table_name, kind, database, display_name, description, status,
+    }) => ({ id, table_name, kind, database, display_name, description, status }) as AssetSummary));
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
+}
+
 export function apply(ctx: Context, config: Config): void {
   if (typeof config?.catalogRoot !== 'string' || !isAbsolute(config.catalogRoot)) {
     throw new Error('semantic-workbench requires an absolute catalogRoot');
@@ -173,5 +193,11 @@ export function apply(ctx: Context, config: Config): void {
     methods: ['GET', 'POST'],
     requestBody: 'buffered',
     fetch: (request) => assetEditRequest(request, store),
+  });
+  ctx.connection.fetch.register({
+    path: `/${assetsPath}`,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: async (request) => assetDirectoryRequest(request, store),
   });
 }

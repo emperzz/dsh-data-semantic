@@ -3,6 +3,7 @@ import type { AssetCreationRecord, AssetEditRecord, AssetUpdateRecord, MetricPro
 export const assetCreationsPath = 'api/semantic-workbench.asset-creations';
 export const assetUpdatesPath = 'api/semantic-workbench.asset-updates';
 export const assetEditsPath = 'api/semantic-workbench.asset-edits';
+export const assetsPath = 'api/semantic-workbench.assets';
 export const metricProposalsPath = 'api/semantic-workbench.metric-proposals';
 
 export type AssetCreationSummary = Pick<AssetCreationRecord, 'id' | 'document' | 'status' | 'created_at'>;
@@ -22,4 +23,24 @@ export interface AssetEditorDetail {
   asset: Record<string, unknown>;
   editId: string;
   edits: AssetEditRecord[];
+}
+
+export interface AssetSummary {
+  id: string;
+  table_name: string;
+  kind: string;
+  database?: string;
+  display_name?: string;
+  description?: string;
+  status?: string;
+}
+
+export interface AssetHistoryEntry {
+  id: string;
+  kind: 'asset' | 'asset-update' | 'asset-edit';
+  status: AssetUpdateRecord['status'];
+  created_at: string;
+  proposer: string;
+  rationale?: string;
+  review?: AssetUpdateRecord['review'];
 }

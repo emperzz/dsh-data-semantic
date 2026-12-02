@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { hostFixture } from './support/dev-host.mjs';
 
-test('the launcher resolves the pinned CLI and composes the workspace bundle in an isolated profile', (t) => {
+test('the project launcher composes the full-page bundle by default in its isolated profile', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'semantic-dev-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const unrelatedHome = join(root, 'cordis.patch.yml');
@@ -23,11 +23,34 @@ test('the launcher resolves the pinned CLI and composes the workspace bundle in 
   const dump = spawnSync(process.execPath, ['scripts/dev.mjs', '--dump-config'], { encoding: 'utf8', env });
   assert.equal(dump.status, 0, dump.stderr);
   const rows = [...dump.stdout.matchAll(/^- id: semantic-workbench\r?\n {2}name: (\S+)\r?$/gmu)];
-  assert.deepEqual(rows.map((entry) => entry[1]), ['dsh-semantic-plugin']);
+  assert.deepEqual(rows.map((entry) => entry[1]), ['dsh-semantic-fullpage']);
   const config = dump.stdout.split(/^- id: semantic-workbench\r?$/mu)[1].split(/^- id: /mu)[0];
   assert.match(config, /catalogRoot: !!js process\.env\.SEMANTIC_CATALOG_ROOT/u);
-  const profile = JSON.parse(readFileSync(join(home, 'profiles', 'semantic-workbench', 'package.json'), 'utf8'));
-  assert.equal(profile.dsh.profile.bundles.at(-1), 'dsh-semantic-plugin');
+  const layoutDisabled = /^- id: ui-layout\r?\n(?:(?!^- id:).+\r?\n)*?  disabled: true/mu;
+  assert.match(dump.stdout, layoutDisabled);
+  const manifestPath = join(home, 'profiles', 'semantic-workbench-fullpage', 'package.json');
+  const profile = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  assert.equal(profile.dsh.profile.bundles.at(-1), 'dsh-semantic-fullpage');
+  const existingManifest = JSON.stringify({ ...profile, description: 'Existing local profile' });
+  writeFileSync(manifestPath, existingManifest);
+  const reused = spawnSync(process.execPath, ['scripts/dev.mjs', '--dump-config'], { encoding: 'utf8', env });
+  assert.equal(reused.status, 0, reused.stderr);
+  assert.equal(readFileSync(manifestPath, 'utf8'), existingManifest);
+
+  const dsh = 'node_modules/@deepseek-ai/dsh/lib/bin.js';
+  const direct = spawnSync(process.execPath, [
+    dsh, '--profile', 'semantic-workbench-fullpage', '--patch', 'scripts/dev.patch.yml', '--dump-config',
+  ], { encoding: 'utf8', env: { ...env, DSH_HOME: home } });
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.equal(direct.stdout, dump.stdout);
+
+  const standardWeb = spawnSync(process.execPath, [dsh, '--profile', 'web', '--dump-config'], {
+    encoding: 'utf8', env,
+  });
+  assert.equal(standardWeb.status, 0, standardWeb.stderr);
+  assert.match(standardWeb.stdout, /^- id: ui-layout\r?$/mu);
+  assert.doesNotMatch(standardWeb.stdout, layoutDisabled);
+  assert.doesNotMatch(standardWeb.stdout, /^- id: semantic-workbench\r?$/mu);
   assert.equal(readFileSync(unrelatedHome, 'utf8'), '[] # outside the project profile\n');
 });
 

@@ -1,0 +1,6 @@
+# Install after dsh-web-app, only in the semantic-workbench-fullpage profile.
+- id: ui-layout
+  disabled: true
+- insert:
+    - id: semantic-workbench
+      name: dsh-semantic-fullpage
