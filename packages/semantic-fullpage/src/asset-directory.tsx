@@ -1,12 +1,12 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useEffect, useState } from 'react';
 import { AssetDiff } from '../../semantic-plugin/src/asset-diff.tsx';
-import { ProposalDocument, requestWorkbench, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
+import { ProposalDocument, requestWorkbench, reviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import {
   assetEditsPath, assetsPath, type AssetEditorDetail, type AssetHistoryEntry, type AssetSummary,
 } from '../../semantic-plugin/src/review-api.ts';
 import { AssetForm, assetLabels, MutationError } from './asset-form.tsx';
-import { assetReviewKind, reviewStatus } from './asset-reviews.tsx';
+import { assetReviewKind } from './asset-reviews.tsx';
 
 type Values = Record<string, unknown>;
 const kindLabel: Record<string, string> = { table: '表', view: '视图' };
@@ -37,14 +37,17 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview }: {
           <label className="sw-field">搜索资产
             <input type="search" placeholder="名称、ID 或业务说明" value={query} onChange={(event) => setQuery(event.target.value)} />
           </label>
-          {assets.error && <p role="alert">无法读取资产目录。{assets.error}</p>}
+          {assets.error && <p className="sw-error" role="alert">无法读取资产目录。{assets.error}</p>}
           {!assets.data && !assets.error && <p role="status">正在读取资产…</p>}
           {entries?.length === 0 && <p>{needle ? '没有匹配的资产。' : '目录尚无资产。'}</p>}
           <ul aria-label="资产列表">
             {entries?.toSorted((a, b) => a.id.localeCompare(b.id)).map((asset) => (
               <li key={asset.id}>
                 <button type="button" className="sw-row" aria-pressed={selected === asset.id} disabled={busy} onClick={() => onSelect(asset.id)}>
-                  <strong>{asset.display_name ?? asset.id}</strong>
+                  <span className="sw-row-title">
+                    <strong>{asset.display_name ?? asset.id}</strong>
+                    {selected === asset.id && <span className="sw-row-selected" aria-hidden="true">已选</span>}
+                  </span>
                   {asset.display_name && <code>{asset.id}</code>}
                   <span>{kindLabel[asset.kind]}{asset.status && ` · ${assetStatus[asset.status]}`}</span>
                 </button>
@@ -128,7 +131,7 @@ function AssetRecord({ id, revision, busy, setBusy, onOpenReview, onUpdated }: {
         const label = entry.kind === 'asset-edit' ? '人工编辑' : `${assetReviewKind[entry.kind]}提案`;
         const status = entry.kind === 'asset-edit' ? (entry.status === 'applying' ? '待结算' : '已保存') : reviewStatus[entry.status];
         return <details key={entry.id} className="sw-history-entry">
-          <summary><strong>{label} · {status}</strong><span>{entry.proposer}</span>
+          <summary><strong>{label} · <span className="sw-status" data-status={entry.status}>{status}</span></strong><span>{entry.proposer}</span>
             <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time></summary>
           <p className="sw-id"><code>{entry.id}</code></p>
           {entry.rationale && <p>{entry.rationale}</p>}

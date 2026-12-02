@@ -50,7 +50,11 @@ export function AssetDiff({ before, after }: { before: Document; after: Document
         <table>
           <thead><tr><th scope="col">维度</th><th scope="col">修改前</th><th scope="col">修改后</th></tr></thead>
           <tbody>{changes.map(({ path, before, after }) => (
-            <tr key={path}><th scope="row">{path}</th><td><Value value={before} /></td><td><Value value={after} /></td></tr>
+            <tr key={path}>
+              <th scope="row">{path}<span className="sw-diff-kind">{before === undefined ? '新增' : after === undefined ? '删除' : '修改'}</span></th>
+              <td data-diff-side={before === undefined ? undefined : 'deleted'}><Value value={before} /></td>
+              <td data-diff-side={after === undefined ? undefined : 'added'}><Value value={after} /></td>
+            </tr>
           ))}</tbody>
         </table>
       )}

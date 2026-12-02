@@ -8,11 +8,11 @@ import {
   type AssetUpdateSummary, type MetricProposalDetail, type MetricProposalSummary, type ReviewDecision, type ReviewRequest,
 } from './review-api.ts';
 
-const statusLabel = { pending: '待审', applying: '批准待结算', applied: '已批准', rejected: '已拒绝' };
+export const reviewStatus = { pending: '待审', applying: '批准待结算', applied: '已批准', rejected: '已拒绝' };
 const priority = { applying: 0, pending: 1, applied: 2, rejected: 2 };
-const line = '1px solid var(--dsw-alias-border-l2)';
-const subdued = 'var(--dsw-alias-label-secondary)';
-const heading: CSSProperties = { fontSize: '1rem', fontWeight: 600, margin: '0 0 12px' };
+const line = '1px solid var(--sw-border)';
+const subdued = 'var(--sw-muted)';
+const heading: CSSProperties = { fontSize: '1.15em', fontWeight: 600, margin: '0 0 12px' };
 const label: CSSProperties = { fontWeight: 600, margin: '16px 0 4px' };
 const text: CSSProperties = { margin: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' };
 
@@ -70,6 +70,10 @@ function dateLabel(date: string) {
   return new Date(date).toLocaleString();
 }
 
+export function ReviewStatus({ status }: { status: keyof typeof reviewStatus }) {
+  return <span className="sw-status" data-status={status}>{reviewStatus[status]}</span>;
+}
+
 export function ProposalReviews({ kind, rememberSelection = false }: { kind: keyof typeof panels; rememberSelection?: boolean }) {
   const { path, title, region, list: listLabel } = panels[kind];
   const [revision, setRevision] = useState(0);
@@ -81,12 +85,12 @@ export function ProposalReviews({ kind, rememberSelection = false }: { kind: key
     priority[a.status] - priority[b.status] || b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
 
   return (
-    <section aria-label={region} style={{ marginTop: 28, maxWidth: 1120, borderTop: line, paddingTop: 20 }}>
+    <section className="sw-review-workbench" aria-label={region} style={{ marginTop: 28, maxWidth: 1120, borderTop: line, paddingTop: 20 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
         <h2 style={heading}>{title}</h2>
         <Button variant="outline" size="sm" disabled={saving} onClick={refresh}>刷新提案</Button>
       </div>
-      {list.error && <p role="alert" style={text}>无法读取提案。{list.error}</p>}
+      {list.error && <p className="sw-error" role="alert" style={text}>无法读取提案。{list.error}</p>}
       {!list.error && !records && <p role="status">正在读取{title}…</p>}
       {records?.length === 0 && <p style={{ color: subdued }}>暂无{title}。</p>}
       {!!records?.length && (
@@ -94,23 +98,23 @@ export function ProposalReviews({ kind, rememberSelection = false }: { kind: key
           <ul aria-label={listLabel} style={{ flex: '1 1 225px', listStyle: 'none', margin: 0, padding: 0 }}>
             {records.map((record) => (
               <li key={record.id} style={{ borderBottom: line }}>
-                <Button variant={selected === record.id ? 'outline' : 'ghost'} aria-pressed={selected === record.id} disabled={saving}
+                <button type="button" className="sw-row" aria-pressed={selected === record.id} disabled={saving}
                   onClick={() => {
                     setSelected(record.id);
                     if (rememberSelection) writeSelection(`proposal:${kind}`, record.id);
-                  }} style={{ width: '100%', height: 'auto', padding: '10px 12px', textAlign: 'left', justifyContent: 'flex-start' }}>
-                  <span style={{ display: 'grid', gap: 4, minWidth: 0 }}>
-                    <strong style={{ overflowWrap: 'anywhere' }}>{record.document.id}</strong>
-                    <span style={{ color: subdued, fontSize: '.8rem', whiteSpace: 'normal' }}>
-                      {'operation' in record && (record.operation === 'create' ? '创建 · ' : '更新 · ')}
-                      {statusLabel[record.status]} · <time dateTime={record.created_at}>{dateLabel(record.created_at)}</time>
-                    </span>
+                  }}>
+                  <span className="sw-row-title">
+                    <strong>{record.document.id}</strong>
+                    {selected === record.id && <span className="sw-row-selected" aria-hidden="true">已选</span>}
                   </span>
-                </Button>
+                  <span>{'operation' in record && (record.operation === 'create' ? '创建 · ' : '更新 · ')}
+                    <ReviewStatus status={record.status} /> · <time dateTime={record.created_at}>{dateLabel(record.created_at)}</time>
+                  </span>
+                </button>
               </li>
             ))}
           </ul>
-          <section aria-label="提案详情" style={{ flex: '3 1 430px', minWidth: 0, border: line, borderRadius: 'var(--dsw-radius-md, 8px)', padding: 16 }}>
+          <section aria-label="提案详情" className="sw-sheet" style={{ flex: '3 1 430px', padding: 16 }}>
             {selected
               ? <ProposalDetails key={selected} path={path} id={selected} revision={revision} refresh={refresh} saving={saving} setSaving={setSaving} />
               : <p style={{ ...text, color: subdued }}>选择一条提案查看详情。</p>}
@@ -130,7 +134,7 @@ export function ProposalDetails({ path, id, revision, refresh, showAssetDiff = f
   path: string; id: string; revision: number; refresh: () => void; showAssetDiff?: boolean;
 }) {
   const detail = useWorkbenchQuery<ProposalDetail>(path, revision, id, showAssetDiff);
-  if (detail.error) return <p role="alert" style={text}>无法读取提案详情。{detail.error}</p>;
+  if (detail.error) return <p className="sw-error" role="alert" style={text}>无法读取提案详情。{detail.error}</p>;
   if (!detail.data) return <p role="status">正在读取提案详情…</p>;
   const record = detail.data;
   const subject = record.document.type === 'metric' ? '指标' : '资产';
@@ -146,8 +150,8 @@ export function ProposalDetails({ path, id, revision, refresh, showAssetDiff = f
   return (
     <>
       <h3 style={{ ...heading, overflowWrap: 'anywhere' }}>{record.document.id}</h3>
-      <p style={text}>{statusLabel[record.status]}</p>
-      <dl style={{ ...text, color: subdued, fontSize: '.85rem', marginTop: 10 }}>
+      <p style={text}><ReviewStatus status={record.status} /></p>
+      <dl style={{ ...text, color: subdued, fontSize: '.86em', marginTop: 10 }}>
         <dt>变更 ID</dt><dd style={text}>{record.id}</dd>
         {record.dsh_session_id && <><dt>来源会话</dt><dd style={text}>{record.dsh_session_id}</dd></>}
       </dl>
@@ -190,7 +194,7 @@ export function ProposalDocument({ title, value }: { title: string; value: Recor
   return (
     <section aria-label={title}>
       <h4 style={label}>{title}</h4>
-      <pre tabIndex={0} style={{ ...text, padding: 12, background: 'var(--dsw-alias-bg-layer-2)', maxHeight: '48vh', overflow: 'auto' }}>
+      <pre tabIndex={0} style={{ ...text, padding: 12, background: 'var(--dsw-alias-markdown-code-block)', maxHeight: '48vh', overflow: 'auto' }}>
         {JSON.stringify(value, null, 2)}
       </pre>
     </section>
@@ -237,13 +241,12 @@ function ReviewActions({ path, record, onSettled, saving, setSaving, refreshing 
   return (
     <div style={{ marginTop: 16, borderTop: line, paddingTop: 12 }}>
       {!applying && (
-        <label style={{ display: 'grid', gap: 6 }}>
+        <label className="sw-field">
           审阅意见（可选）
-          <textarea value={note} onChange={(event) => setNote(event.target.value)} disabled={saving} rows={2}
-            style={{ font: 'inherit', color: 'inherit', background: 'var(--dsw-alias-bg-layer-1)', border: line, padding: 8, resize: 'vertical' }} />
+          <textarea value={note} onChange={(event) => setNote(event.target.value)} disabled={saving} rows={2} />
         </label>
       )}
-      {error && <p role="alert" style={text}>{error}</p>}
+      {error && <p className="sw-error" role="alert" style={text}>{error}</p>}
       <div style={actions}>
         <Button variant="primary" disabled={saving || refreshing} onClick={() => void submit()}>
           {saving ? '正在保存…' : decision === 'approve' ? '确认批准' : '确认拒绝'}

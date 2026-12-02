@@ -1,24 +1,24 @@
+
 ## Why
 
-契约元数据 `packages/semantic-core/schema/model.json` 已定义资产的六个业务分区、每个分区的中英文标题与说明、以及每个字段的标签和说明，领域层也已有 `loadModelManifest` 读取能力。但浏览器端从未使用它：`packages/semantic-fullpage/src/asset-form.tsx:18-24` 另写了一份 `assetLabels`，表单被硬编码成四个分区，与契约分区的定义已经漂移——两份标签在 12 个字段上取值不同。
+资产表单手写分区和标签，与资产契约已产生漂移。审阅和后续对象工具也需要一致的字段路径解释。
 
 ## What Changes
 
-- 宿主提供只读的契约分区与字段元数据查询入口。
-- 资产编辑表单按契约定义的分区渲染，字段标签与说明取自契约元数据。
-- 移除前端硬编码的字段标签表，消除与契约元数据的双真源。
-- 身份维度在表单中只读，其余分区保持可编辑。
+- 资产表单从随 bundle 发布的契约元数据取得分区、标签和说明。
+- 统一 JSON Pointer 实例路径与契约路径的映射，复供审阅比较和诊断使用。
+- 按实际是否属于不可改的资产身份字段，提供只读或可编辑控件。
 
 ## Capabilities
 
 ### New Capabilities
 
-- `asset-schema-metadata`: 宿主向浏览器端提供契约分区、字段标签与字段说明的只读查询。
+- `asset-schema-metadata` 规定客户端元数据来源及字段路径解释。
 
 ### Modified Capabilities
 
-- `fullpage-asset-workflow`: 资产编辑表单 SHALL 按契约定义的分区渲染，字段标签与说明 SHALL 取自契约元数据，身份维度只读。
+- `fullpage-asset-workflow` 补充资产表单的契约分区及定位规则。
 
 ## Impact
 
-涉及语义插件宿主端的只读接口、插件构建的契约资源复制、语义插件与全页两处资产表单。不改动领域契约本身、`model.json` 内容、写入规则与既有写入接口路径。
+全页构建、资产表单及字段定位。目录写入继续走现有资产编辑接口。

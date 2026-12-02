@@ -64,6 +64,8 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     const history = editor.getByRole('region', { name: '资产历史' });
     const assetChoice = directory.getByRole('list', { name: '资产列表' }).getByRole('button', { name: /analytics\.orders/u });
     const decisions = (name) => detail.getByRole('button', { name, exact: true });
+    const reviewMarker = (status) => detail.getByText(status, { exact: true })
+      .evaluate((element) => getComputedStyle(element).borderInlineStartColor);
 
     await collapse.waitFor();
     await directory.getByRole('heading', { name: '资产目录' }).waitFor();
@@ -85,6 +87,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await tab('资产审批').click();
     await reviews.getByRole('button', { name: /analytics\.orders.*待审/u }).click();
     await detail.getByText('Original evidence', { exact: true }).waitFor();
+    const pendingMarker = await reviewMarker('待审');
     await detail.getByText('orders.sql#L1', { exact: true }).waitFor();
     await detail.getByText('审阅基线、提交补丁与完整候选', { exact: true }).click();
     const originalBase = await detail.getByRole('region', { name: '审阅基线' }).locator('pre').textContent();
@@ -129,8 +132,8 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await editor.getByText('资产已保存。', { exact: true }).waitFor();
     await history.getByText('人工编辑 · 已保存', { exact: true }).click();
     await history.getByText('确认展示名称', { exact: true }).waitFor();
-    await history.getByRole('rowheader', { name: '列 · id · notes', exact: true }).waitFor();
-    await history.getByRole('rowheader', { name: '列顺序', exact: true }).waitFor();
+    await history.getByRole('rowheader', { name: '列 · id · notes 新增', exact: true }).waitFor();
+    await history.getByRole('rowheader', { name: '列顺序 修改', exact: true }).waitFor();
     const [manual] = store.listAssetEdits(asset.id);
     assert.equal(manual.proposer, 'dsh-owner');
     assert.deepEqual(manual.apply.before, asset);
@@ -159,7 +162,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await decisions('取消').click();
     await decisions('拒绝提案').click();
     await decisions('确认拒绝').click();
-    await detail.getByText('已拒绝', { exact: true }).waitFor();
+    const rejectedMarker = await reviewMarker('已拒绝');
 
     await expand.click();
     assert.equal(await selectedSession.getAttribute('data-row-key'), session);
@@ -180,7 +183,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await decisions('批准更新').click();
     await detail.getByLabel('审阅意见（可选）').fill('按人工编辑后的基线批准');
     await decisions('确认批准').click();
-    await detail.getByText('已批准', { exact: true }).waitFor();
+    const approvedMarker = await reviewMarker('已批准');
 
     assert.equal(await selectedSession.getAttribute('data-row-key'), session);
     assert.equal((await host.stop()).code, 130);
@@ -205,6 +208,8 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await writeFile(approvalsFile, stringify({ ...applied, status: 'applying' }, { aliasDuplicateObjects: false }));
     await tab('资产目录').click();
     await tab('资产审批').click();
+    const applyingMarker = await reviewMarker('批准待结算');
+    assert.equal(new Set([pendingMarker, rejectedMarker, approvedMarker, applyingMarker]).size, 4);
     await decisions('继续批准').click();
     await decisions('确认批准').click();
     await detail.getByText('已批准', { exact: true }).waitFor();

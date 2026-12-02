@@ -1,11 +1,10 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useEffect, useRef, useState } from 'react';
-import { ProposalDetails, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
+import { ProposalDetails, ReviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import {
   assetCreationsPath, assetUpdatesPath, type AssetCreationSummary, type AssetUpdateSummary,
 } from '../../semantic-plugin/src/review-api.ts';
 
-export const reviewStatus = { pending: '待审', applying: '批准待结算', applied: '已批准', rejected: '已拒绝' };
 export const assetReviewKind = { asset: '创建', 'asset-update': '更新' };
 const priority = { applying: 0, pending: 1, applied: 2, rejected: 2 };
 const reviewPaths = { asset: assetCreationsPath, 'asset-update': assetUpdatesPath };
@@ -58,8 +57,8 @@ export function AssetReviews({ active, selected, onSelect, onSettled }: {
               <option value="all">全部</option><option value="open">待审及待结算</option><option value="closed">已结算</option>
             </select>
           </label>
-          {creations.error && <p role="alert">无法读取创建提案。{creations.error}</p>}
-          {updates.error && <p role="alert">无法读取更新提案。{updates.error}</p>}
+          {creations.error && <p className="sw-error" role="alert">无法读取创建提案。{creations.error}</p>}
+          {updates.error && <p className="sw-error" role="alert">无法读取更新提案。{updates.error}</p>}
           {loading && <p role="status">正在读取提案…</p>}
           {!loading && !records.length && <p>没有符合条件的提案。</p>}
           <ul aria-label="资产提案列表">
@@ -68,8 +67,11 @@ export function AssetReviews({ active, selected, onSelect, onSettled }: {
               return <li key={record.id}>
                 <button type="button" className="sw-row" aria-pressed={selected === value} disabled={saving}
                   onClick={() => selected === value ? setDetailRevision((revision) => revision + 1) : onSelect(value)}>
-                  <strong>{record.document.id}</strong>
-                  <span>{assetReviewKind[record.kind]} · {reviewStatus[record.status]}</span>
+                  <span className="sw-row-title">
+                    <strong>{record.document.id}</strong>
+                    {selected === value && <span className="sw-row-selected" aria-hidden="true">已选</span>}
+                  </span>
+                  <span>{assetReviewKind[record.kind]} · <ReviewStatus status={record.status} /></span>
                   <time dateTime={record.created_at}>{new Date(record.created_at).toLocaleString()}</time>
                 </button>
               </li>;
