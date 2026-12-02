@@ -1,6 +1,6 @@
 ## Context
 
-阶段 2 的 `KnowledgeStore` 在目录写锁内校验即将发布的 YAML。待审创建记录要求目标资产缺席，已应用记录要求目标存在。创建资产和结算审批因此需要一次目录校验同时看到两个候选文件。[阶段 2 存储设计](../archive/2026-12-01-add-knowledge-storage/design.md)
+阶段 2 的 `KnowledgeStore` 在目录写锁内校验即将发布的 YAML。待审创建记录要求目标资产缺席，已应用记录要求目标存在。创建资产和结算审批因此需要一次目录校验同时看到两个候选文件。[阶段 2 存储设计](../2026-12-01-add-knowledge-storage/design.md)
 
 参考 Myceloom 基线 `d0d83464a1377380dc2c533cbbbd7dbf6e4b2a91` 的 `server/changes/proposals.ts`、`server/changes/review.ts`、`server/change-repository.test.ts` 及 `shared/ids/ulid.ts`。本批次采用完整资产创建候选及现有变更记录状态。测试从临时空目录开始。
 

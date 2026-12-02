@@ -1,0 +1,196 @@
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
+import type { AssetCreationRecord } from 'dsh-semantic-core';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { assetCreationsPath, type AssetCreationSummary, type ReviewDecision, type ReviewRequest } from './review-api.ts';
+
+const statusLabel = { pending: '待审', applying: '批准待结算', applied: '已批准', rejected: '已拒绝' };
+const priority = { applying: 0, pending: 1, applied: 2, rejected: 2 };
+const line = '1px solid var(--dsw-alias-border-l2)';
+const subdued = 'var(--dsw-alias-label-secondary)';
+const heading: CSSProperties = { fontSize: '1rem', fontWeight: 600, margin: '0 0 12px' };
+const label: CSSProperties = { fontWeight: 600, margin: '16px 0 4px' };
+const text: CSSProperties = { margin: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' };
+
+type ReadState<Value> = { data: Value; error?: never } | { data?: never; error: string } | { data?: never; error?: never };
+
+async function request<Value>(url: URL, init?: RequestInit): Promise<Value> {
+  const response = await fetch(url, { cache: 'no-store', ...init });
+  if (response.ok) return await response.json() as Value;
+  const error = await response.json().catch(() => undefined) as {
+    message?: string;
+    diagnostics?: { path?: string; message: string }[];
+  } | undefined;
+  const details = error?.diagnostics?.map(({ path, message }) => [path, message].filter(Boolean).join(' ')).join('\n');
+  throw new Error(details || error?.message || `请求失败（${response.status}）。`);
+}
+
+function useReviewQuery<Value>(revision: number, id?: string) {
+  const [state, setState] = useState<ReadState<Value>>({});
+  useEffect(() => {
+    const controller = new AbortController();
+    const url = new URL(assetCreationsPath, document.baseURI);
+    if (id !== undefined) url.searchParams.set('id', id);
+    setState({});
+    void request<Value>(url, { signal: controller.signal }).then(
+      (data) => { if (!controller.signal.aborted) setState({ data }); },
+      (error: Error) => { if (!controller.signal.aborted) setState({ error: error.message }); },
+    );
+    return () => controller.abort();
+  }, [id, revision]);
+  return state;
+}
+
+function dateLabel(date: string) {
+  return new Date(date).toLocaleString();
+}
+
+export function AssetReviews() {
+  const [revision, setRevision] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const refresh = () => setRevision((current) => current + 1);
+  const [selected, setSelected] = useState<string>();
+  const list = useReviewQuery<AssetCreationSummary[]>(revision);
+  const records = list.data?.toSorted((a, b) =>
+    priority[a.status] - priority[b.status] || b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+
+  return (
+    <section aria-label="资产创建审阅" style={{ marginTop: 28, maxWidth: 1120, borderTop: line, paddingTop: 20 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
+        <h2 style={heading}>资产创建提案</h2>
+        <Button variant="outline" size="sm" disabled={saving} onClick={refresh}>刷新提案</Button>
+      </div>
+      {list.error && <p role="alert" style={text}>无法读取提案。{list.error}</p>}
+      {!list.error && !records && <p role="status">正在读取创建提案…</p>}
+      {records?.length === 0 && <p style={{ color: subdued }}>暂无资产创建提案。</p>}
+      {!!records?.length && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24, marginTop: 12, alignItems: 'flex-start' }}>
+          <ul aria-label="创建提案列表" style={{ flex: '1 1 225px', listStyle: 'none', margin: 0, padding: 0 }}>
+            {records.map((record) => (
+              <li key={record.id} style={{ borderBottom: line }}>
+                <Button variant={selected === record.id ? 'outline' : 'ghost'} aria-pressed={selected === record.id} disabled={saving}
+                  onClick={() => setSelected(record.id)} style={{ width: '100%', height: 'auto', padding: '10px 12px', textAlign: 'left', justifyContent: 'flex-start' }}>
+                  <span style={{ display: 'grid', gap: 4, minWidth: 0 }}>
+                    <strong style={{ overflowWrap: 'anywhere' }}>{record.document.id}</strong>
+                    <span style={{ color: subdued, fontSize: '.8rem', whiteSpace: 'normal' }}>
+                      {statusLabel[record.status]} · <time dateTime={record.created_at}>{dateLabel(record.created_at)}</time>
+                    </span>
+                  </span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <section aria-label="提案详情" style={{ flex: '3 1 430px', minWidth: 0, border: line, borderRadius: 'var(--dsw-radius-md, 8px)', padding: 16 }}>
+            {selected
+              ? <ProposalDetails key={selected} id={selected} revision={revision} refresh={refresh} saving={saving} setSaving={setSaving} />
+              : <p style={{ ...text, color: subdued }}>选择一条提案查看详情。</p>}
+          </section>
+        </div>
+      )}
+    </section>
+  );
+}
+
+interface ReviewControls {
+  saving: boolean;
+  setSaving: (saving: boolean) => void;
+}
+
+function ProposalDetails({ id, revision, refresh, ...controls }: ReviewControls & { id: string; revision: number; refresh: () => void }) {
+  const detail = useReviewQuery<AssetCreationRecord>(revision, id);
+  if (detail.error) return <p role="alert" style={text}>无法读取提案详情。{detail.error}</p>;
+  if (!detail.data) return <p role="status">正在读取提案详情…</p>;
+  const record = detail.data;
+  return (
+    <>
+      <h3 style={{ ...heading, overflowWrap: 'anywhere' }}>{record.document.id}</h3>
+      <p style={text}>{statusLabel[record.status]}</p>
+      <dl style={{ ...text, color: subdued, fontSize: '.85rem', marginTop: 10 }}>
+        <dt>变更 ID</dt><dd style={text}>{record.id}</dd>
+        {record.dsh_session_id && <><dt>来源会话</dt><dd style={text}>{record.dsh_session_id}</dd></>}
+      </dl>
+      <h4 style={label}>提案理由</h4>
+      <p style={text}>{record.rationale}</p>
+      <h4 style={label}>证据</h4>
+      {record.evidence?.length ? (
+        <ul style={{ margin: 0, paddingInlineStart: 20 }}>
+          {record.evidence.map(({ source, detail, locator }, index) => (
+            <li key={index} style={text}>
+              <strong>{source}</strong>
+              {detail && <div>{detail}</div>}
+              {locator && <code>{locator}</code>}
+            </li>
+          ))}
+        </ul>
+      ) : <p style={{ ...text, color: subdued }}>未提供证据。</p>}
+      <section aria-label="新增资产候选">
+        <h4 style={label}>新增资产候选</h4>
+        <pre tabIndex={0} style={{ ...text, padding: 12, background: 'var(--dsw-alias-bg-layer-2)', maxHeight: '48vh', overflow: 'auto' }}>
+          {JSON.stringify(record.proposal, null, 2)}
+        </pre>
+      </section>
+      {record.review && (
+        <>
+          <h4 style={label}>审阅记录</h4>
+          <p style={text}>{record.review.by} · <time dateTime={record.review.at}>{dateLabel(record.review.at)}</time></p>
+          {record.review.note && <p style={text}>{record.review.note}</p>}
+        </>
+      )}
+      {(record.status === 'pending' || record.status === 'applying') && (
+        <ReviewActions record={record} onSettled={refresh} {...controls} />
+      )}
+    </>
+  );
+}
+
+function ReviewActions({ record, onSettled, saving, setSaving }: ReviewControls & { record: AssetCreationRecord; onSettled: () => void }) {
+  const [decision, setDecision] = useState<ReviewDecision>();
+  const [note, setNote] = useState('');
+  const [error, setError] = useState<string>();
+  const applying = record.status === 'applying';
+  const actions: CSSProperties = { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 16 };
+
+  async function submit() {
+    if (!decision || saving) return;
+    setSaving(true);
+    setError(undefined);
+    const body: ReviewRequest = { id: record.id, decision, ...(note.trim() && !applying ? { note: note.trim() } : {}) };
+    try {
+      await request<AssetCreationRecord>(new URL(assetCreationsPath, document.baseURI), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      onSettled();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '无法保存审阅。');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!decision) {
+    return (
+      <div style={actions}>
+        <Button variant="primary" onClick={() => setDecision('approve')}>{applying ? '继续批准' : '批准创建'}</Button>
+        {!applying && <Button variant="outline" onClick={() => setDecision('reject')}>拒绝提案</Button>}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ marginTop: 16, borderTop: line, paddingTop: 12 }}>
+      {!applying && (
+        <label style={{ display: 'grid', gap: 6 }}>
+          审阅意见（可选）
+          <textarea value={note} onChange={(event) => setNote(event.target.value)} disabled={saving} rows={2}
+            style={{ font: 'inherit', color: 'inherit', background: 'var(--dsw-alias-bg-layer-1)', border: line, padding: 8, resize: 'vertical' }} />
+        </label>
+      )}
+      {error && <p role="alert" style={text}>{error}</p>}
+      <div style={actions}>
+        <Button variant="primary" disabled={saving} onClick={() => void submit()}>
+          {saving ? '正在保存…' : decision === 'approve' ? '确认批准' : '确认拒绝'}
+        </Button>
+        <Button variant="outline" disabled={saving} onClick={() => { setDecision(undefined); setError(undefined); }}>取消</Button>
+      </div>
+    </div>
+  );
+}

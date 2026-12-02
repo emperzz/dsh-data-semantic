@@ -65,6 +65,7 @@ try {
 
   const home = resolve(root, process.env.SEMANTIC_DSH_HOME || '.dsh');
   process.env.DSH_HOME = home;
+  process.env.SEMANTIC_CATALOG_ROOT = resolve(root, process.env.SEMANTIC_CATALOG_ROOT || join(home, 'knowledge'));
   process.env.DSH_TELEMETRY_DISABLED = '1';
   process.chdir(root);
 

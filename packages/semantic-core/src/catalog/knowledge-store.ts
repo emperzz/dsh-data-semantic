@@ -15,6 +15,7 @@ import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
+import type { SchemaBundle } from "../validation/types.ts";
 import { catalogDirectories, scanDocuments, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
@@ -124,12 +125,13 @@ function invalidMetadata(source: string, path: string, message: string): Knowled
 /** File-backed knowledge storage for domain services. */
 export class KnowledgeStore {
   readonly #root: string;
-  readonly #bundle = getSchemaBundle();
+  readonly #bundle: SchemaBundle;
 
-  constructor(catalogRoot: string) {
+  constructor(catalogRoot: string, { bundle = getSchemaBundle() }: { bundle?: SchemaBundle } = {}) {
     if (!catalogRoot.trim()) {
       throw storageError("catalog", catalogRoot, "STORAGE_ROOT", "An explicit catalog directory is required");
     }
+    this.#bundle = bundle;
     const root = resolve(catalogRoot);
     try {
       mkdirSync(root, { recursive: true });
@@ -177,9 +179,10 @@ export class KnowledgeStore {
   submitAssetCreation(input: AssetCreationInput): AssetCreationRecord {
     const source = this.#directory("change");
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset creation request");
-    const { asset, proposer, rationale, evidence } = this.#copy("change", input);
+    const { asset, proposer, rationale, evidence, dshSessionId } = this.#copy("change", input);
     requireText(proposer, source, "/proposer");
     requireText(rationale, source, "/rationale");
+    if (dshSessionId !== undefined) requireText(dshSessionId, source, "/dsh_session_id");
     const candidate = this.#validateDocument("asset", asset);
     const id = asString(candidate.id);
     const assetWrite = this.#projection("asset", fileNameFor("asset", id, candidate), candidate, assetCreationYaml);
@@ -204,6 +207,7 @@ export class KnowledgeStore {
         proposer,
         rationale,
         ...(evidence === undefined ? {} : { evidence }),
+        ...(dshSessionId === undefined ? {} : { dsh_session_id: dshSessionId }),
         created_at: new Date(now).toISOString(),
       };
       this.#validateDocument("change", record);

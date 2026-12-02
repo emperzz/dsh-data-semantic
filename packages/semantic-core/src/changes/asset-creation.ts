@@ -5,6 +5,7 @@ export interface AssetCreationInput {
   proposer: string;
   rationale: string;
   evidence?: ChangeEvidence[];
+  dshSessionId?: string;
 }
 
 export interface AssetCreationReviewInput {

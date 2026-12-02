@@ -94,6 +94,8 @@ export interface ChangeRecord {
    * readers MUST treat it as optional, never require it.
    */
   thread?: string;
+  /** Session identity supplied by DeepSeek Harness when the tool was executed. */
+  dsh_session_id?: string;
   /**
    * Trusted host-bound tool call that produced this record and the item's
    * position in that call. Written before the receipt can be lost, so a

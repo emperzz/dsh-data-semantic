@@ -1,22 +1,44 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import { HostConnectionService } from '@deepseek-ai/dsh-client-connection';
+import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt';
+import { ToolsService } from '@deepseek-ai/dsh-tools';
+import { KnowledgeStore } from 'dsh-semantic-core';
+import { stringify } from 'yaml';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
 
-test('the DSH Connection exposes the read-only status only while the plugin is mounted', async (t) => {
+async function setup(t) {
+  const home = await mkdtemp(join(tmpdir(), 'semantic-plugin-'));
+  const catalogRoot = join(home, 'knowledge');
   const root = new Context();
-  t.after(() => root.fiber.dispose());
+  t.after(async () => {
+    await root.fiber.dispose();
+    await rm(home, { recursive: true, force: true });
+  });
   const provider = root.plugin((ctx) => { new HostConnectionService(ctx, [], {}); });
   await provider.await();
+  await root.plugin(SystemPrompt).await();
+  await root.plugin(ToolsService).await();
   const connection = root.get('connection');
   const shared = connection.createSharedFetchHandler('/api');
+  return {
+    catalogRoot, connection, shared, tools: root.get('tools'),
+    mount: () => root.plugin(workbench, { catalogRoot }),
+  };
+}
+
+test('the DSH Connection exposes the read-only status only while the plugin is mounted', async (t) => {
+  const { connection, shared, mount } = await setup(t);
   const query = (method = 'GET') => shared.fetch(
     new Request('http://127.0.0.1/api/semantic-workbench.status', { method }), connection.browserPeer,
   );
 
   assert.equal((await query()).status, 404);
-  const plugin = root.plugin(workbench);
+  const plugin = mount();
   await plugin.await();
   const response = await query();
   assert.equal(response.status, 200);
@@ -25,4 +47,99 @@ test('the DSH Connection exposes the read-only status only while the plugin is m
   assert.equal((await query('POST')).status, 404);
   await plugin.dispose();
   assert.equal((await query()).status, 404);
+});
+
+test('DSH tool and owner review route use the same catalog and bind trusted actors', async (t) => {
+  const { catalogRoot, connection, shared, tools, mount } = await setup(t);
+  const api = 'http://127.0.0.1/api/semantic-workbench.asset-creations';
+  const query = (id) => shared.fetch(new Request(id ? `${api}?id=${id}` : api), connection.browserPeer);
+  const decision = (body, peer = connection.browserPeer) => shared.fetch(new Request(api, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), peer);
+  const plugin = mount();
+  await plugin.await();
+  const tool = tools.get('submit_asset_creation');
+  assert.ok(tool, 'the host registered the proposal tool');
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  store.create('field', field);
+  const asset = {
+    schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
+    table_name: 'orders', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
+  };
+  const args = { asset, rationale: 'Register orders', evidence: [{ source: 'ddl', locator: 'orders.sql:1' }] };
+  const sessionId = 'session-ff4bbb03-c5b1-4ecd-bb48-7f421aa8a21e';
+  const exec = { agent: { session: { id: sessionId } }, signal: new AbortController().signal };
+  await assert.rejects(tool.execute(args, { ...exec, agent: undefined }), /session/iu);
+  await assert.rejects(tool.execute({ ...args, dsh_session_id: 'session-forged' }, exec), /dsh_session_id/u);
+  await assert.rejects(tool.execute({ ...args, evidence: [{ source: 'made_up' }] }, exec), /evidence/u);
+  await assert.rejects(tool.execute({ ...args, asset: { ...asset, columns: [] } }, exec), /columns/u);
+  assert.deepEqual(store.listAssetCreations(), []);
+  assert.deepEqual(store.list('asset'), []);
+
+  const receipt = await tool.execute(args, exec);
+  const { id } = receipt;
+  assert.match(id, /^[0-9A-HJKMNP-TV-Z]{26}$/u);
+  assert.equal(receipt.status, 'pending');
+  assert.equal((await query('does-not-exist')).status, 404);
+  const list = await (await query()).json();
+  assert.deepEqual(list.map(({ id, document, status }) => ({ id, document, status })), [
+    { id, document: { type: 'asset', id: asset.id }, status: 'pending' },
+  ]);
+  assert.ok(!('proposal' in list[0]));
+  const detail = await (await query(id)).json();
+  assert.equal(detail.dsh_session_id, sessionId);
+  assert.equal(detail.proposer, 'dsh-assistant');
+  assert.equal(detail.rationale, args.rationale);
+  assert.deepEqual(detail.evidence, args.evidence);
+  assert.deepEqual(detail.proposal, asset);
+  assert.equal(store.get('asset', asset.id), undefined);
+
+  const approve = { id, decision: 'approve', note: 'Verified against DDL' };
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  assert.equal((await decision(approve, guest)).status, 403);
+  assert.equal((await decision({ ...approve, by: 'forged' })).status, 400);
+  assert.equal((await decision({ ...approve, decision: 'delete' })).status, 400);
+  assert.equal(store.getAssetCreation(id).status, 'pending');
+  const approved = await decision(approve);
+  assert.equal(approved.status, 200);
+  const settled = await approved.json();
+  assert.equal(settled.review.by, 'dsh-owner');
+  assert.equal(settled.review.note, approve.note);
+  assert.deepEqual(settled.apply.after, asset);
+  assert.deepEqual(await (await decision({ ...approve, note: 'Retry' })).json(), settled);
+  assert.equal((await decision({ id, decision: 'reject' })).status, 409);
+  assert.deepEqual(store.getAssetCreation(id), settled);
+  assert.deepEqual(store.get('asset', asset.id), asset);
+
+  await plugin.dispose();
+  assert.equal((await query()).status, 404);
+  assert.equal(tools.get('submit_asset_creation'), undefined);
+});
+
+test('owner approval resumes an applying record with the original review', async (t) => {
+  const { catalogRoot, connection, shared, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  store.create('field', field);
+  const asset = {
+    schema_version: '4.1', id: 'orders', kind: 'table', table_name: 'orders',
+    source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
+  };
+  const record = store.submitAssetCreation({ asset, proposer: 'dsh-assistant', rationale: 'Register orders' });
+  const review = { by: 'dsh-owner', outcome: 'approved', at: record.created_at, note: 'First review' };
+  const applying = { ...record, status: 'applying', review, apply: { at: review.at, after: asset } };
+  // Crash fixture at the persisted-intent boundary. The lock is already released.
+  await writeFile(join(catalogRoot, 'changes', `${record.id}.yaml`), stringify(applying, { aliasDuplicateObjects: false }));
+  const call = (request) => shared.fetch(request, connection.browserPeer);
+  const api = 'http://127.0.0.1/api/semantic-workbench.asset-creations';
+  assert.equal((await (await call(new Request(`${api}?id=${record.id}`))).json()).status, 'applying');
+  const response = await call(new Request(api, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: record.id, decision: 'approve', note: 'Retry should preserve the first review' }),
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ...applying, status: 'applied' });
+  assert.deepEqual(store.get('asset', asset.id), asset);
 });

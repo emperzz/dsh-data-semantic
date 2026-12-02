@@ -13,7 +13,8 @@ test('the launcher resolves the pinned CLI and composes the workspace bundle in 
   const unrelatedHome = join(root, 'cordis.patch.yml');
   writeFileSync(unrelatedHome, '[] # outside the project profile\n');
   const home = join(root, 'project home');
-  const env = { ...process.env, DSH_HOME: root, SEMANTIC_DSH_HOME: home };
+  const catalogRoot = join(root, 'catalog');
+  const env = { ...process.env, DSH_HOME: root, SEMANTIC_DSH_HOME: home, SEMANTIC_CATALOG_ROOT: catalogRoot };
 
   const version = spawnSync(process.execPath, ['scripts/dev.mjs', '--version'], { encoding: 'utf8', env });
   assert.equal(version.status, 0, version.stderr);
@@ -23,6 +24,8 @@ test('the launcher resolves the pinned CLI and composes the workspace bundle in 
   assert.equal(dump.status, 0, dump.stderr);
   const rows = [...dump.stdout.matchAll(/^- id: semantic-workbench\r?\n {2}name: (\S+)\r?$/gmu)];
   assert.deepEqual(rows.map((entry) => entry[1]), ['dsh-semantic-plugin']);
+  const config = dump.stdout.split(/^- id: semantic-workbench\r?$/mu)[1].split(/^- id: /mu)[0];
+  assert.match(config, /catalogRoot: !!js process\.env\.SEMANTIC_CATALOG_ROOT/u);
   const profile = JSON.parse(readFileSync(join(home, 'profiles', 'semantic-workbench', 'package.json'), 'utf8'));
   assert.equal(profile.dsh.profile.bundles.at(-1), 'dsh-semantic-plugin');
   assert.equal(readFileSync(unrelatedHome, 'utf8'), '[] # outside the project profile\n');
