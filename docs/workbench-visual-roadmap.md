@@ -8,7 +8,7 @@
 
 | 序号 | 变更 | 目录 | 依赖 | 独立验收点 |
 | --- | --- | --- | --- | --- |
-| 1 | 修复插件面板样式泄漏 | `openspec/changes/fix-plugin-panel-style-leak` | 无 | 标准 DSH Web 的语义插件面板里差异表与快照块有样式 |
+| 1 | 修复插件面板样式泄漏 | `openspec/changes/fix-plugin-panel-style-leak` | 无 | 标准 DSH Web 的语义插件面板注入工作台共享样式，共享类与变量在面板内可解析 |
 | 2 | 工作台主题与 token | `openspec/changes/align-workbench-theme-tokens` | 1 | 工作台与原生会话在明暗两种模式下共用一套配色 |
 | 3 | 分区与字段元数据驱动 | `openspec/changes/derive-asset-sections-from-model` | 1 | 表单按契约六分区渲染，字段标签与说明取自契约 |
 | 4 | 审阅交互移植 | `openspec/changes/port-review-interaction-patterns` | 3 | 叶子级差异、分区计数、定位反馈、兄弟冲突并显、批准门控 |
@@ -95,7 +95,7 @@ api/semantic-workbench.metric-proposals
 
 ### 构建约束
 
-- `packages/semantic-plugin/build.mjs` 的客户端构建**没有样式表 loader**，这是插件侧组件大量使用内联样式的根因。变更 1 为其加入 `loader: { '.css': 'text' }`。
+- `packages/semantic-plugin/build.mjs` 的客户端构建原**没有样式表 loader**，这是插件侧组件大量使用内联样式的根因。变更 1 已为其加入 `loader: { '.css': 'text' }`，并把跨 bundle 复用的内容类移到 `packages/semantic-plugin/src/workbench.css`，由插件与全页两个客户端入口注入同一份来源。
 - `packages/semantic-fullpage/build.mjs:12` 已有 `loader: { '.css': 'text' }`，样式以文本形式在运行时注入 `document.head`。全页 build 未把 `@deepseek-ai/dsh-client-ui-layout` 列为 external，深引的 `stores.ts`、`service.ts`、`theme-presenter.ts` 会被内联进产物；这是**有意保留**的——外部化后运行时能否按深路径解析模块 id 未经验证。
 - 本批不引入 CSS Modules。工作台样式是跨组件的语义类，保持全局样式表。
 

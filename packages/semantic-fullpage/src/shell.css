@@ -1,0 +1,78 @@
+/*
+ * Full-page workbench shell and layout.
+ *
+ * Only the frame chrome belongs here. The shared workbench visuals live in
+ * packages/semantic-plugin/src/workbench.css and are injected by both client
+ * entries, so the panel and this shell render the same content.
+ */
+
+.sw-frame {
+  display: grid;
+  grid-template: 55px minmax(0, 1fr) auto / var(--sw-sidebar) minmax(0, 1fr);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--sw-bg);
+  color: var(--sw-text);
+}
+.sw-frame [hidden] { display: none; }
+.sw-sidebar {
+  grid-area: 1 / 1 / 4 / 2;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--dsw-specific-sidebar-fill);
+  border-inline-end: 1px solid var(--sw-border);
+}
+.sw-nav { display: grid; flex: none; gap: 4px; padding: 15px 12px 10px; border-bottom: 1px solid var(--sw-border); }
+.sw-nav[data-compact] { padding-inline: 5px; }
+.sw-nav button {
+  cursor: pointer; font: inherit; color: inherit; background: transparent; text-align: start;
+  padding: 8px 9px; border: 1px solid transparent; border-radius: 5px; font-weight: 600;
+}
+.sw-nav[data-compact] button { text-align: center; padding-inline: 1px; }
+.sw-nav button:hover { background: var(--sw-surface); }
+.sw-nav button[aria-current="page"] { color: var(--sw-accent); background: var(--sw-selected); border-color: var(--sw-accent); }
+.sw-native-sidebar { flex: 1; min-height: 0; }
+.sw-top {
+  grid-area: 1 / 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 clamp(12px, 2.2vw, 30px);
+  border-bottom: 1px solid var(--sw-border);
+}
+.sw-top h1 { font-size: 17px; font-weight: 650; margin: 0 auto 0 0; }
+.sw-content { grid-area: 2 / 2; display: flex; min-width: 0; min-height: 0; position: relative; }
+.sw-main { display: flex; flex: 1 1 0; min-width: 0; min-height: 0; container-type: inline-size; }
+.sw-panes, .sw-pane, .sw-native-panel { flex: 1; min-width: 0; min-height: 0; width: 100%; height: 100%; }
+.sw-pane { overflow: auto; }
+.sw-native-panel { display: flex; flex-direction: column; }
+.sw-chat {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 clamp(310px, 34vw, 530px);
+  min-width: 0;
+  min-height: 0;
+  background: var(--sw-bg);
+  border-inline-start: 1px solid var(--sw-border);
+}
+.sw-rightbar { position: relative; flex: 0 0 var(--sw-rightbar); min-height: 0; }
+.sw-bottom { grid-area: 3 / 2; }
+.sw-overlay { position: absolute; inset: 0; z-index: 25; pointer-events: none; }
+.sw-frame[data-narrow] { grid-template-columns: 0 minmax(0, 1fr); }
+.sw-frame[data-narrow] .sw-sidebar { position: absolute; inset: 55px auto 0 0; width: var(--sw-sidebar); z-index: 12; box-shadow: 3px 0 18px #0003; }
+@media (max-width: 1010px) {
+  .sw-chat { position: absolute; inset: 0 0 0 auto; width: min(100%, 530px); z-index: 10; }
+  .sw-rightbar { z-index: 11; }
+}
+.sw-page, .sw-metric { padding: clamp(12px, 2.1vw, 30px); box-sizing: border-box; }
+.sw-page h2 { font-size: 25px; font-weight: 680; margin: 0; }
+.sw-page h3 { font-size: 20px; margin: 0 0 4px; }
+.sw-page h4 { font-size: 14px; font-weight: 650; margin: 18px 0 7px; }
+.sw-page p { overflow-wrap: anywhere; }
+.sw-frame :is(button, summary, input, select, textarea, [tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--sw-accent); outline-offset: 2px;
+}

@@ -11,9 +11,11 @@ import type { HostObservable, InjectFace, PropsRenderSlots, PropsRuntime, PropsS
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { readSelection, useSelection, writeSelection } from '../../semantic-plugin/src/browser-state.ts';
 import { ProposalReviews } from '../../semantic-plugin/src/proposal-reviews.tsx';
+import { injectStyle } from '../../semantic-plugin/src/style.ts';
+import { injectWorkbenchStyles } from '../../semantic-plugin/src/workbench-styles.ts';
 import { AssetDirectory } from './asset-directory.tsx';
 import { AssetReviews } from './asset-reviews.tsx';
-import stylesheet from './workbench.css';
+import shellStyles from './shell.css';
 
 export const name = 'semantic-workbench-fullpage';
 export const inject = ['slots', 'theme'];
@@ -29,6 +31,8 @@ const children = {
 
 const tabs = { assets: '资产目录', reviews: '资产审批', metrics: '指标提案' };
 type Tab = keyof typeof tabs;
+/** Marks the full-page shell stylesheet in the document. */
+const shellStyleAttribute = 'data-semantic-workbench-shell-style';
 type FrameControls = {
   conversation: HostObservable<boolean>;
   setConversation: (value: boolean) => void;
@@ -122,13 +126,12 @@ function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversat
 
 export function apply(ctx: Context): void {
   ctx.effect(() => {
-    const style = document.createElement('style');
-    style.textContent = stylesheet;
-    document.head.append(style);
+    const disposeShared = injectWorkbenchStyles();
+    const disposeShell = injectStyle(shellStyleAttribute, shellStyles);
     const presenter = new ThemePresenter();
     presenter.apply(ctx.theme.getTheme());
     const stopTheme = ctx.on('theme/change', (theme) => presenter.apply(theme));
-    return () => { stopTheme(); presenter.dispose(); style.remove(); };
+    return () => { stopTheme(); presenter.dispose(); disposeShared(); disposeShell(); };
   });
 
   ctx.effect(() => {

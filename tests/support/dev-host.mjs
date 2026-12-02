@@ -16,15 +16,15 @@ export async function hostFixture(t) {
   });
   return {
     home,
-    start: (port, environment) => {
-      const instance = startHost(home, port, environment);
+    start: (port, environment, options) => {
+      const instance = startHost(home, port, environment, options);
       instances.push(instance);
       return instance;
     },
   };
 }
 
-export function startHost(home, port = 0, environment = {}) {
+export function startHost(home, port = 0, environment = {}, options = {}) {
   const env = { ...process.env, SEMANTIC_DSH_HOME: home };
   for (const name of Object.keys(env)) {
     if (/^(DEEPSEEK_|OPENAI_|ANTHROPIC_|GEMINI_|DSH_)|_API_KEY$|^SEMANTIC_CATALOG_ROOT$/iu.test(name)) delete env[name];
@@ -34,6 +34,7 @@ export function startHost(home, port = 0, environment = {}) {
   const child = spawn(process.execPath, [
     '--import', `data:text/javascript,${encodeURIComponent(shutdown)}`,
     'scripts/dev.mjs', '--port', String(port),
+    ...(options.profile ? ['--profile', options.profile] : []),
   ], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.setEncoding('utf8');

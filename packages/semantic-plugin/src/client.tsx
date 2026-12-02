@@ -7,6 +7,7 @@ import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { useEffect, useState } from 'react';
 import { AssetEditor } from './asset-editor.tsx';
 import { ProposalReviews } from './proposal-reviews.tsx';
+import { injectWorkbenchStyles } from './workbench-styles.ts';
 import { isWorkbenchStatus, statusPath } from './status.ts';
 
 const panelId = 'semantic-workbench' as MainPanelId;
@@ -70,6 +71,8 @@ function WorkbenchIcon({ size }: PropsRuntime<'sidebar.panellist'>) {
 }
 
 export function apply(ctx: Context): void {
+  ctx.effect(() => injectWorkbenchStyles());
+
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: panelId,
