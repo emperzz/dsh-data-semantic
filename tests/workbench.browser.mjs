@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { generateUlid, KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
 import { parse, stringify } from 'yaml';
+import { IDENTITY_KEYS } from '../packages/semantic-core/src/changes/keys.ts';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
@@ -16,13 +17,16 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
   const asset = {
     schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
     table_name: 'orders', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
+    grain_columns: [['id']], partitioning: { keys: ['id'], type: 'range' },
+    upstream: [{ locator: 'raw.orders', note: 'Legacy feed' }],
+    known_issues: [{ description: 'Known synthetic issue', severity: 'low', since: '2026-12-02', reference: 'ticket-1' }],
   };
   store.create('field', field);
   store.create('asset', asset);
   const updated = { ...asset, display_name: 'Audited human title', columns: [
     { ...asset.columns[0], notes: 'Reviewed primary identifier' },
     { name: 'order_id_copy', data_type: 'bigint', field_id: field.id, nullable: false },
-  ] };
+  ], tags: ['audited'] };
   const proposal = { description: 'Verified asset description' };
   const model = await proposalModel(t, {
     'submit-first-update': { asset_id: asset.id, proposal, rationale: 'Original evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }] },
@@ -100,40 +104,77 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await assetChoice.click();
     await editor.getByRole('table', { name: '资产列' }).getByText('bigint').waitFor();
     await editor.getByRole('button', { name: '编辑资产' }).click();
+    const modelSource = JSON.parse(await readFile(new URL('../packages/semantic-core/schema/model.json', import.meta.url), 'utf8'));
+    const sections = editor.locator('.sw-form-section');
+    assert.deepEqual(await sections.locator(':scope > legend').allTextContents(), modelSource.groups.map(({ label }) => label));
+    for (const group of modelSource.groups) {
+      const section = editor.getByRole('group', { name: group.label, exact: true });
+      await section.getByText(group.description, { exact: true }).waitFor();
+      const fields = group.fields.filter(({ path }) => !path.includes('.'));
+      assert.deepEqual(
+        await section.locator(':scope > [data-field-path], :scope > .sw-field > [data-field-path]').evaluateAll(
+          (controls) => controls.map((control) => control.getAttribute('data-field-path')),
+        ),
+        fields.map(({ path }) => '/' + path),
+      );
+      for (const field of fields) {
+        await section.getByText(field.description, { exact: true }).waitFor();
+      }
+    }
+    const identity = editor.getByRole('group', { name: '身份', exact: true });
+    const immutable = await identity.locator('input[readonly]').evaluateAll(
+      (controls) => controls.map((control) => control.getAttribute('data-field-path').slice(1)),
+    );
+    assert.deepEqual(immutable, IDENTITY_KEYS.asset);
     await editor.getByRole('button', { name: '添加标签', exact: true }).click();
     await editor.getByRole('button', { name: '移除标签 1', exact: true }).click();
     assert.equal(await editor.getByRole('button', { name: '保存资产' }).isDisabled(), true);
-    await editor.getByLabel('展示名称').fill(updated.display_name);
+    await identity.getByLabel('展示名', { exact: true }).fill(updated.display_name);
+    await identity.getByRole('button', { name: '添加标签', exact: true }).click();
+    await identity.getByLabel('标签', { exact: true }).fill(updated.tags[0]);
     await tab('指标提案').click();
     await page.getByRole('region', { name: '指标提案审阅' }).waitFor();
     await tab('资产目录').click();
-    assert.equal(await editor.getByLabel('展示名称').inputValue(), updated.display_name);
+    assert.equal(await identity.getByLabel('展示名', { exact: true }).inputValue(), updated.display_name);
     const firstColumn = editor.getByRole('group', { name: '列 1', exact: true });
-    await firstColumn.getByLabel('列说明').fill(updated.columns[0].notes);
+    const columnMetadata = modelSource.groups.find(({ id }) => id === 'structure').fields;
+    for (const field of columnMetadata.filter(({ path }) => path.startsWith('columns[].') && path !== 'columns[].metric_id')) {
+      const control = firstColumn.getByLabel(field.label, { exact: true });
+      assert.equal(await control.getAttribute('data-field-path'), field.path.replace('columns[].', '/columns/0/'));
+      await firstColumn.getByText(field.description, { exact: true }).waitFor();
+    }
+    const partition = editor.locator('[data-field-path="/partitioning"]');
+    assert.equal(await partition.getByLabel('分区键', { exact: true }).inputValue(), 'id');
+    assert.equal(await partition.getByLabel('分区类型', { exact: true }).inputValue(), 'range');
+    const lineage = editor.getByRole('group', { name: '血缘', exact: true });
+    assert.equal(await lineage.getByLabel('未建档上游标识', { exact: true }).inputValue(), 'raw.orders');
+    const quality = editor.getByRole('group', { name: '质量', exact: true });
+    assert.equal(await quality.getByLabel('起始日期', { exact: true }).inputValue(), '2026-12-02');
+    await firstColumn.getByLabel('本表说明', { exact: true }).fill(updated.columns[0].notes);
     const wrongReference = '01K00000000000000000000002';
-    await firstColumn.getByLabel('字段 ID', { exact: true }).fill(wrongReference);
+    await firstColumn.getByLabel('逻辑字段 ID', { exact: true }).fill(wrongReference);
     await editor.getByRole('button', { name: '保存资产' }).click();
     await editor.getByRole('button', { name: '定位 /columns/0/field_id', exact: true }).click();
-    assert.equal(await firstColumn.getByLabel('字段 ID', { exact: true }).evaluate((control) => control === document.activeElement), true);
+    assert.equal(await firstColumn.getByLabel('逻辑字段 ID', { exact: true }).evaluate((control) => control === document.activeElement), true);
     assert.deepEqual(store.listAssetEdits(asset.id), []);
     assert.deepEqual(store.get('asset', asset.id), asset);
-    await firstColumn.getByLabel('字段 ID', { exact: true }).fill(field.id);
+    await firstColumn.getByLabel('逻辑字段 ID', { exact: true }).fill(field.id);
     const addColumn = editor.getByRole('button', { name: '添加列', exact: true });
     await addColumn.click();
     await editor.getByRole('button', { name: '移除列 2', exact: true }).click();
     await addColumn.click();
     const secondColumn = editor.getByRole('group', { name: '列 2', exact: true });
-    await secondColumn.getByLabel('列名').fill(updated.columns[1].name);
+    await secondColumn.getByLabel('表内字段名', { exact: true }).fill(updated.columns[1].name);
     await secondColumn.getByLabel('数据类型').fill(updated.columns[1].data_type);
-    await secondColumn.getByLabel('字段 ID', { exact: true }).fill(field.id);
-    await secondColumn.getByLabel('允许空值').selectOption('false');
+    await secondColumn.getByLabel('逻辑字段 ID', { exact: true }).fill(field.id);
+    await secondColumn.getByLabel('可空', { exact: true }).selectOption('false');
     await editor.getByLabel('编辑说明（可选）').fill('确认展示名称');
     await editor.getByRole('button', { name: '保存资产' }).click();
     await editor.getByText('资产已保存。', { exact: true }).waitFor();
     await history.getByText('人工编辑 · 已保存', { exact: true }).click();
     await history.getByText('确认展示名称', { exact: true }).waitFor();
-    await history.getByRole('rowheader', { name: '列 · id · notes 新增', exact: true }).waitFor();
-    await history.getByRole('rowheader', { name: '列顺序 修改', exact: true }).waitFor();
+    await history.getByRole('rowheader', { name: '字段列表 · id · 本表说明 新增', exact: true }).waitFor();
+    await history.getByRole('rowheader', { name: '字段列表顺序 修改', exact: true }).waitFor();
     const [manual] = store.listAssetEdits(asset.id);
     assert.equal(manual.proposer, 'dsh-owner');
     assert.deepEqual(manual.apply.before, asset);
@@ -174,7 +215,11 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await reviews.getByRole('button', { name: /analytics\.orders.*待审/u }).click();
     await detail.getByText('Refreshed evidence', { exact: true }).waitFor();
     const diff = detail.getByRole('region', { name: '资产前后差异' });
-    const description = diff.getByRole('row').filter({ hasText: 'description' });
+    const descriptionLabel = diff.getByRole('rowheader', { name: '描述 新增', exact: true });
+    const description = descriptionLabel.locator('..');
+    const descriptionMetadata = modelSource.groups[1].fields.find(({ path }) => path === 'description');
+    assert.equal(await descriptionLabel.getAttribute('title'), descriptionMetadata.description);
+    assert.equal(await diff.getByRole('rowheader', { name: '语义', exact: true }).getAttribute('title'), modelSource.groups[1].description);
     await description.getByText('未设置', { exact: true }).waitFor();
     await description.getByText(proposal.description, { exact: true }).waitFor();
     await detail.getByText('审阅基线、提交补丁与完整候选', { exact: true }).click();
@@ -224,7 +269,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     // Another writer wins after the form is opened. Reload must obtain a new baseline.
     await tab('资产目录').click();
     await editor.getByRole('button', { name: '编辑资产' }).click();
-    await editor.getByLabel('展示名称').fill('Uncommitted title');
+    await editor.getByLabel('展示名', { exact: true }).fill('Uncommitted title');
     const external = { ...applied.apply.after, display_name: 'Externally saved title' };
     store.editAsset({ id: generateUlid(Date.now()), assetId: asset.id, before: applied.apply.after, after: external, by: 'second-owner' });
     await editor.getByRole('button', { name: '保存资产' }).click();

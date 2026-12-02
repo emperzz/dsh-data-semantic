@@ -170,9 +170,9 @@ test('the full-page workbench follows the DSH theme beside the native session', 
       assert.equal(await proposal.evaluate((element) => element.matches(':focus-visible')), true);
       assert.equal(await proposal.getAttribute('aria-pressed'), 'true');
       await proposal.getByText('已选', { exact: true }).waitFor({ timeout: 3_000 });
-      await diff.getByRole('rowheader', { name: 'description 删除' }).waitFor();
-      await diff.getByRole('rowheader', { name: 'usage_notes 新增' }).waitFor();
-      await diff.getByRole('rowheader', { name: '列 · id · notes 修改' }).waitFor();
+      await diff.getByRole('rowheader', { name: '描述 删除' }).waitFor();
+      await diff.getByRole('rowheader', { name: '使用说明 新增' }).waitFor();
+      await diff.getByRole('rowheader', { name: '字段列表 · id · 本表说明 修改' }).waitFor();
 
       const visuals = await reviews.evaluate(readVisuals);
       palettes.push(visuals);

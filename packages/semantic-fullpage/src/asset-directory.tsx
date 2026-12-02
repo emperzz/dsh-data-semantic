@@ -1,11 +1,12 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useEffect, useState } from 'react';
 import { AssetDiff } from '../../semantic-plugin/src/asset-diff.tsx';
+import { resolveAssetPath } from '../../semantic-plugin/src/asset-metadata.ts';
 import { ProposalDocument, requestWorkbench, reviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import {
   assetEditsPath, assetsPath, type AssetEditorDetail, type AssetHistoryEntry, type AssetSummary,
 } from '../../semantic-plugin/src/review-api.ts';
-import { AssetForm, assetLabels, MutationError } from './asset-form.tsx';
+import { AssetForm, MutationError } from './asset-form.tsx';
 import { assetReviewKind } from './asset-reviews.tsx';
 
 type Values = Record<string, unknown>;
@@ -110,11 +111,11 @@ function AssetRecord({ id, revision, busy, setBusy, onOpenReview, onUpdated }: {
       <div><h3>{String(asset.display_name ?? id)}</h3><code>{id}</code></div>
       {!editing && <Button variant="primary" size="sm" disabled={busy || applying} onClick={() => { setEditing(true); setMessage(''); }}>编辑资产</Button>}
     </header>
-    <dl className="sw-metadata">
+    {!editing && <dl className="sw-metadata">
       {['kind', 'database', 'table_name', 'source_system', 'schema_version'].map((key) => (
-        <div key={key}><dt>{assetLabels[key]}</dt><dd>{key === 'kind' ? kindLabel[String(asset[key])] : String(asset[key] ?? '未设置')}</dd></div>
+        <div key={key}><dt>{resolveAssetPath(key)?.field.label}</dt><dd>{key === 'kind' ? kindLabel[String(asset[key])] : String(asset[key] ?? '未设置')}</dd></div>
       ))}
-    </dl>
+    </dl>}
     {message && <p role="status">{message}</p>}
     {editing
       ? <AssetForm key={detail.data.editId} detail={detail.data} busy={busy} setBusy={setBusy} onCancel={() => setEditing(false)}
@@ -164,12 +165,17 @@ function AssetDefinition({ asset }: { asset: Values }) {
     </ul>}
     <dl className="sw-metadata">
       {describe.filter((key) => typeof asset[key] === 'string').map((key) =>
-        <div key={key}><dt>{assetLabels[key]}</dt><dd>{key === 'status' ? assetStatus[String(asset[key])] : String(asset[key])}</dd></div>)}
+        <div key={key}><dt>{resolveAssetPath(key)?.field.label}</dt><dd>{key === 'status' ? assetStatus[String(asset[key])] : String(asset[key])}</dd></div>)}
     </dl>
-    <h4>列</h4>
+    <h4>{resolveAssetPath('columns')?.field.label}</h4>
     <div className="sw-column-table">
       <table aria-label="资产列">
-        <thead><tr><th scope="col">列名</th><th scope="col">数据类型</th><th scope="col">绑定</th><th scope="col">说明</th></tr></thead>
+        <thead><tr>
+          <th scope="col">{resolveAssetPath('columns[].name')?.field.label}</th>
+          <th scope="col">{resolveAssetPath('columns[].data_type')?.field.label}</th>
+          <th scope="col">绑定</th>
+          <th scope="col">{resolveAssetPath('columns[].notes')?.field.label}</th>
+        </tr></thead>
         <tbody>{columns.map((column) => <tr key={String(column.name)}>
           <th scope="row"><code>{String(column.name)}</code></th>
           <td>{String(column.data_type)}</td>

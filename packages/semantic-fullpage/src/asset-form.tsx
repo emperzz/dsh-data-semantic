@@ -1,6 +1,10 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { IDENTITY_KEYS } from '../../semantic-core/src/changes/keys.ts';
+import type { ModelManifestField } from '../../semantic-core/src/model-manifest.ts';
+import { formatJsonPointer, parseJsonPointer } from '../../semantic-core/src/model-path.ts';
 import { sameValue } from '../../semantic-plugin/src/asset-diff.tsx';
+import { assetModel, resolveAssetPath } from '../../semantic-plugin/src/asset-metadata.ts';
 import {
   requestWorkbench, WorkbenchRequestError, type WorkbenchDiagnostic,
 } from '../../semantic-plugin/src/proposal-reviews.tsx';
@@ -14,14 +18,9 @@ const refreshOptions = {
   monthly: '每月', quarterly: '每季度', ad_hoc: '按需',
 };
 const booleanOptions = { true: '是', false: '否' };
-
-export const assetLabels: Record<string, string> = {
-  schema_version: '契约版本', id: '资产 ID', source_system: '来源系统', kind: '资产类型', database: '数据库', table_name: '对象名称',
-  display_name: '展示名称', description: '业务说明', tags: '标签', domain: '业务域', business_process: '业务过程', usage_notes: '使用说明',
-  grain: '数据粒度', grain_columns: '粒度列组', partitioning: '分区', status: '生命周期', refresh_frequency: '刷新频率',
-  deprecated_at: '废弃日期', deprecation_reason: '废弃原因', replaced_by: '替代资产', upstream: '上游',
-  known_issues: '已知问题', quality_notes: '质量说明', columns: '列',
-};
+const issueSeverity = { low: '低', medium: '中', high: '高' };
+const identityKeys = new Set<string>(IDENTITY_KEYS.asset);
+type FieldCopy = { label: string; description?: string };
 
 function put(values: Values, key: string, value: unknown): Values {
   if (value !== undefined) return { ...values, [key]: value };
@@ -30,31 +29,45 @@ function put(values: Values, key: string, value: unknown): Values {
   return next;
 }
 
-function TextField({ label, path, value, onChange, multiline = false, date = false }: {
-  label: string; path: string; value: unknown; onChange: (value: string) => void; multiline?: boolean; date?: boolean;
+function FieldLabel({ label, description, children }: FieldCopy & {
+  children: (id: string, describedBy: string | undefined) => ReactNode;
+}) {
+  const id = useId();
+  const describedBy = description ? `${id}-description` : undefined;
+  return <div className="sw-field">
+    <label htmlFor={id}>{label}</label>
+    {children(id, describedBy)}
+    {description && <small id={describedBy} className="sw-field-description">{description}</small>}
+  </div>;
+}
+
+function TextField({ label, description, path, value, onChange, multiline = false, date = false }: FieldCopy & {
+  path: string; value: unknown; onChange?: (value: string) => void; multiline?: boolean; date?: boolean;
 }) {
   const content = typeof value === 'string' ? value : '';
-  return <label className="sw-field">{label}
-    {multiline
-      ? <textarea data-field-path={path} rows={3} value={content} onChange={(event) => onChange(event.target.value)} />
-      : <input data-field-path={path} type={date ? 'date' : 'text'} value={content} onChange={(event) => onChange(event.target.value)} />}
-  </label>;
+  return <FieldLabel label={label} description={description}>{(id, describedBy) => multiline
+    ? <textarea id={id} aria-describedby={describedBy} data-field-path={path} rows={3} value={content}
+        readOnly={!onChange} onChange={(event) => onChange?.(event.target.value)} />
+    : <input id={id} aria-describedby={describedBy} data-field-path={path} type={date ? 'date' : 'text'} value={content}
+        readOnly={!onChange} onChange={(event) => onChange?.(event.target.value)} />}
+  </FieldLabel>;
 }
 
-function SelectField({ label, path, value, options, onChange, empty = true }: {
-  label: string; path: string; value: unknown; options: Record<string, string>;
+function SelectField({ label, description, path, value, options, onChange, empty = true }: FieldCopy & {
+  path: string; value: unknown; options: Record<string, string>;
   onChange: (value: string) => void; empty?: boolean;
 }) {
-  return <label className="sw-field">{label}
-    <select data-field-path={path} value={value === undefined ? '' : String(value)} onChange={(event) => onChange(event.target.value)}>
+  return <FieldLabel label={label} description={description}>{(id, describedBy) =>
+    <select id={id} aria-describedby={describedBy} data-field-path={path} value={value === undefined ? '' : String(value)}
+      onChange={(event) => onChange(event.target.value)}>
       {empty && <option value="">未设置</option>}
       {Object.entries(options).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-    </select>
-  </label>;
+    </select>}
+  </FieldLabel>;
 }
 
-function Entries<Item>({ label, path, items, create, onChange, render, optional }: {
-  label: string; path: string; items: Item[]; create: () => Item; onChange: (items: Item[]) => void;
+function Entries<Item>({ label, description, itemLabel = label, path, items, create, onChange, render, optional }: FieldCopy & {
+  itemLabel?: string; path: string; items: Item[]; create: () => Item; onChange: (items: Item[]) => void;
   render: (item: Item, path: string, change: (item: Item) => void) => ReactNode;
   optional?: { set: boolean; unset: () => void };
 }) {
@@ -66,125 +79,152 @@ function Entries<Item>({ label, path, items, create, onChange, render, optional 
           onClick={() => optional.set ? optional.unset() : onChange([])}>
           {optional.set ? `清除${label}设置` : `将${label}设为空`}
         </Button>}
-        <Button type="button" variant="outline" size="sm" onClick={() => onChange([...items, create()])}>添加{label}</Button>
+        <Button type="button" variant="outline" size="sm" onClick={() => onChange([...items, create()])}>添加{itemLabel}</Button>
       </div>
     </div>
+    {description && <small className="sw-field-description">{description}</small>}
     {items.map((item, index) => (
       <fieldset key={index} data-field-path={`${path}/${index}`} tabIndex={-1} className="sw-entry">
-        <legend>{label} {index + 1}</legend>
+        <legend>{itemLabel} {index + 1}</legend>
         {render(item, `${path}/${index}`, (next) => onChange(items.map((value, at) => at === index ? next : value)))}
-        <button className="sw-remove" type="button" aria-label={`移除${label} ${index + 1}`}
+        <button className="sw-remove" type="button" aria-label={`移除${itemLabel} ${index + 1}`}
           onClick={() => optional && items.length === 1 ? optional.unset() : onChange(items.filter((_item, at) => at !== index))}>移除</button>
       </fieldset>
     ))}
   </div>;
 }
 
-function Strings({ label, path, values, onChange, multiline, unset }: {
-  label: string; path: string; values: unknown; onChange: (value: string[]) => void; multiline?: boolean; unset?: () => void;
+function Strings({ label, description, path, values, onChange, multiline, unset }: FieldCopy & {
+  path: string; values: unknown; onChange: (value: string[]) => void; multiline?: boolean; unset?: () => void;
 }) {
-  return <Entries label={label} path={path} items={Array.isArray(values) ? values as string[] : []} create={() => ''} onChange={onChange}
+  return <Entries label={label} description={description} path={path}
+    items={Array.isArray(values) ? values as string[] : []} create={() => ''} onChange={onChange}
     optional={unset && { set: values !== undefined, unset }}
     render={(value, key, setValue) => <TextField label={label} path={key} value={value} onChange={setValue} multiline={multiline} />} />;
 }
 
-function ObjectFields({ values, update, path, text, multiline, date, enums }: {
-  values: Values; update: Update; path: string; text?: Record<string, string>; multiline?: Record<string, string>;
-  date?: Record<string, string>; enums?: Record<string, [string, Record<string, string>]>;
+function fieldKey(field: ModelManifestField): string {
+  return field.path.slice(field.path.lastIndexOf('.') + 1);
+}
+
+function ObjectField({ field, values, update, parent = '', multiline, date, options }: {
+  field: ModelManifestField; values: Values; update: Update; parent?: string;
+  multiline?: boolean; date?: boolean; options?: Record<string, string>;
 }) {
-  return <div className="sw-fields">
-    {Object.entries({ ...text, ...multiline, ...date }).map(([key, label]) =>
-      <TextField key={key} label={label} path={`${path}/${key}`} value={values[key]} multiline={key in (multiline ?? {})}
-        date={key in (date ?? {})} onChange={(value) => update(put(values, key, value || undefined))} />)}
-    {Object.entries(enums ?? {}).map(([key, [label, options]]) =>
-      <SelectField key={key} label={label} path={`${path}/${key}`} value={values[key]} options={options}
-        onChange={(value) => update(put(values, key, value || undefined))} />)}
-  </div>;
+  const key = fieldKey(field);
+  const path = parent + formatJsonPointer([key]);
+  const onChange = (value: string) => update(put(values, key, value || undefined));
+  return options
+    ? <SelectField {...field} path={path} value={values[key]} options={options} onChange={onChange} />
+    : <TextField {...field} path={path} value={values[key]} multiline={multiline} date={date}
+        onChange={identityKeys.has(field.path) ? undefined : onChange} />;
 }
 
-function ColumnFields({ column, path, update }: { column: Values; path: string; update: Update }) {
+function ColumnFields({ fields, column, path, update }: {
+  fields: ModelManifestField[]; column: Values; path: string; update: Update;
+}) {
   const binding = Object.hasOwn(column, 'metric_id') ? 'metric_id' : 'field_id';
-  return <>
-    <div className="sw-fields">
-      <TextField label="列名" path={`${path}/name`} value={column.name}
-        onChange={(value) => update(put(column, 'name', value))} />
-      <TextField label="数据类型" path={`${path}/data_type`} value={column.data_type}
-        onChange={(value) => update(put(column, 'data_type', value))} />
-      <SelectField label="绑定类型" path={`${path}/binding`} value={binding} options={{ field_id: '字段', metric_id: '指标' }} empty={false}
-        onChange={(next) => update(put(put(column, binding, undefined), next, ''))} />
-      <TextField label={binding === 'field_id' ? '字段 ID' : '指标 ID'} path={`${path}/${binding}`} value={column[binding]}
-        onChange={(value) => update(put(column, binding, value))} />
-      {([['nullable', '允许空值'], ['is_primary_key', '主键']] as const).map(([key, label]) =>
-        <SelectField key={key} label={label} path={`${path}/${key}`} value={column[key]} options={booleanOptions}
-          onChange={(value) => update(put(column, key, value === '' ? undefined : value === 'true'))} />)}
-    </div>
-    <TextField label="列说明" path={`${path}/notes`} value={column.notes} onChange={(value) => update(put(column, 'notes', value || undefined))} multiline />
-  </>;
+  return <div className="sw-fields">
+    <SelectField label="绑定类型" path={path + '/binding'} value={binding} options={{ field_id: '字段', metric_id: '指标' }} empty={false}
+      onChange={(next) => update(put(put(column, binding, undefined), next, ''))} />
+    {fields.map((field) => {
+      const key = fieldKey(field);
+      if ((key === 'field_id' || key === 'metric_id') && key !== binding) return null;
+      const inputPath = path + formatJsonPointer([key]);
+      if (key === 'nullable' || key === 'is_primary_key') {
+        return <SelectField key={key} {...field} path={inputPath} value={column[key]} options={booleanOptions}
+          onChange={(value) => update(put(column, key, value === '' ? undefined : value === 'true'))} />;
+      }
+      if (key === 'notes') return <ObjectField key={key} field={field} values={column} update={update} parent={path} multiline />;
+      return <TextField key={key} {...field} path={inputPath} value={column[key]}
+        onChange={(value) => update(put(column, key, value))} />;
+    })}
+  </div>;
 }
 
-function UpstreamFields({ value, path, update }: { value: Values; path: string; update: Update }) {
-  const key = Object.hasOwn(value, 'locator') ? 'locator' : 'asset_id';
-  const options = { asset_id: '目录资产 ID', locator: '物理位置' };
+function UpstreamFields({ fields, value, path, update }: {
+  fields: ModelManifestField[]; value: Values; path: string; update: Update;
+}) {
+  const binding = Object.hasOwn(value, 'locator') ? 'locator' : 'asset_id';
   return <div className="sw-fields">
-    <SelectField label="引用类型" path={`${path}/type`} value={key} options={options} empty={false}
-      onChange={(next) => update(put(put(value, key, undefined), next, ''))} />
-    <TextField label={options[key]} path={`${path}/${key}`} value={value[key]} onChange={(next) => update(put(value, key, next))} />
-    <TextField label="上游说明" path={`${path}/note`} value={value.note} onChange={(next) => update(put(value, 'note', next || undefined))} />
+    <SelectField label="引用类型" path={path + '/type'} value={binding} options={{ asset_id: '目录资产', locator: '物理位置' }} empty={false}
+      onChange={(next) => update(put(put(value, binding, undefined), next, ''))} />
+    {fields.map((field) => {
+      const key = fieldKey(field);
+      if (key === 'note') return <ObjectField key={key} field={field} values={value} update={update} parent={path} />;
+      return key === binding && <TextField key={key} {...field} path={path + formatJsonPointer([key])} value={value[key]}
+        onChange={(next) => update(put(value, key, next))} />;
+    })}
   </div>;
+}
+
+function AssetField({ field, fields, values, update }: {
+  field: ModelManifestField; fields: ModelManifestField[]; values: Values; update: Update;
+}) {
+  const key = field.path;
+  const path = formatJsonPointer([key]);
+  const value = values[key];
+  const set = (next: unknown) => update(put(values, key, next));
+  const unset = () => set(undefined);
+  const optional = { set: value !== undefined, unset };
+  const children = fields.filter((child) => child.path.startsWith(key + '.') || child.path.startsWith(key + '[].'));
+
+  switch (key) {
+    case 'tags':
+    case 'usage_notes':
+      return <Strings {...field} path={path} values={value} onChange={set} unset={unset} multiline={key === 'usage_notes'} />;
+    case 'columns':
+      return <Entries {...field} itemLabel="列" path={path} items={value as Values[]} create={() => ({ name: '', data_type: '', field_id: '' })}
+        onChange={set} render={(column, itemPath, change) =>
+          <ColumnFields fields={children} column={column} path={itemPath} update={change} />} />;
+    case 'grain_columns':
+      return <Entries {...field} path={path} items={(value ?? []) as string[][]} create={() => ['']}
+        onChange={(groups) => set(groups.length ? groups : undefined)}
+        render={(group, itemPath, change) => <Strings label="粒度列" path={itemPath} values={group} onChange={change} />} />;
+    case 'partitioning': {
+      const partition = value as Values | undefined;
+      return <div className="sw-entries" data-field-path={path} tabIndex={-1}>
+        <div className="sw-entry-heading"><strong>{field.label}</strong>
+          <Button type="button" variant="outline" size="sm"
+            onClick={() => set(partition ? undefined : { keys: [''] })}>{partition ? '移除分区' : '添加分区'}</Button>
+        </div>
+        <small className="sw-field-description">{field.description}</small>
+        {partition && children.map((child) => child.path === 'partitioning.keys'
+          ? <Strings key={child.path} {...child} path={path + '/keys'} values={partition.keys}
+              onChange={(keys) => set({ ...partition, keys })} />
+          : <ObjectField key={child.path} field={child} values={partition} update={set} parent={path} />)}
+      </div>;
+    }
+    case 'upstream':
+      return <Entries {...field} path={path} items={(value ?? []) as Values[]} create={() => ({ asset_id: '' })}
+        optional={optional} onChange={set} render={(item, itemPath, change) =>
+          <UpstreamFields fields={children} value={item} path={itemPath} update={change} />} />;
+    case 'known_issues':
+      return <Entries {...field} path={path} items={(value ?? []) as Values[]} create={() => ({ description: '' })}
+        optional={optional} onChange={set} render={(item, itemPath, change) => (
+          <div className="sw-fields">{children.map((child) =>
+            <ObjectField key={child.path} field={child} values={item} update={change} parent={itemPath}
+              multiline={child.path === 'known_issues[].description'} date={child.path === 'known_issues[].since'}
+              options={child.path === 'known_issues[].severity' ? issueSeverity : undefined} />
+          )}</div>
+        )} />;
+    default:
+      return <ObjectField field={field} values={values} update={update}
+        multiline={key === 'description' || key === 'quality_notes'} date={key === 'deprecated_at'}
+        options={key === 'status' ? statusOptions : key === 'refresh_frequency' ? refreshOptions : undefined} />;
+  }
 }
 
 function AssetFields({ values, update }: { values: Values; update: Update }) {
-  const set = (key: string) => (value: unknown) => update(put(values, key, value));
-  const unset = (key: string) => () => set(key)(undefined);
-  const partition = values.partitioning as Values | undefined;
-  return <>
-    <fieldset className="sw-form-section">
-      <legend>业务语义</legend>
-      <ObjectFields values={values} update={update} path="" text={{ display_name: assetLabels.display_name, domain: assetLabels.domain, business_process: assetLabels.business_process }}
-        multiline={{ description: assetLabels.description }} />
-      <Strings label="标签" path="/tags" values={values.tags} onChange={set('tags')} unset={unset('tags')} />
-      <Strings label="使用说明" path="/usage_notes" values={values.usage_notes} onChange={set('usage_notes')} unset={unset('usage_notes')} multiline />
+  return <>{assetModel.groups.map((group) =>
+    <fieldset key={group.id} className="sw-form-section" data-model-group={group.id} tabIndex={-1}>
+      <legend>{group.label}</legend>
+      <p className="sw-field-description">{group.description}</p>
+      {group.fields.filter(({ path }) => !path.includes('.')).map((field) =>
+        <AssetField key={field.path} field={field} fields={group.fields} values={values} update={update} />
+      )}
     </fieldset>
-    <fieldset className="sw-form-section">
-      <legend>数据结构</legend>
-      <Entries label="列" path="/columns" items={values.columns as Values[]} create={() => ({ name: '', data_type: '', field_id: '' })}
-        onChange={set('columns')} render={(column, path, change) => <ColumnFields column={column} path={path} update={change} />} />
-      <ObjectFields values={values} update={update} path="" text={{ grain: assetLabels.grain }} />
-      <Entries label="粒度列组" path="/grain_columns" items={(values.grain_columns ?? []) as string[][]} create={() => ['']}
-        onChange={(groups) => set('grain_columns')(groups.length ? groups : undefined)}
-        render={(group, path, change) => <Strings label="粒度列" path={path} values={group} onChange={change} />} />
-      <div className="sw-entries" data-field-path="/partitioning" tabIndex={-1}>
-        <div className="sw-entry-heading"><strong>分区</strong>
-          <Button type="button" variant="outline" size="sm"
-            onClick={() => set('partitioning')(partition ? undefined : { keys: [''] })}>{partition ? '移除分区' : '添加分区'}</Button>
-        </div>
-        {partition && <>
-          <ObjectFields values={partition} update={set('partitioning')} path="/partitioning" text={{ type: '分区类型' }} />
-          <Strings label="分区列" path="/partitioning/keys" values={partition.keys}
-            onChange={(keys) => set('partitioning')({ ...partition, keys })} />
-        </>}
-      </div>
-    </fieldset>
-    <fieldset className="sw-form-section">
-      <legend>生命周期</legend>
-      <ObjectFields values={values} update={update} path="" date={{ deprecated_at: assetLabels.deprecated_at }}
-        text={{ deprecation_reason: assetLabels.deprecation_reason, replaced_by: assetLabels.replaced_by }}
-        enums={{ status: [assetLabels.status, statusOptions], refresh_frequency: [assetLabels.refresh_frequency, refreshOptions] }} />
-    </fieldset>
-    <fieldset className="sw-form-section">
-      <legend>上游与质量</legend>
-      <Entries label="上游" path="/upstream" items={(values.upstream ?? []) as Values[]} create={() => ({ asset_id: '' })}
-        optional={{ set: values.upstream !== undefined, unset: unset('upstream') }}
-        onChange={set('upstream')} render={(value, path, change) => <UpstreamFields value={value} path={path} update={change} />} />
-      <Entries label="已知问题" path="/known_issues" items={(values.known_issues ?? []) as Values[]} create={() => ({ description: '' })}
-        optional={{ set: values.known_issues !== undefined, unset: unset('known_issues') }}
-        onChange={set('known_issues')} render={(value, path, change) => (
-          <ObjectFields values={value} update={change} path={path} text={{ reference: '参考位置' }} multiline={{ description: '问题描述' }}
-            date={{ since: '发现日期' }} enums={{ severity: ['严重程度', { low: '低', medium: '中', high: '高' }] }} />
-        )} />
-      <ObjectFields values={values} update={update} path="" multiline={{ quality_notes: assetLabels.quality_notes }} />
-    </fieldset>
-  </>;
+  )}</>;
 }
 
 export function MutationError({ error, fieldForPath }: { error: Error; fieldForPath?: (path: string) => HTMLElement | null }) {
@@ -197,8 +237,10 @@ export function MutationError({ error, fieldForPath }: { error: Error; fieldForP
           return <li key={index}>
             {source && <code>{source} </code>}
             {field ? <button type="button" onClick={() => {
-              field.scrollIntoView({ block: 'center' });
-              field.focus({ preventScroll: true });
+              const target = fieldForPath?.(path);
+              if (!target || target.closest('[hidden], [inert]')) return;
+              target.scrollIntoView({ block: 'center' });
+              target.focus({ preventScroll: true });
             }}>定位 {path}</button> : path && path !== '/' && <code>{path} </code>}
             {' '}{message}
           </li>;
@@ -221,13 +263,19 @@ export function AssetForm({ detail, busy, setBusy, onSave, onCancel, onReload }:
   const blocked = detail.edits.some((record) => record.status === 'applying');
 
   function fieldForPath(path: string): HTMLElement | null {
-    for (let current = path; current && current !== '/'; current = current.slice(0, current.lastIndexOf('/'))) {
-      const selector = `[data-field-path="${CSS.escape(current)}"]`;
-      const field = form.current?.querySelector<HTMLElement>(`:is(input, textarea, select)${selector}`) ??
-        form.current?.querySelector<HTMLElement>(selector);
+    const root = form.current;
+    const segments = parseJsonPointer(path);
+    const match = segments && resolveAssetPath(path);
+    if (!root || !segments || !match) return null;
+
+    for (let depth = segments.length; depth > 0; depth -= 1) {
+      const pointer = formatJsonPointer(segments.slice(0, depth));
+      const selector = `[data-field-path="${CSS.escape(pointer)}"]`;
+      const field = root.querySelector<HTMLElement>(`:is(input, textarea, select)${selector}`) ??
+        root.querySelector<HTMLElement>(selector);
       if (field) return field;
     }
-    return null;
+    return root.querySelector<HTMLElement>(`[data-model-group="${CSS.escape(match.group.id)}"]`);
   }
 
   async function submit(event: FormEvent) {

@@ -9,14 +9,14 @@
 - [全页工作台与资产流程](../openspec/changes/archive/2026-12-02-add-fullpage-asset-workflow/verification.md) 已交付资产目录、结构化表单、审阅及同屏 DSH 会话。已归档的独立指标能力继续可用。[C4 验收](../openspec/changes/archive/2026-12-02-add-metric-proposal-review/verification.md)
 - [共享样式修复](../openspec/changes/archive/2026-12-02-fix-plugin-panel-style-leak/verification.md) 和 [面板退役](../openspec/changes/archive/2026-12-02-retire-semantic-panel-client/verification.md) 已归档。全页工作台是唯一语义操作界面，宿主和共享实现仍由插件包复用。
 - 1A 的工作台主题对齐已归档。[验收记录](../openspec/changes/archive/2026-12-02-align-workbench-theme-tokens/verification.md)
+- 1B 的资产契约分区已归档，后续表单和审阅可复用字段路径解释。[验收记录](../openspec/changes/archive/2026-12-02-derive-asset-sections-from-model/verification.md)
 
 ## 执行顺序
 
 | 批次 | OpenSpec change | 先决条件 | 可独立验收的结果 |
 | --- | --- | --- | --- |
 | 1A | [align-fullpage-shell-visuals](../openspec/changes/align-fullpage-shell-visuals/proposal.md) | [已交付的工作台主题映射](../openspec/specs/workbench-visual-language/spec.md) | 窄屏、拖拽、键盘和会话展开时都能导航和审阅。 |
-| 1B | [derive-asset-sections-from-model](../openspec/changes/derive-asset-sections-from-model/proposal.md) | 现行资产模型 | 六分区、可编辑性和校验定位一致，构建从同一来源发布元数据。 |
-| 1B | [port-review-interaction-patterns](../openspec/changes/port-review-interaction-patterns/proposal.md) | 资产元数据和路径解释 | 含多列变化的资产提案能定位字段、查证据和历史，既有批准及续做仍通。 |
+| 1B | [port-review-interaction-patterns](../openspec/changes/port-review-interaction-patterns/proposal.md) | [资产元数据和路径解释](../openspec/specs/asset-schema-metadata/spec.md) | 含多列变化的资产提案能定位字段、查证据和历史，既有批准及续做仍通。 |
 | 1B／2 前置 | [improve-asset-catalog-navigation](../openspec/changes/improve-asset-catalog-navigation/proposal.md) | 已有资产、字段和指标目录读规则 | 找到指定类型和状态的资产，为列选择现有字段或指标，保存并查回历史。 |
 | 2 | [add-knowledge-object-workflows](../openspec/changes/add-knowledge-object-workflows/proposal.md) | 共享目录查询和审阅呈现 | 字段、领域卡各自完成提案和人工维护，独立指标补齐人工维护。按对象验收。 |
 | 3 | [add-reference-safe-delete-and-rename](../openspec/changes/add-reference-safe-delete-and-rename/proposal.md) | 各对象维护入口与单文件恢复 | 预览具体引用，验证人工删除、资产改名、历史链和中断恢复。 |
