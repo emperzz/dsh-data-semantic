@@ -134,9 +134,7 @@ test("checks existing records and reports an occupied asset filename before vali
   store.create("field", field());
   store.create("metric", metric);
   const proposed = { ...asset, id: "analytics.next", table_name: "next" };
-  store.create("change", {
-    ...change, operation: "create", document: { type: "asset", id: proposed.id }, proposal: proposed,
-  });
+  store.submitAssetCreation({ asset: proposed, proposer: "sample", rationale: "Register the next asset" });
   assert.throws(() => store.create("asset", proposed), expectDiagnostic("CHANGE_TARGET_EXISTS"));
   assert.deepEqual(readdirSync(join(root, "assets")), []);
 

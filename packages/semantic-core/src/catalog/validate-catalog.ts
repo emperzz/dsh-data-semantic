@@ -20,7 +20,7 @@ export function validateCatalog(catalogRoot: string, bundle?: SchemaBundle): Cat
   return inspectCatalog(catalogRoot, bundle);
 }
 
-export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, write?: CatalogWrite): CatalogReport {
+export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, writes: readonly CatalogWrite[] = []): CatalogReport {
   const counts = { asset: 0, field: 0, domain: 0, metric: 0, change: 0 };
   const root = catalogRoot.trim() ? resolve(catalogRoot) : catalogRoot;
   const diagnostics: CatalogDiagnostic[] = [];
@@ -39,7 +39,7 @@ export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, write
 
   const contract = bundle ?? getSchemaBundle();
   function scan(kind: KnowledgeKind) {
-    const result = scanDocuments(root, kind, contract, write?.kind === kind ? write : undefined);
+    const result = scanDocuments(root, kind, contract, writes.find((write) => write.kind === kind));
     counts[kind] = result.total;
     diagnostics.push(...result.diagnostics);
     return result;
