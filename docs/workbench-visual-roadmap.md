@@ -4,11 +4,17 @@
 
 本文面向**分多次会话执行**的场景：每个会话只需要读自己负责的那个变更目录，加上本文的"共享事实"一节即可开工。
 
+## 已定的产品边界
+
+**全页工作台是语义工作台唯一的操作界面。** 阶段 0 到阶段 4 期间并存的两套操作面里，语义插件面板（装进标准 DSH Web 后从原生侧栏打开的那一个）已由 `retire-semantic-panel-client` 变更退役：面板客户端入口、只服务面板的就绪状态接口、面板专用的组件与装配路径都已删除，插件包 `dsh-semantic-plugin` 降级为全页工作台的实现库。
+
+本批五个变更因此只针对全页工作台。变更 1 在退役之前完成，共享样式表的归属不因退役而改变；变更 2 与变更 4 的工件已按退役决定修订，去掉面板形态的规格与任务。
+
 ## 变更清单与执行顺序
 
 | 序号 | 变更 | 目录 | 依赖 | 独立验收点 |
 | --- | --- | --- | --- | --- |
-| 1 | 修复插件面板样式泄漏 | `openspec/changes/fix-plugin-panel-style-leak` | 无 | 标准 DSH Web 的语义插件面板注入工作台共享样式，共享类与变量在面板内可解析 |
+| 1 | 修复插件面板样式泄漏 | `openspec/changes/archive/2026-12-02-fix-plugin-panel-style-leak` | 无 | 工作台的审阅内容沿用共享视觉样式，差异表与快照块有样式 |
 | 2 | 工作台主题与 token | `openspec/changes/align-workbench-theme-tokens` | 1 | 工作台与原生会话在明暗两种模式下共用一套配色 |
 | 3 | 分区与字段元数据驱动 | `openspec/changes/derive-asset-sections-from-model` | 1 | 表单按契约六分区渲染，字段标签与说明取自契约 |
 | 4 | 审阅交互移植 | `openspec/changes/port-review-interaction-patterns` | 3 | 叶子级差异、分区计数、定位反馈、兄弟冲突并显、批准门控 |
@@ -22,14 +28,15 @@
 
 以下是五个变更都会用到的既有事实，集中记录以免每个会话重复调研。
 
-### 两个客户端入口
+### 客户端入口与宿主入口
 
-| 装配 | bundle | 客户端入口 | 宿主入口 |
-| --- | --- | --- | --- |
-| 标准 DSH Web | `dsh-semantic-plugin` | `packages/semantic-plugin/src/client.tsx` | `packages/semantic-plugin/src/host.ts` |
-| 全页 profile | `dsh-semantic-fullpage` | `packages/semantic-fullpage/src/client.tsx` | `packages/semantic-fullpage/host.mjs`（再导出插件的 `apply`） |
+| 角色 | 位置 | 说明 |
+| --- | --- | --- |
+| 客户端入口 | `packages/semantic-fullpage/src/client.tsx` | 唯一的前端入口 |
+| 宿主入口 | `packages/semantic-plugin/src/host.ts` | 领域服务、工具与五条审阅接口 |
+| 组合入口 | `packages/semantic-fullpage/host.mjs` | 再导出插件宿主入口的 `apply` |
 
-两个 bundle 互斥装配：全页 profile 的 `packages/semantic-fullpage/cordis.patch.yml` 禁用 `ui-layout` 并以 `dsh-semantic-fullpage` 替换插件 bundle。全页客户端入口复用插件的组件源码（相对路径 `../../semantic-plugin/src/...`），esbuild 会一并打包。
+语义插件面板的客户端入口已退役，`dsh-semantic-plugin` 不再是可独立安装的 bundle。全页 profile 的 `packages/semantic-fullpage/cordis.patch.yml` 禁用 `ui-layout` 并以 `dsh-semantic-fullpage` 替换插件 bundle。全页客户端入口复用插件的组件源码（相对路径 `../../semantic-plugin/src/...`），esbuild 会一并打包。
 
 ### 框架约束：为什么全页必须自建 root
 
@@ -95,7 +102,7 @@ api/semantic-workbench.metric-proposals
 
 ### 构建约束
 
-- `packages/semantic-plugin/build.mjs` 的客户端构建原**没有样式表 loader**，这是插件侧组件大量使用内联样式的根因。变更 1 已为其加入 `loader: { '.css': 'text' }`，并把跨 bundle 复用的内容类移到 `packages/semantic-plugin/src/workbench.css`，由插件与全页两个客户端入口注入同一份来源。
+- 插件侧的组件原本大量使用内联样式，且其视觉类只定义在全页 bundle 的样式表里。变更 1 已把跨 bundle 复用的内容类移到 `packages/semantic-plugin/src/workbench.css`，由全页客户端入口注入；插件包的构建只产出宿主入口，不再有客户端构建。
 - `packages/semantic-fullpage/build.mjs:12` 已有 `loader: { '.css': 'text' }`，样式以文本形式在运行时注入 `document.head`。全页 build 未把 `@deepseek-ai/dsh-client-ui-layout` 列为 external，深引的 `stores.ts`、`service.ts`、`theme-presenter.ts` 会被内联进产物；这是**有意保留**的——外部化后运行时能否按深路径解析模块 id 未经验证。
 - 本批不引入 CSS Modules。工作台样式是跨组件的语义类，保持全局样式表。
 

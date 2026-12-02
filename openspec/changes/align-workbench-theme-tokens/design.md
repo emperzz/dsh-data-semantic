@@ -48,7 +48,7 @@
 
 **Goals:**
 
-- 工作台与语义插件面板的全部颜色来自宿主 token，不再有自建色值。
+- 工作台的全部颜色来自宿主 token，不再有自建色值。
 - 用户切换宿主明暗模式、字号或字体族时，工作台跟随。
 - 差异与状态有明确的语义配色，不复用选中态或普通文本色。
 - 覆盖层是全局的：工作台、原生会话面板、原生侧栏与设置使用同一套配色。
@@ -125,17 +125,17 @@
 
    Myceloom 的字号刻度（11/12/13/15/22）与宿主刻度（11/12/13/14/18/20/24）不完全一致，采用宿主刻度，不额外引入 Myceloom 的刻度。
 
-9. **主题覆盖逻辑放在插件包，两个客户端入口共用。** 新增 `packages/semantic-plugin/src/workbench-theme.ts`，导出一个注册函数；`packages/semantic-plugin/src/client.tsx` 与 `packages/semantic-fullpage/src/client.tsx` 各自调用。来源标识统一用 `'semantic-workbench'`，同一来源重复调用会整体替换该层。
+9. **主题覆盖逻辑放在插件包，全页客户端入口调用。** 新增 `packages/semantic-plugin/src/workbench-theme.ts`，导出一个注册函数；`packages/semantic-fullpage/src/client.tsx` 调用它。来源标识统一用 `'semantic-workbench'`，同一来源重复调用会整体替换该层。
 
-10. **插件客户端依赖声明补上主题插件。** `packages/semantic-plugin/package.json` 的 `dsh.client.inject` 当前没有 `@deepseek-ai/dsh-client-ui-theme`。标准 DSH Web 的浏览器名册里已包含该插件（`@deepseek-ai/dsh-web-app/cordis.patch.yml:258-259`），运行时可用，但显式声明依赖才能保证注入顺序与契约清晰，与全页 bundle 的声明方式一致。
+   语义插件面板的客户端入口已由 `retire-semantic-panel-client` 变更退役，全页工作台是唯一操作面，因此覆盖层只有一个注册方。
 
 ## Risks / Trade-offs
 
 - **[全局覆盖改变宿主原生界面观感]** → 这是本变更的目标而非意外，但必须核对宿主主要界面。浏览器回归覆盖会话面板、原生侧栏、设置页与工作台四个业务页，在明暗两种模式下检查对比度与状态可辨识度。
 - **[深色取值存在副本，宿主升级后可能失配]** → 只覆盖 13 个别名，副本集中在单个模块并在文件头标注宿主版本；深色取值失配表现为工作台在深色下偏亮或偏暗，不影响功能。
 - **[强调色改变后宿主主按钮对比度变化]** → Myceloom 的 `#3d7a8c` 比 DSH 默认品牌色更暗，浅色底上的白字对比度更高，深色底上则需要核对。在浏览器中核对主按钮、链接与焦点环。
-- **[插件面板路径此前没有主题依赖，运行时 `ctx.theme` 可能未就绪]** → 通过依赖声明保证；同时在注册前检查 `ctx.theme` 存在，缺失时跳过覆盖而不抛出，使面板路径在缺少主题插件时仍可降级运行。
-- **[同时装配两个入口时覆盖层被注册两次]** → 同一 `source` 的第二次调用会整体替换该层，不会叠加两份；返回的 disposer 在入口卸载时调用即可。
+- **[运行时 `ctx.theme` 可能未就绪]** → 全页 bundle 的 `dsh.client.inject` 已声明 `@deepseek-ai/dsh-client-ui-theme`；同时在注册前检查 `ctx.theme` 存在，缺失时跳过覆盖而不抛出。
+- **[入口重复挂载时覆盖层被注册两次]** → 同一 `source` 的第二次调用会整体替换该层，不会叠加两份；返回的 disposer 在入口卸载时调用即可。
 
 ## Migration Plan
 

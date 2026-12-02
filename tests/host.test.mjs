@@ -31,10 +31,10 @@ async function setup(t) {
   };
 }
 
-test('the DSH Connection exposes the read-only status only while the plugin is mounted', async (t) => {
+test('the DSH Connection exposes the read-only asset list only while the plugin is mounted', async (t) => {
   const { connection, shared, mount } = await setup(t);
   const query = (method = 'GET') => shared.fetch(
-    new Request('http://127.0.0.1/api/semantic-workbench.status', { method }), connection.browserPeer,
+    new Request('http://127.0.0.1/api/semantic-workbench.assets', { method }), connection.browserPeer,
   );
 
   assert.equal((await query()).status, 404);
@@ -43,7 +43,7 @@ test('the DSH Connection exposes the read-only status only while the plugin is m
   const response = await query();
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await response.json(), { ready: true });
+  assert.deepEqual(await response.json(), []);
   assert.equal((await query('POST')).status, 404);
   await plugin.dispose();
   assert.equal((await query()).status, 404);

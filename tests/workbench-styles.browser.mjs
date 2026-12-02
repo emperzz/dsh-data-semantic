@@ -49,50 +49,6 @@ function readSharedVisuals(root) {
   return result;
 }
 
-test('the standard DSH Web panel carries the shared workbench stylesheet', { timeout: 150_000 }, async (t) => {
-  const { home, start } = await hostFixture(t);
-  const catalogRoot = join(home, 'isolated-catalog');
-  const store = new KnowledgeStore(catalogRoot);
-  store.create('field', { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' });
-  store.create('asset', {
-    schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
-    table_name: 'orders', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: '01K00000000000000000000001' }],
-  });
-  const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot }, { profile: 'semantic-workbench-panel' });
-  const url = await host.ready;
-  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-  try {
-    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1500, height: 960 } });
-    await page.goto(url.href);
-    await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
-    await dismissSignIn(page);
-
-    const installed = await page.evaluate(() => window.__DSH_BOOT__.entries.map(({ id }) => id));
-    assert.ok(installed.includes('dsh-semantic-plugin'));
-    assert.ok(!installed.includes('dsh-semantic-fullpage'));
-
-    await page.getByRole('button', { name: '语义工作台', exact: true }).click();
-    const panel = page.getByRole('region', { name: '语义工作台' });
-    await panel.getByText('语义服务已就绪', { exact: true }).waitFor();
-
-    // The panel owns the shared workbench stylesheet, independent of the full-page bundle.
-    const shared = page.locator('style[data-semantic-workbench-style]');
-    assert.equal(await shared.count(), 1);
-    assert.equal(await shared.textContent(), sharedStylesheet);
-    assert.equal(await page.locator('style[data-semantic-workbench-shell-style]').count(), 0);
-
-    // The shared classes and their variables resolve inside the panel.
-    const visuals = await panel.evaluate(readSharedVisuals);
-    assert.notEqual(visuals.borderToken, '');
-    assert.equal(visuals.headerBackground, visuals.surfaceBackground);
-    assert.equal(visuals.cellBorderBottom, '1px');
-    assert.equal(visuals.snapshotBorder, '1px');
-    assert.equal(visuals.snapshotPadding, '8px');
-  } finally {
-    await browser.close();
-  }
-});
-
 test('the full-page workbench keeps its diff and snapshot presentation after the split', { timeout: 150_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'isolated-catalog');

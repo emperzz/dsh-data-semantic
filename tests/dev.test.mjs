@@ -74,14 +74,14 @@ test('an occupied port is reported and a stopped instance can restart on the sam
     const running = fixture.start(port);
     const url = await running.ready;
     assert.equal(url.port, String(port));
-    const endpoint = new URL('/api/semantic-workbench.status', url);
+    const endpoint = new URL('/api/semantic-workbench.assets', url);
     assert.equal((await fetch(endpoint)).status, 401);
     const login = await fetch(url, { redirect: 'manual' });
     const cookie = login.headers.getSetCookie().map((entry) => entry.split(';', 1)[0]).join('; ');
     assert.ok(cookie, 'DSH should issue a browser session cookie');
     const status = await fetch(endpoint, { headers: { cookie } });
     assert.equal(status.status, 200);
-    assert.deepEqual(await status.json(), { ready: true });
+    assert.deepEqual(await status.json(), []);
     assert.equal((await running.stop()).code, 130);
   }
 });

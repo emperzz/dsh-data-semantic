@@ -11,8 +11,6 @@ import {
   type AssetUpdateDetail, type AssetUpdateSummary, type AssetEditorDetail,
   type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
 } from './review-api.ts';
-import { statusPath, type WorkbenchStatus } from './status.ts';
-
 export const name = 'semantic-workbench';
 export const inject = ['connection', 'tools'];
 
@@ -174,12 +172,6 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(assetProposalTool(store));
   ctx.tools.register(assetUpdateTool(store));
   ctx.tools.register(metricProposalTool(store));
-  ctx.connection.fetch.register({
-    path: `/${statusPath}`,
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: async () => json({ ready: true } satisfies WorkbenchStatus),
-  });
   for (const [kind, path] of [['asset', assetCreationsPath], ['asset-update', assetUpdatesPath], ['metric', metricProposalsPath]] as const) {
     ctx.connection.fetch.register({
       path: `/${path}`,

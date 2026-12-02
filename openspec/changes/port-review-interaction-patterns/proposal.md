@@ -19,7 +19,6 @@
 ### Modified Capabilities
 
 - `fullpage-asset-workflow`: 资产审批 SHALL 以叶子级差异呈现变更并可定位到表单控件，批准操作 SHALL 受门控约束。
-- `semantic-workbench`: 语义插件面板内的审阅 SHALL 沿用同一套差异呈现与定位能力。
 
 ## Impact
 

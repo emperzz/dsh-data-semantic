@@ -7,12 +7,8 @@ import { parseArgs } from 'node:util';
 const root = resolve(import.meta.dirname, '..');
 const host = '127.0.0.1';
 const cli = join(root, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');
-// The full-page profile owns its own shell; the panel profile keeps the native
-// DSH Web shell and adds the semantic workbench as a side panel.
-const profiles = {
-  'semantic-workbench-fullpage': 'dsh-semantic-fullpage',
-  'semantic-workbench-panel': 'dsh-semantic-plugin',
-};
+const profile = 'semantic-workbench-fullpage';
+const plugin = 'dsh-semantic-fullpage';
 
 async function initializeManifest(path, contents) {
   const pending = `${path}.${randomUUID()}.tmp`;
@@ -28,7 +24,7 @@ async function initializeManifest(path, contents) {
   }
 }
 
-async function prepareProfile(home, profile, plugin) {
+async function prepareProfile(home) {
   const dir = join(home, 'profiles', profile);
   const bundleDir = await realpath(join(root, 'node_modules', plugin));
   const bundleLink = join(dir, 'node_modules', plugin);
@@ -59,18 +55,12 @@ async function prepareProfile(home, profile, plugin) {
 try {
   const { values } = parseArgs({ options: {
     port: { type: 'string', default: '3080' },
-    profile: { type: 'string', default: 'semantic-workbench-fullpage' },
     'dump-config': { type: 'boolean' },
     version: { type: 'boolean' },
   } });
   const port = Number(values.port);
   if (!/^\d+$/u.test(values.port) || port > 65535) {
     throw new Error('--port must be an integer from 0 to 65535');
-  }
-  const profile = values.profile;
-  const plugin = profiles[profile];
-  if (!plugin) {
-    throw new Error(`Unknown profile ${profile}; expected one of ${Object.keys(profiles).join(', ')}`);
   }
 
   const home = resolve(root, process.env.SEMANTIC_DSH_HOME || '.dsh');
@@ -91,7 +81,7 @@ try {
         }
       }
     }
-    await prepareProfile(home, profile, plugin);
+    await prepareProfile(home);
     args = ['--profile', profile, '--patch', join(root, 'scripts', 'dev.patch.yml')];
     if (values['dump-config']) {
       args.push('--dump-config');

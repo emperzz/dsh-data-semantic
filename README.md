@@ -16,7 +16,7 @@ npm run dev
 
 宿主默认监听 `127.0.0.1:3080`。用 `npm run dev -- --port 3081` 改用其他端口，或传入 `--port 0` 让系统分配端口。在运行终端按 `Ctrl+C` 停止宿主。修改插件后重新运行 `npm run build` 并重启。
 
-默认启动全页工作台。用 `npm run dev -- --profile semantic-workbench-panel` 启动标准 DSH Web，从原生侧栏打开「语义工作台」面板审阅提案；两个入口共用同一份工作台样式，切换装配不需要重新构建。
+默认启动全页工作台，语义工作台是唯一的操作界面。
 
 运行数据默认位于项目的 `.dsh/`，全页 profile 位于 `.dsh/profiles/semantic-workbench-fullpage/`，DSH 首次自动创建的默认工作区位于 `.dsh/deepseek-harness/default-workspace/`。可以用环境变量 `SEMANTIC_DSH_HOME` 指定专用目录，相对路径以仓库根目录为基准。验收时指定独立的空目录。
 

@@ -3,8 +3,7 @@
 - [ ] 1.1 新增 `packages/semantic-plugin/src/workbench-theme.ts`，导出工作台 token 覆盖层定义与注册函数，来源标识用 `semantic-workbench`
 - [ ] 1.2 按设计文档的映射表写入 13 个语义别名的浅色取值（Myceloom 原值）与深色取值（宿主内置深色取值副本），文件头标注宿主版本与取值来源
 - [ ] 1.3 在注册函数中检查 `ctx.theme` 存在，缺失时跳过覆盖而不抛出
-- [ ] 1.4 在 `packages/semantic-plugin/src/client.tsx` 与 `packages/semantic-fullpage/src/client.tsx` 调用注册函数，并在入口卸载时调用返回的 disposer
-- [ ] 1.5 在 `packages/semantic-plugin/package.json` 的 `dsh.client.inject` 补上 `@deepseek-ai/dsh-client-ui-theme`
+- [ ] 1.4 在 `packages/semantic-fullpage/src/client.tsx` 调用注册函数，并在入口卸载时调用返回的 disposer
 
 ## 2. 样式表改用宿主 token
 
