@@ -1,7 +1,7 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { AssetCreationRecord } from 'dsh-semantic-core';
 import { useEffect, useState } from 'react';
-import { AssetDiff } from './asset-diff.tsx';
+import { ReviewComparison } from './review-comparison.tsx';
 import type { AssetUpdateDetail, MetricProposalDetail, ReviewDecision, ReviewRequest } from './review-api.ts';
 
 export const reviewStatus = { pending: '待审', applying: '批准待结算', applied: '已批准', rejected: '已拒绝' };
@@ -18,6 +18,10 @@ export interface WorkbenchDiagnostic {
 
 export class WorkbenchRequestError extends Error {
   constructor(message: string, readonly diagnostics: WorkbenchDiagnostic[]) { super(message); }
+}
+
+export function reviewFeedback(error: Error | undefined) {
+  return error && { message: error.message, diagnostics: error instanceof WorkbenchRequestError ? error.diagnostics : [] };
 }
 
 export async function requestWorkbench<Value>(url: URL, init?: RequestInit): Promise<Value> {
@@ -65,72 +69,87 @@ interface ReviewControls {
   setSaving: (saving: boolean) => void;
 }
 
-export function ProposalDetails({ path, id, revision, refresh, showAssetDiff = false, onOpenSourceSession, ...controls }: ReviewControls & {
-  path: string; id: string; revision: number; refresh: () => void; showAssetDiff?: boolean;
+export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSession, ...controls }: ReviewControls & {
+  path: string; id: string; revision: number; refresh: () => void;
   onOpenSourceSession: (id: string) => boolean;
 }) {
   const [missingSession, setMissingSession] = useState(false);
+  const [decisionError, setDecisionError] = useState<{ status: ProposalDetail['status']; error: Error }>();
   const detail = useWorkbenchQuery<ProposalDetail>(path, revision, id, true);
   const error = detail.error && <p className="sw-error sw-review-text" role="alert">无法读取提案详情。{detail.error}</p>;
   if (!detail.data) return error || <p role="status">正在读取提案详情…</p>;
   const record = detail.data;
   const sourceSession = record.dsh_session_id;
-  const subject = record.document.type === 'metric' ? '指标' : '资产';
+  const type = record.document.type === 'metric' ? 'metric' : 'asset';
+  const subject = type === 'metric' ? '指标' : '资产';
   const candidateLabel = record.operation === 'create' ? `新增${subject}候选` : `更新后${subject}候选`;
   const candidate = 'candidate' in record ? record.candidate : record.proposal;
-  const documents = <>
-    {'candidate' in record && record.operation === 'update' && <>
+  const before = record.apply?.before ?? record.proposal_base;
+  const after = record.apply?.after ?? candidate;
+  const resultLabel = record.status === 'applied' && record.apply ? '发布结果'
+    : record.status === 'applying' ? '待结算快照' : '审阅候选';
+  const documents = <details className="sw-snapshots">
+    <summary>{record.apply ? '完整快照与原提案' : record.operation === 'update'
+      ? '审阅基线、提交补丁与完整候选' : '完整候选'}</summary>
+    {record.apply?.before && <ProposalDocument title="发布前快照" value={record.apply.before} />}
+    {record.apply && <ProposalDocument title={resultLabel} value={record.apply.after} />}
+    {record.proposal_base && <>
       <ProposalDocument title="审阅基线" value={record.proposal_base} />
       <ProposalDocument title="提交的更新" value={record.proposal} />
     </>}
-    <ProposalDocument title={candidateLabel} value={candidate} />
-  </>;
-  return (
-    <>
-      {error}
-      <h3 className="sw-review-heading">{record.document.id}</h3>
-      <p className="sw-review-text"><ReviewStatus status={record.status} /></p>
-      <dl className="sw-review-meta">
-        <dt>变更 ID</dt><dd className="sw-review-text">{record.id}</dd>
-        {sourceSession && <><dt>来源会话</dt><dd className="sw-review-text">
-          <code>{sourceSession}</code>{' '}
-          <button className="sw-change-link" type="button" onClick={() => setMissingSession(!onOpenSourceSession(sourceSession))}>
-            打开来源会话
-          </button>
-          {missingSession && <p role="status">当前 DSH 无法打开这条来源会话。</p>}
-        </dd></>}
-      </dl>
-      <h4 className="sw-review-label">提案理由</h4>
+    {(!record.apply || record.operation === 'create') && <ProposalDocument title={candidateLabel} value={candidate} />}
+  </details>;
+  const source = <section className="sw-review-source" aria-label="提案来源">
+    <div>
+      <h4>提案理由</h4>
       <p className="sw-review-text">{record.rationale}</p>
-      <h4 className="sw-review-label">证据</h4>
+    </div>
+    <div>
+      <h4>证据</h4>
       {record.evidence?.length ? (
         <ul className="sw-review-list">
           {record.evidence.map(({ source, detail, locator }, index) => (
             <li key={index} className="sw-review-text">
-              <strong>{source}</strong>
+              <strong>{source}</strong>{locator && <> · <code>{locator}</code></>}
               {detail && <div>{detail}</div>}
-              {locator && <code>{locator}</code>}
             </li>
           ))}
         </ul>
       ) : <p className="sw-review-text sw-review-subdued">未提供证据。</p>}
-      {showAssetDiff && record.operation === 'update' && record.document.type === 'asset' && record.proposal_base
-        ? <>
-          <AssetDiff before={record.proposal_base} after={candidate} />
-          <details className="sw-snapshots"><summary>审阅基线、提交补丁与完整候选</summary>{documents}</details>
-        </>
-        : documents}
-      {record.review && (
-        <>
-          <h4 className="sw-review-label">审阅记录</h4>
-          <p className="sw-review-text">{record.review.by} · <time dateTime={record.review.at}>{dateLabel(record.review.at)}</time></p>
-          {record.review.note && <p className="sw-review-text">{record.review.note}</p>}
-        </>
-      )}
-      {(record.status === 'pending' || record.status === 'applying') && (
-        <ReviewActions key={record.status} path={path} record={record} onSettled={refresh}
-          blocked={Boolean(detail.refreshing || detail.error)} {...controls} />
-      )}
+    </div>
+    <div>
+      <h4>来源会话</h4>
+      {sourceSession ? <>
+        <p className="sw-review-text"><code>{sourceSession}</code></p>
+        <button className="sw-change-link" type="button" onClick={() => setMissingSession(!onOpenSourceSession(sourceSession))}>
+          打开来源会话
+        </button>
+        {missingSession && <p role="status">当前 DSH 无法打开这条来源会话。</p>}
+      </> : <p className="sw-review-text sw-review-subdued">来源会话未记录。</p>}
+    </div>
+  </section>;
+  return (
+    <>
+      {error}
+      <h3 className="sw-review-heading">{record.document.id}</h3>
+      <section className="sw-review-bar" aria-label="审阅决定">
+        <div>
+          <p className="sw-review-text"><ReviewStatus status={record.status} /> <code>{record.id}</code></p>
+          {record.review && <>
+            <p className="sw-review-text sw-review-subdued">{record.review.by} · <time dateTime={record.review.at}>{dateLabel(record.review.at)}</time></p>
+            {record.review.note && <p className="sw-review-text">{record.review.note}</p>}
+          </>}
+        </div>
+        {(record.status === 'pending' || record.status === 'applying') && (
+          <ReviewActions key={record.status} path={path} record={record} onSettled={refresh}
+            onError={(error) => setDecisionError(error && { status: record.status, error })}
+            blocked={Boolean(detail.refreshing || detail.error)} {...controls} />
+        )}
+      </section>
+      {source}
+      <ReviewComparison type={type} before={before} after={after} resultLabel={resultLabel}
+        documents={documents}
+        feedback={reviewFeedback(decisionError?.status === record.status ? decisionError.error : undefined)} />
     </>
   );
 }
@@ -146,18 +165,17 @@ export function ProposalDocument({ title, value }: { title: string; value: Recor
   );
 }
 
-function ReviewActions({ path, record, onSettled, saving, setSaving, blocked }: ReviewControls & {
-  path: string; record: ProposalDetail; onSettled: () => void; blocked: boolean;
+function ReviewActions({ path, record, onSettled, onError, saving, setSaving, blocked }: ReviewControls & {
+  path: string; record: ProposalDetail; onSettled: () => void; onError: (error: Error | undefined) => void; blocked: boolean;
 }) {
   const [decision, setDecision] = useState<ReviewDecision>();
   const [note, setNote] = useState('');
-  const [error, setError] = useState<string>();
   const applying = record.status === 'applying';
 
   async function submit() {
     if (!decision || saving || blocked) return;
     setSaving(true);
-    setError(undefined);
+    onError(undefined);
     const body: ReviewRequest = { id: record.id, decision, ...(note.trim() && !applying ? { note: note.trim() } : {}) };
     try {
       await requestWorkbench<unknown>(new URL(path, document.baseURI), {
@@ -165,7 +183,7 @@ function ReviewActions({ path, record, onSettled, saving, setSaving, blocked }: 
       });
       onSettled();
     } catch (error) {
-      setError(error instanceof Error ? error.message : '无法保存审阅。');
+      onError(error instanceof Error ? error : new Error('无法保存审阅。'));
     } finally {
       setSaving(false);
     }
@@ -190,12 +208,11 @@ function ReviewActions({ path, record, onSettled, saving, setSaving, blocked }: 
           <textarea value={note} onChange={(event) => setNote(event.target.value)} disabled={saving} rows={2} />
         </label>
       )}
-      {error && <p className="sw-error sw-review-text" role="alert">{error}</p>}
       <div className="sw-review-actions">
         <Button variant="primary" disabled={saving || blocked} onClick={() => void submit()}>
           {saving ? '正在保存…' : decision === 'approve' ? '确认批准' : '确认拒绝'}
         </Button>
-        <Button variant="outline" disabled={saving} onClick={() => { setDecision(undefined); setError(undefined); }}>取消</Button>
+        <Button variant="outline" disabled={saving} onClick={() => setDecision(undefined)}>取消</Button>
       </div>
     </div>
   );

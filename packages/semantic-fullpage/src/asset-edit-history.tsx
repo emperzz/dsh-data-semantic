@@ -1,6 +1,6 @@
 import type { AssetEditRecord } from 'dsh-semantic-core';
-import { AssetDiff } from '../../semantic-plugin/src/asset-diff.tsx';
-import { ProposalDocument, requestWorkbench } from '../../semantic-plugin/src/proposal-reviews.tsx';
+import { ReviewComparison } from '../../semantic-plugin/src/review-comparison.tsx';
+import { ProposalDocument, requestWorkbench, reviewFeedback } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import { assetEditsPath, type AssetHistoryEntry } from '../../semantic-plugin/src/review-api.ts';
 
 export function assetEditStatus(status: AssetHistoryEntry['status']) {
@@ -13,12 +13,13 @@ export function resumeAssetEdit(id: string) {
   });
 }
 
-export function AssetEditSnapshots({ edit }: { edit: AssetEditRecord }) {
-  return <>
-    <AssetDiff before={edit.apply.before} after={edit.apply.after} />
-    <details className="sw-snapshots"><summary>完整前后像</summary>
-      <ProposalDocument title="编辑前" value={edit.apply.before} />
-      <ProposalDocument title="保存结果" value={edit.apply.after} />
-    </details>
-  </>;
+export function AssetEditSnapshots({ edit, error }: { edit: AssetEditRecord; error?: Error }) {
+  const resultLabel = edit.status === 'applying' ? '待结算快照' : '保存结果';
+  return <ReviewComparison type="asset" before={edit.apply.before} after={edit.apply.after}
+    resultLabel={resultLabel} feedback={reviewFeedback(error)} documents={
+      <details className="sw-snapshots"><summary>完整前后像</summary>
+        <ProposalDocument title="编辑前" value={edit.apply.before} />
+        <ProposalDocument title={resultLabel} value={edit.apply.after} />
+      </details>
+    } />;
 }

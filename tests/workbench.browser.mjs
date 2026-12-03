@@ -32,7 +32,11 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
   const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
   const asset = {
     schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
-    table_name: 'orders', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
+    table_name: 'orders', source_system: 'mysql', columns: [
+      { name: 'id', data_type: 'bigint', field_id: field.id },
+      { name: 'state', data_type: 'varchar', field_id: field.id },
+      { name: 'obsolete', data_type: 'varchar', field_id: field.id },
+    ],
     grain_columns: [['id']], partitioning: { keys: ['id'], type: 'range' },
     upstream: [{ locator: 'raw.orders', note: 'Legacy feed' }],
     known_issues: [{ description: 'Known synthetic issue', severity: 'low', since: '2026-12-02', reference: 'ticket-1' }],
@@ -41,12 +45,17 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
   store.create('asset', asset);
   const updated = { ...asset, display_name: 'Audited human title', columns: [
     { ...asset.columns[0], notes: 'Reviewed primary identifier' },
+    ...asset.columns.slice(1),
     { name: 'order_id_copy', data_type: 'bigint', field_id: field.id, nullable: false },
   ], tags: ['audited'] };
-  const proposal = { description: 'Verified asset description' };
+  const proposal = { description: 'Verified asset description', columns: [
+    asset.columns[1],
+    { ...asset.columns[0], notes: 'Source primary identifier' },
+    { name: 'source_id', data_type: 'bigint', field_id: field.id },
+  ] };
   const model = await proposalModel(t, {
     'submit-first-update': { asset_id: asset.id, proposal, rationale: 'Original evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }] },
-    'submit-fresh-update': { asset_id: asset.id, proposal, rationale: 'Refreshed evidence' },
+    'submit-fresh-update': { asset_id: asset.id, proposal, rationale: 'Refreshed evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }] },
   }, 'submit_asset_update');
   const environment = {
     SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key',
@@ -61,7 +70,11 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
 
   const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
   try {
-    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1500, height: 960 } });
+    const evidenceDir = process.env.SEMANTIC_REVIEW_EVIDENCE_DIR;
+    const page = await browser.newPage({ locale: 'en-US', timezoneId: 'Asia/Shanghai', viewport: { width: 1440, height: 900 } });
+    const capture = async (name) => {
+      if (evidenceDir) await page.screenshot({ path: join(evidenceDir, `dsh-${name}.png`), animations: 'disabled' });
+    };
     page.setDefaultTimeout(12_000);
     await page.goto(url.href);
     await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
@@ -98,8 +111,9 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await page.getByRole('button', { name: 'Account menu' }).click();
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
-    await settings.getByRole('button', { name: 'Dark', exact: true }).click();
-    await page.locator('body[data-ds-dark-theme]').waitFor();
+    await settings.getByRole('button', { name: evidenceDir ? 'Light' : 'Dark', exact: true }).click();
+    const darkTheme = page.locator('body[data-ds-dark-theme]');
+    await darkTheme.waitFor({ state: evidenceDir ? 'detached' : 'attached' });
     await page.keyboard.press('Escape');
     await settings.waitFor({ state: 'hidden' });
     await input.fill('submit-first-update');
@@ -115,6 +129,35 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await detail.getByText('Original evidence', { exact: true }).waitFor();
     const pendingMarker = await reviewMarker('待审');
     await detail.getByText('orders.sql#L1', { exact: true }).waitFor();
+    const groups = detail.getByRole('navigation', { name: '差异分区' });
+    await capture('pending');
+    await groups.getByRole('button', { name: '结构 4', exact: true }).click();
+    const removed = detail.getByRole('button', { name: '字段列表 · obsolete', exact: true });
+    await removed.click();
+    const inspection = detail.getByRole('complementary', { name: '审阅检查' });
+    await inspection.locator('[data-review-path="/columns"]:focus').waitFor();
+    await inspection.getByRole('status').filter({ hasText: '/columns/2' }).waitFor();
+    await detail.getByText('orders.sql#L1', { exact: true }).waitFor();
+    await capture('removed-column');
+    assert.equal(await inspection.getByRole('textbox').count(), 0);
+    await detail.getByRole('button', { name: '字段列表 · id · 本表说明', exact: true }).click();
+    await inspection.locator('[data-review-path="/columns/1/notes"]:focus').waitFor();
+    await inspection.getByText('Source primary identifier', { exact: true }).waitFor();
+    await detail.getByRole('button', { name: '下一处', exact: true }).click();
+    await inspection.locator('[data-review-path="/columns/2"]:focus').waitFor();
+    await page.setViewportSize({ width: 390, height: 850 });
+    await removed.focus();
+    await page.keyboard.press('Enter');
+    await inspection.locator('[data-review-path="/columns"]:focus').waitFor();
+    const locationNavigation = inspection.getByRole('group', { name: '定位导航' });
+    await locationNavigation.getByRole('button', { name: '下一处' }).click();
+    await inspection.locator('[data-review-path="/columns"]:focus').waitFor();
+    await locationNavigation.getByText('5 / 5').waitFor();
+    await locationNavigation.getByRole('button', { name: '上一处' }).click();
+    const { width, scrollWidth } = await detail.evaluate(({ clientWidth, scrollWidth }) => ({ width: clientWidth, scrollWidth }));
+    assert.equal(scrollWidth, width);
+    await capture('narrow-location');
+    await page.setViewportSize({ width: 1440, height: 900 });
     await detail.getByText('审阅基线、提交补丁与完整候选', { exact: true }).click();
     const originalBase = await detail.getByRole('region', { name: '审阅基线' }).locator('pre').textContent();
     assert.deepEqual(JSON.parse(originalBase), asset);
@@ -206,20 +249,21 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await editor.getByText('结构和目录校验通过。', { exact: true }).waitFor();
     const addColumn = editor.getByRole('button', { name: '添加列', exact: true });
     await addColumn.click();
-    await editor.getByRole('button', { name: '移除列 2', exact: true }).click();
+    await editor.getByRole('button', { name: '移除列 4', exact: true }).click();
     await addColumn.click();
-    const secondColumn = editor.getByRole('group', { name: '列 2', exact: true });
-    await secondColumn.getByLabel('表内字段名', { exact: true }).fill(updated.columns[1].name);
-    await secondColumn.getByLabel('数据类型').fill(updated.columns[1].data_type);
-    await pickBinding(secondColumn, '逻辑字段 ID', field.id, /order_id/u);
-    await secondColumn.getByLabel('可空', { exact: true }).selectOption('false');
+    const fourthColumn = editor.getByRole('group', { name: '列 4', exact: true });
+    await fourthColumn.getByLabel('表内字段名', { exact: true }).fill(updated.columns[3].name);
+    await fourthColumn.getByLabel('数据类型').fill(updated.columns[3].data_type);
+    await pickBinding(fourthColumn, '逻辑字段 ID', field.id, /order_id/u);
+    await fourthColumn.getByLabel('可空', { exact: true }).selectOption('false');
     await editor.getByLabel('编辑说明（可选）').fill('确认展示名称');
     await editor.getByRole('button', { name: '保存资产' }).click();
     await inspector.getByText('资产已保存。', { exact: true }).waitFor();
     await history.getByText('人工编辑 · 已保存', { exact: true }).click();
     await history.getByText('确认展示名称', { exact: true }).waitFor();
     await history.getByRole('rowheader', { name: '字段列表 · id · 本表说明 新增', exact: true }).waitFor();
-    await history.getByRole('rowheader', { name: '字段列表顺序 修改', exact: true }).waitFor();
+    await history.getByRole('rowheader', { name: '字段列表 · order_id_copy 新增', exact: true }).waitFor();
+    assert.equal(await history.getByRole('rowheader', { name: '字段列表顺序 修改', exact: true }).count(), 0);
     const [manual] = store.listAssetEdits(asset.id);
     assert.equal(manual.proposer, 'dsh-owner');
     assert.deepEqual(manual.apply.before, asset);
@@ -229,7 +273,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await writeFile(manualPath, stringify({ ...manual, status: 'applying' }, { aliasDuplicateObjects: false }));
     await page.reload();
     await inspector.getByRole('heading', { name: updated.display_name }).waitFor();
-    await page.locator('body[data-ds-dark-theme]').waitFor();
+    await darkTheme.waitFor({ state: evidenceDir ? 'detached' : 'attached' });
     await history.getByText('人工编辑 · 待结算', { exact: true }).click();
     await history.getByRole('button', { name: '查看变更', exact: true }).click();
     await detail.getByRole('button', { name: '继续保存', exact: true }).click();
@@ -255,6 +299,8 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await detail.getByRole('alert').filter({ hasText: 'editing baseline' }).waitFor();
     assert.deepEqual(store.getAssetUpdate(original.id), original);
     await decisions('取消').click();
+    await detail.getByRole('alert', { name: '审阅诊断' }).filter({ hasText: 'editing baseline' }).waitFor();
+    await capture('conflict');
     await decisions('拒绝提案').click();
     await decisions('确认拒绝').click();
     const rejectedMarker = await reviewMarker('已拒绝');
@@ -308,6 +354,10 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await history.getByText(/按人工编辑后的基线批准/u).waitFor();
     await history.getByRole('button', { name: '查看提案' }).click();
     await detail.getByText('按人工编辑后的基线批准', { exact: true }).waitFor();
+    await capture('settled');
+    await detail.getByText('完整快照与原提案', { exact: true }).click();
+    const publishedSnapshot = await detail.getByRole('region', { name: '发布结果', exact: true }).locator('pre').textContent();
+    assert.deepEqual(JSON.parse(publishedSnapshot), { ...updated, ...proposal });
     assert.equal(store.listAssetUpdates().length, 2);
     const applied = store.listAssetUpdates().find(({ status }) => status === 'applied');
     assert.deepEqual(applied.apply.before, updated);
@@ -653,10 +703,24 @@ test('two asset creations from a real DSH session can be reviewed in full-page a
     await detail.getByText(accepted.rationale, { exact: true }).waitFor();
     await detail.getByText(accepted.evidence[0].locator, { exact: true }).waitFor();
     await detail.getByText(session.slice('session:'.length), { exact: true }).waitFor();
+    await detail.getByText('完整候选', { exact: true }).click();
     const candidateText = await detail.getByRole('region', { name: '新增资产候选' }).locator('pre').textContent();
     assert.deepEqual(JSON.parse(candidateText), accepted.asset);
     await detail.getByRole('button', { name: '批准创建', exact: true }).click();
     await detail.getByLabel('审阅意见（可选）').fill('DDL 已核对');
+    const fieldPath = join(catalogRoot, 'fields', field.id + '.yaml');
+    await rename(fieldPath, fieldPath + '.bak');
+    try {
+      await detail.getByRole('button', { name: '确认批准', exact: true }).click();
+      const inspector = detail.getByRole('complementary', { name: '审阅检查' });
+      const diagnostic = inspector.getByRole('alert', { name: '审阅诊断' });
+      await diagnostic.getByText('结构', { exact: true }).waitFor();
+      await diagnostic.getByRole('button', { name: '定位 /columns/0/field_id', exact: true }).click();
+      await inspector.locator('[data-review-path="/columns/0/field_id"]:focus').waitFor();
+      assert.equal(store.get('asset', accepted.asset.id), undefined);
+    } finally {
+      await rename(fieldPath + '.bak', fieldPath);
+    }
     const started = Promise.withResolvers();
     const release = Promise.withResolvers();
     const reviewRoute = '**/api/semantic-workbench.asset-creations';
@@ -744,14 +808,17 @@ test('real DSH tools submit metric creation and update for full-page workbench r
   const unrelated = { ...baseline, id: '01K00000000000000000000002', name: 'Return count' };
   const candidate = {
     schema_version: '3.0', id: '01K00000000000000000000003',
-    name: 'Invoice count', type: 'atomic', calculation,
+    name: 'Order and return count', type: 'composite', formula: {
+      kind: 'binary', operator: '+',
+      left: { kind: 'metric', metric_id: baseline.id }, right: { kind: 'metric', metric_id: unrelated.id },
+    },
   };
-  const recoveryCandidate = { ...candidate, id: '01K00000000000000000000004', name: 'Shipment count' };
+  const recoveryCandidate = { ...baseline, id: '01K00000000000000000000004', name: 'Shipment count' };
   store.create('metric', baseline);
   store.create('metric', unrelated);
   const proposals = {
     'create-metric': {
-      operation: 'create', metric: candidate, rationale: 'Count invoices',
+      operation: 'create', metric: candidate, rationale: 'Count orders and returns',
       evidence: [{ source: 'documentation', locator: 'invoices.md' }],
     },
     'update-metric': {
@@ -820,12 +887,28 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     await openDetail(candidate.id);
     await detail.getByText('invoices.md', { exact: true }).waitFor();
     await detail.getByText(session.slice('session:'.length), { exact: true }).waitFor();
+    await detail.getByText('完整候选', { exact: true }).click();
     assert.deepEqual(await readDocument('新增指标候选'), candidate);
-    await decide('批准创建', '已核对发票口径', '确认批准', '已批准');
+    const baselinePath = join(catalogRoot, 'metrics', baseline.id + '.yaml');
+    await rename(baselinePath, baselinePath + '.bak');
+    try {
+      await detail.getByRole('button', { name: '批准创建', exact: true }).click();
+      await detail.getByRole('button', { name: '确认批准', exact: true }).click();
+      const diagnostic = detail.getByRole('alert', { name: '审阅诊断' });
+      await diagnostic.getByText('formula', { exact: true }).waitFor();
+      await diagnostic.getByRole('button', { name: '定位 /formula/left/metric_id', exact: true }).click();
+      await detail.locator('[data-review-path="/formula/left/metric_id"]:focus').waitFor();
+    } finally {
+      await rename(baselinePath + '.bak', baselinePath);
+    }
+    await detail.getByLabel('审阅意见（可选）').fill('已核对订单和退货口径');
+    await detail.getByRole('button', { name: '确认批准', exact: true }).click();
+    await detail.getByText('已批准', { exact: true }).waitFor();
     await backToChanges(panel);
     await openDetail(baseline.id);
     await detail.getByText('Clarify the definition', { exact: true }).waitFor();
     const updated = { ...baseline, description: 'Count all orders' };
+    await detail.getByText('审阅基线、提交补丁与完整候选', { exact: true }).click();
     assert.deepEqual(await readDocument('审阅基线'), baseline);
     assert.deepEqual(await readDocument('提交的更新'), { description: 'Count all orders' });
     assert.deepEqual(await readDocument('更新后指标候选'), updated);

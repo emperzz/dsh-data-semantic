@@ -479,7 +479,7 @@ export class KnowledgeStore {
         `Current asset "${id}" does not match the ${continuing ? "stored snapshots" : "editing baseline"}`);
     }
     const write = alreadyPublished ? undefined : this.#projection("asset", existing.fileName, after, reviewYaml);
-    return this.#settleDocumentChange(applying, entry, write, "replace");
+    return this.#settleDocumentChange(applying, entry, write, "replace", existing.source);
   }
 
   listMetricProposals(): MetricProposalRecord[] {
@@ -618,7 +618,7 @@ export class KnowledgeStore {
       if (!existing) requireUnoccupiedPath("metric", join(this.#directory("metric"), fileName));
     }
     const write = alreadyPublished ? undefined : this.#projection("metric", fileName, candidate, reviewYaml);
-    return this.#settleDocumentChange(applying, entry, write, operation === "create" ? "create" : "replace");
+    return this.#settleDocumentChange(applying, entry, write, operation === "create" ? "create" : "replace", existing?.source);
   }
 
   #reviewDecision(
@@ -682,16 +682,17 @@ export class KnowledgeStore {
     const assetWrite = this.#projection("asset", fileNameFor("asset", document.id, candidate), candidate, reviewYaml);
     const continuing = entry.document.status === "applying";
     const existing = this.#checkAssetTarget(document.id, assetWrite, continuing ? candidate : undefined);
-    return this.#settleDocumentChange(applying, entry, existing ? undefined : assetWrite, "create");
+    return this.#settleDocumentChange(applying, entry, existing ? undefined : assetWrite, "create", existing?.source);
   }
 
   #settleDocumentChange<T extends ChangeRecord>(
     applying: T, entry: CatalogEntry | undefined, write: CatalogWrite | undefined, operation: "create" | "replace",
+    candidateSource?: string,
   ): T {
     const fileName = entry?.fileName ?? applying.id + ".yaml";
     const applied: T = { ...applying, status: "applied" };
     const settledWrite = this.#projection("change", fileName, applied, reviewYaml);
-    this.#validateProjection(...(write ? [write, settledWrite] : [settledWrite]));
+    this.#validateProjection(write ? [write, settledWrite] : settledWrite, candidateSource);
     if (entry?.document.status !== "applying") {
       this.#publish(this.#projection("change", fileName, applying, reviewYaml), entry ? "replace" : "create");
     }
@@ -700,7 +701,7 @@ export class KnowledgeStore {
     return applied;
   }
 
-  #checkAssetTarget(id: string, write: CatalogWrite, recoverySnapshot?: JsonObject): boolean {
+  #checkAssetTarget(id: string, write: CatalogWrite, recoverySnapshot?: JsonObject): CatalogEntry | undefined {
     const directory = this.#directory("asset");
     const entries = this.#read("asset").byId.get(id) ?? [];
     const existing = entries[0];
@@ -712,10 +713,9 @@ export class KnowledgeStore {
         throw storageError("asset", existing.source, "ASSET_CREATION_RECOVERY_CONFLICT",
           `Existing asset "${id}" does not match the stored approval snapshot and path`);
       }
-      return true;
+      return existing;
     }
     requireUnoccupiedPath("asset", join(directory, write.fileName));
-    return false;
   }
 
   #read(kind: KnowledgeKind) {
@@ -768,12 +768,13 @@ export class KnowledgeStore {
     return { kind, fileName, text: formatCatalogYaml(document, options) };
   }
 
-  #validateProjection(...writes: CatalogWrite[]): void {
+  #validateProjection(input: CatalogWrite | CatalogWrite[], candidateSource?: string): void {
+    const writes = Array.isArray(input) ? input : [input];
     const report = inspectCatalog(this.#root, this.#bundle, writes);
     if (!report.ok) {
-      const asset = writes.find(({ kind }) => kind === "asset");
-      const candidateSource = asset && join(this.#directory("asset"), asset.fileName);
-      throw new KnowledgeStorageError(report.diagnostics, undefined, candidateSource);
+      const candidate = writes.find(({ kind }) => kind === "asset" || kind === "metric");
+      const projectedSource = candidate && join(this.#directory(candidate.kind), candidate.fileName);
+      throw new KnowledgeStorageError(report.diagnostics, undefined, projectedSource ?? candidateSource);
     }
   }
 

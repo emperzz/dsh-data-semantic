@@ -1,9 +1,9 @@
 
 ## Context
 
-宿主已返回资产及指标提案的候选、更新基线和结算快照。差异和定位参考 Myceloom `d0d8346` 的 `change-leaf-diff.ts`、`review-anchor.ts` 和 `ReviewDiffPanel.tsx`。契约分区与路径来自 `derive-asset-sections-from-model`（见[路线图](../../../docs/workbench-visual-roadmap.md)）。
+宿主已返回资产及指标提案的候选、更新基线和结算快照。差异和定位参考 Myceloom `d0d8346` 的 `change-leaf-diff.ts`、`review-anchor.ts` 和 `ReviewDiffPanel.tsx`。契约分区与路径来自 `derive-asset-sections-from-model`（见[路线图](../../../../docs/workbench-visual-roadmap.md)）。
 
-以 `ChangeReviewPage.tsx`、`ReviewDiffPanel.tsx`、`ChangeThreadSource.tsx`、`ReviewDecisionBar.tsx` 和 `ChangeHistory.tsx` 为前端参照。审阅详情沿用主区浏览、侧区检查和独立决定区。决定区在本批承载现有动作，实时预检和可编辑候选随扩展审批交付。证据按[逐阶段前端对照与验收](../../../docs/workbench-visual-roadmap.md#逐阶段前端对照与验收)记录。
+以 `ChangeReviewPage.tsx`、`ReviewDiffPanel.tsx`、`ChangeThreadSource.tsx`、`ReviewDecisionBar.tsx` 和 `ChangeHistory.tsx` 为前端参照。审阅详情沿用主区浏览、侧区检查和独立决定区。决定区在本批承载现有动作，实时预检和可编辑候选随扩展审批交付。证据按[逐阶段前端对照与验收](../../../../docs/workbench-visual-roadmap.md#逐阶段前端对照与验收)记录。
 
 ## Goals / Non-Goals
 
@@ -15,6 +15,7 @@
 2. 资产差异按契约分区呈现，指标采用现有指标定义的字段层级。保留完整候选或快照可展开查看。只读审阅的跳转目标在当前详情内，指向候选字段或被删除条目的父区。在已有资产编辑表单中，校验诊断才定位到对应输入控件。
 3. 诊断分组使用服务端现有错误和结构化路径。无位置的错误保留在页级。旧提案批准失败时保留选择、理由、证据与拒绝路径，`applying` 仍可用原 ID 继续。
 4. 同一目标仍遵循单开放提案。候选预检、空更改处理、编辑后批准和定向列冲突放在 `extend-asset-update-review`，届时以实际服务端规则驱动界面。
+5. 宽屏主区保留决定栏、来源与分组差异，侧区显示当前只读位置、诊断和完整快照。窄屏将检查区顺排，并在定位处提供上一处和下一处。审批与继续结算沿用服务端规则，使用实际目标文件区分候选诊断和目录诊断，覆盖目标已经落盘的续做场景。
 
 ## Alternatives considered
 
@@ -22,6 +23,7 @@
 2. 把审阅定位跳转到另一页表单会丢失审阅读入，且当前审阅没有可提交的编辑候选。先用只读定位建立日常阅读体验。
 3. 由客户端判断可批准会丢掉最新目录证据和锁内检查。扩展审批提供明确只读预检接口。
 4. 扩大待审列表返回全文无法产生同一目标的第二条开放提案，还会给目录列表额外增加体积。
+5. 在窄屏保留双栏会压缩字段值与错误路径。沿用工作台自身的单列布局和只读定位，保留键盘逐项查看。仅按诊断路径匹配候选则可能把其他文档的同名路径误指向候选，因此使用服务端已有的来源标记。
 
 ## Risks / Trade-offs
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, realpathSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -157,7 +157,12 @@ test("reports a stale update or unavailable dependency and keeps records pending
   assert.deepEqual(readFileSync(path), original);
   assert.deepEqual(store.get("metric", atomic.id), changed);
   rmSync(join(root, "metrics", atomic.id + ".yaml"));
-  assert.throws(() => store.approveMetricProposal(draft.id, review), hasCode("METRIC_UNKNOWN_METRIC"));
+  assert.throws(() => store.approveMetricProposal(draft.id, review), (error) => {
+    assert.ok(error instanceof KnowledgeStorageError);
+    assert.ok(error.diagnostics.some(({ code, path, source }) => code === "METRIC_UNKNOWN_METRIC" &&
+      path === "/formula/left/metric_id" && source === error.candidateSource));
+    return true;
+  });
   assert.equal(store.getMetricProposal(draft.id).status, "pending");
 });
 
@@ -245,6 +250,20 @@ for (const stage of ["before-create-link", "before-create-settlement"]) {
     assert.deepEqual(store.get("metric", composite.id), alreadyPublished ? composite : undefined);
     const path = join(root, "metrics", composite.id + ".yaml");
     const beforeRetry = alreadyPublished ? readFileSync(path) : undefined;
+    if (alreadyPublished) {
+      const dependency = join(root, "metrics", atomic.id + ".yaml");
+      renameSync(dependency, dependency + ".bak");
+      assert.throws(() => store.approveMetricProposal(pending.id, review), (error) => {
+        assert.ok(error instanceof KnowledgeStorageError);
+        assert.equal(error.candidateSource, realpathSync.native(path));
+        assert.ok(error.diagnostics.some(({ source, path: pointer }) => source === error.candidateSource &&
+          pointer === "/formula/left/metric_id"));
+        return true;
+      });
+      assert.deepEqual(store.getMetricProposal(pending.id), applying);
+      assert.deepEqual(readFileSync(path), beforeRetry);
+      renameSync(dependency + ".bak", dependency);
+    }
     assert.deepEqual(store.approveMetricProposal(pending.id, { by: "retry" }), { ...applying, status: "applied" });
     assert.deepEqual(store.get("metric", composite.id), composite);
     if (alreadyPublished) assert.deepEqual(readFileSync(path), beforeRetry);

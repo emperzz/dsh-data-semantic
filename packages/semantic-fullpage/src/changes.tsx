@@ -5,7 +5,6 @@ import { ProposalDetails, ReviewStatus, useWorkbenchQuery } from '../../semantic
 import { changesPath, proposalPaths, type ChangeSelection, type WorkbenchChangeSummary } from '../../semantic-plugin/src/review-api.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-edit-history.tsx';
-import { MutationError } from './asset-form.tsx';
 
 const priority = { applying: 0, pending: 1, applied: 2, rejected: 2 };
 const documentTypes = { all: '全部', asset: '资产', metric: '指标' };
@@ -122,14 +121,13 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
           </div>}
     </div>
     {showDetail && <section className="sw-sheet sw-review-workbench" aria-label="提案详情">
-      <p className="sw-eyebrow">Review</p>
       <header className="sw-changes-header">
         <Button ref={detailTitle} type="button" variant="outline" size="sm" disabled={saving}
           onClick={() => { restoreListFocus.current = true; onSelect(''); }}>返回变更列表</Button>
         <Button type="button" variant="outline" size="sm" disabled={saving} onClick={refresh}>刷新</Button>
       </header>
       {path
-        ? <ProposalDetails key={selected} path={path} id={id} revision={revision} showAssetDiff={kind !== 'metric'}
+        ? <ProposalDetails key={selected} path={path} id={id} revision={revision}
             onOpenSourceSession={onOpenSourceSession} saving={saving} setSaving={setSaving} refresh={settled} />
         : <AssetEditDetails key={selected} id={id} revision={revision} saving={saving} setSaving={setSaving} onSettled={settled} />}
     </section>}
@@ -153,18 +151,21 @@ function AssetEditDetails({ id, revision, saving, setSaving, onSettled }: {
       setSaving(false);
     }
   }
-  if (detail.error) return <p role="alert">无法读取资产编辑记录。{detail.error}</p>;
-  if (!detail.data) return <p role="status">正在读取资产编辑记录…</p>;
+  const readError = detail.error && <p role="alert">无法读取资产编辑记录。{detail.error}</p>;
+  if (!detail.data) return readError || <p role="status">正在读取资产编辑记录…</p>;
   const edit = detail.data;
   return <>
-    <h3>{edit.document.id}</h3>
-    <p>人工编辑 · <span className="sw-status" data-status={edit.status}>{assetEditStatus(edit.status)}</span></p>
-    <p>{edit.proposer} · <time dateTime={edit.created_at}>{formatTime(edit.created_at)}</time></p>
-    <p className="sw-id"><code>{edit.id}</code></p>
-    {edit.rationale && <p>{edit.rationale}</p>}
-    <AssetEditSnapshots edit={edit} />
-    {error && <MutationError error={error} />}
-    {edit.status === 'applying' && <Button type="button" variant="outline" size="sm"
-      disabled={saving || detail.refreshing} onClick={() => void resume()}>继续保存</Button>}
+    {readError}
+    <h3 className="sw-review-heading">{edit.document.id}</h3>
+    <section className="sw-review-bar" aria-label="保存记录">
+      <div>
+        <p className="sw-review-text">人工编辑 · <span className="sw-status" data-status={edit.status}>{assetEditStatus(edit.status)}</span> <code>{edit.id}</code></p>
+        <p className="sw-review-text sw-review-subdued">{edit.proposer} · <time dateTime={edit.created_at}>{formatTime(edit.created_at)}</time></p>
+        {edit.rationale && <p className="sw-review-text">{edit.rationale}</p>}
+      </div>
+      {edit.status === 'applying' && <Button type="button" variant="outline" size="sm"
+        disabled={saving || detail.refreshing || Boolean(detail.error)} onClick={() => void resume()}>继续保存</Button>}
+    </section>
+    <AssetEditSnapshots edit={edit} error={error} />
   </>;
 }

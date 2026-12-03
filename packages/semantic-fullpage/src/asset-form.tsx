@@ -4,7 +4,7 @@ import { IDENTITY_KEYS } from '../../semantic-core/src/changes/keys.ts';
 import { formatCatalogYaml } from '../../semantic-core/src/fs/yaml-format.ts';
 import type { ModelManifestField } from '../../semantic-core/src/model-manifest.ts';
 import { formatJsonPointer, parseJsonPointer } from '../../semantic-core/src/model-path.ts';
-import { sameValue } from '../../semantic-plugin/src/asset-diff.tsx';
+import { sameValue } from '../../semantic-plugin/src/review-diff.ts';
 import { assetModel, resolveAssetPath } from '../../semantic-plugin/src/asset-metadata.ts';
 import {
   requestWorkbench, useWorkbenchQuery, WorkbenchRequestError, type WorkbenchDiagnostic,

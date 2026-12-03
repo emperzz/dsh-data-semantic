@@ -88,6 +88,49 @@
 .sw-diff [data-diff-side="deleted"] { background: var(--sw-diff-deleted-bg); }
 .sw-diff-kind { display: block; margin-top: 3px; color: var(--sw-muted); font-size: var(--sw-text-xs); font-weight: 500; }
 .sw-diff pre { margin: 0; white-space: pre-wrap; }
+.sw-diff tr:has([aria-pressed="true"]) th[scope="row"] { background: var(--sw-accent-soft); }
+.sw-diff [data-kind="added"] { color: var(--sw-success); }
+.sw-diff [data-kind="removed"] { color: var(--sw-danger); }
+.sw-diff-header, .sw-diff-step, .sw-diff-groups { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.sw-diff-header { justify-content: space-between; margin-bottom: 8px; }
+.sw-diff-header h4 { margin: 0; }
+.sw-diff-groups { margin-bottom: 10px; }
+:is(.sw-diff-step, .sw-diff-groups) button {
+  border: 1px solid var(--sw-border); border-radius: var(--sw-radius-sm); padding: 3px 8px;
+  background: var(--sw-surface-raised); color: var(--sw-text); cursor: pointer;
+}
+:is(.sw-diff-step, .sw-diff-groups) button:hover { background: var(--sw-hover); }
+.sw-diff-groups span, .sw-diff-step span { color: var(--sw-muted); font-variant-numeric: tabular-nums; }
+.sw-diff h4, .sw-review-inspector h4, .sw-review-source h4 { margin-top: 0; }
+.sw-review-source {
+  display: flex; flex-wrap: wrap; gap: 10px 20px; margin: 0 0 14px; padding: 10px 12px;
+  border: 1px solid var(--sw-border); border-radius: var(--sw-radius-md); background: var(--sw-surface);
+}
+.sw-review-source > div { flex: 1 1 185px; min-width: 0; }
+.sw-review-source .sw-review-list { padding-inline-start: 16px; }
+.sw-review-comparison { container-type: inline-size; }
+.sw-review-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.sw-review-grid .sw-diff, .sw-review-inspector > section {
+  min-width: 0; border: 1px solid var(--sw-border); border-radius: var(--sw-radius-md);
+  padding: 12px; background: var(--sw-surface);
+}
+.sw-review-inspector { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.sw-review-inspector .sw-snapshots { margin: 0; }
+.sw-review-mobile-step { display: none; }
+.sw-review-location pre {
+  max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  margin: 6px 0 0; color: var(--sw-text);
+}
+.sw-review-location[data-review-path] { border-inline-start: 3px solid var(--sw-accent); }
+.sw-review-inspector .sw-review-feedback { color: var(--sw-danger); background: var(--sw-danger-soft); }
+.sw-review-feedback > div + div { margin-top: 8px; }
+.sw-review-grid :is(.sw-diff, .sw-review-inspector) .sw-change-link {
+  max-inline-size: 100%; text-align: start; white-space: normal; overflow-wrap: anywhere;
+}
+@container (width < 640px) {
+  .sw-review-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .sw-review-mobile-step { display: block; margin-bottom: 8px; }
+}
 
 /* ---------- status badges ---------- */
 .sw-status {
@@ -167,15 +210,20 @@
 .sw-review-label { margin: 16px 0 4px; font-weight: 600; }
 .sw-review-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .sw-review-subdued { color: var(--sw-muted); }
-.sw-review-meta { margin: 10px 0 0; color: var(--sw-muted); font-size: var(--sw-text-xs); }
 .sw-review-list { margin: 0; padding-inline-start: 20px; }
 .sw-review-code {
   margin: 0; padding: 12px; background: var(--sw-surface);
   border: 1px solid var(--sw-border); border-radius: var(--sw-radius-sm);
   max-height: 48vh; overflow: auto;
 }
-.sw-review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-.sw-review-decision { margin-top: 16px; border-top: 1px solid var(--sw-border); padding-top: 12px; }
+.sw-review-bar {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px;
+  margin: 10px 0 14px; padding: 10px 12px; border: 1px solid var(--sw-border);
+  border-radius: var(--sw-radius-md); background: var(--sw-surface);
+}
+.sw-review-bar > div { min-width: 0; }
+.sw-review-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sw-review-decision { display: grid; gap: 8px; flex: 1 1 230px; max-width: 360px; }
 
 /* ---------- asset definition ---------- */
 .sw-definition { display: grid; gap: 12px; min-width: 0; }
