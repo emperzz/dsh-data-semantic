@@ -2,6 +2,8 @@
 
 普通资产更新用完整提交基线，已有叶子级差异计划保留这个行为。核心已有 column_patch 结构校验，当前专用记录限制它与 proposal_base 同时出现，审批路径也只接受普通批准或拒绝。参考 Myceloom d0d8346 的定向列投影、审阅草稿及冲突语义。
 
+前端参考 `ChangeReviewPage.tsx`、`AssetReviewEditor.tsx`、`ReviewDiffPanel.tsx` 和 `ReviewDecisionBar.tsx` 的候选、校验与批准区域，撤回和替代状态参考 `ChangeHistory.tsx` 及原生 `proposal-toolview.tsx`。实时服务端结果驱动状态和动作。证据按[逐阶段前端对照与验收](../../../docs/workbench-visual-roadmap.md#逐阶段前端对照与验收)记录。
+
 ## Goals / Non-Goals
 
 定义定向列的合并、服务端预检、编辑后批准、撤回及替代。继续使用单开放提案，基线竞争通过实时内容和具体列属性呈现。

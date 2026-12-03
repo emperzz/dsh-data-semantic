@@ -2,6 +2,8 @@
 
 单资产创建当前按 import_fields 的有无分流，领域契约已预留 import_fields、import_metrics、import_dependencies 及快照对应字段。单资产审批仍处理没有 import_fields 的记录。对照 Myceloom d0d8346 的包内指标和依赖确认语义。
 
+前端参考 `AssetReviewEditor.tsx`、`ImportPreview.tsx` 和 `ReviewDiffPanel.tsx`。审阅内分组显示资产、拟建字段和指标与已存在依赖。依赖复核和确认靠近决定区，多文件待恢复反馈沿用工作台的结算状态。证据按[逐阶段前端对照与验收](../../../docs/workbench-visual-roadmap.md#逐阶段前端对照与验收)记录。
+
 ## Goals / Non-Goals
 
 支持新资产与至少一个新字段联合建档，并可一并建新指标。一个包有一次人工审阅与结算。批量条目、已有下游挂载及独立指标提案仍走各自入口。

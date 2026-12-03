@@ -2,6 +2,8 @@
 
 领域已有字段 4.1、领域卡 1.0 和指标 3.0 的契约及目录规则。工作台现有资产审批与 C4 独立指标工具提供了可复用的提交、冲突和结算基线。引用发现入口由 `improve-asset-catalog-navigation`（见[路线图](../../../docs/workbench-visual-roadmap.md)） 衔接。
 
+在[路线图第 1B 批](../../../docs/workbench-visual-roadmap.md#执行顺序)的工作台导航上逐个开放业务入口。参考 `FieldsPage.tsx`、`FieldEditorPage.tsx`、`FieldReviewEditor.tsx`。`DomainPage.tsx`、`DomainEditorPage.tsx`、`DomainEditorForm.tsx`。`MetricsPage.tsx`、`MetricEditorPage.tsx`、`MetricReviewEditor.tsx`。共同使用主区对象内容和明确的上下文详情，编辑形态由各对象契约驱动。证据按[逐阶段前端对照与验收](../../../docs/workbench-visual-roadmap.md#逐阶段前端对照与验收)记录。
+
 ## Goals / Non-Goals
 
 交付字段、领域卡的会话提案与人工维护，以及指标的人工维护。三个对象分别具有从目录到历史的验收路径；删除留待引用保护批次。

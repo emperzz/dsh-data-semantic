@@ -2,6 +2,8 @@
 
 现行目录校验已能判断删除前像和 ID-only 重命名链。此前资产和指标写入按锁和恢复意图持久化。旧工作台业务参考 Myceloom d0d8346 的删除依赖和人工恢复实现。
 
+前端参考 `ConfirmDialog.tsx`、`DeleteReasonField.tsx`、`AssetEditorPage.tsx` 和 `ChangeHistory.tsx` 的危险操作、原因输入和历史。在引用保护和资产改名需要额外解释时，沿用同一确认布局，明确展示源与目标、阻断引用和恢复状态。证据按[逐阶段前端对照与验收](../../../docs/workbench-visual-roadmap.md#逐阶段前端对照与验收)记录。
+
 ## Goals / Non-Goals
 
 人工从工作台查询阻断引用，删除可安全移除的知识对象，或更改资产物理身份；历史能追溯。引用自动改写留给独立变更。

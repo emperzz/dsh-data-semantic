@@ -3,6 +3,8 @@
 
 宿主已返回资产及指标提案的候选、更新基线和结算快照。差异和定位参考 Myceloom `d0d8346` 的 `change-leaf-diff.ts`、`review-anchor.ts` 和 `ReviewDiffPanel.tsx`。契约分区与路径来自 `derive-asset-sections-from-model`（见[路线图](../../../docs/workbench-visual-roadmap.md)）。
 
+以 `ChangeReviewPage.tsx`、`ReviewDiffPanel.tsx`、`ChangeThreadSource.tsx`、`ReviewDecisionBar.tsx` 和 `ChangeHistory.tsx` 为前端参照。审阅详情沿用主区浏览、侧区检查和独立决定区。决定区在本批承载现有动作，实时预检和可编辑候选随扩展审批交付。证据按[逐阶段前端对照与验收](../../../docs/workbench-visual-roadmap.md#逐阶段前端对照与验收)记录。
+
 ## Goals / Non-Goals
 
 用户能在现有工作台看明白一条提案及其实际结果，依据证据和诊断定位到具体字段。本批使用现行的服务端决定语义。
