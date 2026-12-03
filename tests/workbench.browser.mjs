@@ -9,6 +9,16 @@ import { IDENTITY_KEYS } from '../packages/semantic-core/src/changes/keys.ts';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
+const changeAction = (view, target, status) => {
+  const rows = view.getByRole('row').filter({ hasText: target });
+  return (status ? rows.filter({ hasText: status }) : rows).getByRole('button');
+};
+const backToChanges = (view) => view.getByRole('button', { name: '返回变更列表', exact: true }).click();
+async function currentSession(page) {
+  const saved = await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
+  return `session:${await saved.jsonValue()}`;
+}
+
 test('full-page DSH reviews a refreshed asset proposal after an audited form edit', { timeout: 150_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'isolated-catalog');
@@ -41,6 +51,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
   assert.equal((await fetch(endpoint)).status, 401);
   assert.equal((await fetch(endpoint, { method: 'POST' })).status, 401);
   assert.equal((await fetch(new URL('api/semantic-workbench.assets', url))).status, 401);
+  assert.equal((await fetch(new URL('api/semantic-workbench.changes', url))).status, 401);
 
   const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
   try {
@@ -48,8 +59,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await page.goto(url.href);
     await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
     await page.getByRole('button', { name: 'New session', exact: true }).last().click();
-    const selectedSession = page.locator('[data-row-key^="session:"][aria-selected="true"]');
-    const session = await selectedSession.getAttribute('data-row-key');
+    const session = await currentSession(page);
     assert.match(session, /^session:.+/u);
     await page.getByRole('heading', { name: '语义工作台' }).waitFor();
     const installed = await page.evaluate(() => window.__DSH_BOOT__.entries.map(({ id }) => id));
@@ -59,9 +69,12 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     const tab = (name) => navigation.getByRole('button', { name, exact: true });
     const input = page.locator('[data-composer-input][contenteditable="true"]').first();
     const turnFinished = page.getByText('Synthetic model turn finished.', { exact: true });
-    const expand = page.getByRole('button', { name: '展开会话', exact: true });
     const collapse = page.getByRole('button', { name: '收起会话', exact: true });
-    const reviews = page.getByRole('region', { name: '资产审批' });
+    const reviews = page.getByRole('region', { name: '变更' });
+    const native = page.locator('.sw-native-sidebar');
+    const workbench = native.getByRole('button', { name: '语义工作台', exact: true });
+    const plugins = native.getByRole('button', { name: 'Plugins', exact: true });
+    const schedules = native.getByRole('button', { name: 'Automation tasks', exact: true });
     const detail = reviews.getByRole('region', { name: '提案详情' });
     const directory = page.getByRole('region', { name: '资产目录' });
     const editor = directory.getByRole('region', { name: '资产详情' });
@@ -88,8 +101,8 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     assert.equal(original.dsh_session_id, session.slice('session:'.length));
     assert.deepEqual(store.get('asset', asset.id), asset);
     await collapse.click();
-    await tab('资产审批').click();
-    await reviews.getByRole('button', { name: /analytics\.orders.*待审/u }).click();
+    await tab('变更').click();
+    await changeAction(reviews, asset.id, '待审').click();
     await detail.getByText('Original evidence', { exact: true }).waitFor();
     const pendingMarker = await reviewMarker('待审');
     await detail.getByText('orders.sql#L1', { exact: true }).waitFor();
@@ -97,7 +110,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     const originalBase = await detail.getByRole('region', { name: '审阅基线' }).locator('pre').textContent();
     assert.deepEqual(JSON.parse(originalBase), asset);
 
-    await tab('资产目录').click();
+    await tab('资产').click();
     await directory.getByLabel('搜索资产').fill('unknown');
     await directory.getByText('没有匹配的资产。').waitFor();
     await directory.getByLabel('搜索资产').fill('orders');
@@ -132,9 +145,27 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await identity.getByLabel('展示名', { exact: true }).fill(updated.display_name);
     await identity.getByRole('button', { name: '添加标签', exact: true }).click();
     await identity.getByLabel('标签', { exact: true }).fill(updated.tags[0]);
-    await tab('指标提案').click();
-    await page.getByRole('region', { name: '指标提案审阅' }).waitFor();
-    await tab('资产目录').click();
+    await tab('变更').click();
+    await reviews.waitFor();
+    await tab('资产').click();
+    const panelGroup = workbench.locator('xpath=ancestor::nav[1]');
+    assert.equal(await panelGroup.getByRole('button', { name: 'Plugins', exact: true }).count(), 1);
+    assert.equal(await panelGroup.getByRole('button', { name: 'Automation tasks', exact: true }).count(), 1);
+    await plugins.click();
+    assert.equal(await plugins.getAttribute('aria-current'), 'page');
+    await schedules.click();
+    assert.equal(await schedules.getAttribute('aria-current'), 'page');
+    const sessionRow = native.locator(`[data-row-key="${session}"]`);
+    if (!(await sessionRow.isVisible())) {
+      await native.locator('[data-row-key^="workspace:"][aria-expanded="false"]').click();
+    }
+    await sessionRow.click();
+    await page.getByRole('complementary', { name: 'DSH 会话' }).getByText('Synthetic model turn finished.').waitFor();
+    assert.equal(await sessionRow.getAttribute('aria-selected'), 'true');
+    await workbench.click();
+    await collapse.click();
+    assert.equal(await workbench.getAttribute('aria-current'), 'page');
+    assert.equal(await currentSession(page), session);
     assert.equal(await identity.getByLabel('展示名', { exact: true }).inputValue(), updated.display_name);
     const firstColumn = editor.getByRole('group', { name: '列 1', exact: true });
     const columnMetadata = modelSource.groups.find(({ id }) => id === 'structure').fields;
@@ -186,17 +217,26 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await editor.getByRole('heading', { name: updated.display_name }).waitFor();
     await page.locator('body[data-ds-dark-theme]').waitFor();
     await history.getByText('人工编辑 · 待结算', { exact: true }).click();
-    await editor.getByRole('button', { name: '继续保存', exact: true }).click();
-    await editor.getByText('资产编辑已结算。', { exact: true }).waitFor();
+    await history.getByRole('button', { name: '查看变更', exact: true }).click();
+    await detail.getByRole('button', { name: '继续保存', exact: true }).click();
+    await detail.getByText('已保存', { exact: true }).waitFor();
     assert.deepEqual(store.listAssetEdits(asset.id), [manual]);
 
-    await tab('资产审批').click();
+    await backToChanges(reviews);
+    await changeAction(reviews, asset.id, '待审').click();
     await detail.getByText('Original evidence', { exact: true }).waitFor();
     await decisions('批准更新').click();
     await detail.getByLabel('审阅意见（可选）').fill('尚未提交的审阅意见');
-    await tab('资产目录').click();
-    await tab('资产审批').click();
+    await tab('资产').click();
+    const detailRoute = (url) => url.pathname.endsWith('/api/semantic-workbench.asset-updates') && url.searchParams.has('id');
+    await page.route(detailRoute, (route) => route.fulfill({ status: 503 }));
+    await tab('变更').click();
+    await detail.getByRole('alert').filter({ hasText: '无法读取提案详情' }).waitFor();
     assert.equal(await detail.getByLabel('审阅意见（可选）').inputValue(), '尚未提交的审阅意见');
+    assert.equal(await decisions('确认批准').isDisabled(), true);
+    await page.unroute(detailRoute);
+    await detail.getByRole('button', { name: '刷新', exact: true }).click();
+    await detail.getByRole('alert').filter({ hasText: '无法读取提案详情' }).waitFor({ state: 'hidden' });
     await decisions('确认批准').click();
     await detail.getByRole('alert').filter({ hasText: 'editing baseline' }).waitFor();
     assert.deepEqual(store.getAssetUpdate(original.id), original);
@@ -205,14 +245,26 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await decisions('确认拒绝').click();
     const rejectedMarker = await reviewMarker('已拒绝');
 
-    await expand.click();
-    assert.equal(await selectedSession.getAttribute('data-row-key'), session);
+    await page.getByRole('button', { name: 'New session', exact: true }).last().click();
+    await page.waitForFunction((prior) => {
+      const id = JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId;
+      return id && id !== prior;
+    }, session.slice('session:'.length));
+    await turnFinished.first().waitFor({ state: 'hidden' });
+    await detail.getByRole('button', { name: '打开来源会话', exact: true }).click();
+    await collapse.waitFor();
+    await turnFinished.nth(0).waitFor();
+    assert.equal(await currentSession(page), session);
     await input.fill('submit-fresh-update');
     await input.press('Enter');
     await turnFinished.nth(1).waitFor();
+    const fresh = store.listAssetUpdates().find(({ rationale }) => rationale === 'Refreshed evidence');
+    assert.ok(fresh, JSON.stringify({ turns: model.turns, results: model.results, errors: model.errors }));
+    assert.equal(fresh.dsh_session_id, session.slice('session:'.length));
     await collapse.click();
-    await reviews.getByRole('button', { name: '刷新提案', exact: true }).click();
-    await reviews.getByRole('button', { name: /analytics\.orders.*待审/u }).click();
+    await backToChanges(reviews);
+    await reviews.getByRole('button', { name: '刷新', exact: true }).click();
+    await reviews.getByRole('row').filter({ hasText: 'Refreshed evidence' }).getByRole('button', { name: '审核 analytics.orders' }).click();
     await detail.getByText('Refreshed evidence', { exact: true }).waitFor();
     const diff = detail.getByRole('region', { name: '资产前后差异' });
     const descriptionLabel = diff.getByRole('rowheader', { name: '描述 新增', exact: true });
@@ -230,12 +282,12 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await decisions('确认批准').click();
     const approvedMarker = await reviewMarker('已批准');
 
-    assert.equal(await selectedSession.getAttribute('data-row-key'), session);
+    assert.equal(await currentSession(page), session);
     assert.equal((await host.stop()).code, 130);
     const restarted = start(Number(url.port), environment);
     await page.goto((await restarted.ready).href);
     await detail.getByText('按人工编辑后的基线批准', { exact: true }).waitFor();
-    await tab('资产目录').click();
+    await tab('资产').click();
     await history.getByText('人工编辑 · 已保存', { exact: true }).waitFor();
     await history.getByText('更新提案 · 已拒绝', { exact: true }).waitFor();
     await history.getByText('更新提案 · 已批准', { exact: true }).click();
@@ -251,8 +303,8 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     const assetPath = join(catalogRoot, 'assets', assetFile);
     const published = await readFile(assetPath);
     await writeFile(approvalsFile, stringify({ ...applied, status: 'applying' }, { aliasDuplicateObjects: false }));
-    await tab('资产目录').click();
-    await tab('资产审批').click();
+    await tab('资产').click();
+    await tab('变更').click();
     const applyingMarker = await reviewMarker('批准待结算');
     assert.equal(new Set([pendingMarker, rejectedMarker, approvedMarker, applyingMarker]).size, 4);
     await decisions('继续批准').click();
@@ -267,7 +319,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     assert.equal(model.results.filter(({ is_error }) => is_error !== true).length, 2);
 
     // Another writer wins after the form is opened. Reload must obtain a new baseline.
-    await tab('资产目录').click();
+    await tab('资产').click();
     await editor.getByRole('button', { name: '编辑资产' }).click();
     await editor.getByLabel('展示名', { exact: true }).fill('Uncommitted title');
     const external = { ...applied.apply.after, display_name: 'Externally saved title' };
@@ -309,7 +361,10 @@ test('the default project launch opens the full-page catalog and keeps the nativ
 
     const directory = page.getByRole('region', { name: '资产目录' });
     const navigation = page.getByRole('navigation', { name: '语义工作台导航' });
-    await navigation.getByRole('button', { name: '资产目录', exact: true }).and(navigation.locator('[aria-current="page"]')).waitFor();
+    const workbench = page.locator('.sw-native-sidebar').getByRole('button', { name: '语义工作台', exact: true });
+    await workbench.waitFor({ timeout: 4000 });
+    assert.deepEqual(await navigation.getByRole('button').allTextContents(), ['资产', '变更']);
+    await navigation.getByRole('button', { name: '资产', exact: true }).and(navigation.locator('[aria-current="page"]')).waitFor();
     await directory.getByRole('status').filter({ hasText: '正在读取资产' }).waitFor();
     const response = page.waitForResponse((response) => response.url().endsWith('/api/semantic-workbench.assets'));
     deferred.resolve();
@@ -319,21 +374,24 @@ test('the default project launch opens the full-page catalog and keeps the nativ
     await directory.getByText('目录尚无资产。', { exact: true }).waitFor();
     await directory.getByRole('button', { name: '打开原生会话', exact: true }).waitFor();
     assert.equal(await directory.getByRole('region', { name: '资产详情' }).count(), 0);
-    await navigation.getByRole('button', { name: '资产审批', exact: true }).click();
-    const reviews = page.getByRole('region', { name: '资产审批' });
-    await reviews.getByText('暂无资产提案。', { exact: true }).waitFor();
-    await reviews.getByRole('combobox', { name: '审批状态' }).selectOption('open');
-    await reviews.getByRole('button', { name: '查看全部提案', exact: true }).click();
-    assert.equal(await reviews.getByRole('combobox', { name: '审批状态' }).inputValue(), 'all');
-    await navigation.getByRole('button', { name: '指标提案', exact: true }).click();
-    const metrics = page.getByRole('region', { name: '指标提案审阅' });
-    await metrics.getByText('暂无指标提案。', { exact: true }).waitFor();
-    await metrics.getByRole('button', { name: '打开原生会话', exact: true }).click();
-    await navigation.getByRole('button', { name: '资产目录', exact: true }).click();
+    await navigation.getByRole('button', { name: '变更', exact: true }).click();
+    const reviews = page.getByRole('region', { name: '变更' });
+    await reviews.getByText('暂无变更。', { exact: true }).waitFor();
+    await reviews.getByRole('combobox', { name: '记录状态' }).selectOption('pending');
+    await reviews.getByText('没有符合条件的变更。', { exact: true }).waitFor();
+    await reviews.getByRole('button', { name: '清除筛选', exact: true }).click();
+    assert.equal(await reviews.getByRole('combobox', { name: '记录状态' }).inputValue(), 'all');
+    const changesRoute = '**/api/semantic-workbench.changes';
+    await page.route(changesRoute, (route) => route.fulfill({ status: 503 }));
+    await reviews.getByRole('button', { name: '刷新', exact: true }).click();
+    await reviews.getByRole('alert').filter({ hasText: '无法读取变更' }).waitFor();
+    await page.unroute(changesRoute);
+    await reviews.getByRole('button', { name: '重试读取变更', exact: true }).click();
+    await reviews.getByRole('button', { name: '打开原生会话', exact: true }).click();
+    await navigation.getByRole('button', { name: '资产', exact: true }).click();
 
-    const selectedSession = page.locator('[data-row-key^="session:"][aria-selected="true"]');
     await page.getByRole('button', { name: 'New session', exact: true }).last().click();
-    const session = await selectedSession.getAttribute('data-row-key');
+    const session = await currentSession(page);
     assert.match(session, /^session:.+/u);
     assert.ok((await stat(join(home, 'deepseek-harness', 'default-workspace'))).isDirectory());
 
@@ -350,7 +408,7 @@ test('the default project launch opens the full-page catalog and keeps the nativ
     await directory.getByText('目录尚无资产。', { exact: true }).waitFor();
     await page.getByRole('button', { name: '展开会话', exact: true }).click();
     await chat.waitFor();
-    assert.equal(await selectedSession.getAttribute('data-row-key'), session);
+    assert.equal(await currentSession(page), session);
   } finally {
     deferred.resolve();
     await browser.close();
@@ -394,8 +452,7 @@ test('two asset creations from a real DSH session can be reviewed in full-page a
     await page.goto(url.href, { waitUntil: 'commit' });
     await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
     await page.getByRole('button', { name: 'New session', exact: true }).last().click();
-    const selectedSession = page.locator('[data-row-key^="session:"][aria-selected="true"]');
-    const session = await selectedSession.getAttribute('data-row-key');
+    const session = await currentSession(page);
     assert.match(session, /^session:.+/u);
     const input = page.locator('[data-composer-input][contenteditable="true"]').first();
     for (const [prompt, expected] of [['submit-orders', accepted], ['submit-returns', declined]]) {
@@ -415,9 +472,10 @@ test('two asset creations from a real DSH session can be reviewed in full-page a
     assert.deepEqual(await readdir(join(catalogRoot, 'assets')), []);
 
     const nav = page.getByRole('navigation', { name: '语义工作台导航' });
-    const openWorkbench = () => nav.getByRole('button', { name: '资产审批', exact: true }).click();
-    const openDetail = (assetId) => page.getByRole('button', { name: new RegExp(assetId.replace('.', '\\.')) }).click();
-    const detail = page.getByRole('region', { name: '提案详情' });
+    const openWorkbench = () => nav.getByRole('button', { name: '变更', exact: true }).click();
+    const changes = page.getByRole('region', { name: '变更' });
+    const openDetail = (assetId) => changeAction(changes, assetId).click();
+    const detail = changes.getByRole('region', { name: '提案详情' });
     await page.getByRole('button', { name: '收起会话', exact: true }).click();
     await openWorkbench();
     await openDetail(accepted.asset.id);
@@ -441,13 +499,14 @@ test('two asset creations from a real DSH session can be reviewed in full-page a
     try {
       await detail.getByRole('button', { name: '确认批准', exact: true }).click();
       await started.promise;
-      assert.equal(await page.getByRole('button', { name: /analytics\.returns/u }).isDisabled(), true);
+      assert.equal(await detail.getByRole('button', { name: '返回变更列表', exact: true }).isDisabled(), true);
     } finally {
       release.resolve();
     }
     await detail.getByText('已批准', { exact: true }).waitFor();
     await page.unroute(reviewRoute);
 
+    await backToChanges(changes);
     await openDetail(declined.asset.id);
     await detail.getByText(declined.rationale, { exact: true }).waitFor();
     await detail.getByRole('button', { name: '拒绝提案', exact: true }).click();
@@ -457,16 +516,26 @@ test('two asset creations from a real DSH session can be reviewed in full-page a
 
     await page.getByRole('button', { name: '展开会话', exact: true }).click();
     await input.waitFor();
-    assert.equal(await selectedSession.getAttribute('data-row-key'), session);
+    assert.equal(await currentSession(page), session);
 
     assert.equal((await host.stop()).code, 130);
     const restarted = start(Number(url.port), environment);
     await page.goto((await restarted.ready).href, { waitUntil: 'commit' });
     await page.getByRole('button', { name: '收起会话', exact: true }).click();
-    await openWorkbench();
-    await openDetail(accepted.asset.id);
+    await detail.getByText('暂缓登记', { exact: true }).waitFor();
+    // Upgrade a browser that stored an asset approval page and proposal.
+    const legacy = store.listAssetCreations().find(({ document }) => document.id === accepted.asset.id);
+    await page.evaluate((id) => {
+      sessionStorage.setItem('semantic-workbench:tab', 'reviews');
+      sessionStorage.setItem('semantic-workbench:asset-proposal', `asset:${id}`);
+      sessionStorage.removeItem('semantic-workbench:change');
+      sessionStorage.removeItem('semantic-workbench:change-type');
+    }, legacy.id);
+    await page.reload();
     await detail.getByText('已批准', { exact: true }).waitFor();
     await detail.getByText('DDL 已核对', { exact: true }).waitFor();
+    await backToChanges(changes);
+    assert.equal(await changes.getByLabel('文档类型').inputValue(), 'asset');
     await openDetail(declined.asset.id);
     await detail.getByText('已拒绝', { exact: true }).waitFor();
     await detail.getByText('暂缓登记', { exact: true }).waitFor();
@@ -542,8 +611,7 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     await page.goto(url.href);
     await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
     await page.getByRole('button', { name: 'New session', exact: true }).last().click();
-    const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
-    const session = await selected.getAttribute('data-row-key');
+    const session = await currentSession(page);
     assert.match(session, /^session:.+/u);
     const input = page.locator('[data-composer-input][contenteditable="true"]').first();
     for (const [index, prompt] of Object.keys(proposals).entries()) {
@@ -561,10 +629,10 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     assert.deepEqual(store.get('metric', baseline.id), baseline);
 
     const nav = page.getByRole('navigation', { name: '语义工作台导航' });
-    const openWorkbench = () => nav.getByRole('button', { name: '指标提案', exact: true }).click();
-    const panel = page.getByRole('region', { name: '指标提案审阅' });
+    const openWorkbench = () => nav.getByRole('button', { name: '变更', exact: true }).click();
+    const panel = page.getByRole('region', { name: '变更' });
     const detail = panel.getByRole('region', { name: '提案详情' });
-    const openDetail = (id) => panel.getByRole('button', { name: new RegExp(id, 'u') }).click();
+    const openDetail = (id) => changeAction(panel, id).click();
     const readDocument = async (label) => JSON.parse(await detail.getByRole('region', { name: label }).locator('pre').textContent());
     const decide = async (action, note, confirm, status) => {
       await detail.getByRole('button', { name: action, exact: true }).click();
@@ -574,11 +642,16 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     };
     await page.getByRole('button', { name: '收起会话', exact: true }).click();
     await openWorkbench();
+    const documentType = panel.getByLabel('文档类型');
+    await documentType.selectOption('asset');
+    await panel.getByText('没有符合条件的变更。', { exact: true }).waitFor();
+    await documentType.selectOption('metric');
     await openDetail(candidate.id);
     await detail.getByText('invoices.md', { exact: true }).waitFor();
     await detail.getByText(session.slice('session:'.length), { exact: true }).waitFor();
     assert.deepEqual(await readDocument('新增指标候选'), candidate);
     await decide('批准创建', '已核对发票口径', '确认批准', '已批准');
+    await backToChanges(panel);
     await openDetail(baseline.id);
     await detail.getByText('Clarify the definition', { exact: true }).waitFor();
     const updated = { ...baseline, description: 'Count all orders' };
@@ -586,6 +659,7 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     assert.deepEqual(await readDocument('提交的更新'), { description: 'Count all orders' });
     assert.deepEqual(await readDocument('更新后指标候选'), updated);
     await decide('批准更新', '已核对订单口径', '确认批准', '已批准');
+    await backToChanges(panel);
     await openDetail(unrelated.id);
     const manual = { ...unrelated, description: 'Manually verified' };
     store.replace('metric', unrelated.id, manual);
@@ -603,7 +677,9 @@ test('real DSH tools submit metric creation and update for full-page workbench r
       ...pending, status: 'applying', review: firstReview, apply: { at: firstReview.at, after: recoveryCandidate },
     };
     await writeFile(join(catalogRoot, 'changes', pending.id + '.yaml'), stringify(applying, { aliasDuplicateObjects: false }));
-    await panel.getByRole('button', { name: '刷新提案', exact: true }).click();
+    await backToChanges(panel);
+    await panel.getByRole('button', { name: '刷新', exact: true }).click();
+    await panel.getByLabel('记录状态').selectOption('applying');
     await openDetail(recoveryCandidate.id);
     await detail.getByRole('button', { name: '继续批准', exact: true }).click();
     await detail.getByRole('button', { name: '确认批准', exact: true }).click();
@@ -612,15 +688,25 @@ test('real DSH tools submit metric creation and update for full-page workbench r
 
     await page.getByRole('button', { name: '展开会话', exact: true }).click();
     await input.waitFor();
-    assert.equal(await selected.getAttribute('data-row-key'), session);
+    assert.equal(await currentSession(page), session);
 
     assert.equal((await host.stop()).code, 130);
     const restarted = start(Number(url.port), environment);
     await page.goto((await restarted.ready).href);
     await page.getByRole('button', { name: '收起会话', exact: true }).click();
-    await openWorkbench();
-    await openDetail(baseline.id);
+    await detail.getByText(firstReview.note, { exact: true }).waitFor();
+    const legacy = store.listMetricProposals().find(({ document }) => document.id === baseline.id);
+    await page.evaluate((id) => {
+      sessionStorage.setItem('semantic-workbench:tab', 'metrics');
+      sessionStorage.setItem('semantic-workbench:proposal:metric', id);
+      sessionStorage.removeItem('semantic-workbench:change');
+      sessionStorage.removeItem('semantic-workbench:change-type');
+      sessionStorage.removeItem('semantic-workbench:change-status');
+    }, legacy.id);
+    await page.reload();
     await detail.getByText('已核对订单口径', { exact: true }).waitFor();
+    await backToChanges(panel);
+    assert.equal(await documentType.inputValue(), 'metric');
     await openDetail(unrelated.id);
     await detail.getByText('退货口径待确认', { exact: true }).waitFor();
     const records = new Map(store.listMetricProposals().map((record) => [record.document.id, record]));

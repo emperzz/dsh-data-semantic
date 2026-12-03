@@ -1,24 +1,24 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useEffect, useState } from 'react';
-import { AssetDiff } from '../../semantic-plugin/src/asset-diff.tsx';
 import { resolveAssetPath } from '../../semantic-plugin/src/asset-metadata.ts';
-import { ProposalDocument, requestWorkbench, reviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
+import { ProposalDocument, reviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import {
-  assetEditsPath, assetsPath, type AssetEditorDetail, type AssetHistoryEntry, type AssetSummary,
+  assetEditsPath, assetsPath, type AssetEditorDetail, type AssetHistoryEntry, type AssetSummary, type ChangeSelection,
 } from '../../semantic-plugin/src/review-api.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { AssetForm, MutationError } from './asset-form.tsx';
-import { assetReviewKind } from './asset-reviews.tsx';
+import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-edit-history.tsx';
 
 type Values = Record<string, unknown>;
 const kindLabel: Record<string, string> = { table: '表', view: '视图' };
 const assetStatus: Record<string, string> = { active: '有效', draft: '草稿', deprecated: '已废弃' };
+const historyLabels = { asset: '创建提案', 'asset-update': '更新提案', 'asset-edit': '人工编辑' };
 
 export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onOpenConversation }: {
   selected: string;
   onSelect: (id: string) => void;
   revision: number;
-  onOpenReview: (selection: string) => void;
+  onOpenReview: (selection: ChangeSelection) => void;
   onOpenConversation: () => void;
 }) {
   const [query, setQuery] = useState('');
@@ -78,7 +78,7 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
 
 function AssetRecord({ id, revision, busy, setBusy, onOpenReview, onUpdated }: {
   id: string; revision: number; busy: boolean; setBusy: (value: boolean) => void;
-  onOpenReview: (selection: string) => void; onUpdated: () => void;
+  onOpenReview: (selection: ChangeSelection) => void; onUpdated: () => void;
 }) {
   const [viewRevision, setViewRevision] = useState(revision);
   const [reloadRevision, setReloadRevision] = useState(0);
@@ -101,9 +101,7 @@ function AssetRecord({ id, revision, busy, setBusy, onOpenReview, onUpdated }: {
     setBusy(true);
     setError(undefined);
     try {
-      await requestWorkbench(new URL(assetEditsPath, document.baseURI), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }),
-      });
+      await resumeAssetEdit(id);
       finish('资产编辑已结算。');
     } catch (error) {
       setError(error instanceof Error ? error : new Error('无法继续保存。'));
@@ -138,8 +136,8 @@ function AssetRecord({ id, revision, busy, setBusy, onOpenReview, onUpdated }: {
       {error && <MutationError error={error} />}
       {history.data?.toSorted((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)).map((entry) => {
         const edit = detail.data?.edits.find(({ id }) => id === entry.id);
-        const label = entry.kind === 'asset-edit' ? '人工编辑' : `${assetReviewKind[entry.kind]}提案`;
-        const status = entry.kind === 'asset-edit' ? (entry.status === 'applying' ? '待结算' : '已保存') : reviewStatus[entry.status];
+        const label = historyLabels[entry.kind];
+        const status = entry.kind === 'asset-edit' ? assetEditStatus(entry.status) : reviewStatus[entry.status];
         return <details key={entry.id} className="sw-history-entry">
           <summary><strong>{label} · <span className="sw-status" data-status={entry.status}>{status}</span></strong><span>{entry.proposer}</span>
             <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time></summary>
@@ -148,16 +146,13 @@ function AssetRecord({ id, revision, busy, setBusy, onOpenReview, onUpdated }: {
           {entry.review && <p>{entry.review.by} · <time dateTime={entry.review.at}>{new Date(entry.review.at).toLocaleString()}</time>
             {entry.review.note && <> · {entry.review.note}</>}</p>}
           {edit && <>
-            <AssetDiff before={edit.apply.before} after={edit.apply.after} />
-            <details className="sw-snapshots"><summary>完整前后像</summary>
-              <ProposalDocument title="编辑前" value={edit.apply.before} />
-              <ProposalDocument title="保存结果" value={edit.apply.after} />
-            </details>
+            <AssetEditSnapshots edit={edit} />
             {edit.status === 'applying' && <Button variant="outline" size="sm" disabled={busy || editing}
               onClick={() => void resume(edit.id)}>继续保存</Button>}
           </>}
-          {entry.kind !== 'asset-edit' && <Button variant="outline" size="sm" disabled={busy}
-            onClick={() => onOpenReview(`${entry.kind}:${entry.id}`)}>查看提案</Button>}
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenReview(`${entry.kind}:${entry.id}`)}>
+            {entry.kind === 'asset-edit' ? '查看变更' : '查看提案'}
+          </Button>
         </details>;
       })}
     </section>

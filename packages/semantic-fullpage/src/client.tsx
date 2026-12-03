@@ -1,4 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
+import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client';
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store';
 import type { ILayout, PanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client';
 import {
@@ -9,21 +11,21 @@ import { LayoutController } from '@deepseek-ai/dsh-client-ui-layout/src/client/s
 import { createLayoutStore } from '@deepseek-ai/dsh-client-ui-layout/src/client/stores.ts';
 import { ThemePresenter } from '@deepseek-ai/dsh-client-ui-layout/src/client/theme-presenter.ts';
 import {
-  Button, IconChecklistOutlineRegular, IconCloseOutlineRegular, IconDatabaseOutlineRegular,
-  IconLayersOutlineRegular, isBehindModal, useModalLayer,
+  Button, IconCloseOutlineRegular, IconDatabaseOutlineRegular, isBehindModal, useModalLayer,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client';
 import type {} from '@deepseek-ai/dsh-client-ui-theme/client';
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client';
 import type { HostObservable, InjectFace, PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots';
+import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
-import { readSelection, useSelection, writeSelection } from '../../semantic-plugin/src/browser-state.ts';
-import { ProposalReviews } from '../../semantic-plugin/src/proposal-reviews.tsx';
+import { readSelection, writeSelection } from '../../semantic-plugin/src/browser-state.ts';
 import { injectStyle } from '../../semantic-plugin/src/style.ts';
 import { injectWorkbenchStyles } from '../../semantic-plugin/src/workbench-styles.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
-import { AssetDirectory } from './asset-directory.tsx';
-import { AssetReviews } from './asset-reviews.tsx';
 import { ColumnHandle } from './column-handle.tsx';
+import { WorkbenchPanel, workbenchPanelId, type WorkbenchControls } from './workbench-panel.tsx';
 import shellStyles from './shell.css';
 
 export const name = 'semantic-workbench-fullpage';
@@ -38,12 +40,6 @@ const children = {
   'shell.leading': { kind: 'single', scope: 'root' },
 } as const;
 
-const tabs = {
-  assets: { label: '资产目录', Icon: IconDatabaseOutlineRegular },
-  reviews: { label: '资产审批', Icon: IconChecklistOutlineRegular },
-  metrics: { label: '指标提案', Icon: IconLayersOutlineRegular },
-};
-type Tab = keyof typeof tabs;
 /** Marks the full-page shell stylesheet in the document. */
 const shellStyleAttribute = 'data-semantic-workbench-shell-style';
 type WidthPreferences = { sidebar?: number; chat?: number };
@@ -60,15 +56,12 @@ type FrameProps = PropsRuntime<'root'> & PropsStore<ReturnType<typeof createLayo
 
 function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversation, hasConversation, setConversation, showWorkbench,
   toggleSidebar, widthPreferences }: FrameProps) {
-  const [savedTab, setTab] = useSelection('tab');
-  const tab = Object.hasOwn(tabs, savedTab) ? savedTab as Tab : 'assets';
-  const [visited, setVisited] = useState<ReadonlySet<Tab>>(() => new Set([tab]));
-  const [asset, selectAsset] = useSelection('asset');
-  const [review, selectReview] = useSelection('asset-proposal');
-  const [assetRevision, setAssetRevision] = useState(0);
   const activePanel = usePanelInfo((info) => info.activePanelId);
+  const conversationOnly = activePanel === null;
+  const workbenchVisible = activePanel === workbenchPanelId;
   const geometry = useStore((state) => state.layoutInfo);
-  const chatOpen = useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
+  const chatRequested = useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
+  const chatOpen = conversationOnly || chatRequested;
   const chatAvailable = useSyncExternalStore(hasConversation.subscribe, hasConversation.getSnapshot);
   const [chatPreference, setChatPreference] = useState(() => {
     const saved = widthPreferences.getSnapshot()?.chat;
@@ -85,23 +78,22 @@ function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversat
   const drawerOpen = narrow && !sidebarCollapsed;
   const nativeTrackRequested = chatOpen && geometry.rightbarTrack;
   const twoTrackLimit = width - CENTER_MIN - 2 * RIGHTBAR_MIN;
-  const reservedRight = nativeTrackRequested && twoTrackLimit >= SIDEBAR_MIN ? 2 * RIGHTBAR_MIN : RIGHTBAR_MIN;
+  const reservedRight = !conversationOnly && nativeTrackRequested && twoTrackLimit >= SIDEBAR_MIN ? 2 * RIGHTBAR_MIN : RIGHTBAR_MIN;
   const sidebarMax = chatOpen ? Math.min(SIDEBAR_MAX, width - CENTER_MIN - reservedRight) : SIDEBAR_MAX;
   const sidebar = narrow || sidebarCollapsed ? 0 : Math.min(sidebarPreview ?? geometry.sidebar, sidebarMax);
   const rail = narrow ? 0 : undefined;
   const nativePreference = geometry.rightbar ?? width * RIGHTBAR_DEFAULT_RATIO;
   // Reserve enough for the conversation before giving a separate track to the native dock.
-  const nativeDock = computeColumns(width - (chatOpen ? RIGHTBAR_MIN : 0), sidebar, nativePreference, rail).rightbar;
+  const nativeDock = computeColumns(width - (chatOpen && !conversationOnly ? RIGHTBAR_MIN : 0), sidebar, nativePreference, rail).rightbar;
   const rightbarTrack = nativeTrackRequested ? nativeDock : 0;
   const chatMax = computeColumns(width - rightbarTrack, sidebar, width, rail).rightbar;
   const requestedChat = chatPreview ?? chatPreference ?? Math.min(530, width * 0.34);
-  const columns = computeColumns(width - rightbarTrack, sidebar, chatOpen ? requestedChat : 0, rail);
+  const columns = computeColumns(width - rightbarTrack, sidebar, chatOpen && !conversationOnly ? requestedChat : 0, rail);
   // When only one right-side track fits, let the native dock overlay that track.
   const nativeWidth = nativeDock || columns.rightbar;
   const sidebarWidth = narrow ? Math.min(geometry.sidebar || SIDEBAR_DEFAULT, Math.max(0, width - 48)) : columns.sidebar;
-  const chatAsOverlay = chatOpen && columns.rightbar === 0;
+  const chatAsOverlay = chatOpen && !conversationOnly && columns.rightbar === 0;
   const chatOverlay = chatAsOverlay && chatAvailable;
-  const workbenchVisible = activePanel === null;
   useModalLayer(sidebarElement, drawerOpen, toggleSidebar);
   const wasDrawerOpen = useRef(false);
 
@@ -126,14 +118,6 @@ function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversat
     return () => observer.disconnect();
   }, [actions]);
 
-  function pick(next: Tab) {
-    setTab(next);
-    setVisited((value) => value.has(next) ? value : new Set([...value, next]));
-    if (chatOverlay) setConversation(false);
-    showWorkbench();
-  }
-  const openConversation = () => setConversation(true);
-
   return (
     <div ref={frame} className="sw-frame" style={{
       '--sw-sidebar': `${columns.sidebar}px`,
@@ -147,15 +131,6 @@ function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversat
         role={narrow ? 'dialog' : undefined} aria-modal={drawerOpen || undefined} hidden={narrow && sidebarCollapsed}>
         {drawerOpen && <Button className="sw-drawer-close" type="button" size="sm" variant="outline"
           aria-label="关闭导航" data-modal-autofocus onClick={toggleSidebar}><IconCloseOutlineRegular size={16} /></Button>}
-        <nav aria-label="语义工作台导航" className="sw-nav" data-compact={sidebarCollapsed || undefined}>
-          {(Object.keys(tabs) as Tab[]).map((key) => {
-            const { label, Icon } = tabs[key];
-            return <button type="button" key={key} title={label} aria-label={label}
-              aria-current={workbenchVisible && key === tab ? 'page' : undefined} onClick={() => pick(key)}>
-              <Icon size={sidebarCollapsed ? 18 : 16} />{!sidebarCollapsed && <span>{label}</span>}
-            </button>;
-          })}
-        </nav>
         <div className="sw-native-sidebar">
           {renderSlot('sidebar', { collapsed: sidebarCollapsed, width: sidebarWidth, drawer: false }, {
             fallback: <p className="sw-host-notice" role="status">原生侧栏暂不可用。</p>,
@@ -171,26 +146,18 @@ function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversat
         {narrow && <Button ref={navTrigger} type="button" size="sm" variant="outline" aria-expanded={drawerOpen}
           aria-controls="sw-sidebar" onClick={toggleSidebar}>导航</Button>}
         <h1>语义工作台</h1>
-        <Button type="button" size="sm" variant="outline" aria-expanded={chatOpen} aria-controls="sw-conversation"
-          onClick={() => setConversation(!chatOpen)}>{chatOpen ? '收起会话' : '展开会话'}</Button>
+        {conversationOnly
+          ? <Button type="button" size="sm" variant="outline" onClick={showWorkbench}>返回语义工作台</Button>
+          : <Button type="button" size="sm" variant="outline" aria-expanded={chatOpen} aria-controls="sw-conversation"
+              onClick={() => setConversation(!chatOpen)}>{chatOpen ? '收起会话' : '展开会话'}</Button>}
       </header>
-      <div className="sw-content" data-chat-overlay={chatOverlay || undefined}
+      <div className="sw-content" data-chat-overlay={chatOverlay || undefined} data-conversation-only={conversationOnly || undefined}
         data-chat-notice={chatAsOverlay && !chatAvailable || undefined} {...{ inert: drawerOpen ? '' : undefined }}>
-        <main className="sw-main" aria-label="语义工作区" {...{ inert: chatOverlay ? '' : undefined }}>
-          <div className="sw-panes" hidden={!workbenchVisible}>
-            {visited.has('assets') && <div className="sw-pane" hidden={tab !== 'assets'}>
-              <AssetDirectory selected={asset} onSelect={selectAsset} revision={assetRevision} onOpenConversation={openConversation}
-                onOpenReview={(value) => { selectReview(value); pick('reviews'); }} />
-            </div>}
-            {visited.has('reviews') && <div className="sw-pane" hidden={tab !== 'reviews'}>
-              <AssetReviews active={workbenchVisible && tab === 'reviews'} selected={review} onSelect={selectReview} onOpenConversation={openConversation}
-                onSettled={() => setAssetRevision((revision) => revision + 1)} />
-            </div>}
-            {visited.has('metrics') && <div className="sw-pane" hidden={tab !== 'metrics'}>
-              <ProposalReviews kind="metric" rememberSelection onOpenConversation={openConversation} />
-            </div>}
+        <main className="sw-main" hidden={conversationOnly} aria-label="语义工作区" {...{ inert: chatOverlay ? '' : undefined }}>
+          <div className="sw-workbench-mount" hidden={!workbenchVisible}>
+            {renderSlot('main', {}, { entryKey: workbenchPanelId })}
           </div>
-          {activePanel !== null && <div className="sw-native-panel">{renderSlot('main', {}, {
+          {activePanel !== null && !workbenchVisible && <div className="sw-native-panel">{renderSlot('main', {}, {
             entryKey: activePanel,
             fallback: <div className="sw-host-notice"><WorkbenchEmpty title="原生面板暂不可用。"
               action="返回工作区" onAction={showWorkbench} /></div>,
@@ -263,14 +230,31 @@ export function apply(ctx: Context): void {
       writeSelection('conversation', value ? 'open' : 'closed');
       visibility.dispatchEvent(new Event('change'));
     };
+    // The locked dock treats null as an on-screen conversation. Keep the real
+    // panel selection for navigation while reporting the side conversation to
+    // the host's conversation controls and dock.
+    const conversationOnScreen: PanelInfo = { activePanelId: null };
+    const conversationPanelInfo: HostObservable<PanelInfo> = {
+      getSnapshot: () => {
+        const selected = panelInfo.getSnapshot();
+        return selected.activePanelId === workbenchPanelId && open ? conversationOnScreen : selected;
+      },
+      subscribe: (listener) => {
+        const stopPanel = panelInfo.subscribe(listener);
+        const stopConversation = conversation.subscribe(listener);
+        return () => { stopPanel(); stopConversation(); };
+      },
+    };
     const closeDrawer = () => {
       const { viewportWidth, narrowExpanded } = instance.getSnapshot().layoutInfo;
       if (viewportWidth < SIDEBAR_AUTO_COLLAPSE && narrowExpanded) native.toggleSidebar();
     };
     const layout: ILayout = {
-      panelInfo,
+      panelInfo: conversationPanelInfo,
       selectPanel: (id) => {
-        native.selectPanel(id);
+        // In the workbench, selecting a session reveals its side pane.
+        const next = id === null && panelInfo.getSnapshot().activePanelId === workbenchPanelId ? workbenchPanelId : id;
+        native.selectPanel(next);
         closeDrawer();
         if (id === null) setConversation(true);
         else if (instance.getSnapshot().layoutInfo.viewportWidth < CENTER_MIN + RIGHTBAR_MIN) setConversation(false);
@@ -286,15 +270,48 @@ export function apply(ctx: Context): void {
     };
     const stopPanelInfo = ctx.slots.provideRoot({ hooks: { panelInfo } });
     const stopLayout = ctx.reflect.provide('layout', layout);
+    let openSource: WorkbenchControls['openSourceSession'] = () => false;
+    const stopSource = ctx.inject(['uiWorkspace', 'sessions', 'workspaces'], (scope) => {
+      const sessions = scope.sessions as unknown as ISessions;
+      const workspaces = scope.workspaces as unknown as IWorkspaces;
+      openSource = (id) => {
+        const sessionId = id as SessionId;
+        if (!Object.hasOwn(sessions.list.getSnapshot().byId, sessionId) ||
+            workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) return false;
+        scope.uiWorkspace.openSession(sessionId);
+        setConversation(true);
+        return true;
+      };
+      return () => { openSource = () => false; };
+    });
+    const stopWorkbench = ctx.slots.inject('main', () => {
+      const unregister = ctx.slots.register({
+        name: 'main', key: workbenchPanelId, inject: (): WorkbenchControls => ({
+          openConversation: () => setConversation(true), openSourceSession: (id) => openSource(id),
+        }),
+      }, WorkbenchPanel);
+      instance.actions.selectPanel(workbenchPanelId);
+      return unregister;
+    });
+    const stopEntry = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+      name: 'sidebar.panellist', id: workbenchPanelId, order: -1, label: '语义工作台',
+    }, ({ size }) => <IconDatabaseOutlineRegular size={size} />));
+    // The replacement root owns this slot. The locked renderer supports a
+    // child hook override, although the stock rightbar declaration omits it.
+    const rightbar = { ...children.rightbar, inject: { hooks: { panelInfo: conversationPanelInfo } } };
     const stopFrame = ctx.slots.register({
-      name: 'root', children, store,
+      name: 'root', store,
+      children: { ...children, rightbar: rightbar as typeof children.rightbar },
       inject: (): FrameControls => ({
         conversation, hasConversation, setConversation, toggleSidebar: layout.toggleSidebar, widthPreferences,
-        showWorkbench: () => { native.selectPanel(null); closeDrawer(); },
+        showWorkbench: () => layout.selectPanel(workbenchPanelId),
       }),
     }, WorkbenchFrame);
     const stopPanels = ctx.slots.subscribe('main', () =>
       instance.actions.retainMainPanels(ctx.slots.entries('main').flatMap(({ options }) => options.key ?? [])));
-    return () => { stopPanels(); stopFrame(); stopPanelInfo(); native.dispose(); void stopLayout(); };
+    return () => {
+      stopPanels(); stopEntry(); stopWorkbench(); stopFrame(); stopPanelInfo(); native.dispose();
+      void stopSource.dispose(); void stopLayout();
+    };
   });
 }

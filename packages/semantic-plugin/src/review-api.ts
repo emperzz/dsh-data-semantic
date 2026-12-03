@@ -5,6 +5,17 @@ export const assetUpdatesPath = 'api/semantic-workbench.asset-updates';
 export const assetEditsPath = 'api/semantic-workbench.asset-edits';
 export const assetsPath = 'api/semantic-workbench.assets';
 export const metricProposalsPath = 'api/semantic-workbench.metric-proposals';
+export const changesPath = 'api/semantic-workbench.changes';
+
+export const proposalPaths = { asset: assetCreationsPath, 'asset-update': assetUpdatesPath, metric: metricProposalsPath };
+export type ChangeSource = keyof typeof proposalPaths | 'asset-edit';
+export type ChangeSelection = `${ChangeSource}:${string}`;
+
+export interface WorkbenchChangeSummary extends Pick<AssetHistoryEntry, 'id' | 'status' | 'created_at' | 'proposer' | 'rationale'> {
+  kind: ChangeSource;
+  document: { type: 'asset' | 'metric'; id: string };
+  operation: 'create' | 'update';
+}
 
 export type AssetCreationSummary = Pick<AssetCreationRecord, 'id' | 'document' | 'status' | 'created_at'>;
 export type AssetUpdateSummary = Pick<AssetUpdateRecord, 'id' | 'document' | 'status' | 'created_at' | 'operation'>;

@@ -75,7 +75,8 @@ function readVisuals(reviews) {
     probe.remove();
     return color;
   };
-  const row = getComputedStyle(reviews.querySelector('[aria-pressed="true"]'));
+  const nav = reviews.closest('.sw-workbench').querySelector('.sw-business-nav button[aria-current="page"]');
+  const row = getComputedStyle(nav);
   const diff = reviews.querySelector('.sw-diff');
   const snapshot = getComputedStyle(reviews.querySelector('details.sw-snapshots'));
   const detail = reviews.querySelector('[aria-label="提案详情"]');
@@ -86,7 +87,6 @@ function readVisuals(reviews) {
   return {
     selected: row.backgroundColor,
     selectedToken: hostColor('--dsw-alias-interactive-bg-active'),
-    selectionMarker: row.borderInlineStartColor,
     status: background(detail.querySelector('.sw-status')),
     primary: getComputedStyle(detail).color,
     primaryToken: hostColor('--dsw-alias-label-primary'),
@@ -150,18 +150,20 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     assert.equal(store.listAssetUpdates().length, 1);
 
     const navigation = page.getByRole('navigation', { name: '语义工作台导航' });
-    await navigation.getByRole('button', { name: '资产审批', exact: true }).click();
-    const reviews = page.getByRole('region', { name: '资产审批' });
+    const changes = navigation.getByRole('button', { name: '变更', exact: true });
+    const assets = navigation.getByRole('button', { name: '资产', exact: true });
+    const workbench = page.locator('.sw-native-sidebar').getByRole('button', { name: '语义工作台', exact: true });
+    await changes.click();
+    const reviews = page.getByRole('region', { name: '变更' });
     const detail = reviews.getByRole('region', { name: '提案详情' });
-    const proposal = reviews.getByRole('button', { name: /analytics\.orders.*待审/u });
-    await proposal.click();
+    const proposal = reviews.getByRole('button', { name: '审核 analytics.orders', exact: true });
+    await proposal.press('Enter');
     const diff = detail.getByRole('region', { name: '资产前后差异' });
     await diff.getByRole('row').filter({ hasText: 'description' }).waitFor();
     const chat = page.getByRole('complementary', { name: 'DSH 会话' });
     const reply = chat.getByText('Synthetic model turn finished.', { exact: true });
     const nativeNewSession = page.locator('.sw-native-sidebar')
       .getByRole('button', { name: 'New session', exact: true }).filter({ hasText: 'New Session' });
-    const selector = reviews.getByRole('combobox', { name: '审批状态' });
 
     // The side-by-side track still fits with a 400px center at 800px.
     await page.setViewportSize({ width: 800, height: 900 });
@@ -196,11 +198,10 @@ test('the full-page workbench follows the DSH theme beside the native session', 
       assert.equal(await reviews.evaluate((element) => getComputedStyle(element).fontSize),
         await page.locator('body').evaluate((element) => getComputedStyle(element).getPropertyValue('--dsh-content-font-size').trim()));
 
-      await selector.focus();
+      await assets.focus();
       await page.keyboard.press('Tab');
-      assert.equal(await proposal.evaluate((element) => element.matches(':focus-visible')), true);
-      assert.equal(await proposal.getAttribute('aria-pressed'), 'true');
-      await proposal.getByText('已选', { exact: true }).waitFor({ timeout: 3_000 });
+      assert.equal(await changes.evaluate((element) => element.matches(':focus-visible')), true);
+      assert.equal(await changes.getAttribute('aria-current'), 'page');
       await diff.getByRole('rowheader', { name: '描述 删除' }).waitFor();
       await diff.getByRole('rowheader', { name: '使用说明 新增' }).waitFor();
       await diff.getByRole('rowheader', { name: '字段列表 · id · 本表说明 修改' }).waitFor();
@@ -210,7 +211,6 @@ test('the full-page workbench follows the DSH theme beside the native session', 
       assert.equal(visuals.primary, visuals.primaryToken);
       assert.equal(visuals.surface, visuals.surfaceToken);
       assert.equal(visuals.selected, visuals.selectedToken);
-      assert.notEqual(visuals.selectionMarker, visuals.focusToken);
       assert.deepEqual(visuals.focus, { color: visuals.focusToken, style: 'solid', width: visuals.focusWidth });
       assert.equal(visuals.headerBackground, visuals.headerToken);
       assert.equal(visuals.cellBorderBottom, '1px');
@@ -278,15 +278,15 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     await sidebar.waitFor();
     assert.equal(await borderWidth(), '1px');
     assert.equal(await size(sidebar), initialSidebar + 40);
-    assert.equal(await navigation.evaluate((element) => getComputedStyle(element).borderBottomWidth), '0px');
-    assert.equal(await navigation.locator('button > svg').count(), 3);
+    assert.equal(await workbench.getAttribute('aria-current'), 'page');
+    assert.equal(await workbench.locator('svg').count(), 1);
 
     await page.setViewportSize({ width: 1200, height: 900 });
     await chat.getByRole('button', { name: 'Open right sidebar', exact: true }).click();
     const dock = page.locator('.sw-rightbar');
     await dock.getByRole('button', { name: 'Collapse right sidebar', exact: true }).waitFor();
     assert((await page.getByRole('main', { name: '语义工作区' }).boundingBox()).width >= 400);
-    await reviews.getByRole('heading', { name: '资产审批' }).waitFor();
+    await detail.getByRole('heading', { name: 'analytics.orders' }).waitFor();
     await dock.getByRole('button', { name: 'Collapse right sidebar', exact: true }).click();
 
     await page.setViewportSize({ width: 390, height: 850 });
@@ -307,25 +307,25 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     assert.equal(await trigger.evaluate((element) => element === document.activeElement), true);
 
     await trigger.click();
-    await navigation.getByRole('button', { name: '资产审批', exact: true }).click();
+    await workbench.press('Enter');
     await drawer.waitFor({ state: 'hidden' });
+    assert.equal(await trigger.evaluate((element) => element === document.activeElement), true);
     await diff.getByRole('row').filter({ hasText: 'parent_id' }).waitFor();
     assert.equal((await page.getByRole('main', { name: '语义工作区' }).boundingBox()).width, 390);
     if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'workbench-narrow-review.png') });
     await page.getByRole('button', { name: '展开会话', exact: true }).click();
     await reply.waitFor();
     await trigger.click();
-    await navigation.getByRole('button', { name: '资产目录', exact: true }).click();
+    await workbench.press('Enter');
+    await assets.press('Enter');
     const directory = page.getByRole('region', { name: '资产目录' });
     await directory.getByRole('button', { name: /analytics\.orders/u }).click();
     await directory.getByRole('button', { name: '编辑资产', exact: true }).click();
     const description = directory.getByRole('textbox', { name: '描述', exact: true });
     await description.fill('Draft description');
-    await trigger.click();
-    await navigation.getByRole('button', { name: '资产审批', exact: true }).click();
+    await changes.press('Enter');
     await diff.getByRole('row').filter({ hasText: 'parent_id' }).waitFor();
-    await trigger.click();
-    await navigation.getByRole('button', { name: '资产目录', exact: true }).click();
+    await assets.press('Enter');
     assert.equal(await description.inputValue(), 'Draft description');
     if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'workbench-narrow-asset.png') });
     const catalogRoute = '**/api/semantic-workbench.assets';
@@ -352,9 +352,8 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     await page.reload();
     await chat.getByText('原生会话暂不可用。', { exact: true }).waitFor();
     await directory.getByRole('heading', { name: '资产目录' }).waitFor();
-    await trigger.click();
-    await navigation.getByRole('button', { name: '资产审批', exact: true }).click();
-    await reviews.getByRole('heading', { name: '资产审批' }).waitFor();
+    await changes.press('Enter');
+    await detail.getByRole('heading', { name: 'analytics.orders' }).waitFor();
     await trigger.click();
     await chooseTheme(page, 'Dark');
   } finally {

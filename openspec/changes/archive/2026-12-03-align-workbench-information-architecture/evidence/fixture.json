@@ -1,0 +1,107 @@
+{
+  "viewport": {
+    "desktop": [
+      1440,
+      900
+    ],
+    "narrow": [
+      390,
+      850
+    ],
+    "colorScheme": "light",
+    "timezone": "Asia/Shanghai"
+  },
+  "field": {
+    "schema_version": "4.1",
+    "id": "01K00000000000000000000001",
+    "name": "order_id",
+    "semantic_type": "identifier"
+  },
+  "asset": {
+    "schema_version": "4.1",
+    "id": "analytics.orders",
+    "kind": "table",
+    "database": "analytics",
+    "table_name": "orders",
+    "source_system": "mysql",
+    "display_name": "订单明细",
+    "columns": [
+      {
+        "name": "id",
+        "data_type": "bigint",
+        "field_id": "01K00000000000000000000001"
+      },
+      {
+        "name": "parent_id",
+        "data_type": "bigint",
+        "field_id": "01K00000000000000000000001"
+      }
+    ],
+    "grain_columns": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "newAsset": {
+    "id": "analytics.returns",
+    "table_name": "returns",
+    "display_name": "退货明细"
+  },
+  "newMetric": {
+    "schema_version": "3.0",
+    "id": "01K00000000000000000000002",
+    "name": "订单数",
+    "type": "atomic",
+    "calculation": {
+      "type": "aggregate",
+      "expression": {
+        "function_id": "count_rows",
+        "operands": []
+      }
+    }
+  },
+  "proposer": "catalog-assistant",
+  "evidence": [
+    {
+      "source": "ddl",
+      "locator": "orders.sql#L1"
+    }
+  ],
+  "pending": [
+    {
+      "document": "analytics.orders",
+      "operation": "update",
+      "created_at": "2026-12-03T01:03:00.000Z",
+      "rationale": "核对订单主键和父订单列的可空性",
+      "patch": {
+        "columns": [
+          {
+            "name": "id",
+            "data_type": "bigint",
+            "field_id": "01K00000000000000000000001",
+            "notes": "已核对订单主键"
+          },
+          {
+            "name": "parent_id",
+            "data_type": "bigint",
+            "field_id": "01K00000000000000000000001",
+            "nullable": false
+          }
+        ]
+      }
+    },
+    {
+      "document": "analytics.returns",
+      "operation": "create",
+      "created_at": "2026-12-03T01:02:00.000Z",
+      "rationale": "登记退货明细表"
+    },
+    {
+      "document": "01K00000000000000000000002",
+      "operation": "create",
+      "created_at": "2026-12-03T01:01:00.000Z",
+      "rationale": "登记独立订单计数口径"
+    }
+  ]
+}

@@ -310,6 +310,17 @@ export class KnowledgeStore {
     return this.#read("change").entries.map(asChange).filter(isAssetEdit).filter(({ document }) => document.id === id);
   }
 
+  getAssetEdit(id: string): AssetEditRecord | undefined {
+    const entry = this.#read("change").byId.get(id)?.[0];
+    const record = entry && asChange(entry);
+    return record && isAssetEdit(record) ? record : undefined;
+  }
+
+  listWorkbenchChanges(): (AssetCreationRecord | AssetUpdateRecord | MetricProposalRecord | AssetEditRecord)[] {
+    return this.#read("change").entries.map(asChange).filter((record) =>
+      isAssetCreation(record) || isAssetUpdateProposal(record) || isMetricProposal(record) || isAssetEdit(record));
+  }
+
   listAssetWorkflow(id: string): (AssetCreationRecord | AssetUpdateRecord | AssetEditRecord)[] {
     return this.#read("change").entries.map(asChange)
       .filter((record) => record.document.id === id)

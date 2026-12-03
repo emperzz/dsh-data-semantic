@@ -10,6 +10,7 @@ import {
   assetCreationsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
   type AssetUpdateDetail, type AssetUpdateSummary, type AssetEditorDetail,
   type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
+  changesPath, type WorkbenchChangeSummary,
 } from './review-api.ts';
 export const name = 'semantic-workbench';
 export const inject = ['connection', 'tools'];
@@ -162,6 +163,25 @@ function assetDirectoryRequest(request: Request, store: KnowledgeStore): Respons
   }
 }
 
+function changesRequest(request: Request, store: KnowledgeStore): Response {
+  try {
+    const id = new URL(request.url).searchParams.get('id');
+    if (id !== null) {
+      const edit = store.getAssetEdit(id);
+      return edit ? json(edit) : json({ message: '找不到资产编辑记录。' }, 404);
+    }
+    return json(store.listWorkbenchChanges().map((record): WorkbenchChangeSummary => {
+      const { id, operation, status, created_at, proposer, rationale } = record;
+      const { type, id: target } = record.document;
+      const kind = type === 'metric' ? 'metric'
+        : record.workflow === 'asset-edit' ? 'asset-edit' : operation === 'create' ? 'asset' : 'asset-update';
+      return { id, kind, document: { type, id: target }, operation, status, created_at, proposer, rationale };
+    }));
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
+}
+
 export function apply(ctx: Context, config: Config): void {
   if (typeof config?.catalogRoot !== 'string' || !isAbsolute(config.catalogRoot)) {
     throw new Error('semantic-workbench requires an absolute catalogRoot');
@@ -191,5 +211,11 @@ export function apply(ctx: Context, config: Config): void {
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: async (request) => assetDirectoryRequest(request, store),
+  });
+  ctx.connection.fetch.register({
+    path: `/${changesPath}`,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: async (request) => changesRequest(request, store),
   });
 }
