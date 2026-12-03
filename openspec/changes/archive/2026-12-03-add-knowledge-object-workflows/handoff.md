@@ -10,8 +10,8 @@
 
 ## 不在本变更范围
 
-删除与改名、变更列表按来源筛选、字段唯一性与引用合法性的前端预检、领域卡按名称选择关联、领域卡与指标的模型清单与分区差异，均由路线图后续批次处理，见[阶段 4 交付路线图](../../../docs/workbench-visual-roadmap.md#执行顺序)。
+删除与改名、变更列表按来源筛选、字段唯一性与引用合法性的前端预检、领域卡按名称选择关联、领域卡与指标的模型清单与分区差异，均由路线图后续批次处理，见[阶段 4 交付路线图](../../../../docs/workbench-visual-roadmap.md#执行顺序)。
 
 ## 复跑
 
-`npm run typecheck`、`npm test`、`npm run build`、`npm run validate:schema`、`npx openspec validate add-knowledge-object-workflows --strict`，以及需要构建产物与边界的 `SEMANTIC_BROWSER_CHANNEL=msedge npm run test:browser`。命令与前提以 [README](../../../README.md#验证) 为准。
+`npm run typecheck`、`npm test`、`npm run build`、`npm run validate:schema`、`npx openspec validate add-knowledge-object-workflows --strict`，以及需要构建产物与边界的 `SEMANTIC_BROWSER_CHANNEL=msedge npm run test:browser`。命令与前提以 [README](../../../../README.md#验证) 为准。
