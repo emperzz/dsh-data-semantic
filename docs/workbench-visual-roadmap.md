@@ -17,6 +17,7 @@
 | --- | --- | --- | --- |
 | 1A | [align-fullpage-shell-visuals（已归档）](../openspec/changes/archive/2026-12-03-align-fullpage-shell-visuals/proposal.md) | [已交付的工作台主题映射](../openspec/specs/workbench-visual-language/spec.md) | 窄屏、拖拽、键盘和会话展开时都能导航和审阅。 |
 | 1B | [align-workbench-information-architecture（已归档）](../openspec/changes/archive/2026-12-03-align-workbench-information-architecture/proposal.md) | 全页外壳及现有资产、指标提案 | 从 DSH 原生工具组进入工作台，按知识对象导航，从统一变更页打开资产和指标提案及历史。 |
+| 1B2 | [align-workbench-myceloom-visual-language](../openspec/changes/align-workbench-myceloom-visual-language/proposal.md) | 1B 的导航与现有工作台主题映射 | 工作台自有区域呈现 Myceloom 视觉基线，宿主原生区域保持宿主观感。 |
 | 1C | [improve-asset-catalog-navigation](../openspec/changes/improve-asset-catalog-navigation/proposal.md) | 1B 的导航、现有目录规则及[资产元数据](../openspec/specs/asset-schema-metadata/spec.md) | 从中央资产表格选择记录，在右侧查详情，进入分区表单核对校验与 YAML，绑定列、保存并回查历史。 |
 | 1D | [port-review-interaction-patterns](../openspec/changes/port-review-interaction-patterns/proposal.md) | 1B 的变更入口与 1C 的资产编辑呈现 | 从变更列表打开有多列变化的提案，在审阅页定位字段、查证据和历史，走通批准和续做。 |
 | 2 | [add-knowledge-object-workflows](../openspec/changes/add-knowledge-object-workflows/proposal.md) | 1C 的共享目录查询和 1D 的审阅呈现 | 逐个开放字段、领域知识、指标导航，用相应对象的目录、编辑和审阅页面验收。 |

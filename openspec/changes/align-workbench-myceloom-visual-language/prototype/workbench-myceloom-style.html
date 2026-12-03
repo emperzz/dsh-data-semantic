@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="color-scheme" content="light dark" />
+<title>语义工作台 · Myceloom 风格令牌层原型</title>
+<style>
+/* =========================================================================
+ * 原型说明
+ * -------------------------------------------------------------------------
+ * 左侧 = 宿主原生区域（DSH 观感，本次不改动，作为适配边界参照）
+ * 右侧 = 工作台自有区域（业务导航 + 内容），本次要改造的目标
+ *
+ * data-variant="current" → 现状：--sw-* 映射到宿主 --dsw-* token
+ * data-variant="target"  → 目标：--sw-* 映射到 Myceloom 基准的自有令牌层
+ * data-theme="light|dark" → 明暗切换
+ * ========================================================================= */
+
+/* ---------- 宿主原生区域（始终 DSH 观感） ---------- */
+.host {
+  --h-bg: #f9fafb;
+  --h-text: rgb(15, 17, 21);
+  --h-muted: rgb(97, 102, 107);
+  --h-faint: rgb(129, 133, 140);
+  --h-border: rgba(0, 0, 0, .08);
+  --h-accent: rgb(65, 118, 230);
+  --h-accent-soft: rgb(237, 243, 254);
+  --h-hover: rgba(38, 49, 72, .06);
+  --h-radius: 8px;
+  width: 268px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 10px;
+  background: var(--h-bg);
+  border-right: 1px solid var(--h-border);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  color: var(--h-text);
+}
+.host__brand { display: flex; align-items: center; gap: 8px; padding: 6px 8px 14px; font-weight: 700; letter-spacing: -.01em; }
+.host__logo { width: 22px; height: 22px; border-radius: 6px; background: #0b0f17; color: #fff; font-size: 11px; display: grid; place-items: center; }
+.host__tag { font-size: 9px; letter-spacing: .12em; padding: 1px 5px; border: 1px solid var(--h-border); border-radius: 4px; color: var(--h-faint); }
+.host__new {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; padding: 9px 12px; margin-bottom: 6px;
+  background: var(--h-text); color: var(--h-bg); border: 0; border-radius: var(--h-radius);
+  font: inherit; font-weight: 550; cursor: pointer;
+}
+.host__item {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  padding: 8px 10px; border: 0; border-radius: var(--h-radius);
+  background: transparent; color: var(--h-text); font: inherit; text-align: left; cursor: pointer;
+}
+.host__item:hover { background: var(--h-hover); }
+.host__item[aria-current="true"] { background: var(--h-hover); font-weight: 600; }
+.host__icon { width: 16px; height: 16px; border-radius: 5px; background: var(--h-border); flex: none; }
+.host__item[aria-current="true"] .host__icon { background: var(--h-accent); }
+.host__group { padding: 14px 10px 6px; font-size: 13px; color: var(--h-faint); }
+.host__group strong { display: block; color: var(--h-muted); font-weight: 550; }
+body[data-theme="dark"] .host {
+  --h-bg: rgb(27, 27, 28);
+  --h-text: rgb(249, 250, 251);
+  --h-muted: rgb(207, 211, 214);
+  --h-faint: rgb(173, 178, 184);
+  --h-border: rgba(255, 255, 255, .1);
+  --h-accent: rgb(122, 170, 255);
+  --h-accent-soft: rgb(37, 49, 68);
+  --h-hover: rgba(255, 255, 255, .08);
+}
+
+/* ---------- 工作台区域：令牌层 ---------- */
+.wb {
+  --sw-bg: #fff;
+  --sw-surface: #f5f6f7;
+  --sw-surface-raised: #fff;
+  --sw-border: rgba(0, 0, 0, .1);
+  --sw-border-strong: rgba(0, 0, 0, .16);
+  --sw-text: rgb(15, 17, 21);
+  --sw-muted: rgb(97, 102, 107);
+  --sw-faint: rgb(129, 133, 140);
+  --sw-accent: rgb(65, 118, 230);
+  --sw-accent-strong: rgb(65, 118, 230);
+  --sw-accent-soft: rgba(38, 49, 72, .1);
+  --sw-on-accent: #ffffff;
+  --sw-success: rgb(34, 197, 94);
+  --sw-success-soft: rgb(230, 250, 237);
+  --sw-danger: rgb(236, 19, 19);
+  --sw-danger-soft: rgb(254, 242, 242);
+  --sw-warning: rgb(245, 158, 11);
+  --sw-warning-soft: rgb(254, 245, 231);
+  --sw-radius-sm: 4px;
+  --sw-radius-md: 12px;
+  --sw-shadow: none;
+  --sw-font-base: 14px;
+  --sw-text-xs: 11px;
+  --sw-text-sm: 14px;
+  --sw-text-md: 14px;
+  --sw-text-lg: 15px;
+  --sw-text-xl: 24px;
+
+  --wb-top-h: 55px;
+  --wb-page-pad: clamp(12px, 2.1vw, 30px);
+  --wb-nav-w: 148px;
+  --wb-h2-weight: 700;
+  --wb-eyebrow-display: none;
+  --wb-th-size: 14px;
+  --wb-th-transform: none;
+  --wb-th-ls: normal;
+  --wb-th-weight: 600;
+  --wb-th-color: var(--sw-muted);
+  --wb-th-bg: var(--sw-surface);
+  --wb-btn-pad: 7px 12px;
+  --wb-btn-size: 14px;
+  --wb-focus: 2px solid var(--sw-accent);
+  --wb-focus-offset: 0px;
+
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: var(--sw-text-md);
+  color: var(--sw-text);
+  background: var(--sw-bg);
+}
+
+/* ---------- 目标：Myceloom 基准令牌层 ---------- */
+.frame[data-variant="target"] .wb {
+  --sw-bg: #f3f6fa;
+  --sw-surface: #fbfcfe;
+  --sw-surface-raised: #ffffff;
+  --sw-border: #dfe6ef;
+  --sw-border-strong: #c9d5e3;
+  --sw-text: #263445;
+  --sw-muted: #5d6c7e;
+  --sw-faint: #5f6e80;
+  --sw-accent: #3d7a8c;
+  --sw-accent-strong: #2f6373;
+  --sw-accent-soft: #eaf2f8;
+  --sw-on-accent: #ffffff;
+  --sw-success: #2f7d5d;
+  --sw-success-soft: #e8f4ee;
+  --sw-danger: #b4514c;
+  --sw-danger-soft: #f8eceb;
+  --sw-warning: #9a6b2f;
+  --sw-warning-soft: #fbf3e6;
+  --sw-radius-sm: 4px;
+  --sw-radius-md: 8px;
+  --sw-shadow: 0 1px 2px rgba(38, 52, 69, .05), 0 10px 28px rgba(38, 52, 69, .08);
+  --sw-font-base: 14px;
+  --sw-text-xs: 11px;
+  --sw-text-sm: 12px;
+  --sw-text-md: 13px;
+  --sw-text-lg: 15px;
+  --sw-text-xl: 22px;
+
+  --wb-top-h: 48px;
+  --wb-page-pad: 20px 24px 40px;
+  --wb-h2-weight: 700;
+  --wb-eyebrow-display: block;
+  --wb-th-size: 11px;
+  --wb-th-transform: uppercase;
+  --wb-th-ls: .07em;
+  --wb-th-weight: 650;
+  --wb-th-color: var(--sw-faint);
+  --wb-th-bg: var(--sw-surface);
+  --wb-btn-pad: 7px 13px;
+  --wb-btn-size: 12px;
+  --wb-focus: 2px solid var(--sw-accent);
+  --wb-focus-offset: 2px;
+}
+
+/* ---------- 目标：暗色对应值（本次设计） ---------- */
+.frame[data-variant="target"][data-theme="dark"] .wb {
+  --sw-bg: #11161d;
+  --sw-surface: #161c25;
+  --sw-surface-raised: #1b222c;
+  --sw-border: #28313c;
+  --sw-border-strong: #3a4552;
+  --sw-text: #e3eaf2;
+  --sw-muted: #98a6b8;
+  --sw-faint: #7b8a9c;
+  --sw-accent: #5aa3b8;
+  --sw-accent-strong: #7bbdd0;
+  --sw-accent-soft: rgba(90, 163, 184, .14);
+  --sw-on-accent: #0d1418;
+  --sw-success: #5fb894;
+  --sw-success-soft: rgba(95, 184, 148, .14);
+  --sw-danger: #d9807a;
+  --sw-danger-soft: rgba(217, 128, 122, .14);
+  --sw-warning: #c99a55;
+  --sw-warning-soft: rgba(201, 154, 85, .14);
+  --sw-shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px rgba(0, 0, 0, .35);
+}
+
+/* ---------- 现状：暗色沿用宿主深色 token ---------- */
+.frame[data-variant="current"][data-theme="dark"] .wb {
+  --sw-bg: rgb(35, 35, 36);
+  --sw-surface: rgb(44, 44, 46);
+  --sw-surface-raised: rgb(35, 35, 36);
+  --sw-border: rgba(255, 255, 255, .12);
+  --sw-border-strong: rgba(255, 255, 255, .2);
+  --sw-text: rgb(249, 250, 251);
+  --sw-muted: rgb(207, 211, 214);
+  --sw-faint: rgb(173, 178, 184);
+  --sw-accent: rgb(122, 170, 255);
+  --sw-accent-strong: rgb(122, 170, 255);
+  --sw-accent-soft: rgba(255, 255, 255, .14);
+  --sw-on-accent: #0b0f17;
+  --sw-success: rgb(78, 209, 126);
+  --sw-success-soft: rgb(35, 60, 44);
+  --sw-danger: rgb(242, 90, 90);
+  --sw-danger-soft: rgb(60, 31, 27);
+  --sw-warning: rgb(247, 173, 49);
+  --sw-warning-soft: rgb(39, 36, 31);
+  --sw-radius-sm: 4px;
+  --sw-radius-md: 12px;
+  --sw-shadow: none;
+}
+
+/* ========================= 工作台结构 ========================= */
+.wb-top {
+  flex: none;
+  height: var(--wb-top-h);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--sw-border);
+  background: var(--sw-bg);
+}
+.wb-top h1 { margin: 0 auto 0 0; font-size: 1.22em; font-weight: 600; }
+.wb-body { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--wb-nav-w) minmax(0, 1fr); }
+
+.wb-nav {
+  display: flex; flex-direction: column; align-items: stretch;
+  gap: 2px; padding: 16px 10px;
+  border-right: 1px solid var(--sw-border);
+  background: var(--sw-surface);
+}
+.wb-nav__label { margin: 0 0 4px; padding-inline: 10px; font-size: 12px; color: var(--sw-muted); }
+.wb-nav button {
+  padding: 7px 10px; min-height: 34px;
+  border: 0; border-inline-start: 2px solid transparent; border-radius: var(--sw-radius-sm);
+  background: transparent; cursor: pointer; font: inherit;
+  font-size: var(--sw-btn-size); font-weight: 550; color: var(--sw-muted); text-align: start;
+}
+.wb-nav button:hover { background: var(--sw-accent-soft); }
+.wb-nav button[aria-current="page"] {
+  background: var(--sw-accent-soft); color: var(--sw-accent-strong);
+  font-weight: 650; border-inline-start-color: var(--sw-accent);
+}
+
+.wb-main { overflow: auto; padding: var(--wb-page-pad); }
+.page { display: none; }
+.page.is-active { display: block; }
+
+/* ---------- 页头 ---------- */
+.eyebrow {
+  display: var(--wb-eyebrow-display);
+  margin: 0 0 6px;
+  font-size: var(--sw-text-xs); font-weight: 650; letter-spacing: .1em;
+  text-transform: uppercase; color: var(--sw-accent);
+}
+.page h2 { margin: 0; font-size: var(--sw-text-xl); font-weight: var(--wb-h2-weight); }
+.page h3 { margin: 0 0 4px; font-size: var(--sw-text-lg); }
+.page p { margin: 8px 0 0; overflow-wrap: anywhere; }
+.lede { color: var(--sw-muted); font-size: var(--sw-text-md); }
+
+/* ---------- 筛选 ---------- */
+.filters { display: flex; flex-wrap: wrap; gap: 12px 16px; margin: 18px 0 16px; }
+.field { display: flex; flex-direction: column; gap: 4px; flex: 0 1 180px; }
+.field > span { font-size: var(--sw-text-xs); color: var(--sw-muted); }
+.input, .select {
+  width: 100%; min-height: 32px; box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--sw-border); border-radius: var(--sw-radius-sm);
+  background: var(--sw-surface-raised); color: var(--sw-text);
+  font-family: inherit; font-size: var(--sw-text-md);
+}
+.input::placeholder { color: var(--sw-faint); }
+.select { appearance: none; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: right 12px center, right 7px center; background-size: 5px 5px; background-repeat: no-repeat; }
+
+/* ---------- 按钮 ---------- */
+.btn {
+  padding: var(--wb-btn-pad); border-radius: var(--sw-radius-sm);
+  font: inherit; font-size: var(--wb-btn-size); font-weight: 600; white-space: nowrap; cursor: pointer;
+  border: 1px solid transparent; background: transparent; color: var(--sw-text);
+}
+.btn--primary { background: var(--sw-accent); color: var(--sw-on-accent); }
+.btn--primary:hover { background: var(--sw-accent-strong); }
+.btn--secondary { border-color: var(--sw-border); background: var(--sw-surface-raised); color: var(--sw-muted); }
+.btn--secondary:hover { border-color: var(--sw-border-strong); color: var(--sw-text); }
+.btn--danger { border-color: var(--sw-danger); color: var(--sw-danger); }
+.btn--danger:hover { background: var(--sw-danger-soft); }
+.btn--link { padding: 0; color: var(--sw-accent); font-weight: 400; }
+.btn--link:hover { text-decoration: underline; }
+
+/* ---------- 表格 ---------- */
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--sw-border); border-radius: var(--sw-radius-md);
+  background: var(--sw-surface-raised);
+}
+table { width: 100%; border-collapse: collapse; font-size: var(--sw-text-sm); }
+th, td { padding: 9px 12px; text-align: start; vertical-align: middle; }
+thead th {
+  border-bottom: 1px solid var(--sw-border);
+  background: var(--wb-th-bg); color: var(--wb-th-color);
+  font-size: var(--wb-th-size); font-weight: var(--wb-th-weight);
+  letter-spacing: var(--wb-th-ls); text-transform: var(--wb-th-transform);
+  white-space: nowrap;
+}
+tbody td { border-bottom: 1px solid var(--sw-border); }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover { background: var(--sw-accent-soft); }
+td time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mono { font-family: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: var(--sw-text-xs); }
+
+/* ---------- 徽章 ---------- */
+.badge {
+  display: inline-block; padding: 1px 6px; border-radius: 999px;
+  font-size: var(--sw-text-xs); line-height: 1.5; white-space: nowrap;
+}
+.badge--kind { border: 1px solid var(--sw-border); color: var(--sw-muted); background: transparent; }
+.badge--kind[data-kind="create"] { border-color: var(--sw-accent); color: var(--sw-accent); }
+.badge--status { background: var(--sw-surface); color: var(--sw-faint); }
+.badge--status[data-status="active"] { background: var(--sw-success-soft); color: var(--sw-success); }
+.badge--status[data-status="deprecated"] { background: var(--sw-danger-soft); color: var(--sw-danger); }
+.badge--status[data-status="draft"] { background: var(--sw-warning-soft); color: var(--sw-warning); }
+.badge--status[data-status="pending"] { background: var(--sw-accent-soft); color: var(--sw-accent-strong); }
+
+/* ---------- 强调块 / 提示 ---------- */
+.rationale {
+  margin: 10px 0 0; padding: 10px 14px;
+  border-left: 3px solid var(--sw-accent); border-radius: var(--sw-radius-md);
+  background: var(--sw-accent-soft);
+}
+.rationale__label {
+  color: var(--sw-accent-strong); font-size: var(--sw-text-xs); font-weight: 600;
+  letter-spacing: .05em; text-transform: uppercase;
+}
+.rationale__body { color: var(--sw-text); font-size: var(--sw-text-md); line-height: 1.55; }
+.note {
+  padding: 8px 12px; border-left: 2px solid var(--sw-accent);
+  background: var(--sw-accent-soft); color: var(--sw-accent-strong);
+  font-size: var(--sw-text-xs); border-radius: 0 var(--sw-radius-sm) var(--sw-radius-sm) 0;
+}
+.warnbox { padding: 10px 12px; border: 1px solid var(--sw-border); border-left: 3px solid var(--sw-warning); border-radius: var(--sw-radius-sm); background: var(--sw-warning-soft); color: var(--sw-text); font-size: var(--sw-text-sm); }
+.errbox { padding: 10px 12px; border: 1px solid var(--sw-border); border-left: 3px solid var(--sw-danger); border-radius: var(--sw-radius-sm); background: var(--sw-danger-soft); color: var(--sw-text); font-size: var(--sw-text-sm); }
+
+/* ---------- 审阅详情 ---------- */
+.review-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.card {
+  margin-top: 16px; padding: 14px 16px;
+  border: 1px solid var(--sw-border); border-radius: var(--sw-radius-md);
+  background: var(--sw-surface-raised); box-shadow: var(--sw-shadow);
+}
+.card h4 { margin: 0 0 8px; font-size: var(--sw-text-sm); font-weight: 650; color: var(--sw-muted); letter-spacing: .04em; text-transform: uppercase; }
+.kv { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: var(--sw-text-sm); }
+.kv dt { color: var(--sw-muted); }
+.kv dd { margin: 0; }
+.diff { width: 100%; border-collapse: collapse; font-size: var(--sw-text-sm); }
+.diff td { padding: 6px 10px; border-bottom: 1px solid var(--sw-border); }
+.diff td:first-child { color: var(--sw-muted); white-space: nowrap; }
+.diff tr[data-kind="add"] td:nth-child(2) { background: var(--sw-success-soft); color: var(--sw-success); }
+.diff tr[data-kind="del"] td:nth-child(2) { background: var(--sw-danger-soft); color: var(--sw-danger); }
+.diff tr[data-kind="mod"] td:nth-child(2) { background: var(--sw-warning-soft); color: var(--sw-warning); }
+.actions { display: flex; gap: 8px; margin-top: 16px; }
+
+/* ---------- 焦点环 ---------- */
+.wb :focus-visible { outline: var(--wb-focus); outline-offset: var(--wb-focus-offset); border-radius: var(--sw-radius-sm); }
+
+/* ========================= 原型外壳（不属于工作台） ========================= */
+body {
+  margin: 0; background: #eceef1;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+body[data-theme="dark"] { background: #0b0e13; }
+.proto-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  padding: 12px 20px; background: #fff; border-bottom: 1px solid #d9dde3;
+}
+body[data-theme="dark"] .proto-bar { background: #14181f; border-bottom-color: #262c36; }
+.proto-bar__title strong { display: block; font-size: 14px; }
+.proto-bar__title span { font-size: 12px; color: #6b7280; }
+body[data-theme="dark"] .proto-bar__title span { color: #8b94a3; }
+.controls { display: flex; gap: 10px; flex-wrap: wrap; }
+.seg { display: inline-flex; border: 1px solid #d9dde3; border-radius: 8px; overflow: hidden; }
+body[data-theme="dark"] .seg { border-color: #2b323d; }
+.seg button {
+  padding: 6px 12px; border: 0; background: transparent; cursor: pointer;
+  font: inherit; font-size: 12px; color: #4b5563;
+}
+body[data-theme="dark"] .seg button { color: #98a2b3; }
+.seg button.is-active { background: #111827; color: #fff; }
+body[data-theme="dark"] .seg button.is-active { background: #3d7a8c; color: #fff; }
+.seg button + button { border-left: 1px solid #d9dde3; }
+body[data-theme="dark"] .seg button + button { border-left-color: #2b323d; }
+
+.frame { display: flex; height: calc(100vh - 210px); min-height: 620px; overflow: hidden; }
+
+.tokens { padding: 20px; }
+.tokens h3 { margin: 0 0 12px; font-size: 13px; color: #4b5563; }
+body[data-theme="dark"] .tokens h3 { color: #98a2b3; }
+.tokens table { width: 100%; border-collapse: collapse; background: #fff; font-size: 12px; }
+body[data-theme="dark"] .tokens table { background: #14181f; }
+.tokens th, .tokens td { padding: 6px 10px; border-bottom: 1px solid #e6e9ee; text-align: start; }
+body[data-theme="dark"] .tokens th, body[data-theme="dark"] .tokens td { border-bottom-color: #262c36; }
+.tokens th { color: #6b7280; font-weight: 600; }
+.swatches { display: flex; gap: 4px; }
+.swatch { width: 18px; height: 18px; border-radius: 4px; border: 1px solid rgba(0, 0, 0, .12); }
+</style>
+</head>
+<body data-theme="light">
+
+<div class="proto-bar">
+  <div class="proto-bar__title">
+    <strong>语义工作台 · Myceloom 风格令牌层原型</strong>
+    <span>左栏为宿主原生区域（本次不改动），右侧为工作台自有区域（本次改造目标）</span>
+  </div>
+  <div class="controls">
+    <div class="seg" data-group="variant">
+      <button data-value="current">现状（宿主 token）</button>
+      <button data-value="target" class="is-active">目标（Myceloom 令牌层）</button>
+    </div>
+    <div class="seg" data-group="theme">
+      <button data-value="light" class="is-active">浅色</button>
+      <button data-value="dark">暗色</button>
+    </div>
+    <div class="seg" data-group="page">
+      <button data-value="changes" class="is-active">变更列表</button>
+      <button data-value="assets">资产目录</button>
+      <button data-value="review">审阅详情</button>
+    </div>
+  </div>
+</div>
+
+<div class="frame" data-variant="target" data-theme="light" data-page="changes">
+
+  <!-- ============ 宿主原生区域（DSH 观感，不在本次范围） ============ -->
+  <aside class="host">
+    <div class="host__brand">
+      <span class="host__logo">D</span>
+      <span>deepseek</span>
+      <span class="host__tag">HARNESS</span>
+    </div>
+    <button class="host__new">＋ 新会话</button>
+    <button class="host__item" aria-current="true"><span class="host__icon"></span>语义工作台</button>
+    <button class="host__item"><span class="host__icon"></span>插件</button>
+    <button class="host__item"><span class="host__icon"></span>自动化任务</button>
+    <button class="host__item"><span class="host__icon"></span>更多</button>
+    <div class="host__group">工作区<strong>默认工作区</strong></div>
+  </aside>
+
+  <!-- ============ 工作台自有区域（本次改造目标） ============ -->
+  <div class="wb">
+
+    <header class="wb-top">
+      <h1>语义工作台</h1>
+      <button class="btn btn--secondary">展开会话</button>
+    </header>
+
+    <div class="wb-body">
+      <nav class="wb-nav">
+        <p class="wb-nav__label">业务</p>
+        <button>资产</button>
+        <button aria-current="page">变更</button>
+      </nav>
+
+      <main class="wb-main">
+
+        <!-- ---------- 变更列表 ---------- -->
+        <section class="page is-active" data-page="changes">
+          <p class="eyebrow">Changes</p>
+          <h2>待审变更</h2>
+          <p class="lede">agent 提交的知识变更申请；审核永远以当前最新文档为对比对象。</p>
+
+          <div class="filters">
+            <label class="field"><span>文档类型</span>
+              <select class="select"><option>全部</option><option>资产</option><option>指标</option></select>
+            </label>
+            <label class="field"><span>记录状态</span>
+              <select class="select"><option>待审</option><option>已批准</option><option>已拒绝</option></select>
+            </label>
+            <label class="field"><span>提交人或操作者</span>
+              <input class="input" placeholder="搜索" />
+            </label>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>提交时间</th><th>文档</th><th>提交人或操作者</th><th>状态</th><th>理由</th><th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><time>2026/12/3 09:03</time></td>
+                  <td><span class="badge badge--kind" data-kind="update">修改</span> 资产 · <span class="mono">analytics.orders</span></td>
+                  <td class="mono">catalog-assistant</td>
+                  <td><span class="badge badge--status" data-status="pending">待审</span></td>
+                  <td>核对订单主键和订单列的可空性</td>
+                  <td><button class="btn btn--link">审核</button></td>
+                </tr>
+                <tr>
+                  <td><time>2026/12/3 09:02</time></td>
+                  <td><span class="badge badge--kind" data-kind="create">新建</span> 资产 · <span class="mono">analytics.returns</span></td>
+                  <td class="mono">catalog-assistant</td>
+                  <td><span class="badge badge--status" data-status="active">已批准</span></td>
+                  <td>登记退货明细表</td>
+                  <td><button class="btn btn--link">查看</button></td>
+                </tr>
+                <tr>
+                  <td><time>2026/12/3 09:01</time></td>
+                  <td><span class="badge badge--kind" data-kind="create">新建</span> 指标 · <span class="mono">01K0000000000000000002</span></td>
+                  <td class="mono">catalog-assistant</td>
+                  <td><span class="badge badge--status" data-status="deprecated">已拒绝</span></td>
+                  <td>登记独立订单计数口径</td>
+                  <td><button class="btn btn--link">查看</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="rationale">
+            <div class="rationale__label">变更理由</div>
+            <div class="rationale__body">订单主键与订单列的可空性不一致会导致目录校验失败，需按最新文档对齐后再发布。</div>
+          </div>
+        </section>
+
+        <!-- ---------- 资产目录 ---------- -->
+        <section class="page" data-page="assets">
+          <p class="eyebrow">Assets</p>
+          <h2>资产目录</h2>
+          <p class="lede">目录中的每个资产都由列定义、名称和说明组成。</p>
+
+          <div class="filters">
+            <label class="field"><span>类型</span>
+              <select class="select"><option>全部</option><option>指标资产</option><option>明细资产</option></select>
+            </label>
+            <label class="field"><span>状态</span>
+              <select class="select"><option>全部</option><option>生效</option><option>草稿</option></select>
+            </label>
+            <label class="field"><span>搜索</span>
+              <input class="input" placeholder="按名称或 ID 过滤" />
+            </label>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>名称</th><th>ID</th><th>类型</th><th>状态</th><th>列数</th><th></th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>订单明细</td><td><span class="mono">analytics.orders</span></td>
+                  <td><span class="badge badge--kind">明细</span></td>
+                  <td><span class="badge badge--status" data-status="active">生效</span></td>
+                  <td>12</td><td><button class="btn btn--link">编辑</button></td>
+                </tr>
+                <tr>
+                  <td>退货明细</td><td><span class="mono">analytics.returns</span></td>
+                  <td><span class="badge badge--kind">明细</span></td>
+                  <td><span class="badge badge--status" data-status="draft">草稿</span></td>
+                  <td>8</td><td><button class="btn btn--link">编辑</button></td>
+                </tr>
+                <tr>
+                  <td>订单计数</td><td><span class="mono">01K0000000000000000002</span></td>
+                  <td><span class="badge badge--kind">指标</span></td>
+                  <td><span class="badge badge--status" data-status="deprecated">已弃用</span></td>
+                  <td>3</td><td><button class="btn btn--link">编辑</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- ---------- 审阅详情 ---------- -->
+        <section class="page" data-page="review">
+          <div class="review-head">
+            <div>
+              <p class="eyebrow">Review</p>
+              <h2>审核资产更新</h2>
+              <p class="lede">对比当前最新文档与提案内容，确认字段变化后再决定。</p>
+            </div>
+            <span class="badge badge--status" data-status="pending">待审</span>
+          </div>
+
+          <div class="card">
+            <h4>提案</h4>
+            <dl class="kv">
+              <dt>对象</dt><dd>资产 · <span class="mono">analytics.orders</span></dd>
+              <dt>来源</dt><dd><span class="mono">catalog-assistant</span></dd>
+              <dt>提交时间</dt><dd><time>2026/12/3 09:03</time></dd>
+              <dt>理由</dt><dd>核对订单主键和订单列的可空性</dd>
+            </dl>
+          </div>
+
+          <div class="card">
+            <h4>字段差异</h4>
+            <table class="diff">
+              <tbody>
+                <tr data-kind="mod"><td>order_id</td><td>可空性 null → not null</td></tr>
+                <tr data-kind="add"><td>channel</td><td>新增列（枚举）</td></tr>
+                <tr data-kind="del"><td>legacy_ref</td><td>删除列</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <h4>校验</h4>
+            <div class="warnbox">1 处警告：删除列 <span class="mono">legacy_ref</span> 后，2 个下游引用需要重新指向。</div>
+          </div>
+
+          <div class="actions">
+            <button class="btn btn--primary">批准</button>
+            <button class="btn btn--secondary">拒绝</button>
+            <button class="btn btn--danger">撤回</button>
+            <button class="btn btn--link">查看完整 YAML</button>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 令牌对照 ============ -->
+<section class="tokens">
+  <h3>令牌对照（左：现状 = 宿主 token　右：目标 = Myceloom 基准自有层）</h3>
+  <table>
+    <thead>
+      <tr><th>语义</th><th>现状（浅色）</th><th>目标（浅色）</th><th>目标（暗色·本次设计）</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>页面底 / 表面 / 凸起</td>
+        <td><div class="swatches"><i class="swatch" style="background:#fff"></i><i class="swatch" style="background:#f5f6f7"></i></div></td>
+        <td><div class="swatches"><i class="swatch" style="background:#f3f6fa"></i><i class="swatch" style="background:#fbfcfe"></i><i class="swatch" style="background:#fff"></i></div></td>
+        <td><div class="swatches"><i class="swatch" style="background:#11161d"></i><i class="swatch" style="background:#161c25"></i><i class="swatch" style="background:#1b222c"></i></div></td>
+      </tr>
+      <tr>
+        <td>正文 / 弱化 / 更弱</td>
+        <td><div class="swatches"><i class="swatch" style="background:rgb(15,17,21)"></i><i class="swatch" style="background:rgb(97,102,107)"></i></div></td>
+        <td><div class="swatches"><i class="swatch" style="background:#263445"></i><i class="swatch" style="background:#5d6c7e"></i><i class="swatch" style="background:#5f6e80"></i></div></td>
+        <td><div class="swatches"><i class="swatch" style="background:#e3eaf2"></i><i class="swatch" style="background:#98a6b8"></i><i class="swatch" style="background:#7b8a9c"></i></div></td>
+      </tr>
+      <tr>
+        <td>边框 / 强调边框</td>
+        <td><div class="swatches"><i class="swatch" style="background:rgba(0,0,0,.1)"></i><i class="swatch" style="background:rgba(0,0,0,.16)"></i></div></td>
+        <td><div class="swatches"><i class="swatch" style="background:#dfe6ef"></i><i class="swatch" style="background:#c9d5e3"></i></div></td>
+        <td><div class="swatches"><i class="swatch" style="background:#28313c"></i><i class="swatch" style="background:#3a4552"></i></div></td>
+      </tr>
+      <tr>
+        <td>强调 / 加深 / 浅底</td>
+        <td><div class="swatches"><i class="swatch" style="background:rgb(65,118,230)"></i><i class="swatch" style="background:rgb(237,243,254)"></i></div></td>
+        <td><div class="swatches"><i class="swatch" style="background:#3d7a8c"></i><i class="swatch" style="background:#2f6373"></i><i class="swatch" style="background:#eaf2f8"></i></div></td>
+        <td><div class="swatches"><i class="swatch" style="background:#5aa3b8"></i><i class="swatch" style="background:#7bbdd0"></i><i class="swatch" style="background:rgba(90,163,184,.14)"></i></div></td>
+      </tr>
+      <tr>
+        <td>成功 / 危险 / 警告</td>
+        <td><div class="swatches"><i class="swatch" style="background:rgb(34,197,94)"></i><i class="swatch" style="background:rgb(236,19,19)"></i><i class="swatch" style="background:rgb(245,158,11)"></i></div></td>
+        <td><div class="swatches"><i class="swatch" style="background:#2f7d5d"></i><i class="swatch" style="background:#b4514c"></i><i class="swatch" style="background:#9a6b2f"></i></div></td>
+        <td><div class="swatches"><i class="swatch" style="background:#5fb894"></i><i class="swatch" style="background:#d9807a"></i><i class="swatch" style="background:#c99a55"></i></div></td>
+      </tr>
+      <tr>
+        <td>字阶（xs/sm/md/lg/xl）</td>
+        <td>— / 14 / 14 / 15 / 24</td>
+        <td>11 / 12 / 13 / 15 / 22</td>
+        <td>11 / 12 / 13 / 15 / 22</td>
+      </tr>
+      <tr>
+        <td>圆角 sm / md</td>
+        <td>4 / 12（superellipse 12–28）</td>
+        <td>4 / 8</td>
+        <td>4 / 8</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<script>
+  const frame = document.querySelector('.frame');
+  for (const seg of document.querySelectorAll('.seg')) {
+    const group = seg.dataset.group;
+    seg.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn) return;
+      for (const b of seg.querySelectorAll('button')) b.classList.toggle('is-active', b === btn);
+      if (group === 'theme') {
+        document.body.dataset.theme = btn.dataset.value;
+        frame.dataset.theme = btn.dataset.value;
+      } else {
+        frame.dataset[group] = btn.dataset.value;
+      }
+      if (group === 'page') {
+        for (const p of document.querySelectorAll('.page')) p.classList.toggle('is-active', p.dataset.page === btn.dataset.value);
+      }
+    });
+  }
+</script>
+</body>
+</html>
