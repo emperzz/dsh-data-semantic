@@ -219,6 +219,9 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
 
     await page.setViewportSize({ width: 390, height: 850 });
     await open('字段');
+    // A narrow viewport replaces the catalog list with the open inspector, so the list is reached again first.
+    await page.getByRole('region', { name: '字段详情', exact: true })
+      .getByRole('button', { name: '返回字段列表', exact: true }).click();
     const fieldChoice = page.getByRole('table', { name: '字段列表' }).getByRole('button', { name: field.name, exact: true });
     await fieldChoice.focus();
     await page.keyboard.press('Enter');

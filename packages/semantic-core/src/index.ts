@@ -27,3 +27,4 @@ export { metricProposalCandidate } from "./changes/metric-proposal.ts";
 export type { MetricProposalInput, MetricProposalRecord } from "./changes/metric-proposal.ts";
 export { KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate } from "./changes/knowledge-object.ts";
 export type { KnowledgeEditRecord, KnowledgeObjectKind, KnowledgeProposalKind, KnowledgeProposalRecord } from "./changes/knowledge-object.ts";
+export { PROPOSAL_KEYS } from "./changes/keys.ts";

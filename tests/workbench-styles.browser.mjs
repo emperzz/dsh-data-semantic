@@ -191,6 +191,7 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     const navigation = page.getByRole('navigation', { name: '语义工作台导航' });
     const changes = navigation.getByRole('button', { name: '变更', exact: true });
     const assets = navigation.getByRole('button', { name: '资产', exact: true });
+    const fields = navigation.getByRole('button', { name: '字段', exact: true });
     const workbench = page.locator('.sw-native-sidebar').getByRole('button', { name: '语义工作台', exact: true });
     await changes.click();
     const evidenceDir = process.env.SEMANTIC_VISUAL_EVIDENCE_DIR;
@@ -250,6 +251,9 @@ test('the full-page workbench follows the DSH theme beside the native session', 
 
       await assets.focus();
       await page.keyboard.press('Tab');
+      // The business navigation lists the object catalogs before the change list, as Myceloom does.
+      assert.equal(await fields.evaluate((element) => element.matches(':focus-visible')), true);
+      for (const step of [1, 2, 3]) await page.keyboard.press('Tab');
       assert.equal(await changes.evaluate((element) => element.matches(':focus-visible')), true);
       assert.equal(await changes.getAttribute('aria-current'), 'page');
       await diff.getByRole('rowheader', { name: '描述 删除' }).waitFor();

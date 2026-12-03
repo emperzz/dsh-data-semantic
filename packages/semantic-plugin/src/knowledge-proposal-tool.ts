@@ -1,16 +1,32 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
-import { KnowledgeStorageError, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
+import { generateUlid, KnowledgeStorageError, PROPOSAL_KEYS, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
 import { evidenceParameter, rationaleParameter } from './proposal-tool-parameters.ts';
+import { fieldVocabulary } from './field-metadata.ts';
+
+/**
+ * The host allocates the object ID when a proposal does not carry one, so an
+ * assistant never has to mint a ULID for a new field or card.
+ */
+function withObjectId(document: unknown): unknown {
+  if (typeof document !== 'object' || document === null) return document;
+  const draft = document as Record<string, unknown>;
+  if (typeof draft.id === 'string' && draft.id.trim()) return document;
+  return { ...draft, id: generateUlid(Date.now()) };
+}
 
 export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProposalKind) {
   const name = `submit_${kind}_proposal`;
   const documentId = kind === 'field' ? 'field_id' : 'domain_id';
   const label = kind === 'field' ? 'logical field' : 'domain knowledge card';
+  const proposalKeys = PROPOSAL_KEYS[kind];
   const documentParameter = {
-    type: 'object', additionalProperties: true, description: `For create, the complete ${label} definition.`,
+    type: 'object', additionalProperties: true,
+    description: kind === 'field'
+      ? `For create, the complete ${label} definition. ${fieldVocabulary}`
+      : `For create, the complete ${label} definition. Allowed keys: ${proposalKeys.join(', ')}.`,
     properties: {
       schema_version: { type: 'string', required: true, const: kind === 'field' ? '4.1' : '1.0' },
-      id: { type: 'string', required: true },
+      id: { type: 'string', description: 'The stable object ID. Omit it to let the host assign one.' },
     },
   } as const;
   const idParameter = { type: 'string', description: `For update, the existing ${label} ID.` } as const;
@@ -23,7 +39,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
       ...({ [documentId]: idParameter } as Partial<Record<typeof documentId, typeof idParameter>>),
       proposal: {
         type: 'object', additionalProperties: true,
-        description: 'For update, supply top-level changes only. Use null to remove optional fields. Omit id and schema_version.',
+        description: `For update, supply top-level changes only. Use null to remove optional fields. Omit id and schema_version. Allowed keys: ${proposalKeys.join(', ')}.`,
       },
       rationale: rationaleParameter,
       evidence: evidenceParameter,
@@ -51,7 +67,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
       const target = args[documentId];
       const metadata = { kind, rationale, evidence, proposer: 'dsh-assistant', dshSessionId };
       const draft = operation === 'create' && document !== undefined && target === undefined && proposal === undefined
-        ? { ...metadata, operation: 'create' as const, document }
+        ? { ...metadata, operation: 'create' as const, document: withObjectId(document) }
         : operation === 'update' && document === undefined && typeof target === 'string' && proposal !== undefined
           ? { ...metadata, operation: 'update' as const, documentId: target, proposal }
           : undefined;

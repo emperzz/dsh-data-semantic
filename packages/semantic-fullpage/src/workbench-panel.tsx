@@ -7,7 +7,7 @@ import { AssetDirectory } from './asset-directory.tsx';
 import { ChangeList } from './changes.tsx';
 import { KnowledgeObjectDirectory } from './knowledge-object-directory.tsx';
 
-const objectTabs = { field: '字段', domain: '领域知识', metric: '指标' };
+const objectTabs = { field: '字段', metric: '指标', domain: '领域知识' };
 const tabs = { assets: '资产', ...objectTabs, changes: '变更' };
 type Tab = keyof typeof tabs;
 export const workbenchPanelId = 'semantic-workbench' as MainPanelId;

@@ -37,7 +37,9 @@ test('locked DSH submits field and domain proposals in one session and reviews s
     SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key',
   });
   const url = await host.ready;
-  for (const path of ['knowledge-objects?kind=field', 'domain-proposals', 'field-proposals']) {
+  for (const path of ['knowledge-objects?kind=field', 'knowledge-objects?kind=domain', 'knowledge-objects?kind=metric',
+    'domain-proposals', 'field-proposals', 'metric-proposals', 'asset-creations', 'asset-updates', 'asset-edits',
+    'asset-bindings', 'assets', 'changes']) {
     assert.equal((await fetch(new URL('api/semantic-workbench.' + path, url))).status, 401);
   }
   const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });

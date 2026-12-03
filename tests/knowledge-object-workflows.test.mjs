@@ -26,12 +26,12 @@ function catalog(t) {
   return { root, store };
 }
 
-function interrupt(root, action, input, stage) {
+function interrupt(root, action, input, stage, kind = "domain") {
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     import { KnowledgeStore } from "dsh-semantic-core";
-    const [root, action, payload, stage] = process.argv.slice(1);
+    const [root, action, payload, stage, kind] = process.argv.slice(1);
     const rename = fs.renameSync;
     let replacements = 0;
     fs.renameSync = (source, target) => {
@@ -41,9 +41,9 @@ function interrupt(root, action, input, stage) {
     syncBuiltinESMExports();
     const store = new KnowledgeStore(root);
     const input = JSON.parse(payload);
-    if (action === "approve") store.reviewKnowledgeProposal("domain", input.id, input.reviewer, "approved");
+    if (action === "approve") store.reviewKnowledgeProposal(kind, input.id, input.reviewer, "approved");
     else store.editKnowledgeObject(input);
-  `, root, action, JSON.stringify(input), String(stage)], { encoding: "utf8" });
+  `, root, action, JSON.stringify(input), String(stage), kind], { encoding: "utf8" });
   assert.equal(child.status, 42, child.stderr);
   rmSync(join(root, ".write-lock"), { recursive: true });
 }
@@ -164,37 +164,91 @@ test("human create resumes once after publishing under the original actor and gu
   assert.equal(validateCatalog(root).ok, true);
 });
 
-for (const [action, stage, published] of [
-  ["approve", 2, false], ["approve", 3, true], ["edit", 1, false], ["edit", 2, true],
+test("proposals are refused when the catalog already holds the same field name or card relation", (t) => {
+  const { root, store } = catalog(t);
+  const related = { ...domain, id: id(4), title: "客户" };
+  store.create("field", field);
+  store.create("domain", domain);
+  store.create("domain", related);
+  assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "field", operation: "create",
+    document: { ...field, id: id(5) } }), hasCode("FIELD_DUPLICATE_NAME", "/name"));
+  assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "update",
+    documentId: domain.id, proposal: { related_cards: [domain.id] } }),
+    hasCode("DOMAIN_SELF_REFERENCE", "/related_cards/0"));
+  assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "update",
+    documentId: domain.id, proposal: { related_cards: [related.id, related.id] } }),
+    hasCode("DOMAIN_DUPLICATE_RELATED_CARD", "/related_cards/1"));
+  assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "update",
+    documentId: domain.id, proposal: { related_cards: [id(6)] } }),
+    hasCode("DOMAIN_UNKNOWN_RELATED_CARD", "/related_cards/0"));
+  assert.equal(store.listWorkbenchChanges().length, 0);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+test("manual edits are refused when the catalog rules reject the candidate", (t) => {
+  const { root, store } = catalog(t);
+  const enumField = { schema_version: "4.1", id: id(7), name: "order_state", semantic_type: "enum",
+    aliases: ["status_code"], enum_values: [{ value: "P", label: "Pending" }] };
+  store.create("field", enumField);
+  store.create("metric", metric);
+  assert.throws(() => store.editKnowledgeObject({ kind: "metric", id: id(101), documentId: id(4), by: "owner",
+    after: { ...metric, id: id(4) } }), hasCode("METRIC_DUPLICATE_NAME", "/name"));
+  const derived = { schema_version: "3.0", id: id(5), name: "订单占比", type: "derived",
+    parent_metric_ids: [metric.id], where: { conjunction: "AND",
+      conditions: [{ field_id: enumField.id, operator: "IS NOT NULL" }] } };
+  store.editKnowledgeObject({ kind: "metric", id: id(102), documentId: derived.id, by: "owner", after: derived });
+  const equivalent = { ...derived, id: id(8), name: "另一占比" };
+  assert.throws(() => store.editKnowledgeObject({ kind: "metric", id: id(103), documentId: equivalent.id, by: "owner",
+    after: equivalent }), hasCode("METRIC_DUPLICATE_DERIVATION", "/parent_metric_ids"));
+  assert.throws(() => store.editKnowledgeObject({ kind: "domain", id: id(104), documentId: id(9), by: "owner",
+    after: { ...domain, id: id(9), related_cards: [id(10)] } }),
+    hasCode("DOMAIN_UNKNOWN_RELATED_CARD", "/related_cards/0"));
+  assert.equal(store.get("metric", equivalent.id), undefined);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+const interruptionFixtures = {
+  domain: { document: domain, changed: { body: "续做的正文" }, other: { body: "另一次修改" } },
+  field: { document: field, changed: { description: "续做的说明" }, other: { description: "另一次修改" } },
+  metric: { document: metric, changed: { description: "续做的口径" }, other: { description: "另一次修改" } },
+};
+
+for (const [kind, action, stage, published] of [
+  ["domain", "approve", 2, false], ["domain", "approve", 3, true],
+  ["domain", "edit", 1, false], ["domain", "edit", 2, true],
+  ["field", "approve", 2, false], ["field", "approve", 3, true],
+  ["field", "edit", 1, false], ["field", "edit", 2, true],
+  ["metric", "edit", 1, false], ["metric", "edit", 2, true],
 ]) {
-  test(`resumes a domain ${action} interrupted ${published ? "after" : "before"} publication`, (t) => {
+  test(`resumes a ${kind} ${action} interrupted ${published ? "after" : "before"} publication`, (t) => {
     const { root, store } = catalog(t);
-    store.create("domain", domain);
-    const after = { ...domain, body: "续做的正文" };
-    const edit = { kind: "domain", documentId: domain.id, id: id(101), before: domain, after, by: "owner" };
+    const { document, changed, other } = interruptionFixtures[kind];
+    store.create(kind, document);
+    const after = { ...document, ...changed };
+    const edit = { kind, documentId: document.id, id: id(101), before: document, after, by: "owner" };
     const before = action === "approve" ? store.submitKnowledgeProposal({
-      ...metadata, kind: "domain", operation: "update", documentId: domain.id, proposal: { body: after.body },
+      ...metadata, kind, operation: "update", documentId: document.id, proposal: changed,
     }) : edit;
-    interrupt(root, action, action === "approve" ? { id: before.id, reviewer } : edit, stage);
+    interrupt(root, action, action === "approve" ? { id: before.id, reviewer } : edit, stage, kind);
     const intent = store.get("change", before.id);
     assert.equal(intent.status, "applying");
-    assert.deepEqual(intent.apply.before, domain);
+    assert.deepEqual(intent.apply.before, document);
     assert.deepEqual(intent.apply.after, after);
-    assert.deepEqual(store.get("domain", domain.id), published ? after : domain);
-    assert.throws(() => store.editKnowledgeObject({ ...edit, id: id(102), before: published ? after : domain,
-      after: { ...after, body: "另一次修改" } }), hasCode("CHANGE_NOT_SETTLED"));
+    assert.deepEqual(store.get(kind, document.id), published ? after : document);
+    assert.throws(() => store.editKnowledgeObject({ ...edit, id: id(102), before: published ? after : document,
+      after: { ...after, ...other } }), hasCode("CHANGE_NOT_SETTLED"));
     assert.throws(() => store.create("change", { ...intent, id: id(103) }), hasCode("KNOWLEDGE_WORKFLOW_REQUIRED"));
     if (action === "approve") {
-      assert.throws(() => store.reviewKnowledgeProposal("domain", before.id, reviewer, "rejected"),
+      assert.throws(() => store.reviewKnowledgeProposal(kind, before.id, reviewer, "rejected"),
         hasCode("KNOWLEDGE_REVIEW_CONFLICT"));
     }
     const resume = () => action === "approve"
-      ? store.reviewKnowledgeProposal("domain", before.id, { by: "another" }, "approved")
-      : store.resumeKnowledgeEdit("domain", before.id);
+      ? store.reviewKnowledgeProposal(kind, before.id, { by: "another" }, "approved")
+      : store.resumeKnowledgeEdit(kind, before.id);
     const settled = resume();
     assert.deepEqual(settled, { ...intent, status: "applied" });
     assert.deepEqual(resume(), settled);
-    assert.deepEqual(store.get("domain", domain.id), after);
+    assert.deepEqual(store.get(kind, document.id), after);
     assert.equal(validateCatalog(root).ok, true);
   });
 }

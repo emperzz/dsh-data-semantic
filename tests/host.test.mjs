@@ -309,6 +309,69 @@ test('field and domain tools use trusted sessions and the owner can edit and rev
   }
 });
 
+test('standalone metrics are maintained over HTTP and an interrupted edit resumes by its change id', async (t) => {
+  const { catalogRoot, connection, shared, mount } = await setup(t);
+  await mount().await();
+  function fetch(path, body, peer = connection.browserPeer) {
+    return shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.' + path, body === undefined ? undefined : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }), peer);
+  }
+  const draft = await fetch('knowledge-objects?kind=metric&draft=1');
+  assert.equal(draft.status, 200);
+  const { editId, documentId } = await draft.json();
+  const metric = { schema_version: '3.0', id: documentId, name: '订单总数', type: 'atomic',
+    calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } };
+  assert.deepEqual(await (await fetch('knowledge-objects?kind=metric')).json(), []);
+  assert.equal((await fetch('knowledge-object-validation', { kind: 'metric', documentId, after: metric })).status, 200);
+  const response = await fetch('knowledge-objects', { kind: 'metric', id: editId, documentId, after: metric });
+  assert.equal(response.status, 200);
+  const detail = await (await fetch(`knowledge-objects?kind=metric&id=${documentId}`)).json();
+  assert.deepEqual(detail.document, metric);
+  assert.deepEqual(detail.history.map(({ kind }) => kind), ['knowledge-edit']);
+  const record = await (await fetch(`changes?id=${editId}`)).json();
+  assert.equal(record.workflow, 'knowledge-edit');
+  assert.equal(record.origin, 'human');
+  assert.deepEqual(record.apply, { at: record.created_at, after: metric });
+
+  // An edit interrupted after the document was published is resumed by its change id.
+  const resumedId = '01K00000000000000000000021';
+  const resumedDocumentId = '01K00000000000000000000022';
+  const at = '2026-12-03T04:00:00.000Z';
+  const before = { schema_version: '3.0', id: resumedDocumentId, name: '留存指标', type: 'atomic',
+    calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } };
+  const after = { ...before, description: '中断后续做的口径' };
+  new KnowledgeStore(catalogRoot).create('metric', after);
+  await writeFile(join(catalogRoot, 'changes', resumedId + '.yaml'), stringify({
+    schema_version: '1.0', id: resumedId, document: { type: 'metric', id: resumedDocumentId },
+    operation: 'update', origin: 'human', workflow: 'knowledge-edit', status: 'applying',
+    proposer: 'dsh-owner', rationale: '中断后续做', created_at: at, apply: { at, before, after },
+  }));
+  const resumed = await fetch('knowledge-objects', { kind: 'metric', id: resumedId });
+  assert.equal(resumed.status, 200);
+  assert.equal((await resumed.json()).status, 'applied');
+  assert.deepEqual((await (await fetch(`knowledge-objects?kind=metric&id=${resumedDocumentId}`)).json()).document, after);
+});
+
+test('a knowledge proposal without an object ID is given one by the host', async (t) => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const exec = { agent: { session: { id: 'source-session' } }, signal: new AbortController().signal };
+  const tool = tools.get('submit_field_proposal');
+  assert.ok(tool);
+  const receipt = await tool.execute({
+    operation: 'create',
+    field: { schema_version: '4.1', name: 'order_id', semantic_type: 'identifier' },
+    rationale: 'Verified documentation',
+  }, exec);
+  assert.match(receipt.document_id, /^[0-9A-HJKMNP-TV-Z]{26}$/u);
+  const store = new KnowledgeStore(catalogRoot);
+  const record = store.getKnowledgeProposal('field', receipt.id);
+  assert.equal(record.document.id, receipt.document_id);
+  assert.equal(record.status, 'pending');
+  assert.equal(store.get('field', receipt.document_id), undefined);
+});
+
 test('metric history links to the original asset package without exposing it as a standalone metric proposal', async (t) => {
   const { catalogRoot, connection, shared, mount } = await setup(t);
   await mount().await();
