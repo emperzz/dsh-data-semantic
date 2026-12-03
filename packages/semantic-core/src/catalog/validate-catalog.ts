@@ -20,6 +20,25 @@ export function validateCatalog(catalogRoot: string, bundle?: SchemaBundle): Cat
   return inspectCatalog(catalogRoot, bundle);
 }
 
+type DocumentScan = ReturnType<typeof scanDocuments>;
+
+export function inspectAssetBindings(fields: DocumentScan, metricEntries: CatalogEntry[]) {
+  const fieldNames = buildEntryIndex(fields.entries, ({ document }) => asString(document.name));
+  const fieldIds = new Set<string>();
+  const diagnostics: CatalogDiagnostic[] = [];
+  for (const entry of fields.entries) {
+    if (!entry.schemaValid) continue;
+    const errors = checkFieldDocument(entry.document, {
+      byId: fields.byId, byName: fieldNames, fileName: entry.fileName,
+    });
+    diagnostics.push(...errors.map((error) => ({ ...error, kind: "field" as const, source: entry.source })));
+    if (errors.length === 0) fieldIds.add(entry.id);
+  }
+  const metrics = checkMetricCatalog(metricEntries, fieldIds);
+  diagnostics.push(...metrics.diagnostics);
+  return { fieldIds, metrics, diagnostics };
+}
+
 export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, writes: readonly CatalogWrite[] = []): CatalogReport {
   const counts = { asset: 0, field: 0, domain: 0, metric: 0, change: 0 };
   const root = catalogRoot.trim() ? resolve(catalogRoot) : catalogRoot;
@@ -49,19 +68,9 @@ export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, write
   }
 
   const fields = scan("field");
-  const fieldNames = buildEntryIndex(fields.entries, ({ document }) => asString(document.name));
-  const fieldIds = new Set<string>();
-  for (const entry of fields.entries) {
-    if (!entry.schemaValid) continue;
-    const errors = checkFieldDocument(entry.document, {
-      byId: fields.byId, byName: fieldNames, fileName: entry.fileName,
-    });
-    report("field", entry, errors);
-    if (errors.length === 0) fieldIds.add(entry.id);
-  }
-
-  const metrics = checkMetricCatalog(scan("metric").entries, fieldIds);
-  diagnostics.push(...metrics.diagnostics);
+  const bindings = inspectAssetBindings(fields, scan("metric").entries);
+  const { fieldIds, metrics } = bindings;
+  diagnostics.push(...bindings.diagnostics);
 
   const assets = scan("asset");
   const assetDocuments = new Map<string, CatalogEntry["document"]>();

@@ -1,5 +1,5 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { resolveAssetPath } from '../../semantic-plugin/src/asset-metadata.ts';
 import { ProposalDocument, reviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import {
@@ -14,6 +14,10 @@ const kindLabel: Record<string, string> = { table: '表', view: '视图' };
 const assetStatus: Record<string, string> = { active: '有效', draft: '草稿', deprecated: '已废弃' };
 const historyLabels = { asset: '创建提案', 'asset-update': '更新提案', 'asset-edit': '人工编辑' };
 
+function UpdatedAt({ value }: { value?: string }) {
+  return value ? <time dateTime={value}>{new Date(value).toLocaleString()}</time> : <>未知</>;
+}
+
 export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onOpenConversation }: {
   selected: string;
   onSelect: (id: string) => void;
@@ -22,79 +26,144 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
   onOpenConversation: () => void;
 }) {
   const [query, setQuery] = useState('');
+  const [kind, setKind] = useState('');
+  const [status, setStatus] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [showInspector, setShowInspector] = useState(false);
   const [listRevision, setListRevision] = useState(0);
   const [busy, setBusy] = useState(false);
-  const assets = useWorkbenchQuery<AssetSummary[]>(assetsPath, revision + listRevision);
+  const catalogList = useRef<HTMLDivElement>(null);
+  const inspectorBack = useRef<HTMLButtonElement>(null);
+  const assets = useWorkbenchQuery<AssetSummary[]>(assetsPath, revision + listRevision, undefined, true);
   const needle = query.trim().toLowerCase();
-  const entries = assets.data?.filter((asset) =>
-    [asset.id, asset.display_name, asset.description].some((value) => value?.toLowerCase().includes(needle)));
-  const hasResults = !!entries?.length;
-  const showDetail = hasResults || !!selected && (!assets.data || assets.data.some(({ id }) => id === selected));
+  const entries = assets.data?.filter((asset) => (!kind || asset.kind === kind) &&
+    (!status || (asset.status ?? 'unknown') === status) &&
+    [asset.id, asset.table_name, asset.display_name, asset.description].some((value) => value?.toLowerCase().includes(needle)));
+  const summary = assets.data?.find(({ id }) => id === selected);
+  const showDetail = !!selected && (summary || !assets.data);
   const refresh = () => setListRevision((value) => value + 1);
+  const clear = () => { setQuery(''); setKind(''); setStatus(''); };
+
+  function openInspector() {
+    setShowInspector(true);
+    requestAnimationFrame(() => {
+      const back = inspectorBack.current;
+      if (back?.getClientRects().length) back.focus();
+    });
+  }
+
+  function closeInspector() {
+    setShowInspector(false);
+    requestAnimationFrame(() => {
+      const list = catalogList.current;
+      (list?.querySelector<HTMLElement>('button[aria-pressed="true"]') ??
+        list?.querySelector<HTMLElement>('input[type="search"]'))?.focus();
+    });
+  }
 
   return (
-    <section className="sw-page" aria-label="资产目录">
-      <p className="sw-eyebrow">Assets</p>
-      <header className="sw-page-title">
-        <h2>资产目录</h2>
-        <Button variant="outline" size="sm" disabled={busy} onClick={refresh}>刷新资产列表</Button>
-      </header>
-      <div className="sw-split" data-empty={!showDetail || undefined}>
-        <div className="sw-index">
-          <label className="sw-field">搜索资产
-            <input type="search" placeholder="名称、ID 或业务说明" value={query} onChange={(event) => setQuery(event.target.value)} />
-          </label>
+    <section className="sw-page sw-catalog" aria-label="资产目录" data-editing={editing || undefined}>
+      <div className="sw-catalog-layout" data-populated={!!assets.data?.length || undefined}
+        data-inspector={showInspector && !!showDetail || undefined}>
+        <div className="sw-catalog-list" ref={catalogList} hidden={editing}>
+          <p className="sw-eyebrow">Asset Catalog</p>
+          <header className="sw-page-title">
+            <h2>资产目录</h2>
+            <div className="sw-actions">
+              <Button variant="outline" size="sm" disabled={busy || assets.refreshing} onClick={refresh}>刷新资产列表</Button>
+              <Button variant="primary" size="sm" onClick={onOpenConversation}>发起资产提案</Button>
+            </div>
+          </header>
+          <div className="sw-catalog-filters">
+            <label className="sw-field">搜索资产
+              <input type="search" placeholder="名称、ID 或业务说明" value={query} onChange={(event) => setQuery(event.target.value)} />
+            </label>
+            <label className="sw-field">资产类型
+              <select value={kind} onChange={(event) => setKind(event.target.value)}>
+                <option value="">全部类型</option>
+                {Object.entries(kindLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            <label className="sw-field">生命周期状态
+              <select value={status} onChange={(event) => setStatus(event.target.value)}>
+                <option value="">全部状态</option>
+                {Object.entries({ ...assetStatus, unknown: '未知' }).map(([value, label]) =>
+                  <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            {(query || kind || status) && <Button variant="ghost" size="sm" onClick={clear}>清除筛选</Button>}
+          </div>
+          {assets.data && <div className="sw-catalog-count">
+            <output aria-label="资产计数">{entries?.length} / {assets.data.length} 项资产</output>
+            {summary && <button className="sw-inspector-toggle sw-change-link" type="button"
+              onClick={openInspector}>查看选中资产</button>}
+          </div>}
           {assets.error && <WorkbenchEmpty title="无法读取资产目录。" description={assets.error} error
             action="重试读取资产" onAction={refresh} disabled={busy} />}
           {!assets.data && !assets.error && <p className="sw-loading" role="status">正在读取资产…</p>}
-          {assets.data?.length === 0 && <WorkbenchEmpty title="目录尚无资产。" description="打开原生会话，提交第一条资产提案。"
-            action="打开原生会话" onAction={onOpenConversation} />}
-          {!!assets.data?.length && !hasResults && <WorkbenchEmpty title="没有匹配的资产。"
-            description="清除搜索后查看目录中的资产。" action="清除搜索" onAction={() => setQuery('')} />}
-          {hasResults && <ul aria-label="资产列表">
-            {entries?.toSorted((a, b) => a.id.localeCompare(b.id)).map((asset) => (
-              <li key={asset.id}>
-                <button type="button" className="sw-row" aria-pressed={selected === asset.id} disabled={busy} onClick={() => onSelect(asset.id)}>
-                  <span className="sw-row-title">
-                    <strong>{asset.display_name ?? asset.id}</strong>
-                    {selected === asset.id && <span className="sw-row-selected" aria-hidden="true">已选</span>}
-                  </span>
-                  {asset.display_name && <code>{asset.id}</code>}
-                  <span>{kindLabel[asset.kind]}{asset.status && ` · ${assetStatus[asset.status]}`}</span>
-                </button>
-              </li>
-            ))}
-          </ul>}
+          {assets.data?.length === 0 && <WorkbenchEmpty title="目录尚无资产。" description="发起第一条资产提案后可在此查阅已发布资产。" />}
+          {!!assets.data?.length && !entries?.length && <WorkbenchEmpty title="没有匹配的资产。"
+            description="调整搜索关键字或筛选条件。" />}
+          {!!entries?.length && <div className="sw-changes-table-wrap sw-asset-table-wrap" tabIndex={0} role="region" aria-label="资产表格滚动区">
+            <table aria-label="资产列表">
+              <thead><tr>{['资产 ID', '表名', '类型', '状态', '更新时间'].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
+              <tbody>{entries.toSorted((a, b) => a.id.localeCompare(b.id)).map((asset) => (
+                <tr key={asset.id} data-selected={selected === asset.id || undefined}>
+                  <th scope="row"><button type="button" className="sw-change-link" aria-pressed={selected === asset.id}
+                    disabled={busy} onClick={() => { onSelect(asset.id); openInspector(); }}>
+                    <code>{asset.id}</code>
+                  </button></th>
+                  <td>{asset.table_name}</td>
+                  <td><span className="sw-asset-kind">{kindLabel[asset.kind] ?? asset.kind}</span></td>
+                  <td><span className="sw-status" data-status={asset.status ?? 'unknown'}>{assetStatus[asset.status ?? ''] ?? '未知'}</span></td>
+                  <td><UpdatedAt value={asset.updated_at} /></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>}
         </div>
-        <section className="sw-sheet sw-review-workbench" aria-label="资产详情" hidden={!showDetail}>
-          {selected
-            ? <AssetRecord key={selected} id={selected} revision={revision + listRevision} busy={busy} setBusy={setBusy}
-                onOpenReview={onOpenReview} onUpdated={refresh} />
-            : <p>选择一项资产查看详情。</p>}
+        <section className={editing ? 'sw-asset-editor' : 'sw-sheet sw-review-workbench sw-asset-inspector'}
+          aria-label={editing ? '资产编辑' : '资产详情'} hidden={!editing && !assets.data?.length && !showDetail}>
+          {!editing && <button ref={inspectorBack} type="button" className="sw-inspector-toggle sw-change-link"
+            onClick={closeInspector}>返回资产列表</button>}
+          {showDetail || editing
+            ? <AssetRecord key={selected} id={selected} updatedAt={summary?.updated_at} revision={revision + listRevision}
+                editing={editing} setEditing={setEditing} busy={busy} setBusy={setBusy} onOpenReview={onOpenReview} onUpdated={refresh} />
+            : <WorkbenchEmpty title="选择一项资产查看详情。" />}
         </section>
       </div>
     </section>
   );
 }
 
-function AssetRecord({ id, revision, busy, setBusy, onOpenReview, onUpdated }: {
-  id: string; revision: number; busy: boolean; setBusy: (value: boolean) => void;
+function AssetRecord({ id, updatedAt, revision, editing, setEditing, busy, setBusy, onOpenReview, onUpdated }: {
+  id: string; updatedAt?: string; revision: number; editing: boolean; setEditing: (value: boolean) => void;
+  busy: boolean; setBusy: (value: boolean) => void;
   onOpenReview: (selection: ChangeSelection) => void; onUpdated: () => void;
 }) {
   const [viewRevision, setViewRevision] = useState(revision);
   const [reloadRevision, setReloadRevision] = useState(0);
-  const [editing, setEditing] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState<Error>();
-  const detail = useWorkbenchQuery<AssetEditorDetail>(assetEditsPath, viewRevision + reloadRevision, id);
+  const recordHeading = useRef<HTMLHeadingElement>(null);
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  const detail = useWorkbenchQuery<AssetEditorDetail>(assetEditsPath, viewRevision + reloadRevision, id, true);
   const history = useWorkbenchQuery<AssetHistoryEntry[]>(assetsPath, revision, id);
   useEffect(() => {
     if (!editing) setViewRevision(revision);
   }, [editing, revision]);
   const applying = detail.data?.edits.some(({ status }) => status === 'applying') ?? false;
-  const finish = (message: string) => {
+  const leaveEditor = () => {
     setEditing(false);
+    requestAnimationFrame(() => recordHeading.current?.focus());
+  };
+  const finish = (message: string) => {
+    leaveEditor();
     setMessage(message);
+    onUpdated();
+  };
+  const reload = () => {
+    setReloadRevision((value) => value + 1);
     onUpdated();
   };
 
@@ -111,26 +180,37 @@ function AssetRecord({ id, revision, busy, setBusy, onOpenReview, onUpdated }: {
     }
   }
 
-  if (detail.error) return <p role="alert">{detail.error}</p>;
-  if (!detail.data) return <p role="status">正在读取资产详情…</p>;
+  if (!detail.data) return detail.error
+    ? <WorkbenchEmpty title="无法读取资产详情。" description={detail.error} error action="重试读取详情" onAction={reload} />
+    : <p role="status">正在读取资产详情…</p>;
   const { asset } = detail.data;
+  if (editing) {
+    return <AssetForm key={detail.data.editId} detail={detail.data} busy={busy} setBusy={setBusy} onCancel={leaveEditor}
+      reloading={detail.refreshing} reloadError={detail.error} onReload={reload} onSave={() => finish('资产已保存。')} />;
+  }
   return <>
     <header className="sw-record-title">
-      <div><h3>{String(asset.display_name ?? id)}</h3><code>{id}</code></div>
-      {!editing && <Button variant="primary" size="sm" disabled={busy || applying} onClick={() => { setEditing(true); setMessage(''); }}>编辑资产</Button>}
+      <div><p className="sw-eyebrow">{kindLabel[String(asset.kind)]} · 资产摘要</p>
+        <h3 ref={recordHeading} tabIndex={-1}>{String(asset.display_name ?? id)}</h3><code>{id}</code></div>
     </header>
-    {!editing && <dl className="sw-metadata">
-      {['kind', 'database', 'table_name', 'source_system', 'schema_version'].map((key) => (
-        <div key={key}><dt>{resolveAssetPath(key)?.field.label}</dt><dd>{key === 'kind' ? kindLabel[String(asset[key])] : String(asset[key] ?? '未设置')}</dd></div>
+    {typeof asset.description === 'string' && <p className="sw-description">{asset.description}</p>}
+    <dl className="sw-metadata">
+      {['table_name', 'database', 'status', 'source_system', 'schema_version'].map((key) => (
+        <div key={key}><dt>{resolveAssetPath(key)?.field.label}</dt>
+          <dd>{key === 'status' ? assetStatus[String(asset[key])] ?? '未知' : String(asset[key] ?? '未设置')}</dd></div>
       ))}
-    </dl>}
+      <div><dt>更新时间</dt><dd><UpdatedAt value={updatedAt} /></dd></div>
+    </dl>
+    <div className="sw-actions">
+      <Button variant="primary" size="sm" disabled={busy || applying || detail.refreshing || !!detail.error}
+        onClick={() => { setEditing(true); setMessage(''); }}>编辑资产</Button>
+      <Button variant="outline" size="sm" onClick={() => historyHeading.current?.focus()}>查看资产历史</Button>
+    </div>
+    {detail.error && <WorkbenchEmpty title="无法刷新资产详情。" description={detail.error} error action="重试读取详情" onAction={reload} />}
     {message && <p role="status">{message}</p>}
-    {editing
-      ? <AssetForm key={detail.data.editId} detail={detail.data} busy={busy} setBusy={setBusy} onCancel={() => setEditing(false)}
-          onReload={() => { setReloadRevision((value) => value + 1); onUpdated(); }} onSave={() => finish('资产已保存。')} />
-      : <AssetDefinition asset={asset} />}
+    <AssetDefinition asset={asset} />
     <section className="sw-history" aria-label="资产历史">
-      <h4>资产历史</h4>
+      <h4 ref={historyHeading} tabIndex={-1}>资产历史</h4>
       {history.error && <p role="alert">{history.error}</p>}
       {!history.data && !history.error && <p role="status">正在读取历史…</p>}
       {history.data?.length === 0 && <p>暂无资产变更记录。</p>}
@@ -148,7 +228,7 @@ function AssetRecord({ id, revision, busy, setBusy, onOpenReview, onUpdated }: {
             {entry.review.note && <> · {entry.review.note}</>}</p>}
           {edit && <>
             <AssetEditSnapshots edit={edit} />
-            {edit.status === 'applying' && <Button variant="outline" size="sm" disabled={busy || editing}
+            {edit.status === 'applying' && <Button variant="outline" size="sm" disabled={busy}
               onClick={() => void resume(edit.id)}>继续保存</Button>}
           </>}
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenReview(`${entry.kind}:${entry.id}`)}>
@@ -162,15 +242,14 @@ function AssetRecord({ id, revision, busy, setBusy, onOpenReview, onUpdated }: {
 
 function AssetDefinition({ asset }: { asset: Values }) {
   const columns = asset.columns as Values[];
-  const describe = ['domain', 'business_process', 'grain', 'status', 'refresh_frequency', 'quality_notes', 'deprecated_at', 'deprecation_reason', 'replaced_by'];
+  const describe = ['domain', 'business_process', 'grain', 'refresh_frequency', 'quality_notes', 'deprecated_at', 'deprecation_reason', 'replaced_by'];
   return <div className="sw-definition">
-    {typeof asset.description === 'string' && <p className="sw-description">{asset.description}</p>}
     {Array.isArray(asset.tags) && !!asset.tags.length && <ul className="sw-tags" aria-label="标签">
       {asset.tags.map((tag) => <li key={String(tag)}>{String(tag)}</li>)}
     </ul>}
     <dl className="sw-metadata">
       {describe.filter((key) => typeof asset[key] === 'string').map((key) =>
-        <div key={key}><dt>{resolveAssetPath(key)?.field.label}</dt><dd>{key === 'status' ? assetStatus[String(asset[key])] : String(asset[key])}</dd></div>)}
+        <div key={key}><dt>{resolveAssetPath(key)?.field.label}</dt><dd>{String(asset[key])}</dd></div>)}
     </dl>
     <h4>{resolveAssetPath('columns')?.field.label}</h4>
     <div className="sw-column-table">

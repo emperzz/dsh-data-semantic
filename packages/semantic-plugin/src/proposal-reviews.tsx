@@ -12,6 +12,7 @@ export interface WorkbenchDiagnostic {
   code?: string;
   source?: string;
   path?: string;
+  candidate?: boolean;
   message: string;
 }
 

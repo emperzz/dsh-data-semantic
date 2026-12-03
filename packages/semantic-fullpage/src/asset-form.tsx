@@ -1,14 +1,16 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { IDENTITY_KEYS } from '../../semantic-core/src/changes/keys.ts';
+import { formatCatalogYaml } from '../../semantic-core/src/fs/yaml-format.ts';
 import type { ModelManifestField } from '../../semantic-core/src/model-manifest.ts';
 import { formatJsonPointer, parseJsonPointer } from '../../semantic-core/src/model-path.ts';
 import { sameValue } from '../../semantic-plugin/src/asset-diff.tsx';
 import { assetModel, resolveAssetPath } from '../../semantic-plugin/src/asset-metadata.ts';
 import {
-  requestWorkbench, WorkbenchRequestError, type WorkbenchDiagnostic,
+  requestWorkbench, useWorkbenchQuery, WorkbenchRequestError, type WorkbenchDiagnostic,
 } from '../../semantic-plugin/src/proposal-reviews.tsx';
-import { assetEditsPath, type AssetEditorDetail } from '../../semantic-plugin/src/review-api.ts';
+import { assetBindingsPath, assetEditsPath, assetValidationPath, type AssetBindings, type AssetEditorDetail } from '../../semantic-plugin/src/review-api.ts';
+import { AssetBindingPicker } from './asset-binding-picker.tsx';
 
 type Values = Record<string, unknown>;
 type Update = (value: Values) => void;
@@ -21,6 +23,7 @@ const booleanOptions = { true: '是', false: '否' };
 const issueSeverity = { low: '低', medium: '中', high: '高' };
 const identityKeys = new Set<string>(IDENTITY_KEYS.asset);
 type FieldCopy = { label: string; description?: string };
+type BindingDirectory = { data?: AssetBindings; error?: string };
 
 function put(values: Values, key: string, value: unknown): Values {
   if (value !== undefined) return { ...values, [key]: value };
@@ -120,17 +123,21 @@ function ObjectField({ field, values, update, parent = '', multiline, date, opti
         onChange={identityKeys.has(field.path) ? undefined : onChange} />;
 }
 
-function ColumnFields({ fields, column, path, update }: {
-  fields: ModelManifestField[]; column: Values; path: string; update: Update;
+function ColumnFields({ fields, column, path, update, references }: {
+  fields: ModelManifestField[]; column: Values; path: string; update: Update; references: BindingDirectory;
 }) {
   const binding = Object.hasOwn(column, 'metric_id') ? 'metric_id' : 'field_id';
   return <div className="sw-fields">
     <SelectField label="绑定类型" path={path + '/binding'} value={binding} options={{ field_id: '字段', metric_id: '指标' }} empty={false}
-      onChange={(next) => update(put(put(column, binding, undefined), next, ''))} />
+      onChange={(next) => update({ ...put(put(column, 'field_id', undefined), 'metric_id', undefined), [next]: '' })} />
     {fields.map((field) => {
       const key = fieldKey(field);
       if ((key === 'field_id' || key === 'metric_id') && key !== binding) return null;
       const inputPath = path + formatJsonPointer([key]);
+      if (key === binding) {
+        return <AssetBindingPicker key={key} {...field} path={inputPath} value={column[key]} error={references.error}
+          options={references.data?.[key === 'field_id' ? 'fields' : 'metrics']} onPick={(id) => update(put(column, key, id))} />;
+      }
       if (key === 'nullable' || key === 'is_primary_key') {
         return <SelectField key={key} {...field} path={inputPath} value={column[key]} options={booleanOptions}
           onChange={(value) => update(put(column, key, value === '' ? undefined : value === 'true'))} />;
@@ -158,8 +165,8 @@ function UpstreamFields({ fields, value, path, update }: {
   </div>;
 }
 
-function AssetField({ field, fields, values, update }: {
-  field: ModelManifestField; fields: ModelManifestField[]; values: Values; update: Update;
+function AssetField({ field, fields, values, update, references }: {
+  field: ModelManifestField; fields: ModelManifestField[]; values: Values; update: Update; references: BindingDirectory;
 }) {
   const key = field.path;
   const path = formatJsonPointer([key]);
@@ -176,7 +183,7 @@ function AssetField({ field, fields, values, update }: {
     case 'columns':
       return <Entries {...field} itemLabel="列" path={path} items={value as Values[]} create={() => ({ name: '', data_type: '', field_id: '' })}
         onChange={set} render={(column, itemPath, change) =>
-          <ColumnFields fields={children} column={column} path={itemPath} update={change} />} />;
+          <ColumnFields fields={children} column={column} path={itemPath} update={change} references={references} />} />;
     case 'grain_columns':
       return <Entries {...field} path={path} items={(value ?? []) as string[][]} create={() => ['']}
         onChange={(groups) => set(groups.length ? groups : undefined)}
@@ -215,28 +222,35 @@ function AssetField({ field, fields, values, update }: {
   }
 }
 
-function AssetFields({ values, update }: { values: Values; update: Update }) {
-  return <>{assetModel.groups.map((group) =>
-    <fieldset key={group.id} className="sw-form-section" data-model-group={group.id} tabIndex={-1}>
-      <legend>{group.label}</legend>
-      <p className="sw-field-description">{group.description}</p>
-      {group.fields.filter(({ path }) => !path.includes('.')).map((field) =>
-        <AssetField key={field.path} field={field} fields={group.fields} values={values} update={update} />
-      )}
-    </fieldset>
-  )}</>;
+function AssetFields({ values, update, references }: { values: Values; update: Update; references: BindingDirectory }) {
+  return <>{assetModel.groups.map((group) => (
+    <details className="sw-edit-section" key={group.id}>
+      <summary>
+        <strong>{group.label}</strong>
+        <small className="sw-field-description">{group.description}</small>
+      </summary>
+      <fieldset className="sw-form-section" aria-label={group.label} data-model-group={group.id} tabIndex={-1}>
+        {group.fields.filter(({ path }) => !path.includes('.')).map((field) =>
+          <AssetField key={field.path} field={field} fields={group.fields} values={values} update={update} references={references} />
+        )}
+      </fieldset>
+    </details>
+  ))}</>;
 }
 
-export function MutationError({ error, fieldForPath }: { error: Error; fieldForPath?: (path: string) => HTMLElement | null }) {
+export function MutationError({ error, fieldForPath, onLocate }: {
+  error: Error; fieldForPath?: (path: string) => HTMLElement | null; onLocate?: (path: string) => void;
+}) {
   const diagnostics: WorkbenchDiagnostic[] = error instanceof WorkbenchRequestError ? error.diagnostics : [];
   return (
     <div className="sw-error" role="alert">
       {diagnostics.length === 0 ? <p>{error.message}</p> : <ul>
-        {diagnostics.map(({ source, path, message }, index) => {
-          const field = path && fieldForPath?.(path);
+        {diagnostics.map(({ source, path, message, candidate }, index) => {
+          const field = candidate && path && fieldForPath?.(path);
           return <li key={index}>
-            {source && <code>{source} </code>}
+            {!candidate && source && <code>{source} </code>}
             {field ? <button type="button" onClick={() => {
+              if (onLocate) { onLocate(path); return; }
               const target = fieldForPath?.(path);
               if (!target || target.closest('[hidden], [inert]')) return;
               target.scrollIntoView({ block: 'center' });
@@ -250,17 +264,46 @@ export function MutationError({ error, fieldForPath }: { error: Error; fieldForP
   );
 }
 
-export function AssetForm({ detail, busy, setBusy, onSave, onCancel, onReload }: {
+export function AssetForm({ detail, busy, setBusy, reloading, reloadError, onSave, onCancel, onReload }: {
   detail: AssetEditorDetail; busy: boolean; setBusy: (value: boolean) => void;
+  reloading?: boolean; reloadError?: string;
   onSave: () => void; onCancel: () => void; onReload: () => void;
 }) {
   const [values, setValues] = useState(detail.asset);
   const [note, setNote] = useState('');
   const [error, setError] = useState<Error>();
+  const [tab, setTab] = useState<'validation' | 'yaml'>('validation');
+  const [showFeedback, setShowFeedback] = useState(false);
+  const [checkRevision, checkAgain] = useState(0);
+  const [checked, setChecked] = useState<{ candidate: Values; revision: number; error?: Error }>();
+  const references = useWorkbenchQuery<AssetBindings>(assetBindingsPath, checkRevision);
   const form = useRef<HTMLFormElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
+  const pendingCheck = checked?.candidate !== values || checked.revision !== checkRevision;
+  const checkError = pendingCheck ? undefined : checked.error;
   const changed = !sameValue(values, detail.asset);
   const blocked = detail.edits.some((record) => record.status === 'applying');
+
+  useEffect(() => {
+    heading.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void requestWorkbench(new URL(assetValidationPath, document.baseURI), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
+        body: JSON.stringify({ assetId: detail.asset.id, after: values }),
+      }).then(
+        () => { if (!controller.signal.aborted) setChecked({ candidate: values, revision: checkRevision }); },
+        (error: Error) => {
+          if (!controller.signal.aborted) setChecked({ candidate: values, revision: checkRevision, error });
+        },
+      );
+    }, 300);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [values, detail.asset.id, checkRevision]);
 
   function fieldForPath(path: string): HTMLElement | null {
     const root = form.current;
@@ -271,16 +314,27 @@ export function AssetForm({ detail, busy, setBusy, onSave, onCancel, onReload }:
     for (let depth = segments.length; depth > 0; depth -= 1) {
       const pointer = formatJsonPointer(segments.slice(0, depth));
       const selector = `[data-field-path="${CSS.escape(pointer)}"]`;
-      const field = root.querySelector<HTMLElement>(`:is(input, textarea, select)${selector}`) ??
+      const field = root.querySelector<HTMLElement>(`:is(input, textarea, select, button)${selector}`) ??
         root.querySelector<HTMLElement>(selector);
       if (field) return field;
     }
     return root.querySelector<HTMLElement>(`[data-model-group="${CSS.escape(match.group.id)}"]`);
   }
 
+  function locate(target: HTMLElement | null) {
+    if (!target) return;
+    const section = target.closest<HTMLDetailsElement>('.sw-edit-section');
+    if (section) section.open = true;
+    setShowFeedback(false);
+    requestAnimationFrame(() => {
+      target.scrollIntoView({ block: 'center' });
+      target.focus({ preventScroll: true });
+    });
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || blocked || !changed) return;
+    if (busy || reloading || blocked || !changed) return;
     setBusy(true);
     setError(undefined);
     try {
@@ -291,24 +345,64 @@ export function AssetForm({ detail, busy, setBusy, onSave, onCancel, onReload }:
       onSave();
     } catch (error) {
       setError(error instanceof Error ? error : new Error('无法保存资产。'));
+      checkAgain((revision) => revision + 1);
+      setTab('validation');
+      setShowFeedback(true);
       requestAnimationFrame(() => feedback.current?.focus());
     } finally {
       setBusy(false);
     }
   }
 
-  return <form ref={form} className="sw-form" onSubmit={(event) => void submit(event)}>
-    <fieldset disabled={busy || blocked} className="sw-form-fields">
-      <AssetFields values={values} update={(next) => { setValues(next); setError(undefined); }} />
-      <TextField label="编辑说明（可选）" path="/note" value={note} onChange={setNote} multiline />
-    </fieldset>
-    {blocked && <p>这项资产有待结算的人工编辑。请先在历史中继续保存。</p>}
-    <div ref={feedback} tabIndex={-1}>{error && <MutationError error={error} fieldForPath={fieldForPath} />}</div>
-    <div className="sw-actions">
-      <Button type="submit" variant="primary" disabled={busy || blocked || !changed}>{busy ? '正在保存…' : '保存资产'}</Button>
-      <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>取消编辑</Button>
-      {error instanceof WorkbenchRequestError && error.diagnostics.some(({ code }) => code === 'ASSET_UPDATE_BASE_CONFLICT') &&
-        <Button type="button" variant="outline" disabled={busy} onClick={onReload}>放弃草稿并读取最新版本</Button>}
+  return <form ref={form} className="sw-form sw-edit-form" onSubmit={(event) => void submit(event)}>
+    <header className="sw-edit-header">
+      <div>
+        <p className="sw-eyebrow">Edit Asset</p>
+        <h2 ref={heading} tabIndex={-1}>编辑 {String(detail.asset.id)}</h2>
+        <p className="sw-edit-state">{changed ? '有未保存的修改' : '当前资产版本'}</p>
+      </div>
+      <div className="sw-actions">
+        <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>取消编辑</Button>
+        <Button type="submit" variant="primary" disabled={busy || reloading || blocked || !changed}>{busy ? '正在保存…' : '保存资产'}</Button>
+      </div>
+    </header>
+    {reloadError && <p className="sw-error" role="alert">无法读取最新资产。{reloadError}</p>}
+    <div className="sw-edit-layout" data-feedback={showFeedback || undefined}>
+      <button type="button" className="sw-inspector-toggle sw-change-link" aria-expanded={showFeedback}
+        onClick={() => setShowFeedback(!showFeedback)}>{showFeedback ? '返回表单' : '查看校验或 YAML'}</button>
+      <div className="sw-edit-main">
+        <nav className="sw-edit-sections" aria-label="编辑分组">
+          {assetModel.groups.map((group) => <button key={group.id} type="button" className="sw-change-link"
+            onClick={() => locate(form.current?.querySelector(`[data-model-group="${CSS.escape(group.id)}"]`) ?? null)}>{group.label}</button>)}
+        </nav>
+        <fieldset disabled={busy || reloading || blocked} className="sw-form-fields">
+          <AssetFields values={values} references={references} update={(next) => { setValues(next); setError(undefined); }} />
+          <TextField label="编辑说明（可选）" path="/note" value={note} onChange={setNote} multiline />
+        </fieldset>
+        {blocked && <p>这项资产有待结算的人工编辑。请先在历史中继续保存。</p>}
+      </div>
+      <aside className="sw-sheet sw-edit-feedback" aria-label="草稿检查">
+        <div className="sw-edit-tabs" role="group" aria-label="草稿侧栏视图">
+          <button type="button" aria-pressed={tab === 'validation'} onClick={() => setTab('validation')}>校验</button>
+          <button type="button" aria-pressed={tab === 'yaml'} onClick={() => setTab('yaml')}>YAML 预览</button>
+        </div>
+        {tab === 'yaml'
+          ? <pre aria-label="资产草稿 YAML" tabIndex={0}>{formatCatalogYaml(values, { aliasDuplicateObjects: false })}</pre>
+          : <div ref={feedback} className="sw-validation-feedback" tabIndex={-1}>
+            {error && <MutationError error={error} fieldForPath={fieldForPath} onLocate={(path) => locate(fieldForPath(path))} />}
+            {error instanceof WorkbenchRequestError && error.diagnostics.some(({ code }) => code === 'ASSET_UPDATE_BASE_CONFLICT') &&
+              <Button type="button" variant="outline" disabled={busy || reloading} onClick={onReload}>放弃草稿并读取最新版本</Button>}
+            {!error && (checkError
+              ? <MutationError error={checkError} fieldForPath={fieldForPath} onLocate={(path) => locate(fieldForPath(path))} />
+              : <p className="sw-check-result" data-valid={!pendingCheck || undefined} role="status">
+                {pendingCheck ? '等待校验…' : '结构和目录校验通过。'}
+              </p>)}
+            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => {
+              setError(undefined);
+              checkAgain((revision) => revision + 1);
+            }}>重新校验</Button>
+          </div>}
+      </aside>
     </div>
   </form>;
 }

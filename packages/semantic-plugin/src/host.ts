@@ -11,6 +11,7 @@ import {
   type AssetUpdateDetail, type AssetUpdateSummary, type AssetEditorDetail,
   type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
   changesPath, type WorkbenchChangeSummary,
+  assetBindingsPath, assetValidationPath,
 } from './review-api.ts';
 export const name = 'semantic-workbench';
 export const inject = ['connection', 'tools'];
@@ -42,6 +43,7 @@ function storageFailure(error: unknown, method: string): Response {
   if (!(error instanceof KnowledgeStorageError)) return json({ message: '语义服务无法完成请求。' }, 500);
   const diagnostics = error.diagnostics.map((item) => ({
     code: 'code' in item ? item.code : undefined, message: item.message, path: item.path, source: basename(item.source),
+    candidate: item.source === error.candidateSource || undefined,
   }));
   const code = diagnostics[0]?.code;
   const status = code === 'ASSET_CREATION_NOT_FOUND' || code === 'METRIC_PROPOSAL_NOT_FOUND' ||
@@ -155,9 +157,25 @@ function assetDirectoryRequest(request: Request, store: KnowledgeStore): Respons
         rationale: record.rationale, review: record.review,
       })));
     }
-    return json(store.list('asset').map(({
-      id, table_name, kind, database, display_name, description, status,
-    }) => ({ id, table_name, kind, database, display_name, description, status }) as AssetSummary));
+    return json(store.listAssetsWithMetadata().map(({
+      document: { id, table_name, kind, database, display_name, description, status }, updatedAt,
+    }) => ({ id, table_name, kind, database, display_name, description, status, updated_at: updatedAt }) as AssetSummary));
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
+}
+
+async function assetValidationRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+  if (!isJsonRequest(request)) return json({ message: '需要 JSON 校验请求。' }, 415);
+  const body: unknown = await request.json().catch(() => undefined);
+  if (typeof body !== 'object' || body === null || !('assetId' in body) ||
+      typeof body.assetId !== 'string' || !body.assetId.trim() || !('after' in body) ||
+      !Object.keys(body).every((key) => key === 'assetId' || key === 'after')) {
+    return json({ message: '资产校验请求无效。' }, 400);
+  }
+  try {
+    store.validateAssetDraft(body.assetId, body.after);
+    return json({ ok: true });
   } catch (error) {
     return storageFailure(error, request.method);
   }
@@ -211,6 +229,24 @@ export function apply(ctx: Context, config: Config): void {
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: async (request) => assetDirectoryRequest(request, store),
+  });
+  ctx.connection.fetch.register({
+    path: `/${assetBindingsPath}`,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: async (request) => {
+      try {
+        return json(store.listAssetBindings());
+      } catch (error) {
+        return storageFailure(error, request.method);
+      }
+    },
+  });
+  ctx.connection.fetch.register({
+    path: `/${assetValidationPath}`,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: (request) => assetValidationRequest(request, store),
   });
   ctx.connection.fetch.register({
     path: `/${changesPath}`,

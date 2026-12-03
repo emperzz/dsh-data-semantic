@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, rmdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parse, stringify, type CreateNodeOptions } from "yaml";
+import { parse, type CreateNodeOptions } from "yaml";
 import {
   isAssetCreation,
   type AssetCreationInput,
@@ -25,12 +25,13 @@ import type { ChangeRecord, ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
+import { formatCatalogYaml } from "../fs/yaml-format.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import { catalogDirectories, scanDocuments, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import type { CatalogDiagnostic } from "./types.ts";
-import { inspectCatalog } from "./validate-catalog.ts";
+import { inspectAssetBindings, inspectCatalog } from "./validate-catalog.ts";
 
 const knowledgeKinds = Object.keys(catalogDirectories) as KnowledgeKind[];
 // Snapshots can repeat objects from the proposal or baseline.
@@ -38,11 +39,13 @@ const reviewYaml = { aliasDuplicateObjects: false };
 
 export class KnowledgeStorageError extends Error {
   readonly diagnostics: readonly CatalogDiagnostic[];
+  readonly candidateSource?: string;
 
-  constructor(diagnostics: readonly CatalogDiagnostic[], options?: ErrorOptions) {
+  constructor(diagnostics: readonly CatalogDiagnostic[], options?: ErrorOptions, candidateSource?: string) {
     super(diagnostics.map(({ source, message }) => source + ": " + message).join("\n"), options);
     this.name = "KnowledgeStorageError";
     this.diagnostics = diagnostics;
+    this.candidateSource = candidateSource;
   }
 }
 
@@ -173,6 +176,45 @@ export class KnowledgeStore {
 
   list(kind: KnowledgeKind): JsonObject[] {
     return this.#read(kind).entries.map(({ document }) => document);
+  }
+
+  listAssetsWithMetadata() {
+    return this.#read("asset").entries.map(({ document, source }) => {
+      let updatedAt: string | undefined;
+      try {
+        const metadata = lstatSync(source);
+        if (metadata.isFile()) updatedAt = metadata.mtime.toISOString();
+      } catch {
+        // The catalog can change after the read. The document has no fallback timestamp.
+      }
+      return { document, updatedAt };
+    });
+  }
+
+  listAssetBindings() {
+    for (const kind of ["field", "metric"] as const) requireDirectory(this.#directory(kind), kind);
+    const fields = scanDocuments(this.#root, "field", this.#bundle);
+    const metrics = scanDocuments(this.#root, "metric", this.#bundle);
+    for (const scan of [fields, metrics]) {
+      const unreadable = scan.diagnostics.filter((diagnostic) =>
+        "code" in diagnostic && diagnostic.code === "CATALOG_READ_DIRECTORY");
+      if (unreadable.length) throw new KnowledgeStorageError(unreadable);
+    }
+    const bindings = inspectAssetBindings(fields, metrics.entries);
+    const summarize = ({ byId }: typeof fields, usable: ReadonlySet<string>) =>
+      [...byId].map(([id, [entry]]) => ({ id, name: asString(entry.document.name) || id, usable: usable.has(id) }));
+    return { fields: summarize(fields, bindings.fieldIds), metrics: summarize(metrics, bindings.metrics.usableIds) };
+  }
+
+  validateAssetDraft(assetId: string, after: unknown): void {
+    const candidate = this.#validateDocument("asset", after);
+    const existing = this.#read("asset").byId.get(assetId)?.[0];
+    if (!existing) {
+      throw storageError("asset", this.#directory("asset"), "ASSET_EDIT_NOT_FOUND", `Asset "${assetId}" does not exist`);
+    }
+    const identity = changedAssetIdentity(existing.document, candidate);
+    if (identity) this.#rejectAssetIdentity(identity);
+    this.#validateProjection(this.#projection("asset", existing.fileName, candidate, reviewYaml));
   }
 
   get(kind: KnowledgeKind, id: string): JsonObject | undefined {
@@ -337,12 +379,7 @@ export class KnowledgeStore {
     const base = this.#validateDocument("asset", before);
     const candidate = this.#validateDocument("asset", after);
     const identity = base.id !== assetId ? "id" : changedAssetIdentity(base, candidate);
-    if (identity) {
-      throw new KnowledgeStorageError([{
-        kind: "asset", source: this.#directory("asset"), path: "/" + identity, code: "ASSET_UPDATE_IDENTITY",
-        message: `Asset edits must preserve ${identity}`,
-      }]);
-    }
+    if (identity) this.#rejectAssetIdentity(identity);
     if (isDeepStrictEqual(base, candidate)) {
       throw storageError("asset", this.#directory("asset"), "ASSET_EDIT_NO_CHANGE", "The asset edit has no changes");
     }
@@ -384,6 +421,14 @@ export class KnowledgeStore {
 
   #continueAssetEdit(entry: CatalogEntry, record: AssetEditRecord): AssetEditRecord {
     return record.status === "applied" ? record : this.#publishAssetUpdate(record, entry, record.apply.before, record.apply.after);
+  }
+
+  #rejectAssetIdentity(identity: string): never {
+    const source = this.#directory("asset");
+    throw new KnowledgeStorageError([{
+      kind: "asset", source, path: "/" + identity, code: "ASSET_UPDATE_IDENTITY",
+      message: `Asset edits must preserve ${identity}`,
+    }], undefined, source);
   }
 
   #reviewAssetUpdate(id: string, input: AssetCreationReviewInput, outcome: "approved" | "rejected"): AssetUpdateRecord {
@@ -707,7 +752,7 @@ export class KnowledgeStore {
   #validateDocument(kind: KnowledgeKind, document: unknown): JsonObject {
     const directory = this.#directory(kind);
     const candidate = validateCandidate(kind, document, { bundle: this.#bundle, source: directory });
-    if (!candidate.ok) throw new KnowledgeStorageError(candidate.diagnostics);
+    if (!candidate.ok) throw new KnowledgeStorageError(candidate.diagnostics, undefined, directory);
     if (!isPlainObject(document)) {
       throw storageError(kind, directory, "STORAGE_DOCUMENT", "Expected a knowledge document");
     }
@@ -720,12 +765,16 @@ export class KnowledgeStore {
     document: JsonObject | ChangeRecord,
     options?: CreateNodeOptions,
   ): CatalogWrite {
-    return { kind, fileName, text: stringify(document, { lineWidth: 0, indent: 2, ...options }) };
+    return { kind, fileName, text: formatCatalogYaml(document, options) };
   }
 
   #validateProjection(...writes: CatalogWrite[]): void {
     const report = inspectCatalog(this.#root, this.#bundle, writes);
-    if (!report.ok) throw new KnowledgeStorageError(report.diagnostics);
+    if (!report.ok) {
+      const asset = writes.find(({ kind }) => kind === "asset");
+      const candidateSource = asset && join(this.#directory("asset"), asset.fileName);
+      throw new KnowledgeStorageError(report.diagnostics, undefined, candidateSource);
+    }
   }
 
   #publish({ kind, fileName, text }: CatalogWrite, operation: "create" | "replace"): void {

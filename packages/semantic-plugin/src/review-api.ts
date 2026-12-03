@@ -3,6 +3,8 @@ import type { AssetCreationRecord, AssetEditRecord, AssetUpdateRecord, MetricPro
 export const assetCreationsPath = 'api/semantic-workbench.asset-creations';
 export const assetUpdatesPath = 'api/semantic-workbench.asset-updates';
 export const assetEditsPath = 'api/semantic-workbench.asset-edits';
+export const assetBindingsPath = 'api/semantic-workbench.asset-bindings';
+export const assetValidationPath = 'api/semantic-workbench.asset-validation';
 export const assetsPath = 'api/semantic-workbench.assets';
 export const metricProposalsPath = 'api/semantic-workbench.metric-proposals';
 export const changesPath = 'api/semantic-workbench.changes';
@@ -44,6 +46,18 @@ export interface AssetSummary {
   display_name?: string;
   description?: string;
   status?: string;
+  updated_at?: string;
+}
+
+export interface AssetBindingOption {
+  id: string;
+  name: string;
+  usable: boolean;
+}
+
+export interface AssetBindings {
+  fields: AssetBindingOption[];
+  metrics: AssetBindingOption[];
 }
 
 export interface AssetHistoryEntry {

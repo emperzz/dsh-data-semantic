@@ -376,6 +376,7 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     const directory = page.getByRole('region', { name: '资产目录' });
     await directory.getByRole('button', { name: /analytics\.orders/u }).click();
     await directory.getByRole('button', { name: '编辑资产', exact: true }).click();
+    await directory.getByRole('navigation', { name: '编辑分组' }).getByRole('button', { name: '语义', exact: true }).click();
     const description = directory.getByRole('textbox', { name: '描述', exact: true });
     await description.fill('Draft description');
     await changes.press('Enter');
@@ -383,15 +384,20 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     await assets.press('Enter');
     assert.equal(await description.inputValue(), 'Draft description');
     if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'workbench-narrow-asset.png') });
-    const catalogRoute = '**/api/semantic-workbench.assets';
-    await page.route(catalogRoute, (route) => route.fulfill({ status: 503 }));
-    await directory.getByRole('button', { name: '刷新资产列表', exact: true }).click();
-    await directory.getByRole('alert').filter({ hasText: '无法读取资产目录' }).waitFor();
-    await description.fill('Draft retained during a list error');
-    await page.unroute(catalogRoute);
-    await directory.getByRole('button', { name: '重试读取资产', exact: true }).click();
-    await directory.getByRole('button', { name: /analytics\.orders/u }).waitFor();
-    assert.equal(await description.inputValue(), 'Draft retained during a list error');
+    const validateRoute = '**/api/semantic-workbench.asset-validation';
+    await page.route(validateRoute, (route) => route.fulfill({ status: 503 }));
+    await directory.getByRole('button', { name: '查看校验或 YAML', exact: true }).click();
+    const recheck = directory.getByRole('button', { name: '重新校验', exact: true });
+    await recheck.click();
+    await directory.getByRole('alert').filter({ hasText: '请求失败（503）' }).waitFor();
+    await directory.getByRole('button', { name: '返回表单', exact: true }).click();
+    await description.fill('Draft retained during a validation error');
+    await page.unroute(validateRoute);
+    await directory.getByRole('button', { name: '查看校验或 YAML', exact: true }).click();
+    await recheck.click();
+    await directory.getByText('结构和目录校验通过。').waitFor();
+    await directory.getByRole('button', { name: '返回表单', exact: true }).click();
+    assert.equal(await description.inputValue(), 'Draft retained during a validation error');
 
     // Keep the locked host running and omit only its conversation slot entry.
     const batch = await page.evaluate(() => new URL(window.__DSH_BOOT__.batches

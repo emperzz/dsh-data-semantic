@@ -1,0 +1,35 @@
+{
+  "modifiedAt": "2026-12-02T08:30:00.000Z",
+  "fields": [
+    { "schema_version": "4.1", "id": "01K00000000000000000000001", "name": "order_id", "semantic_type": "identifier" },
+    { "schema_version": "4.1", "id": "01K00000000000000000000002", "name": "warehouse_order_id", "semantic_type": "identifier" }
+  ],
+  "metrics": [
+    {
+      "schema_version": "3.0", "id": "01K00000000000000000000003", "name": "订单行数", "type": "atomic",
+      "calculation": { "type": "aggregate", "expression": { "function_id": "count_rows", "operands": [] } }
+    }
+  ],
+  "assets": [
+    {
+      "schema_version": "4.1", "id": "analytics.orders", "kind": "table", "database": "analytics",
+      "table_name": "orders", "source_system": "mysql", "display_name": "订单明细", "status": "active",
+      "description": "用于对账和订单量统计的合成订单数据。",
+      "columns": [
+        { "name": "order_id", "data_type": "bigint", "field_id": "01K00000000000000000000001" },
+        { "name": "order_total", "data_type": "bigint", "field_id": "01K00000000000000000000001" },
+        { "name": "source_order_id", "data_type": "bigint", "field_id": "01K00000000000000000000001" }
+      ]
+    },
+    {
+      "schema_version": "4.1", "id": "analytics.order_summary", "kind": "view", "database": "analytics",
+      "table_name": "order_summary", "source_system": "mysql", "display_name": "订单摘要",
+      "columns": [{ "name": "order_id", "data_type": "bigint", "field_id": "01K00000000000000000000001" }]
+    },
+    {
+      "schema_version": "4.1", "id": "analytics.order_adjustment", "kind": "table", "database": "analytics",
+      "table_name": "order_adjustment", "source_system": "mysql", "display_name": "订单调整", "status": "draft",
+      "columns": [{ "name": "order_id", "data_type": "bigint", "field_id": "01K00000000000000000000001" }]
+    }
+  ]
+}

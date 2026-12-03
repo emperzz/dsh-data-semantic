@@ -1,8 +1,10 @@
+# asset-catalog-navigation Specification
+
 ## Purpose
 
-规定资产目录和编辑页面布局、文本与类型和状态筛选、资产列的字段或指标选择以及持久化前的校验反馈。
+规定资产目录和编辑页面布局、文本与类型和状态筛选、资产列的字段或指标选择以及持久化前的校验反馈。 工作台使用这套交互从已发布目录定位资产，核对草稿后保存修改，并在历史中查阅变更。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 资产目录支持组合筛选
 

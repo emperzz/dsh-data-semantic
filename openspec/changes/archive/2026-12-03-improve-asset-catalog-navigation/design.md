@@ -2,7 +2,7 @@
 
 当前资产列表已经返回 kind、status、display_name 和 description；资产列编辑在字段与指标两种绑定之间切换，并需要用户手输已登记 ID。KnowledgeStore 已能只读查询两个目录。
 
-对照 Myceloom 的 `AssetsPage.tsx`、`AssetEditorPage.tsx`、`StructureSection.tsx`、`FieldPicker.tsx`、`MetricPicker.tsx` 与 `ValidationPanel.tsx`。依赖[路线图第 1B 批](../../../docs/workbench-visual-roadmap.md#执行顺序)的工作台导航，对照证据按[逐阶段前端验收](../../../docs/workbench-visual-roadmap.md#逐阶段前端对照与验收)记录。
+对照 Myceloom 的 `AssetsPage.tsx`、`AssetEditorPage.tsx`、`StructureSection.tsx`、`FieldPicker.tsx`、`MetricPicker.tsx` 与 `ValidationPanel.tsx`。依赖[路线图第 1B 批](../../../../docs/workbench-visual-roadmap.md#执行顺序)的工作台导航，对照证据按[逐阶段前端验收](../../../../docs/workbench-visual-roadmap.md#逐阶段前端对照与验收)记录。
 
 ## Goals / Non-Goals
 
@@ -23,6 +23,13 @@
 3. 自动清除未找到的引用会让读取动作改变草稿；保留原值供用户定位。
 4. 继续把目录压成窄索引会隐藏对照所需的表名、类型和更新时间。增加一条人工创建发布路径会改变本批的审批边界。
 5. 继续只在保存后显示问题会使反馈滞后。复制一套浏览器校验会与服务端目录规则分歧，使用只读领域入口反馈当前候选。
+
+## 宿主与参考页面适配
+
+- DSH 原生侧栏负责会话与工具导航。目录筛选移到表格上方，分区入口移到编辑主区，宽屏在右侧保留详情和草稿反馈。窄屏通过「查看选中资产」和「查看校验或 YAML」进入对应区域，通过定位按钮回到展开后的表单控件。
+- 目录和详情显示文件修改时间。详情提供已登记列、资产定义和历史，编辑页回到目录后可以查阅人工编辑审计。编辑身份沿用现行契约的只读规则。
+- 「发起资产提案」进 DSH 原生会话。参考页的删除、依赖条目新建和编辑页询问助手各自需要相应的写入或会话上下文流程，本批交付已有资产提案和引用选择。
+- 草稿诊断采用保存时的领域规则。整目录诊断保留来源，只有属于当前候选的字段路径会提供表单定位。
 
 ## Risks / Trade-offs
 

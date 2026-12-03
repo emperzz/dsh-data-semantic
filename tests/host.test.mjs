@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -115,8 +115,11 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   assert.equal((await decision({ id, decision: 'reject' })).status, 409);
   assert.deepEqual(store.getAssetCreation(id), settled);
   assert.deepEqual(store.get('asset', asset.id), asset);
+  const [assetFile] = await readdir(join(catalogRoot, 'assets'));
+  const updated_at = (await stat(join(catalogRoot, 'assets', assetFile))).mtime.toISOString();
   assert.deepEqual(await (await assetQuery()).json(), [{
     id: asset.id, table_name: asset.table_name, database: asset.database, kind: 'table',
+    updated_at,
   }]);
   const history = await (await assetQuery(asset.id)).json();
   assert.deepEqual(history, [{
@@ -195,6 +198,59 @@ test('metric tool only proposes in a session and metric review requires the owne
   assert.equal((await decision({ id, decision: 'approve' })).status, 200);
   assert.equal(store.getMetricProposal(id).review.by, 'dsh-owner');
   assert.deepEqual(store.get('metric', metric.id), metric);
+});
+
+test('the owner can query binding availability and validate an asset draft without writing', async (t) => {
+  const { catalogRoot, connection, shared, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  const metric = {
+    schema_version: '3.0', id: '01K00000000000000000000002', name: 'Order count', type: 'atomic',
+    calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } },
+  };
+  store.create('field', field);
+  store.create('metric', metric);
+  const asset = {
+    schema_version: '4.1', id: 'orders', kind: 'table', table_name: 'orders', source_system: 'mysql',
+    columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
+  };
+  store.create('asset', asset);
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  const call = (path, init, peer = connection.browserPeer) =>
+    shared.fetch(new Request(`http://127.0.0.1/api/semantic-workbench.${path}`, init), peer);
+  const validate = (after, peer) => call('asset-validation', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ assetId: asset.id, after }),
+  }, peer);
+  assert.equal((await call('asset-bindings', undefined, guest)).status, 403);
+  assert.equal((await validate(asset, guest)).status, 403);
+  assert.deepEqual(await (await call('asset-bindings')).json(), {
+    fields: [{ id: field.id, name: field.name, usable: true }],
+    metrics: [{ id: metric.id, name: metric.name, usable: true }],
+  });
+  assert.equal((await validate(asset)).status, 200);
+  const dualBinding = { ...asset, columns: [{ ...asset.columns[0], metric_id: metric.id }] };
+  const invalid = await validate(dualBinding);
+  assert.equal(invalid.status, 422);
+  assert.ok((await invalid.json()).diagnostics.some(({ path }) => path.startsWith('/columns/0')));
+
+  // Two otherwise valid files claiming the same metric ID make that metric unusable.
+  await writeFile(join(catalogRoot, 'metrics', 'duplicate.yaml'), stringify(metric));
+  assert.deepEqual((await (await call('asset-bindings')).json()).metrics, [{
+    id: metric.id, name: metric.name, usable: false,
+  }]);
+  const missing = { ...asset, columns: [{ name: 'total', data_type: 'bigint', metric_id: metric.id }] };
+  await writeFile(join(catalogRoot, 'assets', 'other.yaml'),
+    stringify({ ...missing, id: 'other', table_name: 'other' }));
+  const rejected = await validate(missing);
+  assert.equal(rejected.status, 422);
+  const errors = (await rejected.json()).diagnostics.filter(({ code, path }) =>
+    code === 'CATALOG_MISSING_METRIC' && path === '/columns/0/metric_id');
+  assert.equal(errors.length, 2);
+  assert.equal(errors.find(({ source }) => source === 'other.yaml').candidate, undefined);
+  assert.equal(errors.find(({ source }) => source !== 'other.yaml').candidate, true);
+  assert.deepEqual(store.get('asset', asset.id), asset);
+  assert.deepEqual(store.listAssetEdits(asset.id), []);
 });
 
 test('asset update and manual edit bind the DSH session and owner separately', async (t) => {
