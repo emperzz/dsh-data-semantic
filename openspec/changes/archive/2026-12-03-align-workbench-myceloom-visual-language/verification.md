@@ -12,7 +12,7 @@
 | 主题 | 宿主浅色与深色两档，由原生设置切换 |
 | 合成样例 | 字段 `01K00000000000000000000001`、资产 `analytics.orders`、一条待审资产更新提案，字段与工作台浏览器回归一致 |
 
-Myceloom 侧基准截图复用 1B 归档的同一提交产物：[Myceloom 桌面](../archive/2026-12-03-align-workbench-information-architecture/evidence/myceloom-desktop.png) 与 [Myceloom 窄屏](../archive/2026-12-03-align-workbench-information-architecture/evidence/myceloom-narrow.png)，视口与合成样例相同。
+Myceloom 侧基准截图复用 1B 归档的同一提交产物：[Myceloom 桌面](../../archive/2026-12-03-align-workbench-information-architecture/evidence/myceloom-desktop.png) 与 [Myceloom 窄屏](../../archive/2026-12-03-align-workbench-information-architecture/evidence/myceloom-narrow.png)，视口与合成样例相同。
 
 ## 双端对照
 
