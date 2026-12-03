@@ -2,12 +2,13 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import { useState } from 'react';
 import { readSelection, useSelection } from '../../semantic-plugin/src/browser-state.ts';
-import type { ChangeSelection } from '../../semantic-plugin/src/review-api.ts';
+import type { ChangeSelection, KnowledgeObjectKind } from '../../semantic-plugin/src/review-api.ts';
 import { AssetDirectory } from './asset-directory.tsx';
 import { ChangeList } from './changes.tsx';
+import { KnowledgeObjectDirectory } from './knowledge-object-directory.tsx';
 
-// Insert each object directory here when its workflow is available.
-const tabs = { assets: '资产', changes: '变更' };
+const objectTabs = { field: '字段', domain: '领域知识', metric: '指标' };
+const tabs = { assets: '资产', ...objectTabs, changes: '变更' };
 type Tab = keyof typeof tabs;
 export const workbenchPanelId = 'semantic-workbench' as MainPanelId;
 
@@ -19,11 +20,12 @@ export type WorkbenchControls = {
 export function WorkbenchPanel({ openConversation, openSourceSession, usePanelInfo }: PropsRuntime<'main'> & InjectFace<WorkbenchControls>) {
   const [savedTab, saveTab] = useSelection('tab');
   const legacyType = savedTab === 'reviews' ? 'asset' : savedTab === 'metrics' ? 'metric' : 'all';
-  const tab: Tab = savedTab === 'changes' || legacyType !== 'all' ? 'changes' : 'assets';
-  const [assetVisited, setAssetVisited] = useState(tab === 'assets');
-  const [changesVisited, setChangesVisited] = useState(tab === 'changes');
+  const tab: Tab = legacyType !== 'all' ? 'changes' : Object.hasOwn(tabs, savedTab) ? savedTab as Tab : 'assets';
+  const [visited, setVisited] = useState(() => new Set<Tab>([tab]));
   const [asset, selectAsset] = useSelection('asset');
   const [assetRevision, setAssetRevision] = useState(0);
+  const [assetRequest, requestAssetInspector] = useState(0);
+  const [objectRevision, setObjectRevision] = useState(0);
   const legacyMetric = legacyType === 'metric' && readSelection('proposal:metric');
   const legacyRecord = legacyType === 'asset' ? readSelection('asset-proposal') : legacyMetric ? `metric:${legacyMetric}` : '';
   const [change, selectChange] = useSelection('change', legacyRecord);
@@ -36,17 +38,21 @@ export function WorkbenchPanel({ openConversation, openSourceSession, usePanelIn
     selectChange(change);
     setType(type);
     saveTab(next);
-    if (next === 'assets') setAssetVisited(true);
-    else setChangesVisited(true);
+    setVisited((previous) => previous.has(next) ? previous : new Set([...previous, next]));
   }
 
-  function openChange(selection: ChangeSelection) {
+  function openChange(selection: ChangeSelection, kind: KnowledgeObjectKind | 'asset' = 'asset') {
     selectChange(selection);
-    setType('asset');
+    setType(kind);
     setStatus('all');
     saveTab('changes');
-    setChangesVisited(true);
+    setVisited((previous) => new Set([...previous, 'changes']));
   }
+  const openAsset = (id: string) => {
+    selectAsset(id);
+    requestAssetInspector((request) => request + 1);
+    pick('assets');
+  };
 
   return <div className="sw-workbench">
     <nav className="sw-business-nav" aria-label="语义工作台导航">
@@ -57,15 +63,31 @@ export function WorkbenchPanel({ openConversation, openSourceSession, usePanelIn
         </button>)}
     </nav>
     <div className="sw-panes">
-      {assetVisited && <div className="sw-pane" hidden={tab !== 'assets'}>
-        <AssetDirectory selected={asset} onSelect={selectAsset} revision={assetRevision}
+      {visited.has('assets') && <div className="sw-pane" hidden={tab !== 'assets'}>
+        <AssetDirectory selected={asset} onSelect={selectAsset} revision={assetRevision} inspectorRequest={assetRequest}
           onOpenConversation={openConversation} onOpenReview={openChange} />
       </div>}
-      {changesVisited && <div className="sw-pane" hidden={tab !== 'changes'}>
+      {(Object.keys(objectTabs) as KnowledgeObjectKind[]).filter((kind) => visited.has(kind)).map((kind) =>
+        <div key={kind} className="sw-pane" hidden={tab !== kind}>
+          <ObjectPane kind={kind} selectedTab={active && tab === kind} revision={objectRevision} onOpenChange={openChange}
+            onOpenConversation={openConversation} onOpenAsset={openAsset} />
+        </div>)}
+      {visited.has('changes') && <div className="sw-pane" hidden={tab !== 'changes'}>
         <ChangeList active={active && tab === 'changes'} selected={change} onSelect={selectChange}
           type={type} setType={setType} status={status} setStatus={setStatus} onOpenConversation={openConversation}
-          onOpenSourceSession={openSourceSession} onAssetSettled={() => setAssetRevision((revision) => revision + 1)} />
+          onOpenSourceSession={openSourceSession} onOpenAsset={openAsset}
+          onAssetSettled={() => { setAssetRevision((revision) => revision + 1); setObjectRevision((revision) => revision + 1); }}
+          onObjectSettled={() => setObjectRevision((revision) => revision + 1)} />
       </div>}
     </div>
   </div>;
+}
+
+function ObjectPane({ kind, selectedTab, ...props }: {
+  kind: KnowledgeObjectKind; selectedTab: boolean; revision: number;
+  onOpenChange: (selection: ChangeSelection, kind: KnowledgeObjectKind) => void;
+  onOpenConversation: () => void; onOpenAsset: (id: string) => void;
+}) {
+  const [selected, select] = useSelection(`knowledge:${kind}`);
+  return <KnowledgeObjectDirectory kind={kind} active={selectedTab} selected={selected} onSelect={select} {...props} />;
 }

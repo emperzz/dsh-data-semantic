@@ -25,14 +25,14 @@ const identityKeys = new Set<string>(IDENTITY_KEYS.asset);
 type FieldCopy = { label: string; description?: string };
 type BindingDirectory = { data?: AssetBindings; error?: string };
 
-function put(values: Values, key: string, value: unknown): Values {
+export function put(values: Values, key: string, value: unknown): Values {
   if (value !== undefined) return { ...values, [key]: value };
   const next = { ...values };
   delete next[key];
   return next;
 }
 
-function FieldLabel({ label, description, children }: FieldCopy & {
+export function FieldLabel({ label, description, children }: FieldCopy & {
   children: (id: string, describedBy: string | undefined) => ReactNode;
 }) {
   const id = useId();
@@ -44,19 +44,25 @@ function FieldLabel({ label, description, children }: FieldCopy & {
   </div>;
 }
 
-function TextField({ label, description, path, value, onChange, multiline = false, date = false }: FieldCopy & {
+export function TextField({ label, description, path, value, onChange, multiline = false, date = false, rows = 3, suggestions }: FieldCopy & {
   path: string; value: unknown; onChange?: (value: string) => void; multiline?: boolean; date?: boolean;
+  rows?: number; suggestions?: readonly { id: string; name: string }[];
 }) {
   const content = typeof value === 'string' ? value : '';
   return <FieldLabel label={label} description={description}>{(id, describedBy) => multiline
-    ? <textarea id={id} aria-describedby={describedBy} data-field-path={path} rows={3} value={content}
+    ? <textarea id={id} aria-describedby={describedBy} data-field-path={path} rows={rows} value={content}
         readOnly={!onChange} onChange={(event) => onChange?.(event.target.value)} />
-    : <input id={id} aria-describedby={describedBy} data-field-path={path} type={date ? 'date' : 'text'} value={content}
-        readOnly={!onChange} onChange={(event) => onChange?.(event.target.value)} />}
+    : <>
+        <input id={id} aria-describedby={describedBy} data-field-path={path} type={date ? 'date' : 'text'} value={content}
+          readOnly={!onChange} onChange={(event) => onChange?.(event.target.value)} list={suggestions ? `${id}-options` : undefined} />
+        {suggestions && <datalist id={`${id}-options`}>
+          {suggestions.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+        </datalist>}
+      </>}
   </FieldLabel>;
 }
 
-function SelectField({ label, description, path, value, options, onChange, empty = true }: FieldCopy & {
+export function SelectField({ label, description, path, value, options, onChange, empty = true }: FieldCopy & {
   path: string; value: unknown; options: Record<string, string>;
   onChange: (value: string) => void; empty?: boolean;
 }) {
@@ -69,7 +75,7 @@ function SelectField({ label, description, path, value, options, onChange, empty
   </FieldLabel>;
 }
 
-function Entries<Item>({ label, description, itemLabel = label, path, items, create, onChange, render, optional }: FieldCopy & {
+export function Entries<Item>({ label, description, itemLabel = label, path, items, create, onChange, render, optional }: FieldCopy & {
   itemLabel?: string; path: string; items: Item[]; create: () => Item; onChange: (items: Item[]) => void;
   render: (item: Item, path: string, change: (item: Item) => void) => ReactNode;
   optional?: { set: boolean; unset: () => void };
@@ -97,13 +103,15 @@ function Entries<Item>({ label, description, itemLabel = label, path, items, cre
   </div>;
 }
 
-function Strings({ label, description, path, values, onChange, multiline, unset }: FieldCopy & {
-  path: string; values: unknown; onChange: (value: string[]) => void; multiline?: boolean; unset?: () => void;
+export function Strings({ label, description, itemLabel, path, values, onChange, multiline, unset, suggestions }: FieldCopy & {
+  itemLabel?: string; path: string; values: unknown; onChange: (value: string[]) => void; multiline?: boolean; unset?: () => void;
+  suggestions?: readonly { id: string; name: string }[];
 }) {
-  return <Entries label={label} description={description} path={path}
+  return <Entries label={label} description={description} itemLabel={itemLabel} path={path}
     items={Array.isArray(values) ? values as string[] : []} create={() => ''} onChange={onChange}
     optional={unset && { set: values !== undefined, unset }}
-    render={(value, key, setValue) => <TextField label={label} path={key} value={value} onChange={setValue} multiline={multiline} />} />;
+    render={(value, key, setValue) => <TextField label={itemLabel ?? label} path={key} value={value} onChange={setValue}
+      multiline={multiline} suggestions={suggestions} />} />;
 }
 
 function fieldKey(field: ModelManifestField): string {

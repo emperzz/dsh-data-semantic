@@ -25,3 +25,5 @@ export type { AssetEditInput, AssetEditRecord, AssetUpdateInput, AssetUpdateReco
 export { generateUlid } from "./changes/ulid.ts";
 export { metricProposalCandidate } from "./changes/metric-proposal.ts";
 export type { MetricProposalInput, MetricProposalRecord } from "./changes/metric-proposal.ts";
+export { KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate } from "./changes/knowledge-object.ts";
+export type { KnowledgeEditRecord, KnowledgeObjectKind, KnowledgeProposalKind, KnowledgeProposalRecord } from "./changes/knowledge-object.ts";

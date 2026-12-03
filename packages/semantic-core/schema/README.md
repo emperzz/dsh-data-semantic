@@ -90,9 +90,9 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 
 ## 变更记录
 
-变更记录位于 `catalog/changes/<ULID>.yaml`，每条记录都必须显式包含 `operation`，可取 `update`、`create` 或 `delete`。`update` 的 `proposal` 是"顶层维度 → 新值"的对象，值为 `null` 表示删除该维度；应用时只写提案覆盖的维度。`create` 的 `proposal` 是完整文档，允许身份字段，目标必须不存在；`apply.before` 省略。`evidence[].source` 复用 `EvidenceSource` 枚举：`ddl | documentation | data_owner | query_log | agent_inference | ticket | other`。
+变更记录位于 `catalog/changes/<ULID>.yaml`，每条记录都必须显式包含 `operation`，可取 `update`、`create` 或 `delete`。`update` 的 `proposal` 是"顶层维度 → 新值"的对象，值为 `null` 表示删除该维度；应用时只写提案覆盖的维度。`create` 的 `proposal` 是完整文档，允许身份字段。发布创建时目标必须不存在，`apply.before` 省略。`evidence[].source` 复用 `EvidenceSource` 枚举：`ddl | documentation | data_owner | query_log | agent_inference | ticket | other`。
 
-记录状态为 `pending | applying | applied | rejected`。资产创建提案、资产更新记录和独立指标 Agent 记录通过专用领域入口写入。资产更新批准和人工编辑在同一目录写锁内核对基线、写入意图、发布资产并结算记录。
+记录状态为 `pending | applying | applied | rejected`。受管变更通过专用领域入口写入，批准和人工维护在同一目录写锁内核对基线、写入意图、发布文档并结算记录。
 
 ## 逻辑字段字典
 
@@ -281,7 +281,7 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 
 指标目录的目录级规则：文件名与 `id` 一致；`id` 与归一化名称唯一；`calculation` 的函数必须属于对应计算类型，参数数量、去重字段、窗口分区/排序与 WHERE 字面量须通过语义校验；行级函数树与 WHERE 条件组各最多 128 层；所有字段引用必须指向有效逻辑字段。
 
-变更记录的文件名必须与 id 一致，目标存在性按操作和状态校验。pending create 要求目标不存在，applied create 和 update 要求当前目标或可解释目标缺失的有效后续删除记录。rejected create 和被拒绝的专用资产、指标更新可指向不存在的目标。目录校验按目标文档契约检查已应用非删除记录的 `apply.after` 和删除记录的 `apply.before`，并核对删除目标 ID。这些快照中的资产和字段版本为 4.1，指标版本为 3.0。applying 记录会产生待恢复诊断。
+变更记录的文件名必须与 id 一致，目标存在性按操作和状态校验。待审创建通常要求目标不存在，字段及领域卡的专用待审提案在目标变动后仍可保留，由批准操作检查当前目录。已应用的创建和更新要求当前目标或可解释目标缺失的有效后续删除记录。被拒绝的创建和受管更新可以指向不存在的目标。目录校验按目标文档契约检查已应用非删除记录的 `apply.after` 和删除记录的 `apply.before`，并核对删除目标 ID。这些快照中的资产和字段版本为 4.1，指标版本为 3.0。applying 记录会产生待恢复诊断。
 
 变更目标的存在性判断可沿重命名链解析。`applied` 的 update 记录在 `apply.before.id` 与 `apply.after.id` 不同时构成一条重命名边。旧 id 按记录创建时间之后的边逐跳解析到当前 id。后续已应用且快照有效的删除记录可以解释较早记录中目标的缺失。
 

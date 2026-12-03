@@ -1,4 +1,7 @@
-import type { AssetCreationRecord, AssetEditRecord, AssetUpdateRecord, MetricProposalRecord } from 'dsh-semantic-core';
+import type {
+  AssetCreationRecord, AssetEditRecord, AssetUpdateRecord, KnowledgeObjectKind, KnowledgeProposalRecord, MetricProposalRecord,
+} from 'dsh-semantic-core';
+export type { KnowledgeObjectKind } from 'dsh-semantic-core';
 
 export const assetCreationsPath = 'api/semantic-workbench.asset-creations';
 export const assetUpdatesPath = 'api/semantic-workbench.asset-updates';
@@ -8,14 +11,20 @@ export const assetValidationPath = 'api/semantic-workbench.asset-validation';
 export const assetsPath = 'api/semantic-workbench.assets';
 export const metricProposalsPath = 'api/semantic-workbench.metric-proposals';
 export const changesPath = 'api/semantic-workbench.changes';
+export const knowledgeObjectsPath = 'api/semantic-workbench.knowledge-objects';
+export const knowledgeObjectValidationPath = 'api/semantic-workbench.knowledge-object-validation';
+export const knowledgeProposalPaths = {
+  field: 'api/semantic-workbench.field-proposals',
+  domain: 'api/semantic-workbench.domain-proposals',
+};
 
 export const proposalPaths = { asset: assetCreationsPath, 'asset-update': assetUpdatesPath, metric: metricProposalsPath };
-export type ChangeSource = keyof typeof proposalPaths | 'asset-edit';
+export type ChangeSource = keyof typeof proposalPaths | keyof typeof knowledgeProposalPaths | 'asset-edit' | 'knowledge-edit' | 'asset-import';
 export type ChangeSelection = `${ChangeSource}:${string}`;
 
 export interface WorkbenchChangeSummary extends Pick<AssetHistoryEntry, 'id' | 'status' | 'created_at' | 'proposer' | 'rationale'> {
   kind: ChangeSource;
-  document: { type: 'asset' | 'metric'; id: string };
+  document: { type: 'asset' | KnowledgeObjectKind; id: string };
   operation: 'create' | 'update';
 }
 
@@ -24,6 +33,7 @@ export type AssetUpdateSummary = Pick<AssetUpdateRecord, 'id' | 'document' | 'st
 export type AssetUpdateDetail = AssetUpdateRecord & { candidate: Record<string, unknown> };
 export type MetricProposalSummary = Pick<MetricProposalRecord, 'id' | 'document' | 'status' | 'created_at' | 'operation'>;
 export type MetricProposalDetail = MetricProposalRecord & { candidate: Record<string, unknown> };
+export type KnowledgeProposalDetail = KnowledgeProposalRecord & { candidate: Record<string, unknown> };
 export type ReviewDecision = 'approve' | 'reject';
 
 export interface ReviewRequest {
@@ -68,4 +78,23 @@ export interface AssetHistoryEntry {
   proposer: string;
   rationale?: string;
   review?: AssetUpdateRecord['review'];
+}
+
+export interface KnowledgeObjectSummary {
+  document: Record<string, unknown>;
+  updated_at?: string;
+  usage_count?: number;
+}
+
+export interface KnowledgeObjectUsage {
+  assetId: string;
+  assetName: string;
+  column: string;
+}
+
+export interface KnowledgeObjectDetail {
+  document: Record<string, unknown>;
+  editId: string;
+  history: WorkbenchChangeSummary[];
+  usage: KnowledgeObjectUsage[];
 }

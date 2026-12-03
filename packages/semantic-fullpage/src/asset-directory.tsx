@@ -18,18 +18,19 @@ function UpdatedAt({ value }: { value?: string }) {
   return value ? <time dateTime={value}>{new Date(value).toLocaleString()}</time> : <>未知</>;
 }
 
-export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onOpenConversation }: {
+export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onOpenConversation, inspectorRequest }: {
   selected: string;
   onSelect: (id: string) => void;
   revision: number;
   onOpenReview: (selection: ChangeSelection) => void;
   onOpenConversation: () => void;
+  inspectorRequest: number;
 }) {
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState('');
   const [status, setStatus] = useState('');
   const [editing, setEditing] = useState(false);
-  const [showInspector, setShowInspector] = useState(false);
+  const [showInspector, setShowInspector] = useState(inspectorRequest > 0);
   const [listRevision, setListRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const catalogList = useRef<HTMLDivElement>(null);
@@ -60,6 +61,10 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
         list?.querySelector<HTMLElement>('input[type="search"]'))?.focus();
     });
   }
+
+  useEffect(() => {
+    if (inspectorRequest) openInspector();
+  }, [inspectorRequest]);
 
   return (
     <section className="sw-page sw-catalog" aria-label="资产目录" data-editing={editing || undefined}>

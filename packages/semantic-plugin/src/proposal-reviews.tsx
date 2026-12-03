@@ -1,13 +1,14 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { AssetCreationRecord } from 'dsh-semantic-core';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ReviewComparison } from './review-comparison.tsx';
-import type { AssetUpdateDetail, MetricProposalDetail, ReviewDecision, ReviewRequest } from './review-api.ts';
+import type { AssetUpdateDetail, KnowledgeProposalDetail, MetricProposalDetail, ReviewDecision, ReviewRequest } from './review-api.ts';
 
 export const reviewStatus = { pending: '待审', applying: '批准待结算', applied: '已批准', rejected: '已拒绝' };
 
 type ReadState<Value> = { data?: Value; error?: string; refreshing?: boolean };
-type ProposalDetail = AssetCreationRecord | AssetUpdateDetail | MetricProposalDetail;
+type ProposalDetail = AssetCreationRecord | AssetUpdateDetail | MetricProposalDetail | KnowledgeProposalDetail;
+const proposalSubjects = { asset: '资产', field: '字段', domain: '领域卡', metric: '指标' };
 export interface WorkbenchDiagnostic {
   code?: string;
   source?: string;
@@ -38,6 +39,7 @@ export async function requestWorkbench<Value>(url: URL, init?: RequestInit): Pro
 export function useWorkbenchQuery<Value>(path: string, revision: number, id?: string, preserveData = false) {
   const [state, setState] = useState<ReadState<Value>>({});
   useEffect(() => {
+    if (!path) { setState({}); return; }
     const controller = new AbortController();
     const url = new URL(path, document.baseURI);
     if (id !== undefined) url.searchParams.set('id', id);
@@ -69,9 +71,10 @@ interface ReviewControls {
   setSaving: (saving: boolean) => void;
 }
 
-export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSession, ...controls }: ReviewControls & {
+export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSession, renderContext, ...controls }: ReviewControls & {
   path: string; id: string; revision: number; refresh: () => void;
   onOpenSourceSession: (id: string) => boolean;
+  renderContext?: (record: ProposalDetail) => ReactNode;
 }) {
   const [missingSession, setMissingSession] = useState(false);
   const [decisionError, setDecisionError] = useState<{ status: ProposalDetail['status']; error: Error }>();
@@ -80,8 +83,8 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
   if (!detail.data) return error || <p role="status">正在读取提案详情…</p>;
   const record = detail.data;
   const sourceSession = record.dsh_session_id;
-  const type = record.document.type === 'metric' ? 'metric' : 'asset';
-  const subject = type === 'metric' ? '指标' : '资产';
+  const type = record.document.type;
+  const subject = proposalSubjects[type];
   const candidateLabel = record.operation === 'create' ? `新增${subject}候选` : `更新后${subject}候选`;
   const candidate = 'candidate' in record ? record.candidate : record.proposal;
   const before = record.apply?.before ?? record.proposal_base;
@@ -95,7 +98,7 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
     {record.apply && <ProposalDocument title={resultLabel} value={record.apply.after} />}
     {record.proposal_base && <>
       <ProposalDocument title="审阅基线" value={record.proposal_base} />
-      <ProposalDocument title="提交的更新" value={record.proposal} />
+      {record.proposal && <ProposalDocument title="提交的更新" value={record.proposal} />}
     </>}
     {(!record.apply || record.operation === 'create') && <ProposalDocument title={candidateLabel} value={candidate} />}
   </details>;
@@ -150,6 +153,7 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
       <ReviewComparison type={type} before={before} after={after} resultLabel={resultLabel}
         documents={documents}
         feedback={reviewFeedback(decisionError?.status === record.status ? decisionError.error : undefined)} />
+      {renderContext?.(record)}
     </>
   );
 }

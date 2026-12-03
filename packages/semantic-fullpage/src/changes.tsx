@@ -1,13 +1,19 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { AssetEditRecord } from 'dsh-semantic-core';
+import type { AssetEditRecord, ChangeRecord } from 'dsh-semantic-core';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ProposalDetails, ReviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
-import { changesPath, proposalPaths, type ChangeSelection, type WorkbenchChangeSummary } from '../../semantic-plugin/src/review-api.ts';
+import { ProposalDetails, ProposalDocument, reviewFeedback, ReviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
+import {
+  changesPath, knowledgeObjectsPath, knowledgeProposalPaths, proposalPaths,
+  type ChangeSelection, type KnowledgeObjectDetail, type WorkbenchChangeSummary,
+} from '../../semantic-plugin/src/review-api.ts';
+import { ReviewComparison } from '../../semantic-plugin/src/review-comparison.tsx';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-edit-history.tsx';
+import { postObject } from './knowledge-object-form.tsx';
+import { ObjectUsage } from './knowledge-object-usage.tsx';
 
 const priority = { applying: 0, pending: 1, applied: 2, rejected: 2 };
-const documentTypes = { all: '全部', asset: '资产', metric: '指标' };
+const documentTypes = { all: '全部', asset: '资产', field: '字段', domain: '领域卡', metric: '指标' };
 const statuses = { all: '全部', pending: '待审', applying: '待结算', applied: '已生效', rejected: '已拒绝' };
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 
@@ -17,10 +23,11 @@ function formatTime(value: string) {
 }
 
 export function ChangeList({ active, selected, onSelect, type, setType, status, setStatus, onOpenConversation,
-  onOpenSourceSession, onAssetSettled }: {
+  onOpenSourceSession, onAssetSettled, onObjectSettled, onOpenAsset }: {
   active: boolean; selected: string; onSelect: (value: string) => void;
   type: string; setType: (value: string) => void; status: string; setStatus: (value: string) => void;
-  onOpenConversation: () => void; onOpenSourceSession: (id: string) => boolean; onAssetSettled: () => void;
+  onOpenConversation: () => void; onOpenSourceSession: (id: string) => boolean; onAssetSettled: () => void; onObjectSettled: () => void;
+  onOpenAsset: (id: string) => void;
 }) {
   const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -42,13 +49,14 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
   const actorFilter = proposer.trim();
   const needle = actorFilter.toLowerCase();
   const records = list.data?.filter((record) =>
-    (documentType === 'all' || record.document.type === documentType) &&
+    (documentType === 'all' || record.document.type === documentType || (documentType === 'metric' && record.kind === 'asset-import')) &&
     (recordStatus === 'all' || record.status === recordStatus) &&
     record.proposer.toLowerCase().includes(needle))
     .sort((a, b) => priority[a.status] - priority[b.status] || b.id.localeCompare(a.id));
   const [kind, id] = selected.split(':');
-  const path = Object.hasOwn(proposalPaths, kind) ? proposalPaths[kind as keyof typeof proposalPaths] : undefined;
-  const showDetail = Boolean(id && (path || kind === 'asset-edit'));
+  const path = kind === 'field' || kind === 'domain' ? knowledgeProposalPaths[kind]
+    : Object.hasOwn(proposalPaths, kind) ? proposalPaths[kind as keyof typeof proposalPaths] : undefined;
+  const showDetail = Boolean(id && (path || kind === 'asset-edit' || kind === 'knowledge-edit' || kind === 'asset-import'));
 
   useLayoutEffect(() => {
     if (showDetail) detailTitle.current?.focus();
@@ -61,7 +69,8 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
   const clear = () => { setType('all'); setStatus('all'); setProposer(''); };
   const settled = () => {
     refresh();
-    if (kind !== 'metric') onAssetSettled();
+    if (kind === 'asset' || kind === 'asset-update' || kind === 'asset-edit') onAssetSettled();
+    else onObjectSettled();
   };
   return <section className="sw-page" aria-label="变更">
     <div hidden={showDetail}>
@@ -103,14 +112,15 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
               <tbody>{records.map((record) => {
                 const { id, kind, status, document, operation, created_at, proposer, rationale } = record;
                 const value: ChangeSelection = `${kind}:${id}`;
+                const edited = kind === 'asset-edit' || kind === 'knowledge-edit';
                 const action = status === 'pending' ? '审核' : status === 'applying' ? '查看结算' : '查看';
                 return <tr key={value} data-change={value}>
                   <td><time dateTime={created_at}>{formatTime(created_at)}</time></td>
                   <td className="sw-change-document"><span className="sw-change-operation" data-operation={operation}>
-                    {kind === 'asset-edit' ? '人工编辑' : operation === 'create' ? '新建' : '修改'}
+                    {kind === 'asset-import' ? '资产依赖包' : edited ? '人工编辑' : operation === 'create' ? '新建' : '修改'}
                   </span> <code>{documentTypes[document.type]} · {document.id}</code></td>
                   <td>{proposer}</td>
-                  <td>{kind === 'asset-edit' ? <span className="sw-status" data-status={status}>{assetEditStatus(status)}</span>
+                  <td>{edited ? <span className="sw-status" data-status={status}>{assetEditStatus(status)}</span>
                     : <ReviewStatus status={status} />}</td>
                   <td className="sw-change-rationale">{rationale}</td>
                   <td><button className="sw-change-link" type="button" aria-label={`${action} ${document.id}`}
@@ -128,22 +138,59 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
       </header>
       {path
         ? <ProposalDetails key={selected} path={path} id={id} revision={revision}
-            onOpenSourceSession={onOpenSourceSession} saving={saving} setSaving={setSaving} refresh={settled} />
-        : <AssetEditDetails key={selected} id={id} revision={revision} saving={saving} setSaving={setSaving} onSettled={settled} />}
+            onOpenSourceSession={onOpenSourceSession} saving={saving} setSaving={setSaving} refresh={settled}
+            renderContext={kind === 'field' ? (record) => <FieldUsage key={record.document.id} id={record.document.id}
+              published={record.operation === 'update' || record.status === 'applied'} revision={revision} onOpenAsset={onOpenAsset} /> : undefined} />
+        : kind === 'asset-import' ? <AssetImportDetails key={selected} id={id} revision={revision} />
+          : <HumanEditDetails key={selected} id={id} revision={revision} saving={saving} setSaving={setSaving} onSettled={settled} />}
     </section>}
   </section>;
 }
 
-function AssetEditDetails({ id, revision, saving, setSaving, onSettled }: {
+function FieldUsage({ id, published, revision, onOpenAsset }: {
+  id: string; published: boolean; revision: number; onOpenAsset: (id: string) => void;
+}) {
+  const detail = useWorkbenchQuery<KnowledgeObjectDetail>(published ? `${knowledgeObjectsPath}?kind=field` : '', revision, id, true);
+  if (detail.error) return <p role="alert">无法读取当前字段引用。{detail.error}</p>;
+  if (published && !detail.data) return <p role="status">正在读取当前字段引用…</p>;
+  return <ObjectUsage title="当前字段引用范围" usage={detail.data?.usage ?? []} onOpenAsset={onOpenAsset} />;
+}
+
+function AssetImportDetails({ id, revision }: { id: string; revision: number }) {
+  const detail = useWorkbenchQuery<ChangeRecord>(changesPath, revision, id, true);
+  const readError = detail.error && <p role="alert">无法读取资产依赖包。{detail.error}</p>;
+  if (!detail.data) return readError || <p role="status">正在读取资产依赖包…</p>;
+  const record = detail.data;
+  return <>
+    {readError}
+    <h3 className="sw-review-heading">资产依赖包</h3>
+    <section className="sw-review-bar" aria-label="依赖包记录">
+      <div>
+        <p className="sw-review-text"><ReviewStatus status={record.status} /> <code>{record.document.id}</code></p>
+        <p className="sw-review-text sw-review-subdued">{record.proposer} · <time dateTime={record.created_at}>{formatTime(record.created_at)}</time></p>
+        {record.rationale && <p className="sw-review-text">{record.rationale}</p>}
+      </div>
+      <code>{record.id}</code>
+    </section>
+    {record.apply?.metrics_after?.map((metric) => <ProposalDocument key={metric.id} title={metric.name} value={{ ...metric }} />)}
+  </>;
+}
+
+function HumanEditDetails({ id, revision, saving, setSaving, onSettled }: {
   id: string; revision: number; saving: boolean; setSaving: (value: boolean) => void; onSettled: () => void;
 }) {
-  const detail = useWorkbenchQuery<AssetEditRecord>(changesPath, revision, id, true);
+  const detail = useWorkbenchQuery<ChangeRecord>(changesPath, revision, id, true);
   const [error, setError] = useState<Error>();
+  const readError = detail.error && <p role="alert">无法读取人工编辑记录。{detail.error}</p>;
+  if (!detail.data) return readError || <p role="status">正在读取人工编辑记录…</p>;
+  const edit = detail.data;
+  const type = edit.document.type;
   async function resume() {
     setSaving(true);
     setError(undefined);
     try {
-      await resumeAssetEdit(id);
+      if (type === 'asset') await resumeAssetEdit(id);
+      else await postObject(knowledgeObjectsPath, { kind: type, id });
       onSettled();
     } catch (reason) {
       setError(reason instanceof Error ? reason : new Error('无法继续保存。'));
@@ -151,9 +198,6 @@ function AssetEditDetails({ id, revision, saving, setSaving, onSettled }: {
       setSaving(false);
     }
   }
-  const readError = detail.error && <p role="alert">无法读取资产编辑记录。{detail.error}</p>;
-  if (!detail.data) return readError || <p role="status">正在读取资产编辑记录…</p>;
-  const edit = detail.data;
   return <>
     {readError}
     <h3 className="sw-review-heading">{edit.document.id}</h3>
@@ -166,6 +210,19 @@ function AssetEditDetails({ id, revision, saving, setSaving, onSettled }: {
       {edit.status === 'applying' && <Button type="button" variant="outline" size="sm"
         disabled={saving || detail.refreshing || Boolean(detail.error)} onClick={() => void resume()}>继续保存</Button>}
     </section>
-    <AssetEditSnapshots edit={edit} error={error} />
+    {type === 'asset' ? <AssetEditSnapshots edit={edit as AssetEditRecord} error={error} />
+      : <KnowledgeEditSnapshots edit={edit} error={error} />}
   </>;
+}
+
+function KnowledgeEditSnapshots({ edit, error }: { edit: ChangeRecord; error?: Error }) {
+  const { apply } = edit;
+  if (!apply) return <p role="alert">此记录缺少结算快照。</p>;
+  const label = edit.status === 'applying' ? '待结算快照' : '保存结果';
+  return <ReviewComparison type={edit.document.type} before={apply.before} after={apply.after} resultLabel={label}
+    feedback={reviewFeedback(error)} documents={<details className="sw-snapshots">
+      <summary>{apply.before ? '完整前后像' : '完整保存快照'}</summary>
+      {apply.before && <ProposalDocument title="编辑前" value={apply.before} />}
+      <ProposalDocument title={label} value={apply.after} />
+    </details>} />;
 }

@@ -50,7 +50,7 @@
       "type": "string",
       "enum": ["human", "agent"]
     },
-    "workflow": { "const": "asset-edit" },
+    "workflow": { "enum": ["asset-edit", "knowledge-edit", "knowledge-proposal"] },
     "proposal": {
       "type": "object"
     },
@@ -231,7 +231,7 @@
       "if": { "required": ["proposal_base"] },
       "then": {
         "properties": {
-          "document": { "type": "object", "properties": { "type": { "enum": ["metric", "asset"] } } },
+          "document": { "type": "object", "properties": { "type": { "enum": ["metric", "asset", "field", "domain"] } } },
           "origin": { "const": "agent" },
           "operation": { "const": "update" }
         }
@@ -267,7 +267,7 @@
       }
     },
     {
-      "if": { "required": ["workflow"] },
+      "if": { "required": ["workflow"], "properties": { "workflow": { "const": "asset-edit" } } },
       "then": {
         "required": ["apply"],
         "properties": {
@@ -278,6 +278,122 @@
           "proposer": { "type": "string", "pattern": "\\S" },
           "rationale": { "type": "string", "pattern": "\\S" },
           "apply": { "$ref": "#/$defs/AssetUpdateSnapshots" }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["workflow"],
+        "properties": { "workflow": { "enum": ["knowledge-edit", "knowledge-proposal"] } }
+      },
+      "then": {
+        "properties": {
+          "operation": { "enum": ["create", "update"] },
+          "proposer": { "type": "string", "pattern": "\\S" },
+          "rationale": { "type": "string", "pattern": "\\S" }
+        },
+        "if": { "properties": { "operation": { "const": "update" } } },
+        "then": { "properties": { "apply": { "type": "object", "required": ["before"], "properties": { "before": {} } } } }
+      }
+    },
+    {
+      "if": {
+        "required": ["workflow"],
+        "properties": { "workflow": { "const": "knowledge-edit" } }
+      },
+      "then": {
+        "required": ["apply"],
+        "properties": {
+          "document": { "type": "object", "properties": { "type": { "enum": ["field", "domain", "metric"] } } },
+          "origin": { "const": "human" },
+          "status": { "enum": ["applying", "applied"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["workflow"],
+        "properties": { "workflow": { "const": "knowledge-proposal" } }
+      },
+      "then": {
+        "required": ["dsh_session_id"],
+        "properties": {
+          "document": { "type": "object", "properties": { "type": { "enum": ["field", "domain"] } } },
+          "origin": { "const": "agent" },
+          "review": {
+            "type": "object",
+            "properties": { "by": { "type": "string", "pattern": "\\S" }, "outcome": { "enum": ["approved", "rejected"] }, "automatic": { "const": false } }
+          }
+        },
+        "if": { "properties": { "operation": { "const": "update" } } },
+        "then": {
+          "required": ["proposal_base"],
+          "properties": {
+            "proposal": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "not": { "enum": ["schema_version", "id"] } }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["proposal_base"],
+        "properties": { "document": { "type": "object", "properties": { "type": { "enum": ["field", "domain"] } } } }
+      },
+      "then": { "required": ["workflow"], "properties": { "workflow": { "const": "knowledge-proposal" } } }
+    },
+    {
+      "if": {
+        "required": ["workflow"],
+        "properties": {
+          "workflow": { "enum": ["knowledge-edit", "knowledge-proposal"] },
+          "document": { "type": "object", "properties": { "type": { "const": "field" } } }
+        }
+      },
+      "then": {
+        "properties": {
+          "apply": { "type": "object", "properties": { "before": { "$ref": "https://myceloom.local/schema/field.schema.json" }, "after": { "$ref": "https://myceloom.local/schema/field.schema.json" } } },
+          "proposal_base": { "$ref": "https://myceloom.local/schema/field.schema.json" }
+        },
+        "if": {
+          "properties": { "workflow": { "const": "knowledge-proposal" }, "operation": { "const": "create" } }
+        },
+        "then": { "properties": { "proposal": { "$ref": "https://myceloom.local/schema/field.schema.json" } } }
+      }
+    },
+    {
+      "if": {
+        "required": ["workflow"],
+        "properties": {
+          "workflow": { "enum": ["knowledge-edit", "knowledge-proposal"] },
+          "document": { "type": "object", "properties": { "type": { "const": "domain" } } }
+        }
+      },
+      "then": {
+        "properties": {
+          "apply": { "type": "object", "properties": { "before": { "$ref": "https://myceloom.local/schema/domain.schema.json" }, "after": { "$ref": "https://myceloom.local/schema/domain.schema.json" } } },
+          "proposal_base": { "$ref": "https://myceloom.local/schema/domain.schema.json" }
+        },
+        "if": {
+          "properties": { "workflow": { "const": "knowledge-proposal" }, "operation": { "const": "create" } }
+        },
+        "then": { "properties": { "proposal": { "$ref": "https://myceloom.local/schema/domain.schema.json" } } }
+      }
+    },
+    {
+      "if": {
+        "required": ["workflow"],
+        "properties": {
+          "workflow": { "const": "knowledge-edit" },
+          "document": { "type": "object", "properties": { "type": { "const": "metric" } } }
+        }
+      },
+      "then": {
+        "properties": {
+          "apply": { "type": "object", "properties": { "before": { "$ref": "https://myceloom.local/schema/metric.schema.json" }, "after": { "$ref": "https://myceloom.local/schema/metric.schema.json" } } }
         }
       }
     },

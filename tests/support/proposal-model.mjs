@@ -17,7 +17,8 @@ export async function proposalModel(t, proposals, toolName = 'submit_asset_creat
       const content = body.messages.at(-1)?.content;
       const blocks = Array.isArray(content) ? content : [{ type: 'text', text: content }];
       const key = blocks.find(({ type, text }) => type === 'text' && Object.hasOwn(proposals, text))?.text;
-      const call = key && body.tools?.some(({ name }) => name === toolName) ? proposals[key] : undefined;
+      const tool = typeof toolName === 'function' ? toolName(key) : toolName;
+      const call = key && body.tools?.some(({ name }) => name === tool) ? proposals[key] : undefined;
       if (key) turns.push({ key, declared: !!call });
       const titleRequest = blocks.some(({ type, text }) => type === 'text' && text?.startsWith('Generate the session title'));
       const answer = titleRequest ? 'Synthetic asset review' : 'Synthetic model turn finished.';
@@ -30,7 +31,7 @@ export async function proposalModel(t, proposals, toolName = 'submit_asset_creat
           content: [], usage: { input_tokens: 3, output_tokens: 0 },
         } },
         { type: 'content_block_start', index: 0, content_block: call
-          ? { type: 'tool_use', id: `semantic-${key}`, name: toolName, input: {} }
+          ? { type: 'tool_use', id: `semantic-${key}`, name: tool, input: {} }
           : { type: 'text', text: '' } },
         { type: 'content_block_delta', index: 0, delta: call
           ? { type: 'input_json_delta', partial_json: JSON.stringify(call) }

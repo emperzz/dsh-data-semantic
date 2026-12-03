@@ -2,16 +2,22 @@ import { basename, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-client-connection';
-import { assetUpdateCandidate, generateUlid, KnowledgeStore, KnowledgeStorageError, loadSchemaBundle, metricProposalCandidate } from 'dsh-semantic-core';
+import {
+  assetUpdateCandidate, generateUlid, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, KnowledgeStore,
+  KnowledgeStorageError, loadSchemaBundle, metricProposalCandidate, type ChangeRecord, type KnowledgeProposalKind,
+} from 'dsh-semantic-core';
 import { assetProposalTool } from './asset-proposal-tool.ts';
 import { assetUpdateTool } from './asset-update-tool.ts';
 import { metricProposalTool } from './metric-proposal-tool.ts';
+import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
 import {
   assetCreationsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
   type AssetUpdateDetail, type AssetUpdateSummary, type AssetEditorDetail,
   type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
   changesPath, type WorkbenchChangeSummary,
   assetBindingsPath, assetValidationPath,
+  knowledgeObjectsPath, knowledgeObjectValidationPath, knowledgeProposalPaths, type KnowledgeObjectKind,
+  type KnowledgeObjectDetail, type KnowledgeObjectSummary, type KnowledgeObjectUsage, type KnowledgeProposalDetail,
 } from './review-api.ts';
 export const name = 'semantic-workbench';
 export const inject = ['connection', 'tools'];
@@ -47,18 +53,28 @@ function storageFailure(error: unknown, method: string): Response {
   }));
   const code = diagnostics[0]?.code;
   const status = code === 'ASSET_CREATION_NOT_FOUND' || code === 'METRIC_PROPOSAL_NOT_FOUND' ||
-      code === 'ASSET_UPDATE_NOT_FOUND' || code === 'ASSET_EDIT_NOT_FOUND' ? 404
+      code === 'ASSET_UPDATE_NOT_FOUND' || code === 'ASSET_EDIT_NOT_FOUND' ||
+      code === 'KNOWLEDGE_EDIT_NOT_FOUND' || code === 'KNOWLEDGE_PROPOSAL_NOT_FOUND' ? 404
     : code === 'CATALOG_BUSY' || code === 'STORAGE_PATH_OCCUPIED' ||
         code?.startsWith('ASSET_CREATION_') || code?.startsWith('METRIC_PROPOSAL_') ||
-        code?.endsWith('_CONFLICT') ? 409
+        code === 'KNOWLEDGE_PROPOSAL_PENDING' || code?.endsWith('_CONFLICT') ? 409
       : method === 'GET' || code?.startsWith('STORAGE_') ? 500 : 422;
   return json({ message: '语义服务无法完成请求。', diagnostics }, status);
 }
 
-async function reviewRequest(request: Request, store: KnowledgeStore, kind: 'asset' | 'asset-update' | 'metric'): Promise<Response> {
+async function reviewRequest(request: Request, store: KnowledgeStore,
+  kind: 'asset' | 'asset-update' | 'metric' | KnowledgeProposalKind): Promise<Response> {
   try {
     if (request.method === 'GET') {
       const id = new URL(request.url).searchParams.get('id');
+      if (kind === 'field' || kind === 'domain') {
+        if (id === null) return json(store.listWorkbenchChanges().filter((record) =>
+          record.workflow === 'knowledge-proposal' && record.document.type === kind).map(changeSummary));
+        const record = store.getKnowledgeProposal(kind, id);
+        return record
+          ? json({ ...record, candidate: record.apply?.after ?? knowledgeProposalCandidate(record) } satisfies KnowledgeProposalDetail)
+          : json({ message: '找不到知识提案。' }, 404);
+      }
       if (kind === 'asset-update') {
         if (id === null) {
           const records: AssetUpdateSummary[] = store.listAssetUpdates().map(({ id, document, status, created_at, operation }) =>
@@ -95,6 +111,9 @@ async function reviewRequest(request: Request, store: KnowledgeStore, kind: 'ass
     if (!isReviewRequest(body)) return json({ message: '审阅请求无效。' }, 400);
 
     const review = { by: owner, note: body.note };
+    if (kind === 'field' || kind === 'domain') {
+      return json(store.reviewKnowledgeProposal(kind, body.id, review, body.decision === 'approve' ? 'approved' : 'rejected'));
+    }
     if (kind === 'asset-update') {
       return json(body.decision === 'approve'
         ? store.approveAssetUpdate(body.id, review)
@@ -181,20 +200,104 @@ async function assetValidationRequest(request: Request, store: KnowledgeStore): 
   }
 }
 
+function changeSummary(record: ChangeRecord & { operation: 'create' | 'update' }): WorkbenchChangeSummary {
+  const { id, operation, status, created_at, proposer, rationale, document } = record;
+  const kind = record.workflow === 'knowledge-edit' ? 'knowledge-edit'
+    : document.type !== 'asset' ? document.type
+      : record.workflow === 'asset-edit' ? 'asset-edit'
+        : record.apply?.metrics_after?.length ? 'asset-import' : operation === 'create' ? 'asset' : 'asset-update';
+  return { id, kind, document, operation, status, created_at, proposer, rationale };
+}
+
 function changesRequest(request: Request, store: KnowledgeStore): Response {
   try {
     const id = new URL(request.url).searchParams.get('id');
     if (id !== null) {
-      const edit = store.getAssetEdit(id);
-      return edit ? json(edit) : json({ message: '找不到资产编辑记录。' }, 404);
+      const record = store.getAssetEdit(id) ?? store.getKnowledgeEdit(id) ?? store.getAppliedAssetMetricImport(id);
+      return record ? json(record) : json({ message: '找不到变更记录。' }, 404);
     }
-    return json(store.listWorkbenchChanges().map((record): WorkbenchChangeSummary => {
-      const { id, operation, status, created_at, proposer, rationale } = record;
-      const { type, id: target } = record.document;
-      const kind = type === 'metric' ? 'metric'
-        : record.workflow === 'asset-edit' ? 'asset-edit' : operation === 'create' ? 'asset' : 'asset-update';
-      return { id, kind, document: { type, id: target }, operation, status, created_at, proposer, rationale };
-    }));
+    return json(store.listWorkbenchChanges().map(changeSummary));
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
+}
+
+function isKnowledgeKind(value: unknown): value is KnowledgeObjectKind {
+  return KNOWLEDGE_OBJECT_KINDS.some((kind) => kind === value);
+}
+
+function knowledgeObjectUsage(store: KnowledgeStore, kind: KnowledgeObjectKind): Map<string, KnowledgeObjectUsage[]> {
+  const usage = new Map<string, KnowledgeObjectUsage[]>();
+  if (kind === 'domain') return usage;
+  const key = kind === 'field' ? 'field_id' : 'metric_id';
+  for (const { id: assetId, display_name, table_name, columns } of store.list('asset')) {
+    if (!Array.isArray(columns) || typeof assetId !== 'string') continue;
+    for (const column of columns) {
+      const id = column[key];
+      if (typeof id !== 'string') continue;
+      const binding = { assetId, assetName: String(display_name ?? table_name ?? assetId), column: String(column.name) };
+      const bindings = usage.get(id);
+      if (bindings) bindings.push(binding);
+      else usage.set(id, [binding]);
+    }
+  }
+  return usage;
+}
+
+async function knowledgeObjectsRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+  try {
+    if (request.method === 'GET') {
+      const query = new URL(request.url).searchParams;
+      const kind = query.get('kind');
+      if (!isKnowledgeKind(kind)) return json({ message: '知识对象类型无效。' }, 400);
+      const id = query.get('id');
+      if (id !== null) {
+        const document = store.get(kind, id);
+        if (!document) return json({ message: '找不到知识对象。' }, 404);
+        const history = store.listKnowledgeObjectChanges(kind, id).map(changeSummary);
+        const usage = knowledgeObjectUsage(store, kind).get(id) ?? [];
+        return json({ document, history, editId: generateUlid(Date.now()), usage } satisfies KnowledgeObjectDetail);
+      }
+      if (query.get('draft') === '1') {
+        const now = Date.now();
+        return json({ editId: generateUlid(now), documentId: generateUlid(now) });
+      }
+      const usage = kind === 'field' ? knowledgeObjectUsage(store, kind) : undefined;
+      return json(store.listDocumentsWithMetadata(kind).map(({ document, updatedAt }): KnowledgeObjectSummary => ({
+        document, updated_at: updatedAt, usage_count: usage ? usage.get(String(document.id))?.length ?? 0 : undefined,
+      })));
+    }
+    if (!isJsonRequest(request)) return json({ message: '需要 JSON 编辑请求。' }, 415);
+    const body: unknown = await request.json().catch(() => undefined);
+    if (typeof body !== 'object' || body === null || !('kind' in body) || !isKnowledgeKind(body.kind) ||
+        !('id' in body) || typeof body.id !== 'string' || !changeId.test(body.id)) {
+      return json({ message: '知识对象编辑请求无效。' }, 400);
+    }
+    if (Object.keys(body).length === 2) return json(store.resumeKnowledgeEdit(body.kind, body.id));
+    const note = 'note' in body ? body.note : undefined;
+    if (!Object.keys(body).every((key) => ['kind', 'id', 'documentId', 'before', 'after', 'note'].includes(key)) ||
+        !('documentId' in body) || typeof body.documentId !== 'string' || !changeId.test(body.documentId) ||
+        !('after' in body) || (note !== undefined && (typeof note !== 'string' || !note.trim()))) {
+      return json({ message: '知识对象编辑请求无效。' }, 400);
+    }
+    return json(store.editKnowledgeObject({ kind: body.kind, id: body.id, documentId: body.documentId,
+      before: 'before' in body ? body.before : undefined, after: body.after, by: owner, note }));
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
+}
+
+async function knowledgeValidationRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+  if (!isJsonRequest(request)) return json({ message: '需要 JSON 校验请求。' }, 415);
+  const body: unknown = await request.json().catch(() => undefined);
+  if (typeof body !== 'object' || body === null || !('kind' in body) || !isKnowledgeKind(body.kind) ||
+      !('documentId' in body) || typeof body.documentId !== 'string' || !changeId.test(body.documentId) ||
+      !('after' in body) || !Object.keys(body).every((key) => ['kind', 'documentId', 'before', 'after'].includes(key))) {
+    return json({ message: '知识对象校验请求无效。' }, 400);
+  }
+  try {
+    store.validateKnowledgeDraft(body.kind, body.documentId, body.after, 'before' in body ? body.before : undefined);
+    return json({ ok: true });
   } catch (error) {
     return storageFailure(error, request.method);
   }
@@ -210,7 +313,9 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(assetProposalTool(store));
   ctx.tools.register(assetUpdateTool(store));
   ctx.tools.register(metricProposalTool(store));
-  for (const [kind, path] of [['asset', assetCreationsPath], ['asset-update', assetUpdatesPath], ['metric', metricProposalsPath]] as const) {
+  for (const kind of ['field', 'domain'] as const) ctx.tools.register(knowledgeProposalTool(store, kind));
+  for (const [kind, path] of [['asset', assetCreationsPath], ['asset-update', assetUpdatesPath],
+    ['metric', metricProposalsPath], ['field', knowledgeProposalPaths.field], ['domain', knowledgeProposalPaths.domain]] as const) {
     ctx.connection.fetch.register({
       path: `/${path}`,
       methods: ['GET', 'POST'],
@@ -253,5 +358,17 @@ export function apply(ctx: Context, config: Config): void {
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: async (request) => changesRequest(request, store),
+  });
+  ctx.connection.fetch.register({
+    path: `/${knowledgeObjectsPath}`,
+    methods: ['GET', 'POST'],
+    requestBody: 'buffered',
+    fetch: (request) => knowledgeObjectsRequest(request, store),
+  });
+  ctx.connection.fetch.register({
+    path: `/${knowledgeObjectValidationPath}`,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: (request) => knowledgeValidationRequest(request, store),
   });
 }

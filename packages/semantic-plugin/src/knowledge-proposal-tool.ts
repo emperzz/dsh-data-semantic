@@ -1,0 +1,69 @@
+import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
+import { KnowledgeStorageError, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
+import { evidenceParameter, rationaleParameter } from './proposal-tool-parameters.ts';
+
+export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProposalKind) {
+  const name = `submit_${kind}_proposal`;
+  const documentId = kind === 'field' ? 'field_id' : 'domain_id';
+  const label = kind === 'field' ? 'logical field' : 'domain knowledge card';
+  const documentParameter = {
+    type: 'object', additionalProperties: true, description: `For create, the complete ${label} definition.`,
+    properties: {
+      schema_version: { type: 'string', required: true, const: kind === 'field' ? '4.1' : '1.0' },
+      id: { type: 'string', required: true },
+    },
+  } as const;
+  const idParameter = { type: 'string', description: `For update, the existing ${label} ID.` } as const;
+  return defineTool({
+    name,
+    description: `Propose a ${label} creation or update for human review in the Semantic Workbench.`,
+    parameters: {
+      operation: { type: 'string', required: true, enum: ['create', 'update'] },
+      ...({ [kind]: documentParameter } as Partial<Record<KnowledgeProposalKind, typeof documentParameter>>),
+      ...({ [documentId]: idParameter } as Partial<Record<typeof documentId, typeof idParameter>>),
+      proposal: {
+        type: 'object', additionalProperties: true,
+        description: 'For update, supply top-level changes only. Use null to remove optional fields. Omit id and schema_version.',
+      },
+      rationale: rationaleParameter,
+      evidence: evidenceParameter,
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          id: { type: 'string', required: true },
+          document_id: { type: 'string', required: true },
+          status: { type: 'string', required: true, const: 'pending' },
+        },
+      },
+      render: (_args, value) => [{
+        type: 'text', text: `Proposal ${value.id} for ${value.document_id} is pending human review in 语义工作台.`,
+      }],
+    },
+    async execute({ operation, proposal, rationale, evidence, ...args }, exec) {
+      const unexpected = Object.keys(args).filter((key) => key !== kind && key !== documentId);
+      if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
+      const dshSessionId = exec.agent?.session.id;
+      if (!dshSessionId) throw new Error(`${name} requires a DSH agent session`);
+      exec.signal.throwIfAborted();
+      const document = args[kind];
+      const target = args[documentId];
+      const metadata = { kind, rationale, evidence, proposer: 'dsh-assistant', dshSessionId };
+      const draft = operation === 'create' && document !== undefined && target === undefined && proposal === undefined
+        ? { ...metadata, operation: 'create' as const, document }
+        : operation === 'update' && document === undefined && typeof target === 'string' && proposal !== undefined
+          ? { ...metadata, operation: 'update' as const, documentId: target, proposal }
+          : undefined;
+      if (!draft) throw new ToolArgsError([`create requires ${kind} only; update requires ${documentId} and proposal only`]);
+      try {
+        const record = store.submitKnowledgeProposal(draft);
+        return { id: record.id, document_id: record.document.id, status: 'pending' as const };
+      } catch (error) {
+        if (!(error instanceof KnowledgeStorageError)) throw error;
+        throw new Error(error.diagnostics.map((item) =>
+          ['code' in item ? item.code : undefined, item.path, item.message].filter(Boolean).join(' ')).join('\n'));
+      }
+    },
+  });
+}

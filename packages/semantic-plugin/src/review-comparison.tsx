@@ -2,31 +2,53 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import type { JsonObject } from '../../semantic-core/src/document.ts';
 import { formatJsonPointer, parseJsonPointer } from '../../semantic-core/src/model-path.ts';
 import { assetModel, resolveAssetPath } from './asset-metadata.ts';
+import { fieldModel, resolveFieldPath } from './field-metadata.ts';
+import type { ChangeDocumentType } from '../../semantic-core/src/changes/types.ts';
 import { compareSnapshots, locateSnapshotPath, type ReviewChange } from './review-diff.ts';
 import type { WorkbenchDiagnostic } from './proposal-reviews.tsx';
 
 const changeKinds = { added: '新增', removed: '删除', modified: '修改' };
 const otherGroup = { id: 'other', label: '其他字段', description: undefined };
-type DocumentType = 'asset' | 'metric';
+const metadata = {
+  asset: { model: assetModel, resolve: resolveAssetPath },
+  field: { model: fieldModel, resolve: resolveFieldPath },
+  domain: undefined,
+  metric: undefined,
+};
+const documentLabels = { asset: '资产', field: '字段', domain: '领域卡', metric: '指标' };
+const scalarFields: Partial<Record<ChangeDocumentType, Record<string, string>>> = {
+  domain: { id: 'ID', schema_version: '契约版本', title: '标题', summary: '摘要', status: '状态', aliases: '别名',
+    domain: '业务域', tags: '标签', related_cards: '关联卡片', owner: '负责人', body: '正文' },
+  metric: { id: 'ID', schema_version: '契约版本', name: '指标名', aliases: '别名', description: '描述', type: '指标类型',
+    calculation: '计算口径', expression: '表达式', function_id: '计算函数', operands: '参数', window: '窗口',
+    order_by: '排序', direction: '方向', partition_by: '分区字段', where: '筛选条件', conjunction: '组合条件',
+    conditions: '条件', operator: '运算符', field_id: '逻辑字段', parent_metric_ids: '父指标',
+    formula: '计算公式', kind: '节点类型', metric_id: '引用指标', left: '左操作数', right: '右操作数', value: '值', literal: '筛选值' },
+};
 
-function describePath(pointer: string, type: DocumentType, columnName?: string): string {
+function segmentLabel(type: ChangeDocumentType, segment: string) {
+  return scalarFields[type]?.[segment] ?? segment;
+}
+
+function describePath(pointer: string, type: ChangeDocumentType, columnName?: string): string {
   let previous: ReturnType<typeof resolveAssetPath>;
   const segments = parseJsonPointer(pointer) ?? [];
   const labels = segments.map((segment, index) => {
-    const match = type === 'asset' ? resolveAssetPath(formatJsonPointer(segments.slice(0, index + 1))) : undefined;
-    const label = match?.field !== previous?.field ? match?.field.label ?? segment : segment;
+    const match = metadata[type]?.resolve(formatJsonPointer(segments.slice(0, index + 1)));
+    const label = match?.field !== previous?.field ? match?.field.label ?? segment : segmentLabel(type, segment);
     previous = match;
     return index === 1 && columnName !== undefined ? columnName : label;
   });
   return labels.join(' · ') || '完整文档';
 }
 
-function groupChanges(changes: ReviewChange[], type: DocumentType) {
+function groupChanges(changes: ReviewChange[], type: ChangeDocumentType) {
+  const source = metadata[type];
   const groups = new Map<string, { label: string; description?: string; rows: ReviewChange[] }>();
   for (const change of changes) {
     const top = parseJsonPointer(change.path)?.[0];
-    const group = type === 'asset' ? resolveAssetPath(change.path)?.group ?? otherGroup
-      : { id: top ?? otherGroup.id, label: top ?? otherGroup.label, description: undefined };
+    const group = source ? source.resolve(change.path)?.group ?? otherGroup
+      : { id: top ?? otherGroup.id, label: top ? segmentLabel(type, top) : otherGroup.label, description: undefined };
     let entry = groups.get(group.id);
     if (!entry) {
       entry = { label: group.label, description: group.description, rows: [] };
@@ -34,8 +56,8 @@ function groupChanges(changes: ReviewChange[], type: DocumentType) {
     }
     entry.rows.push(change);
   }
-  if (type === 'asset') {
-    return [...assetModel.groups, otherGroup].flatMap(({ id }) => {
+  if (source) {
+    return [...source.model.groups, otherGroup].flatMap(({ id }) => {
       const group = groups.get(id);
       return group ? [{ id, ...group }] : [];
     });
@@ -58,7 +80,7 @@ function Value({ value }: { value: unknown }) {
 }
 
 export function ReviewComparison({ type, before, after, resultLabel, documents, feedback }: {
-  type: DocumentType; before?: JsonObject; after: JsonObject; resultLabel: string;
+  type: ChangeDocumentType; before?: JsonObject; after: JsonObject; resultLabel: string;
   documents: ReactNode;
   feedback?: { message: string; diagnostics: WorkbenchDiagnostic[] };
 }) {
@@ -75,9 +97,10 @@ export function ReviewComparison({ type, before, after, resultLabel, documents, 
   const diagnostics = feedback?.diagnostics ?? [];
   const scopes = new Map<string, WorkbenchDiagnostic[]>();
   for (const diagnostic of diagnostics) {
-    const group = type === 'asset' && diagnostic.candidate && diagnostic.path ? resolveAssetPath(diagnostic.path)?.group : undefined;
+    const group = diagnostic.candidate && diagnostic.path ? metadata[type]?.resolve(diagnostic.path)?.group : undefined;
+    const key = parseJsonPointer(diagnostic.path ?? '')?.[0];
     const scope = diagnostic.candidate
-      ? (type === 'asset' ? group?.label : parseJsonPointer(diagnostic.path ?? '')?.[0]) ?? '当前文档'
+      ? (metadata[type] ? group?.label : key && (type === 'domain' ? segmentLabel(type, key) : key)) ?? '当前文档'
       : diagnostic.path && diagnostic.path !== '/' ? '目录' : '变更';
     const entries = scopes.get(scope) ?? [];
     entries.push(diagnostic);
@@ -101,7 +124,7 @@ export function ReviewComparison({ type, before, after, resultLabel, documents, 
       : (selected + direction + changes.length) % changes.length;
     pick(changes[next]);
   };
-  const title = type === 'asset' ? '资产前后差异' : '指标前后差异';
+  const title = `${documentLabels[type]}前后差异`;
   const navigation = (label: string) => <div className="sw-diff-step" role="group" aria-label={label}>
     <button type="button" onClick={() => step(-1)}>上一处</button>
     <span aria-live="polite">{selected < 0 ? '—' : selected + 1} / {changes.length}</span>
@@ -134,7 +157,7 @@ export function ReviewComparison({ type, before, after, resultLabel, documents, 
                 const { path, columnName, columnOrder, before, after } = change;
                 const kind = kindOf(change);
                 const label = describePath(path, type, columnName) + (columnOrder ? '顺序' : '');
-                const description = type === 'asset' ? resolveAssetPath(path)?.field.description : undefined;
+                const description = metadata[type]?.resolve(path)?.field.description;
                 return <tr key={changeKey(change)}>
                   <th scope="row" title={description}>
                     <button type="button" className="sw-change-link" aria-pressed={chosen === change}

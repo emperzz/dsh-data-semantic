@@ -20,8 +20,14 @@ import {
   type MetricProposalInput,
   type MetricProposalRecord,
 } from "../changes/metric-proposal.ts";
+import {
+  isKnowledgeEdit, isKnowledgeProposal, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, matchesKnowledgeEditSnapshots,
+  matchesKnowledgeProposalSnapshots,
+  type KnowledgeEditInput, type KnowledgeEditRecord, type KnowledgeObjectKind,
+  type KnowledgeProposalInput, type KnowledgeProposalKind, type KnowledgeProposalRecord,
+} from "../changes/knowledge-object.ts";
 import { checkProposalKeys } from "../changes/proposal-keys.ts";
-import type { ChangeRecord, ChangeReview } from "../changes/types.ts";
+import type { ChangeOperation, ChangeRecord, ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
@@ -36,6 +42,8 @@ import { inspectAssetBindings, inspectCatalog } from "./validate-catalog.ts";
 const knowledgeKinds = Object.keys(catalogDirectories) as KnowledgeKind[];
 // Snapshots can repeat objects from the proposal or baseline.
 const reviewYaml = { aliasDuplicateObjects: false };
+// Block scalars can discard indentation from a body made entirely of whitespace.
+const knowledgeYaml = { ...reviewYaml, blockQuote: false } as const;
 
 export class KnowledgeStorageError extends Error {
   readonly diagnostics: readonly CatalogDiagnostic[];
@@ -126,6 +134,13 @@ function asChange(entry: CatalogEntry): ChangeRecord {
   return entry.document as unknown as ChangeRecord;
 }
 
+function isAppliedAssetMetricImport(record: ChangeRecord): record is ChangeRecord & {
+  operation: "create"; status: "applied";
+} {
+  return record.document.type === "asset" && record.operation === "create" && record.status === "applied" &&
+    Boolean(record.apply?.metrics_after?.length);
+}
+
 function requireText(value: unknown, source: string, path: string, code?: string): asserts value is string {
   if (typeof value === "string" && value.trim()) return;
   throw invalidMetadata(source, path, "Expected non-blank text", code);
@@ -179,7 +194,11 @@ export class KnowledgeStore {
   }
 
   listAssetsWithMetadata() {
-    return this.#read("asset").entries.map(({ document, source }) => {
+    return this.listDocumentsWithMetadata("asset");
+  }
+
+  listDocumentsWithMetadata(kind: "asset" | KnowledgeObjectKind) {
+    return this.#read(kind).entries.map(({ document, source }) => {
       let updatedAt: string | undefined;
       try {
         const metadata = lstatSync(source);
@@ -358,9 +377,16 @@ export class KnowledgeStore {
     return record && isAssetEdit(record) ? record : undefined;
   }
 
-  listWorkbenchChanges(): (AssetCreationRecord | AssetUpdateRecord | MetricProposalRecord | AssetEditRecord)[] {
+  listWorkbenchChanges(): (ChangeRecord & { operation: ChangeOperation })[] {
     return this.#read("change").entries.map(asChange).filter((record) =>
-      isAssetCreation(record) || isAssetUpdateProposal(record) || isMetricProposal(record) || isAssetEdit(record));
+      isAssetCreation(record) || isAssetUpdateProposal(record) || isMetricProposal(record) || isAssetEdit(record) ||
+      isKnowledgeProposal(record) || isKnowledgeEdit(record) || isAppliedAssetMetricImport(record));
+  }
+
+  listKnowledgeObjectChanges(kind: KnowledgeObjectKind, id: string) {
+    return this.listWorkbenchChanges().filter((record) => (record.document.type === kind && record.document.id === id) ||
+      (kind === "metric" && isAppliedAssetMetricImport(record) &&
+        record.apply?.metrics_after?.some((metric) => metric.id === id)));
   }
 
   listAssetWorkflow(id: string): (AssetCreationRecord | AssetUpdateRecord | AssetEditRecord)[] {
@@ -421,6 +447,213 @@ export class KnowledgeStore {
 
   #continueAssetEdit(entry: CatalogEntry, record: AssetEditRecord): AssetEditRecord {
     return record.status === "applied" ? record : this.#publishAssetUpdate(record, entry, record.apply.before, record.apply.after);
+  }
+
+  getKnowledgeProposal(kind: KnowledgeProposalKind, id: string): KnowledgeProposalRecord | undefined {
+    const entry = this.#read("change").byId.get(id)?.[0];
+    const record = entry && asChange(entry);
+    return record && isKnowledgeProposal(record) && record.document.type === kind ? record : undefined;
+  }
+
+  getKnowledgeEdit(id: string): KnowledgeEditRecord | undefined {
+    const entry = this.#read("change").byId.get(id)?.[0];
+    const record = entry && asChange(entry);
+    return record && isKnowledgeEdit(record) ? record : undefined;
+  }
+
+  getAppliedAssetMetricImport(id: string): ChangeRecord | undefined {
+    const entry = this.#read("change").byId.get(id)?.[0];
+    const record = entry && asChange(entry);
+    return record && isAppliedAssetMetricImport(record) ? record : undefined;
+  }
+
+  submitKnowledgeProposal(input: KnowledgeProposalInput): KnowledgeProposalRecord {
+    const source = this.#directory("change");
+    const code = "KNOWLEDGE_PROPOSAL_METADATA";
+    if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected a knowledge proposal", code);
+    const draft = this.#copy("change", input);
+    const { kind, operation, proposer, rationale, evidence, dshSessionId } = draft;
+    if (kind !== "field" && kind !== "domain") throw invalidMetadata(source, "/document/type", "Expected field or domain", code);
+    if (operation !== "create" && operation !== "update") throw invalidMetadata(source, "/operation", "Expected create or update", code);
+    requireText(proposer, source, "/proposer", code);
+    requireText(rationale, source, "/rationale", code);
+    requireText(dshSessionId, source, "/dsh_session_id", code);
+    const proposal = operation === "create" ? this.#validateDocument(kind, draft.document) : draft.proposal;
+    if (!isPlainObject(proposal) || !Object.keys(proposal).length) {
+      throw invalidMetadata(source, "/proposal", "Expected a non-empty proposal", code);
+    }
+    const target = operation === "create" ? proposal.id : draft.documentId;
+    requireText(target, source, "/document/id", code);
+    const issues = checkProposalKeys(kind, proposal, operation);
+    if (issues.length) throw new KnowledgeStorageError(issues.map(({ code, key, message }) => ({
+      kind: "change", source, code, path: "/proposal/" + key, message,
+    })));
+
+    return this.#withCatalogWrite(() => {
+      const changes = this.#read("change");
+      if (changes.entries.map(asChange).some((record) => isKnowledgeProposal(record) &&
+          record.document.type === kind && record.document.id === target &&
+          (record.status === "pending" || record.status === "applying"))) {
+        throw storageError("change", source, "KNOWLEDGE_PROPOSAL_PENDING", `"${target}" already has an open proposal`);
+      }
+      const existing = this.#read(kind).byId.get(target)?.[0];
+      if (operation === "update" && !existing) {
+        throw this.#knowledgeConflict(kind, "KNOWLEDGE_BASE_CONFLICT", "The proposal target does not exist");
+      }
+      const now = Date.now();
+      const common = {
+        schema_version: "1.0", id: generateUlid(now), document: { type: kind, id: target },
+        workflow: "knowledge-proposal", status: "pending", origin: "agent", proposer, rationale, proposal,
+        dsh_session_id: dshSessionId, ...(evidence === undefined ? {} : { evidence }),
+        created_at: new Date(now).toISOString(),
+      } as const;
+      const record: KnowledgeProposalRecord = operation === "update" && existing
+        ? { ...common, operation, proposal_base: existing.document }
+        : { ...common, operation: "create" };
+      const candidate = this.#validateDocument(kind, knowledgeProposalCandidate(record));
+      const documentWrite = this.#knowledgeDocumentWrite(kind, target, operation, record.proposal_base, candidate);
+      if (documentWrite) this.#validateProjection(documentWrite);
+      const changeWrite = this.#projection("change", record.id + ".yaml", record, knowledgeYaml);
+      requireUnoccupiedPath("change", join(source, changeWrite.fileName));
+      this.#validateProjection(changeWrite);
+      this.#publish(changeWrite, "create");
+      return record;
+    });
+  }
+
+  reviewKnowledgeProposal(kind: KnowledgeProposalKind, id: string, input: AssetCreationReviewInput,
+    outcome: "approved" | "rejected"): KnowledgeProposalRecord {
+    return this.#withCatalogWrite(() => {
+      const entry = this.#read("change").byId.get(id)?.[0];
+      const record = entry && asChange(entry);
+      if (!entry || !record || !isKnowledgeProposal(record) || record.document.type !== kind) {
+        throw storageError("change", this.#directory("change"), "KNOWLEDGE_PROPOSAL_NOT_FOUND", `Proposal "${id}" does not exist`);
+      }
+      if ((record.status === "applied" && outcome === "approved") ||
+          (record.status === "rejected" && outcome === "rejected")) return record;
+      if (record.status !== "pending" && !(record.status === "applying" && outcome === "approved")) {
+        throw storageError("change", entry.source, "KNOWLEDGE_REVIEW_CONFLICT",
+          `Cannot record a different decision for a proposal in state "${record.status}"`);
+      }
+      if (record.status === "applying") {
+        if (!record.apply || !matchesKnowledgeProposalSnapshots(record, record.apply)) {
+          throw storageError("change", entry.source, "KNOWLEDGE_RECOVERY_CONFLICT", "Stored approval does not match the proposal");
+        }
+        return this.#publishKnowledgeChange(record, entry, record.apply);
+      }
+      const review = this.#reviewDecision(input, entry.source, outcome, "KNOWLEDGE_PROPOSAL_METADATA");
+      if (outcome === "rejected") {
+        const rejected: KnowledgeProposalRecord = { ...record, status: "rejected", review };
+        const write = this.#projection("change", entry.fileName, rejected, knowledgeYaml);
+        this.#validateProjection(write);
+        this.#publish(write, "replace");
+        return rejected;
+      }
+      const apply = { at: review.at, after: knowledgeProposalCandidate(record),
+        ...(record.operation === "update" ? { before: record.proposal_base } : {}) };
+      return this.#publishKnowledgeChange({ ...record, status: "applying", review, apply }, entry, apply);
+    });
+  }
+
+  validateKnowledgeDraft(kind: KnowledgeObjectKind, documentId: string, after: unknown, before?: unknown): void {
+    const candidate = this.#validateDocument(kind, after);
+    const base = before === undefined ? undefined : this.#validateDocument(kind, before);
+    const write = this.#knowledgeDocumentWrite(kind, documentId, base ? "update" : "create", base, candidate);
+    if (write) this.#validateProjection(write);
+  }
+
+  editKnowledgeObject(input: KnowledgeEditInput): KnowledgeEditRecord {
+    const source = this.#directory("change");
+    const code = "KNOWLEDGE_EDIT_METADATA";
+    if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected a knowledge edit", code);
+    const { kind, id, documentId, before, after, by, note } = this.#copy("change", input);
+    if (!KNOWLEDGE_OBJECT_KINDS.includes(kind)) {
+      throw invalidMetadata(source, "/document/type", "Expected field, domain or metric", code);
+    }
+    requireText(by, source, "/proposer", code);
+    if (note !== undefined) requireText(note, source, "/rationale", code);
+    const base = before === undefined ? undefined : this.#validateDocument(kind, before);
+    const candidate = this.#validateDocument(kind, after);
+    if (base && isDeepStrictEqual(base, candidate)) {
+      throw this.#knowledgeConflict(kind, "KNOWLEDGE_EDIT_NO_CHANGE", "The edit has no changes");
+    }
+    return this.#withCatalogWrite(() => {
+      const entry = this.#read("change").byId.get(id)?.[0];
+      if (entry) {
+        const record = asChange(entry);
+        if (isKnowledgeEdit(record) && record.document.type === kind && record.document.id === documentId &&
+            record.proposer === by && record.rationale === note && isDeepStrictEqual(record.apply.before, base) &&
+            isDeepStrictEqual(record.apply.after, candidate)) return this.#continueKnowledgeEdit(entry, record);
+        throw storageError("change", entry.source, "KNOWLEDGE_EDIT_REQUEST_CONFLICT", `Change "${id}" belongs to a different request`);
+      }
+      const at = new Date().toISOString();
+      const record: KnowledgeEditRecord = {
+        schema_version: "1.0", id, document: { type: kind, id: documentId },
+        operation: base ? "update" : "create", origin: "human", workflow: "knowledge-edit", status: "applying",
+        proposer: by, created_at: at, apply: { at, after: candidate, ...(base ? { before: base } : {}) },
+        ...(note === undefined ? {} : { rationale: note }),
+      };
+      this.#validateDocument("change", record);
+      requireUnoccupiedPath("change", join(source, id + ".yaml"));
+      return this.#publishKnowledgeChange(record, undefined, record.apply);
+    });
+  }
+
+  resumeKnowledgeEdit(kind: KnowledgeObjectKind, id: string): KnowledgeEditRecord {
+    return this.#withCatalogWrite(() => {
+      const entry = this.#read("change").byId.get(id)?.[0];
+      const record = entry && asChange(entry);
+      if (!entry || !record || !isKnowledgeEdit(record) || record.document.type !== kind) {
+        throw storageError("change", this.#directory("change"), "KNOWLEDGE_EDIT_NOT_FOUND", `Edit "${id}" does not exist`);
+      }
+      return this.#continueKnowledgeEdit(entry, record);
+    });
+  }
+
+  #continueKnowledgeEdit(entry: CatalogEntry, record: KnowledgeEditRecord): KnowledgeEditRecord {
+    if (!matchesKnowledgeEditSnapshots(record)) {
+      throw storageError("change", entry.source, "KNOWLEDGE_RECOVERY_CONFLICT", "Stored snapshots do not match the edit");
+    }
+    return record.status === "applied" ? record : this.#publishKnowledgeChange(record, entry, record.apply);
+  }
+
+  #publishKnowledgeChange<T extends KnowledgeProposalRecord | KnowledgeEditRecord>(
+    applying: T, entry: CatalogEntry | undefined, snapshots: NonNullable<ChangeRecord["apply"]>,
+  ): T {
+    const { type: kind, id } = applying.document;
+    const candidate = this.#validateDocument(kind, snapshots.after);
+    const write = this.#knowledgeDocumentWrite(kind, id, applying.operation, snapshots.before, candidate,
+      entry?.document.status === "applying");
+    return this.#settleDocumentChange(applying, entry, write, applying.operation === "create" ? "create" : "replace",
+      write ? undefined : this.#read(kind).byId.get(id)?.[0]?.source);
+  }
+
+  #knowledgeDocumentWrite(kind: KnowledgeObjectKind, id: string, operation: ChangeOperation,
+    before: JsonObject | undefined, after: JsonObject, continuing = false): CatalogWrite | undefined {
+    if (after.id !== id || (before && before.id !== id)) {
+      throw this.#knowledgeConflict(kind, "KNOWLEDGE_IDENTITY", "The document ID must remain stable");
+    }
+    if (before && before.schema_version !== after.schema_version) {
+      throw this.#knowledgeConflict(kind, "KNOWLEDGE_IDENTITY", "The schema version must remain stable", undefined, "/schema_version");
+    }
+    const existing = this.#read(kind).byId.get(id)?.[0];
+    const fileName = existing?.fileName ?? fileNameFor(kind, id, after);
+    if (continuing && existing && (operation === "update" || fileName === fileNameFor(kind, id, after)) &&
+        isDeepStrictEqual(existing.document, after)) return undefined;
+
+    if (operation === "create") {
+      if (existing) throw this.#knowledgeConflict(kind, continuing ? "KNOWLEDGE_RECOVERY_CONFLICT" : "KNOWLEDGE_TARGET_CONFLICT",
+        `"${id}" already exists`, existing.source);
+      requireUnoccupiedPath(kind, join(this.#directory(kind), fileName));
+    } else if (!existing || !isDeepStrictEqual(existing.document, before)) {
+      throw this.#knowledgeConflict(kind, continuing ? "KNOWLEDGE_RECOVERY_CONFLICT" : "KNOWLEDGE_BASE_CONFLICT",
+        `Current document "${id}" does not match the stored baseline`, existing?.source);
+    }
+    return this.#projection(kind, fileName, after, knowledgeYaml);
+  }
+
+  #knowledgeConflict(kind: KnowledgeObjectKind, code: string, message: string, source = this.#directory(kind), path = "/id") {
+    return new KnowledgeStorageError([{ kind, source, code, path, message }], undefined, source);
   }
 
   #rejectAssetIdentity(identity: string): never {
@@ -691,10 +924,11 @@ export class KnowledgeStore {
   ): T {
     const fileName = entry?.fileName ?? applying.id + ".yaml";
     const applied: T = { ...applying, status: "applied" };
-    const settledWrite = this.#projection("change", fileName, applied, reviewYaml);
+    const yaml = isKnowledgeEdit(applying) || isKnowledgeProposal(applying) ? knowledgeYaml : reviewYaml;
+    const settledWrite = this.#projection("change", fileName, applied, yaml);
     this.#validateProjection(write ? [write, settledWrite] : settledWrite, candidateSource);
     if (entry?.document.status !== "applying") {
-      this.#publish(this.#projection("change", fileName, applying, reviewYaml), entry ? "replace" : "create");
+      this.#publish(this.#projection("change", fileName, applying, yaml), entry ? "replace" : "create");
     }
     if (write) this.#publish(write, operation);
     this.#publish(settledWrite, "replace");
@@ -772,7 +1006,7 @@ export class KnowledgeStore {
     const writes = Array.isArray(input) ? input : [input];
     const report = inspectCatalog(this.#root, this.#bundle, writes);
     if (!report.ok) {
-      const candidate = writes.find(({ kind }) => kind === "asset" || kind === "metric");
+      const candidate = writes.find(({ kind }) => kind !== "change");
       const projectedSource = candidate && join(this.#directory(candidate.kind), candidate.fileName);
       throw new KnowledgeStorageError(report.diagnostics, undefined, projectedSource ?? candidateSource);
     }
@@ -827,6 +1061,11 @@ export class KnowledgeStore {
           (existing?.schemaValid && isMetricProposal(asChange(existing))))) {
         throw storageError("change", existing?.source ?? directory, "METRIC_PROPOSAL_WORKFLOW_REQUIRED",
           "Use the metric proposal and review workflow to write this record");
+      }
+      if (kind === "change" && [snapshot, existing?.document].some((record) =>
+        record?.workflow === "knowledge-edit" || record?.workflow === "knowledge-proposal")) {
+        throw storageError("change", existing?.source ?? directory, "KNOWLEDGE_WORKFLOW_REQUIRED",
+          "Use the knowledge object workflow to write this record");
       }
       const fileName = existing?.fileName ?? fileNameFor(kind, id, snapshot);
       if (operation === "create") requireUnoccupiedPath(kind, join(directory, fileName));

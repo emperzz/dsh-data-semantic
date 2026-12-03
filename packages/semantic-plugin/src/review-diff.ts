@@ -1,5 +1,6 @@
 import { isPlainObject, type JsonObject } from '../../semantic-core/src/document.ts';
 import { formatJsonPointer, parseJsonPointer } from '../../semantic-core/src/model-path.ts';
+import type { ChangeDocumentType } from '../../semantic-core/src/changes/types.ts';
 
 export interface ReviewChange {
   path: string;
@@ -27,7 +28,7 @@ function columnsByName(columns: unknown[]) {
   return indexed;
 }
 
-export function compareSnapshots(before: JsonObject | undefined, after: JsonObject, type: 'asset' | 'metric'): ReviewChange[] {
+export function compareSnapshots(before: JsonObject | undefined, after: JsonObject, type: ChangeDocumentType): ReviewChange[] {
   const changes: ReviewChange[] = [];
 
   function compareColumns(previous: unknown[], next: unknown[]): boolean {

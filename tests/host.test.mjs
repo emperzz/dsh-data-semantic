@@ -253,6 +253,86 @@ test('the owner can query binding availability and validate an asset draft witho
   assert.deepEqual(store.listAssetEdits(asset.id), []);
 });
 
+test('field and domain tools use trusted sessions and the owner can edit and review knowledge objects', async (t) => {
+  const { catalogRoot, connection, shared, tools, mount } = await setup(t);
+  await mount().await();
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  function fetch(path, body, peer = connection.browserPeer) {
+    return shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.' + path, body === undefined ? undefined : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }), peer);
+  }
+  const exec = { agent: { session: { id: 'source-session' } }, signal: new AbortController().signal };
+  for (const [kind, shape] of [
+    ['field', { schema_version: '4.1', name: 'order_id', semantic_type: 'identifier' }],
+    ['domain', { schema_version: '1.0', title: 'Order guide', summary: 'Order rules', status: 'active', body: 'Guide' }],
+  ]) {
+    const draft = await fetch(`knowledge-objects?kind=${kind}&draft=1`);
+    assert.equal(draft.status, 200);
+    const { editId, documentId } = await draft.json();
+    const candidate = { ...shape, id: documentId };
+    const tool = tools.get(`submit_${kind}_proposal`);
+    assert.ok(tool);
+    const args = { operation: 'create', [kind]: candidate, rationale: 'Verified documentation',
+      evidence: [{ source: 'documentation', locator: 'guide.md' }] };
+    await assert.rejects(tool.execute(args, { ...exec, agent: undefined }), /session/iu);
+    await assert.rejects(tool.execute({ ...args, dsh_session_id: 'forged' }, exec), /dsh_session_id/u);
+    const receipt = await tool.execute(args, exec);
+    const api = `${kind}-proposals`;
+    const detail = await (await fetch(`${api}?id=${receipt.id}`)).json();
+    assert.equal(detail.dsh_session_id, 'source-session');
+    assert.deepEqual(detail.candidate, candidate);
+    assert.equal((await fetch(api, { id: receipt.id, decision: 'approve' }, guest)).status, 403);
+    assert.equal((await fetch(api, { id: receipt.id, decision: 'approve', by: 'forged' })).status, 400);
+    assert.equal((await fetch(api, { id: receipt.id, decision: 'approve' })).status, 200);
+    if (kind === 'field') {
+      new KnowledgeStore(catalogRoot).create('asset', { schema_version: '4.1', id: 'commerce.orders', database: 'commerce',
+        kind: 'table', table_name: 'orders', source_system: 'mysql',
+        columns: [{ name: 'order_id', data_type: 'bigint', field_id: documentId }] });
+      const list = await (await fetch('knowledge-objects?kind=field')).json();
+      assert.equal(list[0].usage_count, 1);
+    }
+    const after = { ...candidate, aliases: ['Orders'] };
+    const edit = { kind, id: editId, documentId, before: candidate, after };
+    assert.equal((await fetch('knowledge-objects', edit, guest)).status, 403);
+    assert.equal((await fetch('knowledge-objects', { ...edit, by: 'forged' })).status, 400);
+    assert.equal((await fetch('knowledge-object-validation', { kind, documentId, after, before: candidate })).status, 200);
+    const response = await fetch('knowledge-objects', edit);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).proposer, 'dsh-owner');
+    const doc = await (await fetch(`knowledge-objects?kind=${kind}&id=${documentId}`)).json();
+    assert.deepEqual(doc.document, after);
+    assert.deepEqual(doc.usage, kind === 'field' ? [{ assetId: 'commerce.orders', assetName: 'orders', column: 'order_id' }] : []);
+    assert.deepEqual(doc.history.map(({ kind }) => kind).sort(), [kind, 'knowledge-edit'].sort());
+    const record = await (await fetch(`changes?id=${editId}`)).json();
+    assert.deepEqual(record.apply, { at: record.created_at, before: candidate, after });
+  }
+});
+
+test('metric history links to the original asset package without exposing it as a standalone metric proposal', async (t) => {
+  const { catalogRoot, connection, shared, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const metric = { schema_version: '3.0', id: '01K00000000000000000000001', name: 'Orders',
+    type: 'atomic', calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } };
+  const asset = { schema_version: '4.1', id: 'orders', kind: 'table', table_name: 'orders', source_system: 'warehouse',
+    columns: [{ name: 'total', data_type: 'bigint', metric_id: metric.id }] };
+  store.create('metric', metric);
+  store.create('asset', asset);
+  const at = '2026-12-03T03:00:00.000Z';
+  const bundle = { schema_version: '1.0', id: '01K00000000000000000000002', document: { type: 'asset', id: asset.id },
+    operation: 'create', origin: 'agent', status: 'applied', proposer: 'package-assistant', rationale: 'Package registration',
+    created_at: at, proposal: asset, import_fields: [], import_metrics: [metric], import_dependencies: [],
+    review: { by: 'owner', at, outcome: 'approved' },
+    apply: { at, after: asset, fields_after: [], metrics_after: [metric], import_dependencies: [] } };
+  store.create('change', bundle);
+  const read = (path) => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.' + path), connection.browserPeer);
+  const detail = await (await read(`knowledge-objects?kind=metric&id=${metric.id}`)).json();
+  assert.ok(detail.history.some(({ id, kind }) => id === bundle.id && kind === 'asset-import'));
+  assert.deepEqual(await (await read(`changes?id=${bundle.id}`)).json(), bundle);
+  assert.equal((await read(`metric-proposals?id=${bundle.id}`)).status, 404);
+});
+
 test('asset update and manual edit bind the DSH session and owner separately', async (t) => {
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
   await mount().await();

@@ -3,6 +3,10 @@ import type { CatalogError, ValidationError } from "../api-types.ts";
 import { changedAssetIdentity, isAssetEdit, isAssetUpdateProposal } from "./asset-update.ts";
 import { validColumnPatch } from "./column-patch.ts";
 import { hasValidDeletionSnapshot } from "./deletion.ts";
+import {
+  isKnowledgeEdit, isKnowledgeProposal, knowledgeProposalCandidate, matchesKnowledgeEditSnapshots,
+  matchesKnowledgeProposalSnapshots,
+} from "./knowledge-object.ts";
 import { isMetricProposal, matchesMetricApproval, metricProposalCandidate } from "./metric-proposal.ts";
 import { applyDimensionPatch, checkProposalKeys } from "./proposal-keys.ts";
 import { isCanonicalIdFileName } from "../fs/file-names.ts";
@@ -32,6 +36,7 @@ const TYPE_LABELS: Record<ChangeDocumentType, string> = {
 };
 
 export function changeRequiresExistingTarget(record: ChangeRecord): boolean {
+  if (isKnowledgeProposal(record) && (record.status === "pending" || record.status === "rejected")) return false;
   if (record.status === "rejected" && (isMetricProposal(record) || isAssetUpdateProposal(record))) return false;
   return record.operation !== "delete" &&
     (record.operation !== "create" || record.status === "applied");
@@ -78,6 +83,7 @@ export function checkChange(
   if (
     operation === "create" &&
     record.status === "pending" &&
+    !isKnowledgeProposal(record) &&
     options.documentExists(type, documentId, record.created_at, record.id, false)
   ) {
     errors.push({
@@ -166,6 +172,28 @@ export function checkChange(
       record.apply.before.id !== documentId || record.apply.after.id !== documentId ||
       changedAssetIdentity(record.apply.before, record.apply.after))) {
     errors.push({ code: "ASSET_EDIT_SNAPSHOT_MISMATCH", path: "/apply", message: "人工编辑快照与资产目标或编辑记录不符。" });
+  }
+
+  if (isKnowledgeProposal(record)) {
+    const open = record.status === "pending" || record.status === "applying";
+    const historicalKeys = !open && proposalIssues.some(({ code }) => code === "CHANGE_PROPOSAL_UNKNOWN_FIELD");
+    if (record.proposal_base && record.proposal_base.id !== documentId) {
+      errors.push({ code: "KNOWLEDGE_PROPOSAL_INVALID_BASE", path: "/proposal_base/id", message: "基线 ID 与提案目标不符。" });
+    }
+    if (!historicalKeys) {
+      const candidate = knowledgeProposalCandidate(record);
+      if (candidate.id !== documentId || options.validateSnapshot(type, candidate).length) {
+        errors.push({ code: "KNOWLEDGE_PROPOSAL_INVALID_CANDIDATE", path: "/proposal", message: "候选无效或 ID 与提案目标不符。" });
+      }
+    }
+    if (record.apply && (record.apply.after.id !== documentId || record.apply.before?.id !== record.proposal_base?.id ||
+        (!historicalKeys && !matchesKnowledgeProposalSnapshots(record, record.apply)))) {
+      errors.push({ code: "KNOWLEDGE_PROPOSAL_SNAPSHOT_MISMATCH", path: "/apply", message: "审批快照与提案或审阅记录不符。" });
+    }
+  }
+
+  if (isKnowledgeEdit(record) && !matchesKnowledgeEditSnapshots(record)) {
+    errors.push({ code: "KNOWLEDGE_EDIT_SNAPSHOT_MISMATCH", path: "/apply", message: "人工编辑快照与目标或编辑记录不符。" });
   }
 
   if (record.status === "applying") {
