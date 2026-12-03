@@ -34,6 +34,7 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
 
   return (
     <section className="sw-page" aria-label="资产目录">
+      <p className="sw-eyebrow">Assets</p>
       <header className="sw-page-title">
         <h2>资产目录</h2>
         <Button variant="outline" size="sm" disabled={busy} onClick={refresh}>刷新资产列表</Button>
@@ -65,7 +66,7 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
             ))}
           </ul>}
         </div>
-        <section className="sw-sheet" aria-label="资产详情" hidden={!showDetail}>
+        <section className="sw-sheet sw-review-workbench" aria-label="资产详情" hidden={!showDetail}>
           {selected
             ? <AssetRecord key={selected} id={selected} revision={revision + listRevision} busy={busy} setBusy={setBusy}
                 onOpenReview={onOpenReview} onUpdated={refresh} />

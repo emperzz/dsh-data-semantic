@@ -64,8 +64,9 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
     refresh();
     if (kind !== 'metric') onAssetSettled();
   };
-  return <section className="sw-page sw-changes" aria-label="变更">
+  return <section className="sw-page" aria-label="变更">
     <div hidden={showDetail}>
+      <p className="sw-eyebrow">Changes</p>
       <header className="sw-changes-header">
         <h2 ref={listTitle} tabIndex={-1}>{recordStatus === 'pending' ? '待审变更' : '变更'}</h2>
         <Button type="button" variant="outline" size="sm" disabled={list.refreshing} onClick={refresh}>刷新</Button>
@@ -120,7 +121,8 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
             </table>
           </div>}
     </div>
-    {showDetail && <section className="sw-sheet" aria-label="提案详情">
+    {showDetail && <section className="sw-sheet sw-review-workbench" aria-label="提案详情">
+      <p className="sw-eyebrow">Review</p>
       <header className="sw-changes-header">
         <Button ref={detailTitle} type="button" variant="outline" size="sm" disabled={saving}
           onClick={() => { restoreListFocus.current = true; onSelect(''); }}>返回变更列表</Button>

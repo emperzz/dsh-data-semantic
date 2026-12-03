@@ -2,7 +2,9 @@
 // Usage: node scripts/compare-stylesheets.mjs [original]
 //
 // Always checks that the shared and the shell stylesheet define disjoint class
-// sets and that every workbench class used by the components has a definition.
+// sets, that every workbench class used by the components has a definition,
+// and that colours, type sizes and radii come from the workbench token
+// stylesheet instead of being written inside component rules.
 // When an original stylesheet is given, it also checks that the split kept
 // every class and every declaration of that source.
 import { readFile, readdir } from 'node:fs/promises';
@@ -13,24 +15,48 @@ const [originalPath] = process.argv.slice(2);
 const source = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const sharedPath = source('../packages/semantic-plugin/src/workbench.css');
 const shellPath = source('../packages/semantic-fullpage/src/shell.css');
+const tokenPath = source('../packages/semantic-plugin/src/workbench-tokens.css');
+const clientPath = source('../packages/semantic-fullpage/src/client.tsx');
 const pluginDir = source('../packages/semantic-plugin/src');
 const fullpageDir = source('../packages/semantic-fullpage/src');
 
 function parse(css) {
+  return parseBlock(css.replace(/\/\*[\s\S]*?\*\//g, ''));
+}
+
+// Parses the style rules of a block, descending into the at-rules that hold
+// style rules and skipping the ones that only hold declarations.
+function parseBlock(text) {
   const rules = [];
-  const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
   let index = 0;
-  while (index < withoutComments.length) {
-    const open = withoutComments.indexOf('{', index);
+  while (index < text.length) {
+    const open = text.indexOf('{', index);
     if (open === -1) break;
-    const close = withoutComments.indexOf('}', open);
-    if (close === -1) break;
-    const selector = withoutComments.slice(index, open).trim().replace(/\s+/g, ' ');
-    const body = withoutComments.slice(open + 1, close).trim().replace(/\s+/g, ' ');
-    if (selector && !selector.startsWith('@')) rules.push({ selector, body });
-    index = close + 1;
+    const selector = text.slice(index, open).trim().replace(/\s+/g, ' ');
+    const end = matchingBrace(text, open);
+    if (end === -1) break;
+    const body = text.slice(open + 1, end);
+    if (selector.startsWith('@')) {
+      if (/^@(?:media|container|supports|layer)\b/.test(selector)) rules.push(...parseBlock(body));
+      index = end + 1;
+      continue;
+    }
+    rules.push({ selector, body: body.trim().replace(/\s+/g, ' ') });
+    index = end + 1;
   }
   return rules;
+}
+
+function matchingBrace(text, open) {
+  let depth = 0;
+  for (let index = open; index < text.length; index += 1) {
+    if (text[index] === '{') depth += 1;
+    else if (text[index] === '}') {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
 }
 
 const classesOf = (selector) => [...selector.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)].map((match) => match[1]);
@@ -42,18 +68,72 @@ const declarationsOf = (body) => body.split(';')
     return { property: part.slice(0, at).trim(), value: part.slice(at + 1).trim() };
   });
 
+// Splits a selector on top level whitespace, keeping parenthesised groups
+// such as :where(...) and :is(...) intact.
+function selectorParts(selector) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (const character of selector) {
+    if (character === '(') depth += 1;
+    else if (character === ')') depth -= 1;
+    if (depth === 0 && /\s/.test(character)) {
+      if (current) parts.push(current);
+      current = '';
+      continue;
+    }
+    current += character;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+// A class is owned by the stylesheet that carries its base rule. Contextual
+// rules such as `.sw-changes-filters .sw-field` refine an existing class and
+// do not take ownership of it.
+const baseOwners = (selector) => {
+  const owned = [];
+  for (const item of selectorList(selector)) {
+    const parts = selectorParts(item);
+    if (parts.length !== 1) continue;
+    const match = parts[0].match(/^\.(-?[_a-zA-Z][\w-]*)$/);
+    if (match) owned.push(match[1]);
+  }
+  return owned;
+};
+
+// Splits a selector list on top level commas.
+function selectorList(selector) {
+  const items = [];
+  let depth = 0;
+  let current = '';
+  for (const character of selector) {
+    if (character === '(') depth += 1;
+    else if (character === ')') depth -= 1;
+    if (depth === 0 && character === ',') {
+      items.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += character;
+  }
+  if (current.trim()) items.push(current.trim());
+  return items;
+}
+
 const shared = parse(await readFile(sharedPath, 'utf8'));
 const shell = parse(await readFile(shellPath, 'utf8'));
+const tokens = parse(await readFile(tokenPath, 'utf8'));
 const split = [...shared, ...shell];
 const problems = [];
 
-// Every class is defined by exactly one of the two stylesheets.
+// Every class is owned by exactly one of the two stylesheets.
 const owners = new Map();
 for (const [name, rules] of [['shared', shared], ['shell', shell]]) {
   for (const rule of rules) {
-    for (const className of classesOf(rule.selector)) {
-      if (!owners.has(className)) owners.set(className, new Set());
-      owners.get(className).add(name);
+    for (const owned of baseOwners(rule.selector)) {
+      if (!owners.has(owned)) owners.set(owned, new Set());
+      owners.get(owned).add(name);
     }
   }
 }
@@ -75,6 +155,57 @@ for (const dir of [pluginDir, fullpageDir]) {
   }
 }
 const undefinedClasses = [...used].filter((className) => !owners.has(className)).sort();
+
+// The token stylesheet is the single source for the workbench palette.
+const declaredTokens = new Set();
+for (const rule of tokens) {
+  for (const { property } of declarationsOf(rule.body)) {
+    if (property.startsWith('--sw-')) declaredTokens.add(property);
+  }
+}
+// Layout widths are written inline by the full-page client.
+const client = await readFile(clientPath, 'utf8');
+for (const match of client.matchAll(/'(--sw-[a-z-]+)'\s*:/g)) declaredTokens.add(match[1]);
+
+const referencedTokens = new Set();
+for (const rule of split) {
+  for (const { value } of declarationsOf(rule.body)) {
+    for (const match of value.matchAll(/var\((--sw-[a-z-]+)/g)) referencedTokens.add(match[1]);
+  }
+}
+for (const token of [...referencedTokens].sort()) {
+  if (!declaredTokens.has(token)) problems.push(`${token} is used but never declared`);
+}
+
+// Colours, type sizes and radii belong to the token stylesheet.
+const literalColour = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\(/i;
+const namedColour = /\b(?:white|black|red|green|blue|gray|grey|silver|orange|purple|teal|navy|maroon)\b/i;
+for (const [name, rules] of [['shared', shared], ['shell', shell]]) {
+  for (const rule of rules) {
+    for (const { property, value } of declarationsOf(rule.body)) {
+      if (literalColour.test(value) || (namedColour.test(value) && !/transparent|currentcolor/i.test(value))) {
+        problems.push(`${name}: literal colour in ${rule.selector} { ${property}: ${value} }`);
+      }
+      if (property === 'font-size' && !value.includes('var(') && /\d+(?:\.\d+)?px\b/.test(value)) {
+        problems.push(`${name}: literal font size in ${rule.selector} { ${property}: ${value} }`);
+      }
+      if (property === 'border-radius' && !value.includes('var(') && /\d+(?:\.\d+)?px\b/.test(value)) {
+        problems.push(`${name}: literal radius in ${rule.selector} { ${property}: ${value} }`);
+      }
+    }
+  }
+}
+
+// The shared content layer follows the workbench palette, not the host one.
+for (const rule of shared) {
+  for (const { value } of declarationsOf(rule.body)) {
+    for (const match of value.matchAll(/var\((--dsw-[a-z0-9-]+)/g)) {
+      if (match[1] !== '--dsw-font-family') {
+        problems.push(`shared: host token ${match[1]} used in ${rule.selector}`);
+      }
+    }
+  }
+}
 
 if (originalPath) {
   const original = parse(await readFile(originalPath, 'utf8'));
@@ -101,7 +232,8 @@ if (originalPath) {
   }
 }
 
-console.log(`shared rules: ${shared.length}, shell rules: ${shell.length}, classes: ${owners.size}, used by components: ${used.size}`);
+console.log(`shared rules: ${shared.length}, shell rules: ${shell.length}, token rules: ${tokens.length}, ` +
+  `classes: ${owners.size}, used by components: ${used.size}, tokens: ${declaredTokens.size}`);
 if (undefinedClasses.length > 0) {
   console.log(`classes without a rule: ${undefinedClasses.join(', ')}`);
 }

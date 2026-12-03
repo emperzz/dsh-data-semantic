@@ -22,7 +22,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { readSelection, writeSelection } from '../../semantic-plugin/src/browser-state.ts';
 import { injectStyle } from '../../semantic-plugin/src/style.ts';
-import { injectWorkbenchStyles } from '../../semantic-plugin/src/workbench-styles.ts';
+import { injectWorkbenchStyles, injectWorkbenchTokens } from '../../semantic-plugin/src/workbench-styles.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { ColumnHandle } from './column-handle.tsx';
 import { WorkbenchPanel, workbenchPanelId, type WorkbenchControls } from './workbench-panel.tsx';
@@ -187,12 +187,13 @@ function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversat
 
 export function apply(ctx: Context): void {
   ctx.effect(() => {
+    const disposeTokens = injectWorkbenchTokens();
     const disposeShared = injectWorkbenchStyles();
     const disposeShell = injectStyle(shellStyleAttribute, shellStyles);
     const presenter = new ThemePresenter();
     presenter.apply(ctx.theme.getTheme());
     const stopTheme = ctx.on('theme/change', (theme) => presenter.apply(theme));
-    return () => { stopTheme(); presenter.dispose(); disposeShared(); disposeShell(); };
+    return () => { stopTheme(); presenter.dispose(); disposeTokens(); disposeShared(); disposeShell(); };
   });
 
   ctx.effect(() => {

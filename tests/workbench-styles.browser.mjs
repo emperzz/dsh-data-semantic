@@ -11,6 +11,13 @@ import { proposalModel } from './support/proposal-model.mjs';
 const sharedStylesheet = await readFile(
   fileURLToPath(new URL('../packages/semantic-plugin/src/workbench.css', import.meta.url)), 'utf8');
 
+// The evidence viewport matches the Myceloom reference when it is compared
+// side by side.
+const evidenceViewport = {
+  width: Number(process.env.SEMANTIC_VISUAL_EVIDENCE_WIDTH ?? 1600),
+  height: Number(process.env.SEMANTIC_VISUAL_EVIDENCE_HEIGHT ?? 1000),
+};
+
 async function dismissSignIn(page) {
   const signIn = page.getByRole('dialog', { name: 'Get started', exact: true });
   await signIn.waitFor({ timeout: 10_000 }).catch(() => {});
@@ -36,7 +43,7 @@ async function chooseTheme(page, scheme) {
 
 async function assertNativeStyles(locator) {
   const [withWorkbench, hostOnly] = await locator.evaluate((element) => {
-    const stylesheets = [...document.querySelectorAll('style[data-semantic-workbench-style], style[data-semantic-workbench-shell-style]')]
+    const stylesheets = [...document.querySelectorAll('style[data-semantic-workbench-style], style[data-semantic-workbench-shell-style], style[data-semantic-workbench-token-style]')]
       .map((style) => style.sheet);
     const read = () => {
       const style = getComputedStyle(element);
@@ -67,10 +74,12 @@ async function dragBoundary(page, handle, distance) {
 function readVisuals(reviews) {
   const border = (element) => getComputedStyle(element).borderBottomWidth;
   const background = (element) => getComputedStyle(element).backgroundColor;
+  // The workbench tokens only resolve inside the workbench roots, so the probe
+  // has to live there to read them.
   const hostColor = (token) => {
     const probe = document.createElement('span');
     probe.style.color = `var(${token})`;
-    document.body.append(probe);
+    reviews.append(probe);
     const color = getComputedStyle(probe).color;
     probe.remove();
     return color;
@@ -82,21 +91,25 @@ function readVisuals(reviews) {
   const detail = reviews.querySelector('[aria-label="提案详情"]');
   const cellColors = [...diff.querySelectorAll('tbody tr')].map((change) =>
     [...change.cells].slice(1).map(background));
-  const added = hostColor('--dsw-alias-file-diff-added-bg');
-  const deleted = hostColor('--dsw-alias-file-diff-deleted-bg');
+  const added = hostColor('--sw-diff-added-bg');
+  const deleted = hostColor('--sw-diff-deleted-bg');
   return {
     selected: row.backgroundColor,
-    selectedToken: hostColor('--dsw-alias-interactive-bg-active'),
+    selectedToken: hostColor('--sw-selected'),
     status: background(detail.querySelector('.sw-status')),
+    statusText: getComputedStyle(detail.querySelector('.sw-status')).color,
     primary: getComputedStyle(detail).color,
-    primaryToken: hostColor('--dsw-alias-label-primary'),
+    primaryToken: hostColor('--sw-text'),
     surface: background(detail),
-    surfaceToken: hostColor('--dsw-alias-bg-layer-2'),
+    surfaceToken: hostColor('--sw-surface-raised'),
+    accent: hostColor('--sw-accent'),
+    hostLink: hostColor('--dsw-alias-link'),
     focus: { color: row.outlineColor, style: row.outlineStyle, width: row.outlineWidth },
-    focusToken: hostColor('--dsw-alias-state-business-primary'),
-    focusWidth: getComputedStyle(document.documentElement).getPropertyValue('--dsw-focus-ring-width').trim(),
-    headerBackground: background(diff.querySelector('thead')),
-    headerToken: hostColor('--dsw-alias-bg-module-platform'),
+    focusToken: hostColor('--sw-accent'),
+    focusWidth: '2px',
+    headerBackground: background(diff.querySelector('thead th')),
+    headerToken: hostColor('--sw-module'),
+    headerText: getComputedStyle(diff.querySelector('thead th')).color,
     cellBorderBottom: border(diff.querySelector('tbody td')),
     snapshotBorder: snapshot.borderTopWidth,
     snapshotPadding: snapshot.paddingTop,
@@ -104,6 +117,32 @@ function readVisuals(reviews) {
     added,
     deleted,
   };
+}
+
+// Relative luminance contrast, used to keep the workbench palette readable.
+// A translucent colour is composited over the surface it sits on.
+function contrast(foreground, background, backdrop = 'rgb(255, 255, 255)') {
+  const channel = (value) => {
+    const normalized = value / 255;
+    return normalized <= 0.03928 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+  };
+  const parse = (color) => {
+    const parts = color.match(/[\d.]+/g).map(Number);
+    return { red: parts[0], green: parts[1], blue: parts[2], alpha: parts.length > 3 ? parts[3] : 1 };
+  };
+  const over = (top, base) => ({
+    red: top.red * top.alpha + base.red * (1 - top.alpha),
+    green: top.green * top.alpha + base.green * (1 - top.alpha),
+    blue: top.blue * top.alpha + base.blue * (1 - top.alpha),
+  });
+  const luminance = ({ red, green, blue }) =>
+    0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue);
+  const base = parse(backdrop);
+  const surface = luminance(over(parse(background), base));
+  const text = luminance(parse(foreground));
+  const lighter = Math.max(text, surface);
+  const darker = Math.min(text, surface);
+  return (lighter + 0.05) / (darker + 0.05);
 }
 
 test('the full-page workbench follows the DSH theme beside the native session', { timeout: 150_000 }, async (t) => {
@@ -138,7 +177,7 @@ test('the full-page workbench follows the DSH theme beside the native session', 
   const url = await host.ready;
   const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
   try {
-    const page = await browser.newPage({ locale: 'en-US', colorScheme: 'light', viewport: { width: 1600, height: 1000 } });
+    const page = await browser.newPage({ locale: 'en-US', colorScheme: 'light', viewport: evidenceViewport });
     await page.goto(url.href);
     await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
     await dismissSignIn(page);
@@ -154,6 +193,14 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     const assets = navigation.getByRole('button', { name: '资产', exact: true });
     const workbench = page.locator('.sw-native-sidebar').getByRole('button', { name: '语义工作台', exact: true });
     await changes.click();
+    const evidenceDir = process.env.SEMANTIC_VISUAL_EVIDENCE_DIR;
+    if (evidenceDir) {
+      await mkdir(evidenceDir, { recursive: true });
+      // A workbench-only view for the side-by-side comparison with Myceloom.
+      await page.getByRole('button', { name: '收起会话', exact: true }).click();
+      await page.screenshot({ path: join(evidenceDir, 'workbench-desktop.png') });
+      await page.getByRole('button', { name: '展开会话', exact: true }).click();
+    }
     const reviews = page.getByRole('region', { name: '变更' });
     const detail = reviews.getByRole('region', { name: '提案详情' });
     const proposal = reviews.getByRole('button', { name: '审核 analytics.orders', exact: true });
@@ -174,7 +221,7 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     assert(narrowChat.width >= 300);
     assert(narrowCenter.x + narrowCenter.width <= narrowChat.x + 1);
     await reply.waitFor();
-    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.setViewportSize(evidenceViewport);
     await page.locator('.sw-frame:not([data-narrow])').waitFor();
 
     // The full-page entry injects the shared content and its shell styles once.
@@ -182,21 +229,24 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     assert.equal(await shared.count(), 1);
     assert.equal(await shared.textContent(), sharedStylesheet);
     assert.equal(await page.locator('style[data-semantic-workbench-shell-style]').count(), 1);
+    assert.equal(await page.locator('style[data-semantic-workbench-token-style]').count(), 1);
 
-    const evidenceDir = process.env.SEMANTIC_VISUAL_EVIDENCE_DIR;
-    if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
     const palettes = [];
     for (const scheme of ['Light', 'Dark']) {
       await chooseTheme(page, scheme);
       await reply.waitFor();
       assert.equal(await chat.evaluate((element) => getComputedStyle(element).colorScheme), scheme.toLowerCase());
       assert.equal(await chat.evaluate((element) => getComputedStyle(element).getPropertyValue('--sw-selected').trim()), '');
+      assert.equal(await chat.evaluate((element) => getComputedStyle(element).getPropertyValue('--sw-accent').trim()), '');
       await nativeNewSession.focus();
       await assertNativeStyles(nativeNewSession);
       await input.focus();
       await assertNativeStyles(input);
-      assert.equal(await reviews.evaluate((element) => getComputedStyle(element).fontSize),
-        await page.locator('body').evaluate((element) => getComputedStyle(element).getPropertyValue('--dsh-content-font-size').trim()));
+      // The workbench body size follows the host setting at the Myceloom ratio.
+      const hostFontSize = await page.locator('body')
+        .evaluate((element) => getComputedStyle(element).getPropertyValue('--dsh-content-font-size').trim());
+      const workbenchFontSize = await reviews.evaluate((element) => getComputedStyle(element).fontSize);
+      assert.ok(Math.abs(Number.parseFloat(workbenchFontSize) - Number.parseFloat(hostFontSize) * 13 / 14) < 0.1);
 
       await assets.focus();
       await page.keyboard.press('Tab');
@@ -213,6 +263,11 @@ test('the full-page workbench follows the DSH theme beside the native session', 
       assert.equal(visuals.selected, visuals.selectedToken);
       assert.deepEqual(visuals.focus, { color: visuals.focusToken, style: 'solid', width: visuals.focusWidth });
       assert.equal(visuals.headerBackground, visuals.headerToken);
+      // The workbench palette stays readable and stays separate from the host one.
+      assert.ok(contrast(visuals.headerText, visuals.headerBackground) >= 4.5);
+      assert.ok(contrast(visuals.statusText, visuals.status, visuals.surface) >= 4.5);
+      assert.ok(contrast(visuals.primary, visuals.surface) >= 4.5);
+      assert.notEqual(visuals.accent, visuals.hostLink);
       assert.equal(visuals.cellBorderBottom, '1px');
       assert.equal(visuals.snapshotBorder, '1px');
       assert.equal(visuals.snapshotPadding, '8px');
@@ -262,7 +317,7 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     assert.equal((await chat.boundingBox()).width, 380);
     await right.click();
     await right.press('End');
-    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.setViewportSize(evidenceViewport);
     await page.reload();
     await reply.waitFor();
     assert.equal(await size(sidebar), initialSidebar + 40);

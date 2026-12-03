@@ -1,0 +1,107 @@
+/*
+ * Workbench visual tokens.
+ *
+ * The baseline is Myceloom d0d8346 (web/src/styles/tokens.css): cool grey
+ * surfaces with a blue-green accent, small radii and a dense type scale. The
+ * scope stays on the workbench-owned elements so the native DSH areas keep
+ * the host theme, and the dark set is driven by the host theme switch.
+ *
+ * This is the only place where literal colours, radii and type sizes live.
+ */
+.sw-top,
+.sw-business-nav,
+.sw-workbench,
+.sw-page,
+.sw-review-workbench,
+.sw-resize {
+  /* The host content font size stays the base; every step is a ratio of it. */
+  --sw-font-base: var(--dsh-content-font-size, 14px);
+
+  --sw-bg: #f3f6fa;
+  --sw-surface: #fbfcfe;
+  --sw-surface-raised: #ffffff;
+  --sw-text: #263445;
+  --sw-muted: #5d6c7e;
+  --sw-faint: #5f6e80;
+  --sw-border: #dfe6ef;
+  --sw-border-strong: #c9d5e3;
+  --sw-accent: #3d7a8c;
+  --sw-accent-strong: #2f6373;
+  --sw-accent-soft: #eaf2f8;
+  --sw-on-accent: #ffffff;
+  --sw-success: #2f7d5d;
+  --sw-success-soft: #e8f4ee;
+  --sw-danger: #b4514c;
+  --sw-danger-soft: #f8eceb;
+  --sw-warning: #9a6b2f;
+  --sw-warning-soft: #fbf3e6;
+
+  --sw-hover: var(--sw-bg);
+  --sw-module: var(--sw-surface);
+  --sw-selected: var(--sw-accent-soft);
+  --sw-selection-marker: var(--sw-accent);
+  --sw-risk: var(--sw-danger);
+  --sw-diff-added-bg: var(--sw-success-soft);
+  --sw-diff-deleted-bg: var(--sw-danger-soft);
+
+  --sw-radius-sm: 4px;
+  --sw-radius-md: 8px;
+  --sw-radius-pill: 999px;
+  --sw-shadow: 0 1px 2px rgba(38, 52, 69, .05), 0 10px 28px rgba(38, 52, 69, .08);
+
+  --sw-text-xs: calc(var(--sw-font-base) * .786);
+  --sw-text-sm: calc(var(--sw-font-base) * .857);
+  --sw-text-md: calc(var(--sw-font-base) * .929);
+  --sw-text-lg: calc(var(--sw-font-base) * 1.071);
+  --sw-text-xl: calc(var(--sw-font-base) * 1.571);
+
+  /*
+   * Host controls rendered inside the workbench adopt the workbench palette.
+   * The overrides stay inside this scope, so the native areas keep the host
+   * theme.
+   */
+  --dsw-alias-button-primary-fill: var(--sw-accent);
+  --dsw-alias-button-primary-hover: var(--sw-accent-strong);
+  --dsw-alias-label-primary-foreground: var(--sw-on-accent);
+  --dsw-alias-button-outline-color: var(--sw-border);
+  --dsw-radius-sm: var(--sw-radius-sm);
+  --dsw-radius-md: var(--sw-radius-md);
+
+  color: var(--sw-text);
+  font-family: var(--dsw-font-family);
+  font-size: var(--sw-text-md);
+}
+
+/*
+ * The dark set is designed here rather than copied from the host: the host
+ * dark palette is DeepSeek blue, while this layer keeps the Myceloom cool
+ * grey and blue-green relation in both modes.
+ */
+body[data-ds-dark-theme] :is(
+  .sw-top,
+  .sw-business-nav,
+  .sw-workbench,
+  .sw-page,
+  .sw-review-workbench,
+  .sw-resize
+) {
+  --sw-bg: #11161d;
+  --sw-surface: #161c25;
+  --sw-surface-raised: #1b222c;
+  --sw-text: #e3eaf2;
+  --sw-muted: #98a6b8;
+  --sw-faint: #7b8a9c;
+  --sw-border: #28313c;
+  --sw-border-strong: #3a4552;
+  --sw-accent: #5aa3b8;
+  --sw-accent-strong: #7bbdd0;
+  --sw-accent-soft: rgba(90, 163, 184, .14);
+  --sw-on-accent: #0d1418;
+  --sw-success: #5fb894;
+  --sw-success-soft: rgba(95, 184, 148, .14);
+  --sw-danger: #d9807a;
+  --sw-danger-soft: rgba(217, 128, 122, .14);
+  --sw-warning: #c99a55;
+  --sw-warning-soft: rgba(201, 154, 85, .14);
+  --sw-shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 28px rgba(0, 0, 0, .35);
+}

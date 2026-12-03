@@ -35,9 +35,11 @@ Myceloom `d0d8346` 的 `web/src/styles/tokens.css` 只有 43 行，自带完整�
 
 ### D1 工作台新增自有令牌层，作用域限定在工作台根
 
-新建 `packages/semantic-plugin/src/workbench-tokens.css`，把颜色、圆角、字阶、阴影集中定义在 `.sw-frame`（工作台根）与 `.sw-review-workbench` 上，语义变量沿用既有的 `--sw-*` 命名。`workbench.css` 里现有的别名声明块随之删除，改为直接消费令牌层。
+新建 `packages/semantic-plugin/src/workbench-tokens.css`，把颜色、圆角、字阶、阴影集中定义在工作台自有根上：`.sw-top`、`.sw-business-nav`、`.sw-workbench`、`.sw-page`、`.sw-review-workbench` 与 `.sw-resize`。语义变量沿用既有的 `--sw-*` 命名。`workbench.css` 里现有的别名声明块随之删除，改为直接消费令牌层。
 
-作用域限定在工作台根，而不是 `:root`，是本设计最关键的一条约束：`:root` 上的 `--sw-*` 虽然不会直接改变原生控件（原生读 `--dsw-*`），但会让工作台样式散落到全局可见范围，与 1A 记录的「样式限定在工作台自有元素」决策相冲突。
+作用域限定在工作台自有根，而不是 `:root`，是本设计最关键的一条约束：`:root` 上的 `--sw-*` 虽然不会直接改变原生控件（原生读 `--dsw-*`），但会让工作台样式散落到全局可见范围，与 1A 记录的「样式限定在工作台自有元素」决策相冲突。
+
+实施时又把作用域从 `.sw-frame` 收窄到上列自有根：`.sw-frame` 是宿主原生侧栏与原生会话的共同祖先，令牌挂在它上面会被原生区域继承。自有根逐个列出后，原生区域拿不到任何 `--sw-*`，边界可以被断言直接验证。
 
 **Why not 全局覆盖 `--dsw-*`?** 原生侧栏、会话气泡、设置面板会一起变成蓝绿，与宿主其他插件页不一致；而且需要复制宿主的深色取值，宿主升级后必然失配。
 
@@ -53,9 +55,11 @@ Myceloom 无暗色模式，暗色取值是本次新增的设计。沿用 Myceloo
 
 `.sw-top`、`.sw-business-nav`、`.sw-page`、变更列表、审阅组件等自有元素改读 `--sw-*`。`.sw-sidebar`（承载宿主原生侧栏）、`.sw-chat`（原生会话）、`.sw-rightbar`（原生右栏）继续读 `--dsw-*`。
 
-`.sw-native-panel` 原本没有自己的背景，会透出 `.sw-frame` 的底色。令牌层落地后 `.sw-frame` 底色变为 Myceloom 冷灰，透到原生面板下方会造成边界渗漏，因此为该容器显式补上宿主底色。
+`.sw-native-panel` 原本没有自己的背景，会透出 `.sw-frame` 的底色。令牌层落地后工作台区域底色变为 Myceloom 冷灰，透到原生面板下方会造成边界渗漏，因此为该容器显式补上宿主底色。
 
-这条边界由 `tests/workbench-styles.browser.mjs` 的 `assertNativeStyles` 持续守护：启用与禁用工作台样式表两次，比较原生控件的计算样式，必须完全一致。
+工作台内渲染的宿主控件（审阅动作按钮、刷新按钮）走宿主 `Button` 原语，读 `--dsw-alias-button-primary-fill` 等按钮 token。为让它们与工作台色板一致，在工作台作用域内覆盖这几个按钮 token 与按钮用到的两个圆角 token。覆盖只作用于工作台自有根，原生区域读到的仍是宿主值。
+
+这条边界由 `tests/workbench-styles.browser.mjs` 的 `assertNativeStyles` 持续守护：启用与禁用工作台三张样式表两次，比较原生控件的计算样式，必须完全一致；原生会话元素上的 `--sw-*` 必须为空。
 
 ### D4 字阶以宿主字号设置为基准按 Myceloom 比例换算
 

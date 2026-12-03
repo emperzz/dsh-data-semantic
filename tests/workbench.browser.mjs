@@ -81,8 +81,9 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     const history = editor.getByRole('region', { name: '资产历史' });
     const assetChoice = directory.getByRole('list', { name: '资产列表' }).getByRole('button', { name: /analytics\.orders/u });
     const decisions = (name) => detail.getByRole('button', { name, exact: true });
+    // The status badge is a tinted pill, so the tint tells the states apart.
     const reviewMarker = (status) => detail.getByText(status, { exact: true })
-      .evaluate((element) => getComputedStyle(element).borderInlineStartColor);
+      .evaluate((element) => getComputedStyle(element).backgroundColor);
 
     await collapse.waitFor();
     await directory.getByRole('heading', { name: '资产目录' }).waitFor();
