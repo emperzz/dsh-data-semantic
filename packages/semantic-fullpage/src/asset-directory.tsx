@@ -6,6 +6,7 @@ import { ProposalDocument, requestWorkbench, reviewStatus, useWorkbenchQuery } f
 import {
   assetEditsPath, assetsPath, type AssetEditorDetail, type AssetHistoryEntry, type AssetSummary,
 } from '../../semantic-plugin/src/review-api.ts';
+import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { AssetForm, MutationError } from './asset-form.tsx';
 import { assetReviewKind } from './asset-reviews.tsx';
 
@@ -13,11 +14,12 @@ type Values = Record<string, unknown>;
 const kindLabel: Record<string, string> = { table: '表', view: '视图' };
 const assetStatus: Record<string, string> = { active: '有效', draft: '草稿', deprecated: '已废弃' };
 
-export function AssetDirectory({ selected, onSelect, revision, onOpenReview }: {
+export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onOpenConversation }: {
   selected: string;
   onSelect: (id: string) => void;
   revision: number;
   onOpenReview: (selection: string) => void;
+  onOpenConversation: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [listRevision, setListRevision] = useState(0);
@@ -26,22 +28,29 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview }: {
   const needle = query.trim().toLowerCase();
   const entries = assets.data?.filter((asset) =>
     [asset.id, asset.display_name, asset.description].some((value) => value?.toLowerCase().includes(needle)));
+  const hasResults = !!entries?.length;
+  const showDetail = hasResults || !!selected && (!assets.data || assets.data.some(({ id }) => id === selected));
+  const refresh = () => setListRevision((value) => value + 1);
 
   return (
     <section className="sw-page" aria-label="资产目录">
       <header className="sw-page-title">
         <h2>资产目录</h2>
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => setListRevision((value) => value + 1)}>刷新资产列表</Button>
+        <Button variant="outline" size="sm" disabled={busy} onClick={refresh}>刷新资产列表</Button>
       </header>
-      <div className="sw-split">
+      <div className="sw-split" data-empty={!showDetail || undefined}>
         <div className="sw-index">
           <label className="sw-field">搜索资产
             <input type="search" placeholder="名称、ID 或业务说明" value={query} onChange={(event) => setQuery(event.target.value)} />
           </label>
-          {assets.error && <p className="sw-error" role="alert">无法读取资产目录。{assets.error}</p>}
-          {!assets.data && !assets.error && <p role="status">正在读取资产…</p>}
-          {entries?.length === 0 && <p>{needle ? '没有匹配的资产。' : '目录尚无资产。'}</p>}
-          <ul aria-label="资产列表">
+          {assets.error && <WorkbenchEmpty title="无法读取资产目录。" description={assets.error} error
+            action="重试读取资产" onAction={refresh} disabled={busy} />}
+          {!assets.data && !assets.error && <p className="sw-loading" role="status">正在读取资产…</p>}
+          {assets.data?.length === 0 && <WorkbenchEmpty title="目录尚无资产。" description="打开原生会话，提交第一条资产提案。"
+            action="打开原生会话" onAction={onOpenConversation} />}
+          {!!assets.data?.length && !hasResults && <WorkbenchEmpty title="没有匹配的资产。"
+            description="清除搜索后查看目录中的资产。" action="清除搜索" onAction={() => setQuery('')} />}
+          {hasResults && <ul aria-label="资产列表">
             {entries?.toSorted((a, b) => a.id.localeCompare(b.id)).map((asset) => (
               <li key={asset.id}>
                 <button type="button" className="sw-row" aria-pressed={selected === asset.id} disabled={busy} onClick={() => onSelect(asset.id)}>
@@ -54,12 +63,12 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview }: {
                 </button>
               </li>
             ))}
-          </ul>
+          </ul>}
         </div>
-        <section className="sw-sheet" aria-label="资产详情">
+        <section className="sw-sheet" aria-label="资产详情" hidden={!showDetail}>
           {selected
             ? <AssetRecord key={selected} id={selected} revision={revision + listRevision} busy={busy} setBusy={setBusy}
-                onOpenReview={onOpenReview} onUpdated={() => setListRevision((value) => value + 1)} />
+                onOpenReview={onOpenReview} onUpdated={refresh} />
             : <p>选择一项资产查看详情。</p>}
         </section>
       </div>

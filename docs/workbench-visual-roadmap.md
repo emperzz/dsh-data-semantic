@@ -15,7 +15,7 @@
 
 | 批次 | OpenSpec change | 先决条件 | 可独立验收的结果 |
 | --- | --- | --- | --- |
-| 1A | [align-fullpage-shell-visuals](../openspec/changes/align-fullpage-shell-visuals/proposal.md) | [已交付的工作台主题映射](../openspec/specs/workbench-visual-language/spec.md) | 窄屏、拖拽、键盘和会话展开时都能导航和审阅。 |
+| 1A | [align-fullpage-shell-visuals（已归档）](../openspec/changes/archive/2026-12-03-align-fullpage-shell-visuals/proposal.md) | [已交付的工作台主题映射](../openspec/specs/workbench-visual-language/spec.md) | 窄屏、拖拽、键盘和会话展开时都能导航和审阅。 |
 | 1B | [port-review-interaction-patterns](../openspec/changes/port-review-interaction-patterns/proposal.md) | [资产元数据和路径解释](../openspec/specs/asset-schema-metadata/spec.md) | 含多列变化的资产提案能定位字段、查证据和历史，既有批准及续做仍通。 |
 | 1B／2 前置 | [improve-asset-catalog-navigation](../openspec/changes/improve-asset-catalog-navigation/proposal.md) | 已有资产、字段和指标目录读规则 | 找到指定类型和状态的资产，为列选择现有字段或指标，保存并查回历史。 |
 | 2 | [add-knowledge-object-workflows](../openspec/changes/add-knowledge-object-workflows/proposal.md) | 共享目录查询和审阅呈现 | 字段、领域卡各自完成提案和人工维护，独立指标补齐人工维护。按对象验收。 |

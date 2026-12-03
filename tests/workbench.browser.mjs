@@ -317,6 +317,19 @@ test('the default project launch opens the full-page catalog and keeps the nativ
     assert.equal(assets.status(), 200);
     assert.deepEqual(await assets.json(), []);
     await directory.getByText('目录尚无资产。', { exact: true }).waitFor();
+    await directory.getByRole('button', { name: '打开原生会话', exact: true }).waitFor();
+    assert.equal(await directory.getByRole('region', { name: '资产详情' }).count(), 0);
+    await navigation.getByRole('button', { name: '资产审批', exact: true }).click();
+    const reviews = page.getByRole('region', { name: '资产审批' });
+    await reviews.getByText('暂无资产提案。', { exact: true }).waitFor();
+    await reviews.getByRole('combobox', { name: '审批状态' }).selectOption('open');
+    await reviews.getByRole('button', { name: '查看全部提案', exact: true }).click();
+    assert.equal(await reviews.getByRole('combobox', { name: '审批状态' }).inputValue(), 'all');
+    await navigation.getByRole('button', { name: '指标提案', exact: true }).click();
+    const metrics = page.getByRole('region', { name: '指标提案审阅' });
+    await metrics.getByText('暂无指标提案。', { exact: true }).waitFor();
+    await metrics.getByRole('button', { name: '打开原生会话', exact: true }).click();
+    await navigation.getByRole('button', { name: '资产目录', exact: true }).click();
 
     const selectedSession = page.locator('[data-row-key^="session:"][aria-selected="true"]');
     await page.getByRole('button', { name: 'New session', exact: true }).last().click();
@@ -332,6 +345,9 @@ test('the default project launch opens the full-page catalog and keeps the nativ
     await page.route(assetsRoute, (route) => route.fulfill({ status: 503 }));
     await directory.getByRole('button', { name: '刷新资产列表' }).click();
     await directory.getByRole('alert').filter({ hasText: '无法读取资产目录' }).waitFor();
+    await page.unroute(assetsRoute);
+    await directory.getByRole('button', { name: '重试读取资产', exact: true }).click();
+    await directory.getByText('目录尚无资产。', { exact: true }).waitFor();
     await page.getByRole('button', { name: '展开会话', exact: true }).click();
     await chat.waitFor();
     assert.equal(await selectedSession.getAttribute('data-row-key'), session);

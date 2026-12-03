@@ -7,6 +7,7 @@ import {
   assetCreationsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary, type AssetUpdateDetail,
   type AssetUpdateSummary, type MetricProposalDetail, type MetricProposalSummary, type ReviewDecision, type ReviewRequest,
 } from './review-api.ts';
+import { WorkbenchEmpty } from './workbench-empty.tsx';
 
 export const reviewStatus = { pending: '待审', applying: '批准待结算', applied: '已批准', rejected: '已拒绝' };
 const priority = { applying: 0, pending: 1, applied: 2, rejected: 2 };
@@ -74,7 +75,9 @@ export function ReviewStatus({ status }: { status: keyof typeof reviewStatus }) 
   return <span className="sw-status" data-status={status}>{reviewStatus[status]}</span>;
 }
 
-export function ProposalReviews({ kind, rememberSelection = false }: { kind: keyof typeof panels; rememberSelection?: boolean }) {
+export function ProposalReviews({ kind, rememberSelection = false, onOpenConversation }: {
+  kind: keyof typeof panels; rememberSelection?: boolean; onOpenConversation: () => void;
+}) {
   const { path, title, region, list: listLabel } = panels[kind];
   const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -85,14 +88,16 @@ export function ProposalReviews({ kind, rememberSelection = false }: { kind: key
     priority[a.status] - priority[b.status] || b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
 
   return (
-    <section className="sw-review-workbench" aria-label={region} style={{ marginTop: 28, maxWidth: 1120, borderTop: line, paddingTop: 20 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
-        <h2 style={heading}>{title}</h2>
+    <section className="sw-page sw-review-workbench" aria-label={region}>
+      <header className="sw-page-title">
+        <h2>{title}</h2>
         <Button variant="outline" size="sm" disabled={saving} onClick={refresh}>刷新提案</Button>
-      </div>
-      {list.error && <p className="sw-error" role="alert" style={text}>无法读取提案。{list.error}</p>}
-      {!list.error && !records && <p role="status">正在读取{title}…</p>}
-      {records?.length === 0 && <p style={{ color: subdued }}>暂无{title}。</p>}
+      </header>
+      {list.error && <WorkbenchEmpty title="无法读取提案。" description={list.error} error
+        action="重试读取提案" onAction={refresh} disabled={saving} />}
+      {!list.error && !records && <p className="sw-loading" role="status">正在读取{title}…</p>}
+      {records?.length === 0 && <WorkbenchEmpty title={`暂无${title}。`} description={`在原生会话中提交${title}。`}
+        action="打开原生会话" onAction={onOpenConversation} />}
       {!!records?.length && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24, marginTop: 12, alignItems: 'flex-start' }}>
           <ul aria-label={listLabel} style={{ flex: '1 1 225px', listStyle: 'none', margin: 0, padding: 0 }}>

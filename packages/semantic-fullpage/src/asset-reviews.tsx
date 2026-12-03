@@ -4,18 +4,21 @@ import { ProposalDetails, ReviewStatus, useWorkbenchQuery } from '../../semantic
 import {
   assetCreationsPath, assetUpdatesPath, type AssetCreationSummary, type AssetUpdateSummary,
 } from '../../semantic-plugin/src/review-api.ts';
+import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 
 export const assetReviewKind = { asset: '创建', 'asset-update': '更新' };
 const priority = { applying: 0, pending: 1, applied: 2, rejected: 2 };
 const reviewPaths = { asset: assetCreationsPath, 'asset-update': assetUpdatesPath };
+const filters = { all: '全部', open: '待审及待结算', closed: '已结算' };
 
-export function AssetReviews({ active, selected, onSelect, onSettled }: {
+export function AssetReviews({ active, selected, onSelect, onSettled, onOpenConversation }: {
   active: boolean;
   selected: string;
   onSelect: (value: string) => void;
   onSettled: () => void;
+  onOpenConversation: () => void;
 }) {
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState<keyof typeof filters>('all');
   const [listRevision, setListRevision] = useState(0);
   const [detailRevision, setDetailRevision] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -43,6 +46,8 @@ export function AssetReviews({ active, selected, onSelect, onSettled }: {
     setDetailRevision((revision) => revision + 1);
   };
   const loading = !creations.error && !creations.data || !updates.error && !updates.data;
+  const errors = [creations.error && `创建提案：${creations.error}`, updates.error && `更新提案：${updates.error}`].filter(Boolean);
+  const showDetail = records.length > 0 || !!(path && id && (loading || errors.length));
 
   return (
     <section className="sw-page" aria-label="资产审批">
@@ -50,18 +55,22 @@ export function AssetReviews({ active, selected, onSelect, onSettled }: {
         <h2>资产审批</h2>
         <Button variant="outline" size="sm" disabled={saving} onClick={refresh}>刷新提案</Button>
       </header>
-      <div className="sw-split">
+      <div className="sw-split" data-empty={!showDetail || undefined}>
         <div className="sw-index">
           <label className="sw-field">审批状态
-            <select value={filter} onChange={(event) => setFilter(event.target.value)}>
-              <option value="all">全部</option><option value="open">待审及待结算</option><option value="closed">已结算</option>
+            <select value={filter} onChange={(event) => setFilter(event.target.value as keyof typeof filters)}>
+              {Object.entries(filters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
-          {creations.error && <p className="sw-error" role="alert">无法读取创建提案。{creations.error}</p>}
-          {updates.error && <p className="sw-error" role="alert">无法读取更新提案。{updates.error}</p>}
-          {loading && <p role="status">正在读取提案…</p>}
-          {!loading && !records.length && <p>没有符合条件的提案。</p>}
-          <ul aria-label="资产提案列表">
+          {!!errors.length && <WorkbenchEmpty title="无法读取资产提案。" description={errors.join('\n')} error
+            action="重试读取提案" onAction={refresh} disabled={saving} />}
+          {loading && <p className="sw-loading" role="status">正在读取提案…</p>}
+          {!loading && !errors.length && !records.length && (filter === 'all'
+            ? <WorkbenchEmpty title="暂无资产提案。" description="在原生会话中提交资产创建或更新提案。"
+                action="打开原生会话" onAction={onOpenConversation} />
+            : <WorkbenchEmpty title="没有符合条件的提案。" description={`当前筛选为「${filters[filter]}」。`}
+                action="查看全部提案" onAction={() => setFilter('all')} />)}
+          {!!records.length && <ul aria-label="资产提案列表">
             {records.map((record) => {
               const value = `${record.kind}:${record.id}`;
               return <li key={record.id}>
@@ -76,9 +85,9 @@ export function AssetReviews({ active, selected, onSelect, onSettled }: {
                 </button>
               </li>;
             })}
-          </ul>
+          </ul>}
         </div>
-        <section className="sw-sheet" aria-label="提案详情">
+        <section className="sw-sheet" aria-label="提案详情" hidden={!showDetail}>
           {path && id
             ? <ProposalDetails key={selected} path={path} id={id} revision={detailRevision} showAssetDiff saving={saving}
                 setSaving={setSaving} refresh={() => { refresh(); onSettled(); }} />

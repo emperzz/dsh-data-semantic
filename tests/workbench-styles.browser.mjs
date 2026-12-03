@@ -51,6 +51,19 @@ async function assertNativeStyles(locator) {
   assert.deepEqual(withWorkbench, hostOnly);
 }
 
+async function dragBoundary(page, handle, distance) {
+  const box = await handle.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + 30;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + distance, y, { steps: 5 });
+  assert.equal(await handle.getAttribute('data-dragging'), 'true');
+  assert.equal(await handle.evaluate((element) => getComputedStyle(element.closest('.sw-frame').querySelector('.sw-content')).transitionProperty), 'none');
+  await page.mouse.up();
+  await handle.locator('xpath=self::*[not(@data-dragging)]').waitFor();
+}
+
 function readVisuals(reviews) {
   const border = (element) => getComputedStyle(element).borderBottomWidth;
   const background = (element) => getComputedStyle(element).backgroundColor;
@@ -101,13 +114,19 @@ test('the full-page workbench follows the DSH theme beside the native session', 
   const asset = {
     schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
     table_name: 'orders', source_system: 'mysql', description: 'Legacy order description',
-    columns: [{ name: 'id', data_type: 'bigint', field_id: '01K00000000000000000000001', notes: 'Old column note' }],
+    columns: [
+      { name: 'id', data_type: 'bigint', field_id: '01K00000000000000000000001', notes: 'Old column note' },
+      { name: 'parent_id', data_type: 'bigint', field_id: '01K00000000000000000000001', nullable: true },
+    ],
   };
   store.create('asset', asset);
   const model = await proposalModel(t, {
     'submit-update': {
       asset_id: asset.id, proposal: {
-        description: null, usage_notes: ['Use for order counts'], columns: [{ ...asset.columns[0], notes: 'Verified column note' }],
+        description: null, usage_notes: ['Use for order counts'], columns: [
+          { ...asset.columns[0], notes: 'Verified column note' },
+          { ...asset.columns[1], nullable: false },
+        ],
       },
       rationale: 'Original evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }],
     },
@@ -143,6 +162,18 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     const nativeNewSession = page.locator('.sw-native-sidebar')
       .getByRole('button', { name: 'New session', exact: true }).filter({ hasText: 'New Session' });
     const selector = reviews.getByRole('combobox', { name: '审批状态' });
+
+    // The side-by-side track still fits with a 400px center at 800px.
+    await page.setViewportSize({ width: 800, height: 900 });
+    await page.locator('.sw-frame[data-narrow]').waitFor();
+    const narrowCenter = await page.getByRole('main', { name: '语义工作区' }).boundingBox();
+    const narrowChat = await chat.boundingBox();
+    assert(narrowCenter.width >= 400);
+    assert(narrowChat.width >= 300);
+    assert(narrowCenter.x + narrowCenter.width <= narrowChat.x + 1);
+    await reply.waitFor();
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.locator('.sw-frame:not([data-narrow])').waitFor();
 
     // The full-page entry injects the shared content and its shell styles once.
     const shared = page.locator('style[data-semantic-workbench-style]');
@@ -205,6 +236,127 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     await chooseTheme(page, 'Light');
     assert.notEqual(await approvedBackground(), palettes[0].status);
     await reply.waitFor();
+
+    const sidebar = page.getByRole('separator', { name: '调整侧栏宽度' });
+    const right = page.getByRole('separator', { name: '调整会话栏宽度' });
+    const size = async (handle) => Number(await handle.getAttribute('aria-valuenow'));
+    const initialSidebar = await size(sidebar);
+    const initialRight = await size(right);
+    await dragBoundary(page, sidebar, 40);
+    assert.equal(await size(sidebar), initialSidebar + 40);
+    await dragBoundary(page, right, -50);
+    assert.equal(await size(right), initialRight + 50);
+    await right.press('ArrowLeft');
+    assert((await size(right)) > initialRight + 50);
+    assert.equal(await right.evaluate((element) => element === document.activeElement), true);
+    const savedRight = await size(right);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByRole('button', { name: '收起会话', exact: true }).click();
+    assert.equal(await page.locator('.sw-content').evaluate((element) => getComputedStyle(element).transitionProperty), 'none');
+    await page.getByRole('button', { name: '展开会话', exact: true }).click();
+    assert.equal((await chat.boundingBox()).width, savedRight);
+    await page.setViewportSize({ width: 1100, height: 900 });
+    await right.locator('xpath=self::*[@aria-valuenow="380"]').waitFor();
+    assert.equal((await page.getByRole('main', { name: '语义工作区' }).boundingBox()).width, 400);
+    assert.equal((await chat.boundingBox()).width, 380);
+    await right.click();
+    await right.press('End');
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.reload();
+    await reply.waitFor();
+    assert.equal(await size(sidebar), initialSidebar + 40);
+    assert.equal(await size(right), savedRight);
+
+    const borderWidth = () => page.locator('.sw-sidebar').evaluate((element) => getComputedStyle(element).borderInlineEndWidth);
+    assert.equal(await borderWidth(), '1px');
+    const nativeToggle = page.locator('.sw-native-sidebar [data-sidebar-toggle]');
+    await nativeToggle.click();
+    await page.locator('.sw-frame[data-sidebar-collapsed]').waitFor();
+    assert.equal(await borderWidth(), '0px');
+    await nativeToggle.click();
+    await sidebar.waitFor();
+    assert.equal(await borderWidth(), '1px');
+    assert.equal(await size(sidebar), initialSidebar + 40);
+    assert.equal(await navigation.evaluate((element) => getComputedStyle(element).borderBottomWidth), '0px');
+    assert.equal(await navigation.locator('button > svg').count(), 3);
+
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await chat.getByRole('button', { name: 'Open right sidebar', exact: true }).click();
+    const dock = page.locator('.sw-rightbar');
+    await dock.getByRole('button', { name: 'Collapse right sidebar', exact: true }).waitFor();
+    assert((await page.getByRole('main', { name: '语义工作区' }).boundingBox()).width >= 400);
+    await reviews.getByRole('heading', { name: '资产审批' }).waitFor();
+    await dock.getByRole('button', { name: 'Collapse right sidebar', exact: true }).click();
+
+    await page.setViewportSize({ width: 390, height: 850 });
+    const trigger = page.getByRole('button', { name: '导航', exact: true });
+    const mask = page.locator('.sw-drawer-mask');
+    await trigger.click();
+    await mask.waitFor();
+    const drawer = page.getByRole('dialog', { name: '工作台侧栏' });
+    await drawer.waitFor();
+    assert.equal(await drawer.evaluate((element) => element.contains(document.activeElement)), true);
+    if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'workbench-narrow-drawer.png') });
+    await page.keyboard.press('Escape');
+    await mask.waitFor({ state: 'hidden' });
+    assert.equal(await trigger.evaluate((element) => element === document.activeElement), true);
+    await trigger.click();
+    await mask.click({ position: { x: 380, y: 400 } });
+    await mask.waitFor({ state: 'hidden' });
+    assert.equal(await trigger.evaluate((element) => element === document.activeElement), true);
+
+    await trigger.click();
+    await navigation.getByRole('button', { name: '资产审批', exact: true }).click();
+    await drawer.waitFor({ state: 'hidden' });
+    await diff.getByRole('row').filter({ hasText: 'parent_id' }).waitFor();
+    assert.equal((await page.getByRole('main', { name: '语义工作区' }).boundingBox()).width, 390);
+    if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'workbench-narrow-review.png') });
+    await page.getByRole('button', { name: '展开会话', exact: true }).click();
+    await reply.waitFor();
+    await trigger.click();
+    await navigation.getByRole('button', { name: '资产目录', exact: true }).click();
+    const directory = page.getByRole('region', { name: '资产目录' });
+    await directory.getByRole('button', { name: /analytics\.orders/u }).click();
+    await directory.getByRole('button', { name: '编辑资产', exact: true }).click();
+    const description = directory.getByRole('textbox', { name: '描述', exact: true });
+    await description.fill('Draft description');
+    await trigger.click();
+    await navigation.getByRole('button', { name: '资产审批', exact: true }).click();
+    await diff.getByRole('row').filter({ hasText: 'parent_id' }).waitFor();
+    await trigger.click();
+    await navigation.getByRole('button', { name: '资产目录', exact: true }).click();
+    assert.equal(await description.inputValue(), 'Draft description');
+    if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'workbench-narrow-asset.png') });
+    const catalogRoute = '**/api/semantic-workbench.assets';
+    await page.route(catalogRoute, (route) => route.fulfill({ status: 503 }));
+    await directory.getByRole('button', { name: '刷新资产列表', exact: true }).click();
+    await directory.getByRole('alert').filter({ hasText: '无法读取资产目录' }).waitFor();
+    await description.fill('Draft retained during a list error');
+    await page.unroute(catalogRoute);
+    await directory.getByRole('button', { name: '重试读取资产', exact: true }).click();
+    await directory.getByRole('button', { name: /analytics\.orders/u }).waitFor();
+    assert.equal(await description.inputValue(), 'Draft retained during a list error');
+
+    // Keep the locked host running and omit only its conversation slot entry.
+    const batch = await page.evaluate(() => new URL(window.__DSH_BOOT__.batches
+      .find(({ entries }) => entries.includes('@deepseek-ai/dsh-client-ui-conversation')).url, document.baseURI).href);
+    await page.route(batch, async (route) => {
+      const response = await route.fetch();
+      const script = await response.text();
+      const registration = 'name:`main`,key:`conversation`';
+      assert.equal(script.split(registration).length, 2);
+      await route.fulfill({ response, body: script.replace(registration, 'name:`main`,key:`test-unavailable-conversation`') });
+    });
+    await page.getByRole('button', { name: '展开会话', exact: true }).click();
+    await page.reload();
+    await chat.getByText('原生会话暂不可用。', { exact: true }).waitFor();
+    await directory.getByRole('heading', { name: '资产目录' }).waitFor();
+    await trigger.click();
+    await navigation.getByRole('button', { name: '资产审批', exact: true }).click();
+    await reviews.getByRole('heading', { name: '资产审批' }).waitFor();
+    await trigger.click();
+    await chooseTheme(page, 'Dark');
   } finally {
     await browser.close();
   }
