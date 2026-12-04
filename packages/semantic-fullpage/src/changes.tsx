@@ -12,6 +12,8 @@ import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-ed
 import { AssetReviewFields } from './asset-form.tsx';
 import { postObject } from './knowledge-object-form.tsx';
 import { ObjectUsage } from './knowledge-object-usage.tsx';
+import { ProposalBatches } from './proposal-batches.tsx';
+import { AutoReviewSettings } from './auto-review-policy.tsx';
 
 const priority = { applying: 0, pending: 1, applied: 2, rejected: 2, withdrawn: 2, superseded: 2 };
 const documentTypes = { all: '全部', asset: '资产', field: '字段', domain: '领域卡', metric: '指标' };
@@ -34,6 +36,7 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
   const [revision, setRevision] = useState(0);
   const [saving, setSaving] = useState(false);
   const [proposer, setProposer] = useState('');
+  const [view, setView] = useState<'records' | 'batches' | 'policy'>('records');
   const listTitle = useRef<HTMLHeadingElement>(null);
   const detailTitle = useRef<HTMLButtonElement>(null);
   const lastRow = useRef<HTMLButtonElement | null>(null);
@@ -71,6 +74,10 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
   }, [showDetail, selected]);
 
   const clear = () => { setType('all'); setStatus('all'); setProposer(''); };
+  function switchView(next: typeof view) {
+    setView(next);
+    refresh();
+  }
   const settled = (documentType?: ChangeRecord['document']['type']) => {
     refresh();
     if (documentType === 'asset' || kind === 'asset' || kind === 'asset-update' || kind === 'asset-edit') onAssetSettled();
@@ -83,6 +90,17 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
         <h2 ref={listTitle} tabIndex={-1}>{recordStatus === 'pending' ? '待审变更' : '变更'}</h2>
         <Button type="button" variant="outline" size="sm" disabled={list.refreshing} onClick={refresh}>刷新</Button>
       </header>
+      <nav className="sw-change-views" aria-label="变更视图">
+        <Button type="button" variant={view === 'records' ? 'primary' : 'outline'} size="sm"
+          aria-pressed={view === 'records'} onClick={() => switchView('records')}>变更记录</Button>
+        <Button type="button" variant={view === 'batches' ? 'primary' : 'outline'} size="sm"
+          aria-pressed={view === 'batches'} onClick={() => switchView('batches')}>批量提案</Button>
+        <Button type="button" variant={view === 'policy' ? 'primary' : 'outline'} size="sm"
+          aria-pressed={view === 'policy'} onClick={() => switchView('policy')}>自动审批设置</Button>
+      </nav>
+      {view === 'batches' && <ProposalBatches revision={revision} onRefresh={refresh} onOpenChange={onSelect} />}
+      {view === 'policy' && <AutoReviewSettings revision={revision} onRefresh={refresh} />}
+      {view === 'records' && <>
       <div className="sw-changes-filters">
         <label className="sw-field">文档类型
           <select value={documentType} onChange={(event) => setType(event.target.value)}>
@@ -135,11 +153,14 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
               })}</tbody>
             </table>
           </div>}
+      </>}
     </div>
     {showDetail && <section className="sw-sheet sw-review-workbench" aria-label="提案详情">
       <header className="sw-changes-header">
         <Button ref={detailTitle} type="button" variant="outline" size="sm" disabled={saving}
-          onClick={() => { restoreListFocus.current = true; onSelect(''); }}>返回变更列表</Button>
+          onClick={() => { restoreListFocus.current = true; onSelect(''); }}>
+          {view === 'batches' ? '返回批量提案' : '返回变更列表'}
+        </Button>
         <Button type="button" variant="outline" size="sm" disabled={saving} onClick={refresh}>刷新</Button>
       </header>
       {path

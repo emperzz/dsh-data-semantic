@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
+
+const session = 'test-session';
+const asset = {
+  schema_version: '4.1', id: 'analytics.orders', database: 'analytics', kind: 'table',
+  table_name: 'orders', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: '01K00000000000000000000002' }],
+};
+const field = { schema_version: '4.1', id: '01K00000000000000000000003', name: 'order_id', semantic_type: 'identifier' };
+const update = { key: 'orders', kind: 'asset', operation: 'update', asset_id: asset.id,
+  rationale: 'Confirmed by owner', proposal: { description: 'Order facts' } };
+const creation = { key: 'field', kind: 'field', operation: 'create', field, rationale: 'Document ID' };
+const enabled = { enabled: true, operation: 'update', assetIds: [asset.id], dimensions: ['description'] };
+
+function setup(t) {
+  const root = mkdtempSync(join(tmpdir(), 'semantic-batch-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new KnowledgeStore(root);
+  store.create('field', { ...field, id: asset.columns[0].field_id, name: 'id' });
+  store.create('asset', asset);
+  return { root, store };
+}
+
+test('batch binds the session, stable keys and input across restarts and retries only failed items', (t) => {
+  const { root, store } = setup(t);
+  const open = store.submitAssetUpdate({ assetId: asset.id, dshSessionId: session, proposer: 'assistant',
+    proposal: { description: 'Other request' }, rationale: 'Other request' });
+  const invalid = { ...update, key: 'invalid', review: { by: 'owner' } };
+  const first = store.submitProposalBatch(session, 'batch-1', [creation, update, invalid]);
+  assert.deepEqual(first.items.map(({ status, retryable }) => [status, retryable]),
+    [['pending', false], ['failed', true], ['failed', false]]);
+  assert.equal(first.items[1].diagnostics[0].code, 'ASSET_UPDATE_PENDING');
+  const restarted = new KnowledgeStore(root);
+  assert.deepEqual(restarted.getProposalBatch(first.id), first);
+  assert.throws(() => restarted.submitProposalBatch(session, 'batch-1', [creation, invalid, { ...update, rationale: 'Different' }]),
+    (error) => error.diagnostics[0].code === 'BATCH_REQUEST_CONFLICT');
+  assert.throws(() => restarted.submitProposalBatch(session, 'duplicate', [update, update]),
+    (error) => error.diagnostics[0].code === 'BATCH_METADATA');
+  restarted.rejectAssetUpdate(open.id, { by: 'owner' });
+  const retried = restarted.retryProposalBatchItem(first.id, update.key);
+  assert.equal(retried.items[1].status, 'pending');
+  const repeated = restarted.submitProposalBatch(session, 'batch-1', [{ ...update }, invalid, creation]);
+  assert.deepEqual(repeated, retried);
+  assert.equal(repeated.items[0].changeId, first.items[0].changeId);
+  assert.equal(restarted.listWorkbenchChanges().length, 3);
+  assert.notEqual(restarted.submitProposalBatch('another-session', 'batch-1', [creation]).id, first.id);
+});
+
+test('owner policy is opt-in, checks exact assets and full dimensions, and preserves the decided version', (t) => {
+  const { root, store } = setup(t);
+  const other = { ...asset, id: 'analytics.returns', table_name: 'returns' };
+  const third = { ...asset, id: 'analytics.items', table_name: 'items' };
+  store.create('asset', other);
+  store.create('asset', third);
+  const original = store.getAutoReviewPolicy();
+  assert.equal(original.enabled, false);
+  const pending = store.submitProposalBatch(session, 'disabled', [{ ...update, asset_id: third.id }]);
+  assert.equal(pending.items[0].status, 'pending');
+  const policy = store.saveAutoReviewPolicy(enabled, original.version, { by: 'owner', owner: true });
+  assert.throws(() => store.saveAutoReviewPolicy(enabled, original.version, { by: 'owner', owner: true }),
+    (error) => error.diagnostics[0].code === 'AUTO_REVIEW_POLICY_CONFLICT');
+  const result = store.submitProposalBatch(session, 'enabled', [update, creation, { ...update, key: 'other', asset_id: other.id }]);
+  assert.deepEqual(result.items.map(({ status }) => status), ['automatic-applied', 'pending', 'pending'], JSON.stringify(result.items));
+  const applied = store.getAssetUpdate(result.items[0].changeId);
+  assert.equal(applied.review.automatic, true);
+  assert.equal(applied.review.policy.version, policy.version);
+  assert.equal(applied.review.policy.configured_by, 'owner');
+  assert.deepEqual(applied.apply.before, asset);
+  assert.equal(applied.apply.after.description, update.proposal.description);
+  const outside = store.submitProposalBatch(session, 'outside-dimension', [
+    { ...update, proposal: { description: 'More facts', display_name: 'Orders' } },
+  ]);
+  assert.equal(outside.items[0].status, 'pending');
+  store.rejectAssetUpdate(outside.items[0].changeId, { by: 'owner' });
+  store.saveAutoReviewPolicy({ ...enabled, enabled: false }, policy.version, { by: 'owner', owner: true });
+  const stopped = store.submitProposalBatch(session, 'stopped', [{ ...update, proposal: { description: 'New order facts' } }]);
+  assert.equal(stopped.items[0].status, 'pending', JSON.stringify(stopped.items));
+  assert.equal(store.getProposalBatch(result.id).items[0].status, 'automatic-applied');
+  assert.equal(store.getAssetUpdate(applied.id).review.policy.version, policy.version);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+function interruptBatch(root, stage) {
+  const crashed = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs';
+    import { basename, dirname } from 'node:path';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { KnowledgeStore } from 'dsh-semantic-core';
+    const [root, stage, input] = process.argv.slice(1);
+    const rename = fs.renameSync;
+    let assetPublished = false;
+    fs.renameSync = (from, to) => {
+      const kind = basename(dirname(to));
+      if ((stage === 'receipt' && kind === '.proposal-batches') ||
+          (stage === 'before-asset' && kind === 'assets') ||
+          (stage === 'before-settlement' && kind === 'changes' && assetPublished)) process.exit(42);
+      rename(from, to);
+      if (kind === 'assets') assetPublished = true;
+    };
+    syncBuiltinESMExports();
+    new KnowledgeStore(root).submitProposalBatch('test-session', 'interrupted', [JSON.parse(input)]);
+  `, root, stage, JSON.stringify(update)], { encoding: 'utf8' });
+  assert.equal(crashed.status, 42, crashed.stderr);
+  rmdirSync(join(root, '.write-lock'));
+}
+
+test('a published proposal without its receipt is recovered without re-evaluating it against a later policy', (t) => {
+  const { root, store } = setup(t);
+  interruptBatch(root, 'receipt');
+  const [original] = store.listAssetUpdates();
+  store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  const batch = store.submitProposalBatch(session, 'interrupted', [update]);
+  assert.equal(batch.items[0].status, 'pending');
+  assert.equal(batch.items[0].changeId, original.id);
+  assert.deepEqual(store.listAssetUpdates(), [original]);
+  assert.deepEqual(store.get('asset', asset.id), asset);
+});
+
+for (const stage of ['before-asset', 'before-settlement']) {
+  test(`automatic approval interrupted at ${stage} retains its original decision after disabling the policy`, (t) => {
+    const { root, store } = setup(t);
+    const policy = store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+    interruptBatch(root, stage);
+    const [batch] = store.listProposalBatches();
+    const [item] = batch.items;
+    assert.equal(item.status, 'applying');
+    assert.equal(item.retryable, false);
+    const original = store.getAssetUpdate(item.changeId);
+    assert.equal(original.review.policy.version, policy.version);
+    store.saveAutoReviewPolicy({ ...enabled, enabled: false }, policy.version, { by: 'owner', owner: true });
+    assert.equal(store.submitProposalBatch(session, 'interrupted', [update]).items[0].status, 'applying');
+    const applied = store.approveAssetUpdate(item.changeId, { by: 'different owner', note: 'Resume' });
+    assert.deepEqual(applied.review, original.review);
+    assert.deepEqual(applied.apply, original.apply);
+    assert.deepEqual(store.approveAssetUpdate(item.changeId, { by: 'different owner' }), applied);
+    assert.equal(store.getProposalBatch(batch.id).items[0].status, 'automatic-applied');
+    assert.equal(store.listAssetUpdates().length, 1);
+    assert.equal(validateCatalog(root).ok, true);
+  });
+}
+
+test('no-op, targeted column patches and previously accepted items stay in human review', (t) => {
+  const { store } = setup(t);
+  const before = store.submitProposalBatch(session, 'previously-accepted', [update]);
+  const policy = store.saveAutoReviewPolicy({ ...enabled, dimensions: ['description', 'columns'] }, null, { by: 'owner', owner: true });
+  assert.deepEqual(store.submitProposalBatch(session, 'previously-accepted', [update]), before);
+  store.approveAssetUpdate(before.items[0].changeId, { by: 'owner' });
+  const noOp = store.submitAssistantAssetUpdate({ dshSessionId: session, assetId: asset.id,
+    rationale: update.rationale, proposal: update.proposal, requestId: 'no-op' });
+  assert.equal(noOp.record.status, 'pending');
+  assert.equal(noOp.diagnostics[0].code, 'ASSET_UPDATE_NO_CHANGE');
+  store.rejectAssetUpdate(noOp.record.id, { by: 'owner' });
+  const targeted = store.submitAssistantAssetUpdate({ dshSessionId: session, assetId: asset.id,
+    rationale: update.rationale, proposal: { columns: [{ ...asset.columns[0], notes: 'New DDL notes' }] },
+    columnPatch: [{ name: 'id', property: 'notes', before: null, after: 'New DDL notes' }] });
+  assert.equal(targeted.record.status, 'pending');
+  assert.equal(store.getAutoReviewPolicy().version, policy.version);
+});
+
+test('batch normalizes JSON equally on first submission and replay, and can retry a missing reference', (t) => {
+  const { root, store } = setup(t);
+  const related = { schema_version: '1.0', id: '01K00000000000000000000004', title: 'Related card',
+    summary: 'Related context', status: 'active', body: 'Related context' };
+  const subject = { ...related, id: '01K00000000000000000000005', title: 'Subject card', related_cards: [related.id] };
+  const entries = [
+    { key: 'domain', kind: 'domain', operation: 'create', domain: subject, rationale: 'Link to related context' },
+    { ...update, proposal: { description: -0 } },
+  ];
+  const batch = store.submitProposalBatch(session, 'normalize', entries);
+  assert.equal(batch.items[0].diagnostics[0].code, 'DOMAIN_UNKNOWN_RELATED_CARD');
+  assert.equal(batch.items[0].retryable, true);
+  assert.equal(batch.items[1].retryable, false);
+  const restarted = new KnowledgeStore(root);
+  assert.deepEqual(restarted.submitProposalBatch(session, 'normalize', entries), batch);
+  store.create('domain', related);
+  assert.equal(restarted.retryProposalBatchItem(batch.id, 'domain').items[0].status, 'pending');
+});

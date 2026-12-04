@@ -11,11 +11,12 @@ import { assetProposalTool } from './asset-proposal-tool.ts';
 import { assetUpdateTool, withdrawAssetUpdateTool } from './asset-update-tool.ts';
 import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
+import { proposalBatchTool } from './proposal-batch-tool.ts';
 import {
   assetCreationsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
   type AssetUpdateCheck, type AssetUpdateDetail, type AssetUpdateRequest, type AssetUpdateSummary, type AssetEditorDetail,
   type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
-  changesPath, maintenancePath, type WorkbenchChangeSummary,
+  changesPath, maintenancePath, proposalBatchesPath, autoReviewPolicyPath, type WorkbenchChangeSummary,
   assetBindingsPath, assetValidationPath,
   knowledgeObjectsPath, knowledgeObjectValidationPath, knowledgeProposalPaths, type KnowledgeObjectKind,
   type KnowledgeObjectDetail, type KnowledgeObjectSummary, type KnowledgeObjectUsage, type KnowledgeProposalDetail, type WorkbenchDiagnostic,
@@ -59,8 +60,9 @@ function storageFailure(error: unknown, method: string): Response {
   const code = diagnostics[0]?.code;
   const status = code === 'ASSET_CREATION_NOT_FOUND' || code === 'METRIC_PROPOSAL_NOT_FOUND' ||
       code === 'ASSET_UPDATE_NOT_FOUND' || code === 'ASSET_EDIT_NOT_FOUND' ||
-      code === 'KNOWLEDGE_EDIT_NOT_FOUND' || code === 'KNOWLEDGE_PROPOSAL_NOT_FOUND' || code === 'MAINTENANCE_NOT_FOUND' ? 404
-    : code === 'ASSET_UPDATE_AUTHORIZATION' ? 403
+      code === 'KNOWLEDGE_EDIT_NOT_FOUND' || code === 'KNOWLEDGE_PROPOSAL_NOT_FOUND' ||
+      code === 'MAINTENANCE_NOT_FOUND' || code === 'BATCH_NOT_FOUND' ? 404
+    : code === 'ASSET_UPDATE_AUTHORIZATION' || code === 'AUTO_REVIEW_AUTHORIZATION' ? 403
     : code === 'CATALOG_BUSY' || code === 'STORAGE_PATH_OCCUPIED' ||
         code?.startsWith('ASSET_CREATION_') || code?.startsWith('METRIC_PROPOSAL_') ||
         code === 'KNOWLEDGE_PROPOSAL_PENDING' || ['MAINTENANCE_STALE', 'MAINTENANCE_TARGET_OCCUPIED',
@@ -402,6 +404,44 @@ async function knowledgeValidationRequest(request: Request, store: KnowledgeStor
   }
 }
 
+const batchId = /^[a-f0-9]{64}$/u;
+
+async function proposalBatchRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+  try {
+    if (request.method === 'GET') {
+      const id = new URL(request.url).searchParams.get('id');
+      if (id === null) return json(store.listProposalBatches());
+      const batch = store.getProposalBatch(id);
+      return batch ? json(batch) : json({ message: '找不到批量提案。' }, 404);
+    }
+    if (!isJsonRequest(request)) return json({ message: '需要 JSON 请求。' }, 415);
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!body || typeof body !== 'object' || Object.keys(body).length !== 2 ||
+        !('id' in body) || typeof body.id !== 'string' || !batchId.test(body.id) ||
+        !('key' in body) || typeof body.key !== 'string' || !body.key.trim() || body.key.length > 128) {
+      return json({ message: '批次条目重试请求无效。' }, 400);
+    }
+    return json(store.retryProposalBatchItem(body.id, body.key));
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
+}
+
+async function autoReviewPolicyRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+  try {
+    if (request.method === 'GET') return json(store.getAutoReviewPolicy());
+    if (!isJsonRequest(request)) return json({ message: '需要 JSON 请求。' }, 415);
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!body || typeof body !== 'object' || Object.keys(body).length !== 2 || !('scope' in body) ||
+        !('version' in body) || (body.version !== null && (typeof body.version !== 'string' || !changeId.test(body.version)))) {
+      return json({ message: '自动审批设置请求无效。' }, 400);
+    }
+    return json(store.saveAutoReviewPolicy(body.scope, body.version, { by: owner, owner: true }));
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
+}
+
 export function apply(ctx: Context, config: Config): void {
   if (typeof config?.catalogRoot !== 'string' || !isAbsolute(config.catalogRoot)) {
     throw new Error('semantic-workbench requires an absolute catalogRoot');
@@ -411,6 +451,7 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.tools.register(assetProposalTool(store));
   ctx.tools.register(assetUpdateTool(store));
+  ctx.tools.register(proposalBatchTool(store));
   ctx.tools.register(withdrawAssetUpdateTool(store));
   ctx.tools.register(metricProposalTool(store));
   for (const kind of ['field', 'domain'] as const) ctx.tools.register(knowledgeProposalTool(store, kind));
@@ -459,6 +500,12 @@ export function apply(ctx: Context, config: Config): void {
     requestBody: 'buffered',
     fetch: async (request) => changesRequest(request, store),
   });
+  for (const [path, handler] of [[proposalBatchesPath, proposalBatchRequest], [autoReviewPolicyPath, autoReviewPolicyRequest]] as const) {
+    ctx.connection.fetch.register({
+      path: `/${path}`, methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: (request) => handler(request, store),
+    });
+  }
   ctx.connection.fetch.register({
     path: `/${maintenancePath}`,
     methods: ['GET', 'POST'],

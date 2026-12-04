@@ -32,3 +32,6 @@ export type { MetricProposalInput, MetricProposalRecord } from "./changes/metric
 export { KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate } from "./changes/knowledge-object.ts";
 export type { KnowledgeEditRecord, KnowledgeObjectKind, KnowledgeProposalKind, KnowledgeProposalRecord } from "./changes/knowledge-object.ts";
 export { PROPOSAL_KEYS } from "./changes/keys.ts";
+export type {
+  AutoReviewPolicy, AutoReviewPolicyInput, ProposalBatchItem, ProposalBatchResult, ProposalBatchStatus, ProposalDiagnostic,
+} from "./changes/proposal-batch.ts";

@@ -203,6 +203,13 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
           </p>
           {record.review && <>
             <p className="sw-review-text sw-review-subdued">{record.review.by} · <time dateTime={record.review.at}>{dateLabel(record.review.at)}</time></p>
+            {record.review.automatic && <p className="sw-review-text">
+              {record.status === 'applying' ? '自动批准待结算' : '已自动应用'}
+              {record.review.policy && <> · 所有者策略 <code>{record.review.policy.version}</code>
+                {' · '}{record.review.policy.configured_by}
+                {' · '}<time dateTime={record.review.policy.configured_at}>{dateLabel(record.review.policy.configured_at)}</time>
+              </>}
+            </p>}
             {record.review.note && <p className="sw-review-text">{record.review.note}</p>}
           </>}
           {record.withdrawal && <>

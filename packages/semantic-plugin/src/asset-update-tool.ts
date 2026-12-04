@@ -1,13 +1,14 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { KnowledgeStorageError, type KnowledgeStore } from 'dsh-semantic-core';
 import { evidenceParameter, rationaleParameter } from './proposal-tool-parameters.ts';
+import { proposalBatchLabels } from './review-api.ts';
 
 const columnValue = { required: true, oneOf: [{ type: 'string' }, { type: 'boolean' }, { type: 'null' }] } as const;
 
 export function assetUpdateTool(store: KnowledgeStore) {
   return defineTool({
     name: 'submit_asset_update',
-    description: 'Propose changes to an existing asset for human review in the Semantic Workbench.',
+    description: 'Submit changes to an existing asset for review in the Semantic Workbench. The owner policy determines whether a proposal can be automatically approved.',
     parameters: {
       asset_id: { type: 'string', required: true, description: 'The ID of an existing asset.' },
       proposal: {
@@ -33,11 +34,13 @@ export function assetUpdateTool(store: KnowledgeStore) {
         properties: {
           id: { type: 'string', required: true },
           asset_id: { type: 'string', required: true },
-          status: { type: 'string', required: true, const: 'pending' },
+          status: { type: 'string', required: true, enum: ['pending', 'applying', 'applied', 'rejected', 'withdrawn', 'superseded', 'automatic-applied'] },
+          diagnostics: { type: 'array', items: { type: 'string' } },
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: `Update proposal ${value.id} for ${value.asset_id} is pending human review in 语义工作台.`,
+        type: 'text', text: [`资产更新提案 ${value.id} · ${value.asset_id} · ${proposalBatchLabels[value.status]}`,
+          ...(value.diagnostics ?? [])].join('\n'),
       }],
     },
     async execute({ asset_id, proposal, rationale, evidence, column_patch, request_id, replaces, ...extra }, exec) {
@@ -47,9 +50,11 @@ export function assetUpdateTool(store: KnowledgeStore) {
       if (!dshSessionId) throw new Error('submit_asset_update requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const record = store.submitAssetUpdate({ assetId: asset_id, proposal, rationale, evidence,
-          columnPatch: column_patch, requestId: request_id, replaces, proposer: 'dsh-assistant', dshSessionId });
-        return { id: record.id, asset_id: record.document.id, status: 'pending' as const };
+        const { record, diagnostics } = store.submitAssistantAssetUpdate({ assetId: asset_id, proposal, rationale, evidence,
+          columnPatch: column_patch, requestId: request_id, replaces, dshSessionId });
+        return { id: record.id, asset_id: record.document.id,
+          status: record.status === 'applied' && record.review?.automatic ? 'automatic-applied' as const : record.status,
+          ...(diagnostics.length ? { diagnostics: diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')) } : {}) };
       } catch (error) {
         if (!(error instanceof KnowledgeStorageError)) throw error;
         throw new Error(error.diagnostics.map((item) =>

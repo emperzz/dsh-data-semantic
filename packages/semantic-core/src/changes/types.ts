@@ -36,6 +36,11 @@ export interface ChangeReview {
   note?: string;
   /** True when the server applied the proposal without a human confirmation. */
   automatic?: boolean;
+  policy?: {
+    version: string;
+    configured_by: string;
+    configured_at: string;
+  };
 }
 
 export interface ChangeApply {

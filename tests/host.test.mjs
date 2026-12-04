@@ -228,6 +228,61 @@ test('metric tool only proposes in a session and metric review requires the owne
   assert.deepEqual(store.get('metric', metric.id), metric);
 });
 
+test('the DSH owner controls auto-review and C4 proposals remain pending in both submission paths', async (t) => {
+  const { catalogRoot, connection, shared, tools, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  const api = 'http://127.0.0.1/api/semantic-workbench.';
+  const get = (path, peer = connection.browserPeer) => shared.fetch(new Request(api + path), peer);
+  const post = (path, body, peer = connection.browserPeer) => shared.fetch(new Request(api + path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), peer);
+  const policyPath = 'auto-review-policy';
+  const batchPath = 'proposal-batches';
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  const asset = { schema_version: '4.1', id: 'analytics.orders', table_name: 'orders', kind: 'table', database: 'analytics',
+    source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] };
+  store.create('field', field);
+  store.create('asset', asset);
+  const { version, enabled } = await (await get(policyPath)).json();
+  assert.equal(enabled, false);
+  const body = { version, scope: { enabled: true, operation: 'update', assetIds: [asset.id], dimensions: ['description'] } };
+  assert.equal((await get(policyPath, guest)).status, 403);
+  assert.equal((await post(policyPath, body, guest)).status, 403);
+  assert.equal((await post(policyPath, { ...body, by: 'forged' })).status, 400);
+  assert.equal((await post(policyPath, { ...body, scope: { ...body.scope, operation: 'create' } })).status, 422);
+  assert.equal((await post(policyPath, { ...body, scope: { ...body.scope, dimensions: ['id'] } })).status, 422);
+  const policy = await (await post(policyPath, body)).json();
+  assert.equal(policy.configuredBy, 'dsh-owner');
+  assert.equal((await post(policyPath, body)).status, 409);
+  const exec = { agent: { session: { id: 'dsh-auto-review-session' } }, signal: new AbortController().signal };
+  const batch = tools.get('submit_proposal_batch');
+  const single = tools.get('submit_asset_update');
+  const metricTool = tools.get('submit_metric_proposal');
+  const metric = { schema_version: '3.0', id: '01K00000000000000000000002', name: 'Order count',
+    type: 'atomic', calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } };
+  const metricArgs = { operation: 'create', metric, rationale: 'Register metric' };
+  const assetArgs = { asset_id: asset.id, proposal: { description: 'Verified source facts' }, rationale: 'Verified source' };
+  await assert.rejects(single.execute({ ...assetArgs, automatic: true }, exec), /automatic/u);
+  const result = await single.execute({ ...assetArgs, request_id: 'standalone' }, exec);
+  assert.equal(result.status, 'automatic-applied');
+  assert.deepEqual(await single.execute({ ...assetArgs, request_id: 'standalone' }, exec), result);
+  assert.equal(store.getAssetUpdate(result.id).review.policy.version, policy.version);
+  const receipt = await batch.execute({ batch_key: 'c4', entries: [
+    { key: 'metric', kind: 'metric', ...metricArgs },
+    { key: 'forged', kind: 'asset', operation: 'update', ...assetArgs, review: { by: 'dsh-owner' } },
+  ] }, exec);
+  assert.deepEqual(receipt.items.map(({ status }) => status), ['pending', 'failed']);
+  assert.equal((await get(batchPath, guest)).status, 403);
+  assert.equal((await post(batchPath, { id: receipt.id, key: 'metric' }, guest)).status, 403);
+  assert.deepEqual(await (await get(`${batchPath}?id=${receipt.id}`)).json(), receipt);
+  const standalone = await metricTool.execute({ ...metricArgs, metric: { ...metric,
+    id: '01K00000000000000000000003', name: 'Return count' } }, exec);
+  assert.equal(standalone.status, 'pending');
+  assert.equal(store.list('metric').length, 0);
+});
+
 test('the owner can query binding availability and validate an asset draft without writing', async (t) => {
   const { catalogRoot, connection, shared, mount } = await setup(t);
   await mount().await();

@@ -162,6 +162,16 @@
         "automatic": {
           "type": "boolean",
           "description": "Server applied the proposal without a human confirmation."
+        },
+        "policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "configured_by", "configured_at"],
+          "properties": {
+            "version": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
+            "configured_by": { "type": "string", "pattern": "\\S" },
+            "configured_at": { "type": "string", "format": "date-time" }
+          }
         }
       }
     },
@@ -190,6 +200,27 @@
     }
   },
   "allOf": [
+    {
+      "if": {
+        "required": ["review"],
+        "properties": { "review": { "type": "object", "required": ["policy"] } }
+      },
+      "then": {
+        "required": ["apply", "proposal_base"],
+        "properties": {
+          "document": { "type": "object", "properties": { "type": { "const": "asset" } } },
+          "operation": { "const": "update" },
+          "origin": { "const": "agent" },
+          "status": { "enum": ["applying", "applied"] },
+          "review": {
+            "type": "object",
+            "required": ["automatic"],
+            "properties": { "automatic": { "const": true }, "outcome": { "const": "approved" } }
+          }
+        },
+        "not": { "anyOf": [{ "required": ["column_patch"] }, { "required": ["replaces"] }] }
+      }
+    },
     {
       "if": { "required": ["workflow"], "properties": { "workflow": { "const": "document-maintenance" } } },
       "then": {
@@ -301,8 +332,14 @@
             "type": "object",
             "properties": {
               "by": { "type": "string", "pattern": "\\S" },
-              "outcome": { "enum": ["approved", "approved_with_edits", "rejected"] },
-              "automatic": { "const": false }
+              "outcome": { "enum": ["approved", "approved_with_edits", "rejected"] }
+            },
+            "if": {
+              "required": ["automatic"],
+              "properties": { "automatic": { "const": true } }
+            },
+            "then": {
+              "required": ["policy"]
             }
           },
           "apply": { "$ref": "#/$defs/AssetUpdateSnapshots" }

@@ -1,6 +1,6 @@
 import type {
   AssetCreationRecord, AssetEditRecord, AssetUpdateDiagnostic, AssetUpdatePreflight, AssetUpdateRecord,
-  KnowledgeObjectKind, KnowledgeProposalRecord, MetricProposalRecord,
+  KnowledgeObjectKind, KnowledgeProposalRecord, MetricProposalRecord, ProposalBatchStatus,
 } from 'dsh-semantic-core';
 export type { KnowledgeObjectKind } from 'dsh-semantic-core';
 
@@ -12,6 +12,12 @@ export const assetValidationPath = 'api/semantic-workbench.asset-validation';
 export const assetsPath = 'api/semantic-workbench.assets';
 export const metricProposalsPath = 'api/semantic-workbench.metric-proposals';
 export const changesPath = 'api/semantic-workbench.changes';
+export const proposalBatchesPath = 'api/semantic-workbench.proposal-batches';
+export const autoReviewPolicyPath = 'api/semantic-workbench.auto-review-policy';
+export const proposalBatchLabels: Record<ProposalBatchStatus, string> = {
+  unsubmitted: '待提交', failed: '失败', pending: '待审', applying: '待恢复', 'automatic-applied': '已自动应用',
+  applied: '已批准', rejected: '已拒绝', withdrawn: '已撤回', superseded: '已替代',
+};
 export const maintenancePath = 'api/semantic-workbench.document-maintenance';
 export const knowledgeObjectsPath = 'api/semantic-workbench.knowledge-objects';
 export const knowledgeObjectValidationPath = 'api/semantic-workbench.knowledge-object-validation';
