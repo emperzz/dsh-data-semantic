@@ -46,6 +46,133 @@ function submit(store, proposal = { description: "Assistant description" }) {
   return store.submitAssetUpdate({ ...metadata, proposal });
 }
 
+function submitColumn(store) {
+  return store.submitAssetUpdate({
+    ...metadata, proposal: { columns: [{ ...asset.columns[0], notes: "From DDL" }] },
+    columnPatch: [{ name: "id", property: "notes", before: null, after: "From DDL" }],
+  });
+}
+
+test("targeted column approval merges into the live asset and audits its actual snapshots", (t) => {
+  const { root, store } = catalog(t);
+  const pending = submitColumn(store);
+  const live = { ...humanAsset, columns: [{ ...asset.columns[0], data_type: "integer" }] };
+  store.editAsset({ ...edit, after: live });
+  const check = store.preflightAssetUpdate(pending.id);
+  assert.equal(check.ok, true);
+  assert.deepEqual(check.candidate, { ...live, columns: [{ ...live.columns[0], notes: "From DDL" }] });
+  const applied = store.approveAssetUpdate(pending.id, { ...reviewer, basis: check.basis });
+  assert.deepEqual(applied.apply.before, live);
+  assert.deepEqual(applied.apply.after, check.candidate);
+  assert.deepEqual(applied.proposal_base, asset);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+test("a targeted proposal declares the exact property delta and keeps submitted column membership", (t) => {
+  const { store } = catalog(t);
+  const proposal = { columns: [{ ...asset.columns[0], notes: "DDL note" }] };
+  const change = { name: "id", property: "notes", before: null, after: "DDL note" };
+  for (const invalid of [
+    { proposal, columnPatch: [{ ...change, before: "Not in the baseline" }] },
+    { proposal: { columns: [...proposal.columns, { ...asset.columns[0], name: "id_copy" }] }, columnPatch: [change] },
+    { proposal, columnPatch: [change, change] },
+  ]) {
+    assert.throws(() => store.submitAssetUpdate({ ...metadata, ...invalid }), hasCode("CHANGE_INVALID_COLUMN_PATCH"));
+  }
+  assert.deepEqual(store.listAssetUpdates(), []);
+});
+
+test("column conflicts expose the instance path and all values without publishing", (t) => {
+  const { store, path } = catalog(t);
+  const pending = submitColumn(store);
+  store.editAsset({ ...edit, after: { ...asset, columns: [{ ...asset.columns[0], notes: "Human notes" }] } });
+  const bytes = readFileSync(path);
+  const check = store.preflightAssetUpdate(pending.id);
+  assert.equal(check.ok, false);
+  const conflict = check.diagnostics.find((item) => item.code === "ASSET_UPDATE_COLUMN_CONFLICT");
+  assert.equal(conflict.path, "/columns/0/notes");
+  assert.deepEqual(conflict.columnConflict, { name: "id", property: "notes", before: null, current: "Human notes", after: "From DDL" });
+  assert.throws(() => store.approveAssetUpdate(pending.id, { ...reviewer, basis: "0".repeat(64) }),
+    hasCode("ASSET_UPDATE_COLUMN_CONFLICT"));
+  assert.deepEqual(readFileSync(path), bytes);
+});
+
+test("a targeted review draft cannot replace fields changed after its editor opened", (t) => {
+  const { store } = catalog(t);
+  const pending = submitColumn(store);
+  const base = store.preflightAssetUpdate(pending.id).candidate;
+  const draft = { ...base, columns: [{ ...base.columns[0], notes: "Reviewed" }] };
+  assert.equal(store.preflightAssetUpdate(pending.id, draft, base).ok, true);
+  store.editAsset(edit);
+  const stale = store.preflightAssetUpdate(pending.id, draft, base);
+  assert.equal(stale.ok, false);
+  assert.equal(stale.diagnostics[0].code, "ASSET_UPDATE_DRAFT_CONFLICT");
+  assert.equal(store.get("asset", asset.id).display_name, humanAsset.display_name);
+});
+
+test("edited approval protects its candidate and directory basis and preserves submitted evidence", (t) => {
+  const { root, store } = catalog(t);
+  const pending = submit(store);
+  const first = store.preflightAssetUpdate(pending.id);
+  const after = { ...first.candidate, description: "Reviewer description" };
+  assert.throws(() => store.approveAssetUpdate(pending.id, { ...reviewer, candidate: after, basis: first.basis }),
+    hasCode("ASSET_UPDATE_PREFLIGHT_CONFLICT"));
+  const edited = store.preflightAssetUpdate(pending.id, after);
+  store.create("field", { ...field, name: "customer_id", id: "01K00000000000000000000002" });
+  assert.throws(() => store.approveAssetUpdate(pending.id, { ...reviewer, candidate: after, basis: edited.basis }),
+    hasCode("ASSET_UPDATE_PREFLIGHT_CONFLICT"));
+  assert.equal(store.preflightAssetUpdate(pending.id, asset).ok, false);
+  const fresh = store.preflightAssetUpdate(pending.id, after);
+  const applied = store.approveAssetUpdate(pending.id, { ...reviewer, candidate: after, basis: fresh.basis });
+  assert.equal(applied.review.outcome, "approved_with_edits");
+  assert.deepEqual(applied.proposal, pending.proposal);
+  assert.deepEqual(applied.evidence, pending.evidence);
+  assert.deepEqual(applied.apply.after, after);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+test("an update with no effective differences stays available for rejection", (t) => {
+  const { store } = catalog(t);
+  const pending = submit(store, { description: asset.description });
+  const result = store.preflightAssetUpdate(pending.id);
+  assert.equal(result.ok, false);
+  assert.equal(result.diagnostics[0].code, "ASSET_UPDATE_NO_CHANGE");
+  assert.throws(() => store.approveAssetUpdate(pending.id, reviewer), hasCode("ASSET_UPDATE_NO_CHANGE"));
+  assert.equal(store.rejectAssetUpdate(pending.id, reviewer).status, "rejected");
+});
+
+test("only the originating session or owner can withdraw or replace a pending asset update", (t) => {
+  const { root, store, changePath } = catalog(t);
+  const pending = submit(store);
+  const wrong = { sessionId: "other", by: "assistant" };
+  const actor = { sessionId: metadata.dshSessionId, by: "assistant" };
+  assert.throws(() => store.withdrawAssetUpdate(pending.id, wrong), hasCode("ASSET_UPDATE_AUTHORIZATION"));
+  const replacement = { ...metadata, proposal: { description: "Replacement" }, replaces: pending.id, requestId: "replacement-1" };
+  assert.throws(() => store.submitAssetUpdate({ ...replacement, dshSessionId: wrong.sessionId }),
+    hasCode("ASSET_UPDATE_AUTHORIZATION"));
+  const bytes = readFileSync(changePath(pending.id));
+  assert.throws(() => store.submitAssetUpdate({ ...replacement, proposal: { description: false } }),
+    (error) => error.diagnostics?.length > 0);
+  assert.throws(() => store.submitAssetUpdate({ ...replacement, proposal: { description: asset.description } }),
+    hasCode("ASSET_UPDATE_NO_CHANGE"));
+  assert.deepEqual(readFileSync(changePath(pending.id)), bytes);
+  assert.equal(store.getAssetUpdate(pending.id).status, "pending");
+  const next = store.submitAssetUpdate(replacement);
+  assert.deepEqual(store.submitAssetUpdate(replacement), next);
+  assert.throws(() => store.submitAssetUpdate({ ...replacement, proposal: { description: "Different" } }),
+    hasCode("ASSET_UPDATE_REQUEST_CONFLICT"));
+  const original = store.getAssetUpdate(pending.id);
+  assert.equal(original.status, "superseded");
+  assert.equal(original.superseded_by, next.id);
+  assert.equal(next.replaces, pending.id);
+  assert.throws(() => store.approveAssetUpdate(pending.id, reviewer), hasCode("ASSET_UPDATE_REVIEW_CONFLICT"));
+  const withdrawn = store.withdrawAssetUpdate(next.id, actor);
+  assert.equal(withdrawn.status, "withdrawn");
+  assert.deepEqual(store.withdrawAssetUpdate(next.id, actor), withdrawn);
+  assert.equal(store.getAssetUpdate(pending.id).status, "superseded");
+  assert.equal(validateCatalog(root).ok, true);
+});
+
 test("publishes an audited manual creation once without allowing generic audit writes", (t) => {
   const { root, store } = catalog(t);
   store.validateAssetDraft(undefined, newAsset);
@@ -201,7 +328,7 @@ test("invalid candidates and generic writes cannot change an asset or an audit",
   assert.throws(() => store.replace("change", changedEdit.id, { ...legacy, id: changedEdit.id }), hasCode("ASSET_UPDATE_WORKFLOW_REQUIRED"));
 });
 
-function interrupt(root, action, id, stage) {
+function interrupt(root, action, id, stage, payload = action === "approve" ? reviewer : edit) {
   const script = `
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
@@ -220,9 +347,70 @@ function interrupt(root, action, id, stage) {
     else store.editAsset(input);
   `;
   const result = spawnSync(process.execPath,
-    ["--input-type=module", "-e", script, root, action, id, String(stage), JSON.stringify(action === "approve" ? reviewer : edit)],
+    ["--input-type=module", "-e", script, root, action, id, String(stage), JSON.stringify(payload)],
     { cwd: repoRoot, encoding: "utf8" });
   assert.equal(result.status, 42, result.stderr);
+}
+
+test("resumes the first edited approval and blocks withdrawal and replacement during settlement", (t) => {
+  const { root, store, path } = catalog(t);
+  const pending = submitColumn(store);
+  store.editAsset(edit);
+  const base = store.preflightAssetUpdate(pending.id).candidate;
+  const candidate = { ...base, columns: [{ ...base.columns[0], notes: "Human checked" }] };
+  const check = store.preflightAssetUpdate(pending.id, candidate, base);
+  interrupt(root, "approve", pending.id, 3, { ...reviewer, candidate, draftBase: base, basis: check.basis });
+  rmdirSync(join(root, ".write-lock"));
+  const published = readFileSync(path);
+  const applying = store.getAssetUpdate(pending.id);
+  assert.equal(applying.status, "applying");
+  assert.equal(applying.review.outcome, "approved_with_edits");
+  assert.deepEqual(applying.apply.before, humanAsset);
+  assert.deepEqual(applying.apply.after, candidate);
+  assert.throws(() => store.withdrawAssetUpdate(pending.id, { by: "owner", owner: true }),
+    hasCode("ASSET_UPDATE_REVIEW_CONFLICT"));
+  assert.throws(() => store.submitAssetUpdate({ ...metadata, proposal: { description: "Replace" },
+    requestId: "applying-replacement", replaces: pending.id }), hasCode("ASSET_UPDATE_REPLACEMENT_CONFLICT"));
+  const applied = store.approveAssetUpdate(pending.id, { by: "other" });
+  assert.deepEqual(applied, { ...applying, status: "applied" });
+  assert.deepEqual(store.approveAssetUpdate(pending.id, reviewer), applied);
+  assert.deepEqual(readFileSync(path), published);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+for (const published of [false, true]) {
+  test(`replacement is retryable after interruption ${published ? "after" : "before"} the successor becomes visible`, (t) => {
+    const { root, store, changePath } = catalog(t);
+    const pending = submit(store);
+    const bytes = readFileSync(changePath(pending.id));
+    const input = { ...metadata, replaces: pending.id, proposal: { description: "Replacement" }, requestId: "atomic-replacement" };
+    const script = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { KnowledgeStore } from "dsh-semantic-core";
+      const [root, published, payload] = process.argv.slice(1);
+      const link = fs.linkSync;
+      fs.linkSync = (source, target) => {
+        if (published === "true") link(source, target);
+        process.exit(42);
+      };
+      syncBuiltinESMExports();
+      new KnowledgeStore(root).submitAssetUpdate(JSON.parse(payload));
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, root, String(published), JSON.stringify(input)],
+      { cwd: repoRoot, encoding: "utf8" });
+    assert.equal(result.status, 42, result.stderr);
+    assert.deepEqual(readFileSync(changePath(pending.id)), bytes);
+    const first = store.listAssetUpdates().filter(({ status }) => status === "pending");
+    assert.equal(first.length, 1);
+    assert.equal(first[0].id === pending.id, !published);
+    rmdirSync(join(root, ".write-lock"));
+    const retried = store.submitAssetUpdate(input);
+    if (published) assert.deepEqual(retried, first[0]);
+    assert.equal(store.getAssetUpdate(pending.id).superseded_by, retried.id);
+    assert.deepEqual(store.listAssetUpdates().filter(({ status }) => status === "pending"), [retried]);
+    assert.equal(validateCatalog(root).ok, true);
+  });
 }
 
 for (const [action, stage, published] of [["approve", 2, false], ["approve", 3, true], ["edit", 1, false], ["edit", 2, true]]) {

@@ -503,4 +503,26 @@ test('asset update and manual edit bind the DSH session and owner separately', a
   assert.equal(stale.status, 409);
   assert.equal((await stale.json()).diagnostics[0].code, 'ASSET_UPDATE_BASE_CONFLICT');
   assert.equal((await call('asset-updates', { id, decision: 'reject' })).status, 200);
+  const targeted = await tool.execute({
+    ...args, proposal: { columns: [{ ...asset.columns[0], notes: 'DDL note' }] },
+    column_patch: [{ name: 'id', property: 'notes', before: null, after: 'DDL note' }], request_id: 'column-1',
+  }, exec);
+  assert.notEqual(targeted.id, id);
+  const preflight = { id: targeted.id, decision: 'preflight' };
+  assert.equal((await call('asset-updates', preflight, guest)).status, 403);
+  const ready = await (await call('asset-updates', preflight)).json();
+  assert.equal(ready.ok, true);
+  assert.equal(ready.candidate.columns[0].notes, 'DDL note');
+  assert.equal((await call('asset-updates', { id: targeted.id, decision: 'approve' })).status, 409);
+  const body = { id: targeted.id, decision: 'replace', requestId: 'owner-1', rationale: 'Updated source',
+    proposal: { description: 'Owner replacement' } };
+  assert.equal((await call('asset-updates', { ...body, by: 'forged' })).status, 400);
+  const replacement = await (await call('asset-updates', body)).json();
+  assert.equal(replacement.replaces, targeted.id);
+  assert.equal(replacement.proposer, 'dsh-owner');
+  assert.deepEqual(await (await call('asset-updates', body)).json(), replacement);
+  assert.equal((await (await call('asset-updates?id=' + targeted.id)).json()).status, 'superseded');
+  const withdrawal = await (await call('asset-updates', { id: replacement.id, decision: 'withdraw' })).json();
+  assert.equal(withdrawal.status, 'withdrawn');
+  assert.equal(withdrawal.withdrawal.by, 'dsh-owner');
 });

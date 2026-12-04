@@ -4,7 +4,9 @@ export type ChangeStatus =
   | "pending"
   | "applying"
   | "applied"
-  | "rejected";
+  | "rejected"
+  | "withdrawn"
+  | "superseded";
 
 export type ChangeOrigin = "human" | "agent";
 
@@ -85,6 +87,11 @@ export interface ChangeRecord {
   proposal?: ProposalMap;
   proposal_base?: ProposalMap;
   column_patch?: AssetColumnChange[];
+  request_id?: string;
+  replaces?: string;
+  /** Derived from the successor record when reading a catalog. */
+  superseded_by?: string;
+  withdrawal?: { by: string; at: string; session_id?: string; note?: string };
   import_fields?: ProposalMap[];
   import_metrics?: MetricDocument[];
   import_dependencies?: ImportDependency[];

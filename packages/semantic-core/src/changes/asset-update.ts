@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
+import { isPlainObject } from "../document.ts";
 import { IDENTITY_KEYS } from "./keys.ts";
 import { applyDimensionPatch } from "./proposal-keys.ts";
-import type { ChangeApply, ChangeEvidence, ChangeRecord, ProposalMap } from "./types.ts";
+import type { ChangeApply, ChangeEvidence, ChangeRecord, ColumnConflict, ProposalMap } from "./types.ts";
+import type { CatalogDiagnostic } from "../catalog/types.ts";
+import type { AssetCreationReviewInput } from "./asset-creation.ts";
 
 export interface AssetUpdateInput {
   assetId: string;
@@ -10,7 +13,29 @@ export interface AssetUpdateInput {
   rationale: string;
   evidence?: ChangeEvidence[];
   dshSessionId: string;
+  columnPatch?: unknown;
+  requestId?: string;
+  replaces?: string;
+  replacementBase?: unknown;
 }
+
+export type AssetUpdateActor = { by: string; owner: true } | { by: string; sessionId: string; owner?: never };
+export type AssetUpdateApproval = AssetCreationReviewInput & {
+  candidate?: unknown;
+  draftBase?: unknown;
+  basis?: string;
+  requireBasis?: boolean;
+};
+export type AssetUpdateDiagnostic = CatalogDiagnostic & {
+  columnConflict?: ColumnConflict;
+};
+export type AssetUpdatePreflight = {
+  candidate?: ProposalMap;
+  before?: ProposalMap;
+  diagnostics: readonly AssetUpdateDiagnostic[];
+  candidateSource?: string;
+  edited?: boolean;
+} & ({ ok: true; basis: string } | { ok: false; basis?: never });
 
 export interface AssetEditInput {
   id: string;
@@ -59,4 +84,11 @@ export function assetUpdateCandidate(record: AssetUpdateRecord): ProposalMap {
 
 export function changedAssetIdentity(before: ProposalMap, after: ProposalMap): string | undefined {
   return IDENTITY_KEYS.asset.find((key) => !isDeepStrictEqual(before[key], after[key]));
+}
+
+export function sameAssetColumnOrder(before: ProposalMap, after: ProposalMap): boolean {
+  const names = (columns: unknown) => Array.isArray(columns)
+    ? columns.map((column: unknown) => isPlainObject(column) ? column.name : undefined)
+    : undefined;
+  return isDeepStrictEqual(names(before.columns), names(after.columns));
 }

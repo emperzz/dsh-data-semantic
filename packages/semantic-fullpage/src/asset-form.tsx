@@ -7,7 +7,7 @@ import { formatJsonPointer, parseJsonPointer } from '../../semantic-core/src/mod
 import { sameValue } from '../../semantic-plugin/src/review-diff.ts';
 import { assetModel, resolveAssetPath } from '../../semantic-plugin/src/asset-metadata.ts';
 import {
-  requestWorkbench, useWorkbenchQuery, WorkbenchRequestError, type WorkbenchDiagnostic,
+  requestWorkbench, useWorkbenchQuery, WorkbenchRequestError, type ReviewEditorProps, type WorkbenchDiagnostic,
 } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import { assetBindingsPath, assetEditsPath, assetValidationPath, type AssetBindings, type AssetEditorDetail } from '../../semantic-plugin/src/review-api.ts';
 import { AssetBindingPicker } from './asset-binding-picker.tsx';
@@ -298,6 +298,37 @@ export function MutationError({ error, fieldForPath, onLocate }: {
   );
 }
 
+function assetFieldForPath(root: HTMLElement | null, path: string): HTMLElement | null {
+  const segments = parseJsonPointer(path);
+  const match = segments && resolveAssetPath(path);
+  if (!root || !segments || !match) return null;
+
+  for (let depth = segments.length; depth > 0; depth -= 1) {
+    const pointer = formatJsonPointer(segments.slice(0, depth));
+    const selector = `[data-field-path="${CSS.escape(pointer)}"]`;
+    const field = root.querySelector<HTMLElement>(`:is(input, textarea, select, button)${selector}`) ??
+      root.querySelector<HTMLElement>(selector);
+    if (field) return field;
+  }
+  return root.querySelector<HTMLElement>(`[data-model-group="${CSS.escape(match.group.id)}"]`);
+}
+
+export function AssetReviewFields({ value, update, location, disabled }: ReviewEditorProps) {
+  const fields = useRef<HTMLFieldSetElement>(null);
+  const references = useWorkbenchQuery<AssetBindings>(assetBindingsPath, 0);
+  useEffect(() => {
+    if (!location) return;
+    const target = assetFieldForPath(fields.current, location.path);
+    const section = target?.closest<HTMLDetailsElement>('.sw-edit-section');
+    if (section) section.open = true;
+    target?.scrollIntoView({ block: 'center' });
+    target?.focus({ preventScroll: true });
+  }, [location]);
+  return <fieldset ref={fields} className="sw-form-fields" disabled={disabled}>
+    <AssetFields values={value} update={update} references={references} creating={false} candidateId={value.id} />
+  </fieldset>;
+}
+
 export function AssetForm({ detail, creating = false, busy, setBusy, reloading, reloadError, onSave, onCancel, onReload }: {
   detail: AssetEditorDetail; busy: boolean; setBusy: (value: boolean) => void;
   creating?: boolean; reloading?: boolean; reloadError?: string;
@@ -342,19 +373,7 @@ export function AssetForm({ detail, creating = false, busy, setBusy, reloading, 
   }, [assetId, candidate, checkRevision]);
 
   function fieldForPath(path: string): HTMLElement | null {
-    const root = form.current;
-    const segments = parseJsonPointer(path);
-    const match = segments && resolveAssetPath(path);
-    if (!root || !segments || !match) return null;
-
-    for (let depth = segments.length; depth > 0; depth -= 1) {
-      const pointer = formatJsonPointer(segments.slice(0, depth));
-      const selector = `[data-field-path="${CSS.escape(pointer)}"]`;
-      const field = root.querySelector<HTMLElement>(`:is(input, textarea, select, button)${selector}`) ??
-        root.querySelector<HTMLElement>(selector);
-      if (field) return field;
-    }
-    return root.querySelector<HTMLElement>(`[data-model-group="${CSS.escape(match.group.id)}"]`);
+    return assetFieldForPath(form.current, path);
   }
 
   function locate(target: HTMLElement | null) {

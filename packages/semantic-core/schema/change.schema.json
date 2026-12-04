@@ -44,7 +44,7 @@
     },
     "status": {
       "type": "string",
-      "enum": ["pending", "applying", "applied", "rejected"]
+      "enum": ["pending", "applying", "applied", "rejected", "withdrawn"]
     },
     "origin": {
       "type": "string",
@@ -66,6 +66,19 @@
     },
     "proposal_base": {
       "type": "object"
+    },
+    "request_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+    "replaces": { "$ref": "#/properties/id" },
+    "withdrawal": {
+      "type": "object",
+      "required": ["by", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "by": { "type": "string", "pattern": "\\S" },
+        "at": { "type": "string", "format": "date-time" },
+        "session_id": { "type": "string", "pattern": "\\S" },
+        "note": { "type": "string", "pattern": "\\S" }
+      }
     },
     "column_patch": {
       "type": "array",
@@ -275,7 +288,6 @@
       },
       "then": {
         "required": ["dsh_session_id"],
-        "not": { "required": ["column_patch"] },
         "properties": {
           "proposal_base": { "$ref": "https://myceloom.local/schema/data-asset.schema.json" },
           "proposal": {
@@ -289,13 +301,32 @@
             "type": "object",
             "properties": {
               "by": { "type": "string", "pattern": "\\S" },
-              "outcome": { "enum": ["approved", "rejected"] },
+              "outcome": { "enum": ["approved", "approved_with_edits", "rejected"] },
               "automatic": { "const": false }
             }
           },
           "apply": { "$ref": "#/$defs/AssetUpdateSnapshots" }
         }
       }
+    },
+    {
+      "if": { "anyOf": [{ "required": ["request_id"] }, { "required": ["replaces"] }, { "required": ["withdrawal"] }] },
+      "then": {
+        "required": ["proposal_base"],
+        "properties": { "document": { "type": "object", "properties": { "type": { "const": "asset" } } } }
+      }
+    },
+    {
+      "if": { "required": ["replaces"] },
+      "then": { "required": ["request_id"] }
+    },
+    {
+      "if": { "properties": { "status": { "const": "withdrawn" } }, "required": ["status"] },
+      "then": {
+        "required": ["withdrawal"],
+        "not": { "anyOf": [{ "required": ["review"] }, { "required": ["apply"] }] }
+      },
+      "else": { "not": { "required": ["withdrawal"] } }
     },
     {
       "if": { "required": ["workflow"], "properties": { "workflow": { "const": "asset-edit" } } },
@@ -450,6 +481,14 @@
             "required": ["columns"],
             "properties": { "columns": { "type": "array" } }
           }
+        }
+      }
+    },
+    {
+      "if": { "required": ["column_patch", "proposal_base"] },
+      "then": {
+        "properties": {
+          "proposal": { "type": "object", "additionalProperties": false, "properties": { "columns": { "type": "array" } } }
         }
       }
     },

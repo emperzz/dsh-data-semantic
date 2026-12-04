@@ -110,6 +110,7 @@
 .sw-review-source .sw-review-list { padding-inline-start: 16px; }
 .sw-review-comparison { container-type: inline-size; }
 .sw-review-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.sw-review-main { min-width: 0; }
 .sw-review-grid .sw-diff, .sw-review-inspector > section {
   min-width: 0; border: 1px solid var(--sw-border); border-radius: var(--sw-radius-md);
   padding: 12px; background: var(--sw-surface);
@@ -224,6 +225,16 @@
 .sw-review-bar > div { min-width: 0; }
 .sw-review-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sw-review-decision { display: grid; gap: 8px; flex: 1 1 230px; max-width: 360px; }
+.sw-candidate-actions { margin-block: 12px; }
+.sw-review-candidate {
+  margin-block: 12px; padding: 12px;
+  border: 1px solid var(--sw-border); border-radius: var(--sw-radius-md);
+}
+.sw-review-candidate > h4 { margin: 0 0 8px; }
+.sw-column-conflict { margin: 6px 0 0; display: grid; gap: 4px; }
+.sw-column-conflict > div { display: grid; grid-template-columns: 3em minmax(0, 1fr); }
+.sw-column-conflict dt { font-weight: 600; }
+.sw-column-conflict dd, .sw-column-conflict pre { margin: 0; }
 
 /* ---------- asset definition ---------- */
 .sw-definition { display: grid; gap: 12px; min-width: 0; }

@@ -79,10 +79,14 @@ function Value({ value }: { value: unknown }) {
   return <pre>{JSON.stringify(value, null, 2)}</pre>;
 }
 
-export function ReviewComparison({ type, before, after, resultLabel, documents, feedback }: {
+export function ReviewComparison({ type, before, after, resultLabel, documents, editor, feedback, focusFeedback = true,
+  onLocateDiagnostic }: {
   type: ChangeDocumentType; before?: JsonObject; after: JsonObject; resultLabel: string;
   documents: ReactNode;
+  editor?: ReactNode;
   feedback?: { message: string; diagnostics: WorkbenchDiagnostic[] };
+  focusFeedback?: boolean;
+  onLocateDiagnostic?: (path: string) => void;
 }) {
   const groups = useMemo(() => groupChanges(compareSnapshots(before, after, type), type), [before, after, type]);
   const changes = useMemo(() => groups.flatMap(({ rows }) => rows), [groups]);
@@ -114,9 +118,11 @@ export function ReviewComparison({ type, before, after, resultLabel, documents, 
   }, [selection]);
 
   useLayoutEffect(() => {
-    feedbackPanel.current?.focus({ preventScroll: true });
-    feedbackPanel.current?.scrollIntoView({ block: 'nearest' });
-  }, [feedback?.message]);
+    if (focusFeedback) {
+      feedbackPanel.current?.focus({ preventScroll: true });
+      feedbackPanel.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [feedback?.message, focusFeedback]);
 
   const pick = (change: ReviewChange) => setSelection({ path: change.path, key: changeKey(change) });
   const step = (direction: number) => {
@@ -133,6 +139,7 @@ export function ReviewComparison({ type, before, after, resultLabel, documents, 
 
   return <div className="sw-review-comparison">
     <div className="sw-review-grid">
+      <div className="sw-review-main">
       <section aria-label={title} className="sw-diff">
         <header className="sw-diff-header">
           <h4>{title}</h4>
@@ -172,6 +179,8 @@ export function ReviewComparison({ type, before, after, resultLabel, documents, 
           </table>
         </>}
       </section>
+      {editor}
+      </div>
       <aside className="sw-review-inspector" aria-label="审阅检查">
         <section className="sw-review-location" aria-label={`定位到${resultLabel}`} tabIndex={-1}
           ref={inspection} data-review-path={location?.path}>
@@ -193,11 +202,17 @@ export function ReviewComparison({ type, before, after, resultLabel, documents, 
             [...scopes].map(([scope, entries]) => <div key={scope}>
               <strong>{scope}</strong>
               <ul className="sw-review-list">
-                {entries.map(({ source, path, message, candidate }, index) => <li key={index} className="sw-review-text">
+                {entries.map(({ source, path, message, candidate, columnConflict }, index) => <li key={index} className="sw-review-text">
                   {!candidate && source && <code>{source}{' '}</code>}
                   {candidate && path && path !== '/' && parseJsonPointer(path) ? <button type="button" className="sw-change-link"
-                    onClick={() => setSelection({ path })}>定位 {path}</button> : path && path !== '/' && <code>{path}</code>}
+                    onClick={() => onLocateDiagnostic ? onLocateDiagnostic(path) : setSelection({ path })}>定位 {path}</button>
+                    : path && path !== '/' && <code>{path}</code>}
                   {' '}{message}
+                  {columnConflict && <dl className="sw-column-conflict">
+                    <div><dt>预期</dt><dd><Value value={columnConflict.before ?? undefined} /></dd></div>
+                    <div><dt>当前</dt><dd><Value value={columnConflict.current ?? undefined} /></dd></div>
+                    <div><dt>提议</dt><dd><Value value={columnConflict.after ?? undefined} /></dd></div>
+                  </dl>}
                 </li>)}
               </ul>
             </div>)}

@@ -1,5 +1,28 @@
 import { isPlainObject } from "../document.ts";
 import { isDeepStrictEqual } from "node:util";
+import type { AssetColumnChange, ColumnConflict, ProposalMap, ScalarValue } from "./types.ts";
+
+export function projectAssetColumns(
+  asset: ProposalMap, patch: readonly AssetColumnChange[],
+): { candidate: ProposalMap; conflicts: (ColumnConflict & { path: string })[] } {
+  const columns: unknown[] = Array.isArray(asset.columns) ? [...asset.columns] : [];
+  const positions = positionsByName(columns);
+  const conflicts: (ColumnConflict & { path: string })[] = [];
+  for (const change of patch) {
+    const { name, property, before, after } = change;
+    const index = positions.get(name) ?? -1;
+    const column = columns[index];
+    const current = isPlainObject(column) ? (column[property] ?? null) as ScalarValue : null;
+    if (!isPlainObject(column) || current !== before) {
+      conflicts.push({ ...change, current, path: index < 0 ? "/columns" : `/columns/${index}/${property}` });
+      continue;
+    }
+    const next = { ...column, [property]: after };
+    if (after === null) delete next[property];
+    columns[index] = next;
+  }
+  return { candidate: { ...asset, columns }, conflicts };
+}
 
 function positionsByName(columns: readonly unknown[]): Map<string, number> {
   const positions = new Map<string, number>();

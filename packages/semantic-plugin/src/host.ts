@@ -5,20 +5,20 @@ import type {} from '@deepseek-ai/dsh-client-connection';
 import {
   assetUpdateCandidate, generateUlid, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, KnowledgeStore,
   KnowledgeStorageError, loadSchemaBundle, metricProposalCandidate, type ChangeRecord, type KnowledgeProposalKind,
-  type MaintenanceRequest,
+  type AssetUpdateDiagnostic, type MaintenanceRequest,
 } from 'dsh-semantic-core';
 import { assetProposalTool } from './asset-proposal-tool.ts';
-import { assetUpdateTool } from './asset-update-tool.ts';
+import { assetUpdateTool, withdrawAssetUpdateTool } from './asset-update-tool.ts';
 import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
 import {
   assetCreationsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
-  type AssetUpdateDetail, type AssetUpdateSummary, type AssetEditorDetail,
+  type AssetUpdateCheck, type AssetUpdateDetail, type AssetUpdateRequest, type AssetUpdateSummary, type AssetEditorDetail,
   type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
   changesPath, maintenancePath, type WorkbenchChangeSummary,
   assetBindingsPath, assetValidationPath,
   knowledgeObjectsPath, knowledgeObjectValidationPath, knowledgeProposalPaths, type KnowledgeObjectKind,
-  type KnowledgeObjectDetail, type KnowledgeObjectSummary, type KnowledgeObjectUsage, type KnowledgeProposalDetail,
+  type KnowledgeObjectDetail, type KnowledgeObjectSummary, type KnowledgeObjectUsage, type KnowledgeProposalDetail, type WorkbenchDiagnostic,
 } from './review-api.ts';
 export const name = 'semantic-workbench';
 export const inject = ['connection', 'tools'];
@@ -46,22 +46,69 @@ function isJsonRequest(request: Request): boolean {
   return request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
 }
 
+function workbenchDiagnostics(items: readonly AssetUpdateDiagnostic[], candidateSource?: string): WorkbenchDiagnostic[] {
+  return items.map((item) => ({
+    code: 'code' in item ? item.code : undefined, message: item.message, path: item.path, source: basename(item.source),
+    candidate: item.source === candidateSource || undefined, columnConflict: item.columnConflict,
+  }));
+}
+
 function storageFailure(error: unknown, method: string): Response {
   if (!(error instanceof KnowledgeStorageError)) return json({ message: '语义服务无法完成请求。' }, 500);
-  const diagnostics = error.diagnostics.map((item) => ({
-    code: 'code' in item ? item.code : undefined, message: item.message, path: item.path, source: basename(item.source),
-    candidate: item.source === error.candidateSource || undefined,
-  }));
+  const diagnostics = workbenchDiagnostics(error.diagnostics, error.candidateSource);
   const code = diagnostics[0]?.code;
   const status = code === 'ASSET_CREATION_NOT_FOUND' || code === 'METRIC_PROPOSAL_NOT_FOUND' ||
       code === 'ASSET_UPDATE_NOT_FOUND' || code === 'ASSET_EDIT_NOT_FOUND' ||
       code === 'KNOWLEDGE_EDIT_NOT_FOUND' || code === 'KNOWLEDGE_PROPOSAL_NOT_FOUND' || code === 'MAINTENANCE_NOT_FOUND' ? 404
+    : code === 'ASSET_UPDATE_AUTHORIZATION' ? 403
     : code === 'CATALOG_BUSY' || code === 'STORAGE_PATH_OCCUPIED' ||
         code?.startsWith('ASSET_CREATION_') || code?.startsWith('METRIC_PROPOSAL_') ||
         code === 'KNOWLEDGE_PROPOSAL_PENDING' || ['MAINTENANCE_STALE', 'MAINTENANCE_TARGET_OCCUPIED',
           'MAINTENANCE_REFERENCE', 'MAINTENANCE_OPEN_CHANGE'].includes(code ?? '') || code?.endsWith('_CONFLICT') ? 409
       : method === 'GET' || code?.startsWith('STORAGE_') ? 500 : 422;
   return json({ message: '语义服务无法完成请求。', diagnostics }, status);
+}
+
+function isAssetUpdateRequest(value: unknown): value is AssetUpdateRequest {
+  if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' || !changeId.test(value.id) ||
+      !('decision' in value)) return false;
+  const keys = Object.keys(value);
+  const accepts = (...allowed: string[]) => keys.every((key) => ['id', 'decision', ...allowed].includes(key));
+  const validNote = !('note' in value) || (typeof value.note === 'string' && Boolean(value.note.trim()));
+  switch (value.decision) {
+    case 'preflight': return accepts('candidate', 'draftBase');
+    case 'approve': return accepts('note', 'basis', 'candidate', 'draftBase') && validNote &&
+      (!('basis' in value) || (typeof value.basis === 'string' && /^[a-f0-9]{64}$/u.test(value.basis)));
+    case 'reject':
+    case 'withdraw': return accepts('note') && validNote;
+    case 'replace': return accepts('requestId', 'rationale', 'proposal', 'before') &&
+      'requestId' in value && typeof value.requestId === 'string' && Boolean(value.requestId.trim()) &&
+      'rationale' in value && typeof value.rationale === 'string' && Boolean(value.rationale.trim()) && 'proposal' in value;
+    default: return false;
+  }
+}
+
+function assetUpdateDecision(body: AssetUpdateRequest, store: KnowledgeStore): Response {
+  const actor = { by: owner, owner: true } as const;
+  switch (body.decision) {
+    case 'preflight': {
+      const { candidateSource, diagnostics, ...result } = store.preflightAssetUpdate(body.id, body.candidate, body.draftBase);
+      return json({ ...result, diagnostics: workbenchDiagnostics(diagnostics, candidateSource) } satisfies AssetUpdateCheck);
+    }
+    case 'approve': return json(store.approveAssetUpdate(body.id, {
+      by: owner, note: body.note, candidate: body.candidate, draftBase: body.draftBase, basis: body.basis, requireBasis: true,
+    }));
+    case 'reject': return json(store.rejectAssetUpdate(body.id, { by: owner, note: body.note }));
+    case 'withdraw': return json(store.withdrawAssetUpdate(body.id, actor, body.note));
+    case 'replace': {
+      const original = store.getAssetUpdate(body.id);
+      if (!original) return json({ message: '找不到资产更新提案。' }, 404);
+      return json(store.submitAssetUpdate({ assetId: original.document.id, dshSessionId: original.dsh_session_id,
+        proposer: owner, replaces: original.id, requestId: body.requestId, rationale: body.rationale,
+        proposal: body.proposal, replacementBase: body.before,
+      }, actor));
+    }
+  }
 }
 
 async function reviewRequest(request: Request, store: KnowledgeStore,
@@ -85,7 +132,7 @@ async function reviewRequest(request: Request, store: KnowledgeStore,
         }
         const record = store.getAssetUpdate(id);
         return record
-          ? json({ ...record, candidate: record.apply?.after ?? assetUpdateCandidate(record) } satisfies AssetUpdateDetail)
+          ? json({ ...record, candidate: assetUpdateCandidate(record) } satisfies AssetUpdateDetail)
           : json({ message: '找不到资产更新提案。' }, 404);
       }
       if (kind === 'metric') {
@@ -110,16 +157,14 @@ async function reviewRequest(request: Request, store: KnowledgeStore,
 
     if (!isJsonRequest(request)) return json({ message: '需要 JSON 审阅请求。' }, 415);
     const body: unknown = await request.json().catch(() => undefined);
+    if (kind === 'asset-update') {
+      return isAssetUpdateRequest(body) ? assetUpdateDecision(body, store) : json({ message: '审阅请求无效。' }, 400);
+    }
     if (!isReviewRequest(body)) return json({ message: '审阅请求无效。' }, 400);
 
     const review = { by: owner, note: body.note };
     if (kind === 'field' || kind === 'domain') {
       return json(store.reviewKnowledgeProposal(kind, body.id, review, body.decision === 'approve' ? 'approved' : 'rejected'));
-    }
-    if (kind === 'asset-update') {
-      return json(body.decision === 'approve'
-        ? store.approveAssetUpdate(body.id, review)
-        : store.rejectAssetUpdate(body.id, review));
     }
     if (kind === 'metric') {
       return json(body.decision === 'approve'
@@ -366,6 +411,7 @@ export function apply(ctx: Context, config: Config): void {
 
   ctx.tools.register(assetProposalTool(store));
   ctx.tools.register(assetUpdateTool(store));
+  ctx.tools.register(withdrawAssetUpdateTool(store));
   ctx.tools.register(metricProposalTool(store));
   for (const kind of ['field', 'domain'] as const) ctx.tools.register(knowledgeProposalTool(store, kind));
   for (const [kind, path] of [['asset', assetCreationsPath], ['asset-update', assetUpdatesPath],

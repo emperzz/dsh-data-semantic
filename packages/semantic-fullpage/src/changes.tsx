@@ -9,12 +9,14 @@ import {
 import { ReviewComparison } from '../../semantic-plugin/src/review-comparison.tsx';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-edit-history.tsx';
+import { AssetReviewFields } from './asset-form.tsx';
 import { postObject } from './knowledge-object-form.tsx';
 import { ObjectUsage } from './knowledge-object-usage.tsx';
 
-const priority = { applying: 0, pending: 1, applied: 2, rejected: 2 };
+const priority = { applying: 0, pending: 1, applied: 2, rejected: 2, withdrawn: 2, superseded: 2 };
 const documentTypes = { all: '全部', asset: '资产', field: '字段', domain: '领域卡', metric: '指标' };
-const statuses = { all: '全部', pending: '待审', applying: '待结算', applied: '已生效', rejected: '已拒绝' };
+const statuses = { all: '全部', pending: '待审', applying: '待结算', applied: '已生效', rejected: '已拒绝',
+  withdrawn: '已撤回', superseded: '已替代' };
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 
 function formatTime(value: string) {
@@ -143,6 +145,8 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
       {path
         ? <ProposalDetails key={selected} path={path} id={id} revision={revision}
             onOpenSourceSession={onOpenSourceSession} saving={saving} setSaving={setSaving} refresh={settled}
+            renderEditor={kind === 'asset-update' ? (props) => <AssetReviewFields {...props} /> : undefined}
+            onOpenRelated={(related) => onSelect(`asset-update:${related}`)}
             renderContext={kind === 'field' ? (record) => <FieldUsage key={record.document.id} id={record.document.id}
               published={record.operation === 'update' || record.status === 'applied'} revision={revision} onOpenAsset={onOpenAsset} /> : undefined} />
         : kind === 'asset-import' ? <AssetImportDetails key={selected} id={id} revision={revision} />

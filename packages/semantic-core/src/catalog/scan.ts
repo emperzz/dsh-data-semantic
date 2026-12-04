@@ -1,7 +1,10 @@
 
 import { join } from "node:path";
+import { isAssetUpdateProposal } from "../changes/asset-update.ts";
+import type { ChangeRecord } from "../changes/types.ts";
 import { asString, isPlainObject } from "../document.ts";
 import { buildEntryIndex } from "../fs/entry-index.ts";
+import { isCanonicalIdFileName } from "../fs/file-names.ts";
 import { readYamlDirectory, type YamlWrite } from "../fs/yaml-directory.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import type { SchemaBundle } from "../validation/types.ts";
@@ -52,5 +55,27 @@ export function scanDocuments(
     if (id) entries.push({ id, document, fileName, source, schemaValid });
   }
 
-  return { entries, byId: buildEntryIndex(entries, (entry) => entry.id), total: scan.total, diagnostics };
+  const byId = buildEntryIndex(entries, (entry) => entry.id);
+  if (kind === "change") {
+    // Publishing the successor is the only write needed to switch open eligibility.
+    for (const entry of entries) {
+      const record = entry.document as unknown as ChangeRecord;
+      if (!entry.schemaValid || !record.replaces) continue;
+      const priorEntries = byId.get(record.replaces);
+      const prior = priorEntries?.[0];
+      const original = prior?.document as unknown as ChangeRecord | undefined;
+      if (!isCanonicalIdFileName(entry.fileName, entry.id) ||
+          !prior || priorEntries?.length !== 1 || !prior.schemaValid ||
+          !isCanonicalIdFileName(prior.fileName, prior.id) || !original ||
+          !isAssetUpdateProposal(original) || original.status !== "pending" ||
+          original.document.id !== record.document.id ||
+          Date.parse(original.created_at) >= Date.parse(record.created_at)) {
+        diagnostics.push({ kind, source: entry.source, path: "/replaces", code: "ASSET_UPDATE_REPLACEMENT_CONFLICT",
+          message: "Replacement must reference an earlier, unreplaced pending proposal for the same asset" });
+        continue;
+      }
+      prior.document = { ...prior.document, status: "superseded", superseded_by: record.id };
+    }
+  }
+  return { entries, byId, total: scan.total, diagnostics };
 }

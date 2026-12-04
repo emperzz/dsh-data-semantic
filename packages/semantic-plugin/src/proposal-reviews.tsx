@@ -2,20 +2,19 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { AssetCreationRecord } from 'dsh-semantic-core';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ReviewComparison } from './review-comparison.tsx';
-import type { AssetUpdateDetail, KnowledgeProposalDetail, MetricProposalDetail, ReviewDecision, ReviewRequest } from './review-api.ts';
+import { sameValue } from './review-diff.ts';
+import { assetUpdatesPath, type AssetUpdateCheck, type AssetUpdateDetail, type AssetUpdateRequest,
+  type KnowledgeProposalDetail, type MetricProposalDetail, type ReviewDecision, type ReviewRequest, type WorkbenchDiagnostic,
+} from './review-api.ts';
 
-export const reviewStatus = { pending: '待审', applying: '批准待结算', applied: '已批准', rejected: '已拒绝' };
+export const reviewStatus = {
+  pending: '待审', applying: '批准待结算', applied: '已批准', rejected: '已拒绝', withdrawn: '已撤回', superseded: '已替代',
+};
 
 type ReadState<Value> = { data?: Value; error?: string; refreshing?: boolean };
 type ProposalDetail = AssetCreationRecord | AssetUpdateDetail | MetricProposalDetail | KnowledgeProposalDetail;
 const proposalSubjects = { asset: '资产', field: '字段', domain: '领域卡', metric: '指标' };
-export interface WorkbenchDiagnostic {
-  code?: string;
-  source?: string;
-  path?: string;
-  candidate?: boolean;
-  message: string;
-}
+export type { WorkbenchDiagnostic } from './review-api.ts';
 
 export class WorkbenchRequestError extends Error {
   constructor(message: string, readonly diagnostics: WorkbenchDiagnostic[]) { super(message); }
@@ -71,14 +70,63 @@ interface ReviewControls {
   setSaving: (saving: boolean) => void;
 }
 
-export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSession, renderContext, ...controls }: ReviewControls & {
+type Candidate = Record<string, unknown>;
+export interface ReviewEditorProps {
+  value: Candidate;
+  update: (value: Candidate) => void;
+  disabled: boolean;
+  location?: { path: string };
+}
+
+function postReview<Value>(path: string, body: ReviewRequest | AssetUpdateRequest, signal?: AbortSignal) {
+  return requestWorkbench<Value>(new URL(path, document.baseURI), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+  });
+}
+
+function useAssetReviewCheck(id: string, enabled: boolean, draft: Candidate | undefined,
+  draftBase: Candidate | undefined, revision: number) {
+  const [current, setCurrent] = useState<{
+    draft?: Candidate; draftBase?: Candidate; revision: number; result?: AssetUpdateCheck; error?: Error;
+  }>();
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    const finish = (result?: AssetUpdateCheck, error?: Error) => {
+      if (!controller.signal.aborted) setCurrent({ draft, draftBase, revision, result, error });
+    };
+    const timer = window.setTimeout(() => {
+      void postReview<AssetUpdateCheck>(assetUpdatesPath, { id, decision: 'preflight', candidate: draft, draftBase }, controller.signal)
+        .then((result) => finish(result), (error: Error) => finish(undefined, error));
+    }, draft ? 300 : 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [id, enabled, draft, draftBase, revision]);
+  return {
+    result: current?.result,
+    error: current?.error,
+    fresh: enabled && current?.draft === draft && current?.draftBase === draftBase && current?.revision === revision,
+  };
+}
+
+export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSession, onOpenRelated,
+  renderContext, renderEditor, ...controls }: ReviewControls & {
   path: string; id: string; revision: number; refresh: () => void;
   onOpenSourceSession: (id: string) => boolean;
+  onOpenRelated?: (id: string) => void;
   renderContext?: (record: ProposalDetail) => ReactNode;
+  renderEditor?: (props: ReviewEditorProps) => ReactNode;
 }) {
   const [missingSession, setMissingSession] = useState(false);
   const [decisionError, setDecisionError] = useState<{ status: ProposalDetail['status']; error: Error }>();
+  const [editing, setEditing] = useState(false);
+  const [location, setLocation] = useState<{ path: string }>();
+  const [draft, setDraft] = useState<Candidate>();
+  const [draftBase, setDraftBase] = useState<Candidate>();
+  const [replacement, setReplacement] = useState<{ before: Candidate; requestId: string; previous?: Candidate }>();
   const detail = useWorkbenchQuery<ProposalDetail>(path, revision, id, true);
+  const assetUpdate = path === assetUpdatesPath;
+  const checking = assetUpdate && detail.data?.status === 'pending' && !replacement;
+  const check = useAssetReviewCheck(id, checking, draft, draftBase, revision);
   const error = detail.error && <p className="sw-error sw-review-text" role="alert">无法读取提案详情。{detail.error}</p>;
   if (!detail.data) return error || <p role="status">正在读取提案详情…</p>;
   const record = detail.data;
@@ -87,8 +135,17 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
   const subject = proposalSubjects[type];
   const candidateLabel = record.operation === 'create' ? `新增${subject}候选` : `更新后${subject}候选`;
   const candidate = 'candidate' in record ? record.candidate : record.proposal;
-  const before = record.apply?.before ?? record.proposal_base;
-  const after = record.apply?.after ?? candidate;
+  const before = record.apply?.before ?? (checking || replacement ? check.result?.before : undefined) ?? record.proposal_base;
+  const after = record.apply?.after ?? (checking || replacement ? draft ?? check.result?.candidate : undefined) ?? candidate;
+  const decisionFailure = decisionError?.status === record.status ? decisionError.error : undefined;
+  const checkFailure = checking && check.fresh && check.result && !check.result.ok
+    ? { message: '当前候选未通过预检。', diagnostics: check.result.diagnostics } : undefined;
+  const preflightConflict = checking && Boolean(decisionFailure);
+  const validBasis = checking && check.fresh && check.result?.ok && !preflightConflict ? check.result.basis : undefined;
+  const replaceBase = check.result?.before;
+  const related = (label: string, relatedId: string) => <p className="sw-review-text">{label}{' '}
+    <button type="button" className="sw-change-link" disabled={controls.saving}
+      onClick={() => onOpenRelated?.(relatedId)}>{relatedId}</button></p>;
   const resultLabel = record.status === 'applied' && record.apply ? '发布结果'
     : record.status === 'applying' ? '待结算快照' : '审阅候选';
   const documents = <details className="sw-snapshots">
@@ -99,8 +156,10 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
     {record.proposal_base && <>
       <ProposalDocument title="审阅基线" value={record.proposal_base} />
       {record.proposal && <ProposalDocument title="提交的更新" value={record.proposal} />}
+      {record.column_patch && <ProposalDocument title="定向列修改" value={{ columns: record.column_patch }} />}
     </>}
-    {(!record.apply || record.operation === 'create') && <ProposalDocument title={candidateLabel} value={candidate} />}
+    {(!record.apply || record.operation === 'create' || assetUpdate) &&
+      <ProposalDocument title={assetUpdate ? '原提案候选' : candidateLabel} value={candidate} />}
   </details>;
   const source = <section className="sw-review-source" aria-label="提案来源">
     <div>
@@ -137,22 +196,66 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
       <h3 className="sw-review-heading">{record.document.id}</h3>
       <section className="sw-review-bar" aria-label="审阅决定">
         <div>
-          <p className="sw-review-text"><ReviewStatus status={record.status} /> <code>{record.id}</code></p>
+          <p className="sw-review-text">
+            {record.status === 'applied' && record.review?.outcome === 'approved_with_edits'
+              ? <span className="sw-status" data-status="applied">编辑后批准</span> : <ReviewStatus status={record.status} />}
+            {' '}<code>{record.id}</code>
+          </p>
           {record.review && <>
             <p className="sw-review-text sw-review-subdued">{record.review.by} · <time dateTime={record.review.at}>{dateLabel(record.review.at)}</time></p>
             {record.review.note && <p className="sw-review-text">{record.review.note}</p>}
           </>}
+          {record.withdrawal && <>
+            <p className="sw-review-text sw-review-subdued">{record.withdrawal.by} · <time dateTime={record.withdrawal.at}>
+              {dateLabel(record.withdrawal.at)}</time></p>
+            {record.withdrawal.note && <p className="sw-review-text">{record.withdrawal.note}</p>}
+          </>}
+          {record.replaces && related('替代原提案', record.replaces)}
+          {record.superseded_by && related('替代提案', record.superseded_by)}
+          {checking && <p className="sw-review-text sw-review-subdued" role="status">
+            {preflightConflict ? '预检已过期' : !check.fresh ? '正在预检…' : validBasis ? '预检通过'
+              : check.error ? '预检请求未完成' : '预检未通过'}
+          </p>}
         </div>
         {(record.status === 'pending' || record.status === 'applying') && (
-          <ReviewActions key={record.status} path={path} record={record} onSettled={refresh}
+          <ReviewActions key={record.status} path={path} record={record} onSettled={() => {
+            setReplacement(undefined); setDraft(undefined); setDraftBase(undefined); setEditing(false); refresh();
+          }}
             onError={(error) => setDecisionError(error && { status: record.status, error })}
+            assetReview={assetUpdate ? { basis: validBasis, candidate: draft, draftBase, edited: Boolean(check.result?.edited),
+              replaceBase, replacement, onReplace: (base) => {
+                setReplacement({ before: base, requestId: crypto.randomUUID(), previous: draft });
+                setDraft(base);
+              }, cancelReplace: () => { setDraft(replacement?.previous); setReplacement(undefined); } } : undefined}
             blocked={Boolean(detail.refreshing || detail.error)} {...controls} />
         )}
       </section>
       {source}
+      {checking && <div className="sw-review-actions sw-candidate-actions">
+        {renderEditor && <Button variant="outline" disabled={controls.saving} onClick={() => setEditing(!editing)}>
+          {editing ? '收起候选编辑' : '编辑候选'}
+        </Button>}
+        {draft && <Button variant="outline" disabled={controls.saving} onClick={() => {
+          setDraft(undefined); setDraftBase(undefined); setDecisionError(undefined); refresh();
+        }}>放弃候选修改</Button>}
+        <Button variant="outline" disabled={controls.saving || detail.refreshing} onClick={() => {
+          setDecisionError(undefined); refresh();
+        }}>重新预检</Button>
+      </div>}
       <ReviewComparison type={type} before={before} after={after} resultLabel={resultLabel}
         documents={documents}
-        feedback={reviewFeedback(decisionError?.status === record.status ? decisionError.error : undefined)} />
+        editor={record.status === 'pending' && (editing || replacement) && renderEditor &&
+          <section className="sw-review-candidate" aria-label="编辑审阅候选">
+            <h4>{replacement ? '替代提案候选' : '审阅候选'}</h4>
+            {renderEditor({ value: after, disabled: controls.saving || (checking && !draft && !check.fresh), location,
+              update: (next) => {
+                if (!draft && record.column_patch) setDraftBase(after);
+                setDraft(next); setDecisionError(undefined);
+              } })}
+          </section>}
+        feedback={reviewFeedback(decisionFailure ?? (checking && check.fresh ? check.error : undefined)) ?? checkFailure}
+        focusFeedback={Boolean(decisionFailure)}
+        onLocateDiagnostic={checking && renderEditor ? (path) => { setEditing(true); setLocation({ path }); } : undefined} />
       {renderContext?.(record)}
     </>
   );
@@ -169,22 +272,39 @@ export function ProposalDocument({ title, value }: { title: string; value: Recor
   );
 }
 
-function ReviewActions({ path, record, onSettled, onError, saving, setSaving, blocked }: ReviewControls & {
+function ReviewActions({ path, record, onSettled, onError, saving, setSaving, blocked, assetReview }: ReviewControls & {
   path: string; record: ProposalDetail; onSettled: () => void; onError: (error: Error | undefined) => void; blocked: boolean;
+  assetReview?: { basis?: string; candidate?: Candidate; draftBase?: Candidate; edited: boolean; replaceBase?: Candidate;
+    replacement?: { before: Candidate; requestId: string }; onReplace: (base: Candidate) => void; cancelReplace: () => void };
 }) {
-  const [decision, setDecision] = useState<ReviewDecision>();
+  const [decision, setDecision] = useState<ReviewDecision | 'withdraw' | 'replace'>();
   const [note, setNote] = useState('');
   const applying = record.status === 'applying';
+  const base = assetReview?.replacement?.before;
+  const draft = assetReview?.candidate;
+  const isReplacement = decision === 'replace';
+  const unavailable = saving || blocked;
+  const approvalBlocked = Boolean(assetReview && !applying && !assetReview.basis);
 
   async function submit() {
-    if (!decision || saving || blocked) return;
+    if (!decision || unavailable || (decision === 'approve' && approvalBlocked)) return;
+    const id = record.id;
+    let body: ReviewRequest | AssetUpdateRequest;
+    if (decision === 'replace') {
+      if (!base || !draft || !assetReview?.replacement || !note.trim() || sameValue(base, draft)) return;
+      const keys = new Set([...Object.keys(base), ...Object.keys(draft)]);
+      const proposal = Object.fromEntries([...keys].filter((key) => !sameValue(base[key], draft[key]))
+        .map((key) => [key, draft[key] ?? null]));
+      body = { id, decision, proposal, before: base, rationale: note.trim(), requestId: assetReview.replacement.requestId };
+    } else {
+      body = { id, decision, ...(note.trim() && !applying ? { note: note.trim() } : {}),
+        ...(assetReview && decision === 'approve' && !applying
+          ? { candidate: draft, draftBase: assetReview.draftBase, basis: assetReview.basis } : {}) };
+    }
     setSaving(true);
     onError(undefined);
-    const body: ReviewRequest = { id: record.id, decision, ...(note.trim() && !applying ? { note: note.trim() } : {}) };
     try {
-      await requestWorkbench<unknown>(new URL(path, document.baseURI), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-      });
+      await postReview(path, body);
       onSettled();
     } catch (error) {
       onError(error instanceof Error ? error : new Error('无法保存审阅。'));
@@ -196,10 +316,17 @@ function ReviewActions({ path, record, onSettled, onError, saving, setSaving, bl
   if (!decision) {
     return (
       <div className="sw-review-actions">
-        <Button variant="primary" disabled={saving || blocked} onClick={() => setDecision('approve')}>
-          {applying ? '继续批准' : record.operation === 'update' ? '批准更新' : '批准创建'}
+        <Button variant="primary" disabled={unavailable || approvalBlocked} onClick={() => setDecision('approve')}>
+          {applying ? '继续批准' : assetReview?.edited ? '编辑后批准' : record.operation === 'update' ? '批准更新' : '批准创建'}
         </Button>
-        {!applying && <Button variant="outline" disabled={saving || blocked} onClick={() => setDecision('reject')}>拒绝提案</Button>}
+        {!applying && <Button variant="outline" disabled={unavailable} onClick={() => setDecision('reject')}>拒绝提案</Button>}
+        {assetReview && !applying && <>
+          <Button variant="outline" disabled={unavailable} onClick={() => setDecision('withdraw')}>撤回提案</Button>
+          <Button variant="outline" disabled={unavailable || !assetReview.replaceBase} onClick={() => {
+            if (!assetReview.replaceBase) return;
+            setNote(''); assetReview.onReplace(assetReview.replaceBase); setDecision('replace');
+          }}>替代提案</Button>
+        </>}
       </div>
     );
   }
@@ -208,15 +335,21 @@ function ReviewActions({ path, record, onSettled, onError, saving, setSaving, bl
     <div className="sw-review-decision">
       {!applying && (
         <label className="sw-field">
-          审阅意见（可选）
+          {isReplacement ? '替代理由' : decision === 'withdraw' ? '撤回原因（可选）' : '审阅意见（可选）'}
           <textarea value={note} onChange={(event) => setNote(event.target.value)} disabled={saving} rows={2} />
         </label>
       )}
       <div className="sw-review-actions">
-        <Button variant="primary" disabled={saving || blocked} onClick={() => void submit()}>
-          {saving ? '正在保存…' : decision === 'approve' ? '确认批准' : '确认拒绝'}
+        <Button variant="primary" disabled={unavailable || (decision === 'approve' && approvalBlocked) ||
+          (isReplacement && (!note.trim() || sameValue(base, draft)))} onClick={() => void submit()}>
+          {saving ? '正在保存…' : {
+            approve: '确认批准', reject: '确认拒绝', withdraw: '确认撤回', replace: '提交替代提案',
+          }[decision]}
         </Button>
-        <Button variant="outline" disabled={saving} onClick={() => setDecision(undefined)}>取消</Button>
+        <Button variant="outline" disabled={saving} onClick={() => {
+          if (isReplacement) assetReview?.cancelReplace();
+          setDecision(undefined);
+        }}>取消</Button>
       </div>
     </div>
   );

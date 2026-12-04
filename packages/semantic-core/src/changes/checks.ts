@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { CatalogError, ValidationError } from "../api-types.ts";
-import { changedAssetIdentity, isAssetEdit, isAssetUpdateProposal } from "./asset-update.ts";
-import { validColumnPatch } from "./column-patch.ts";
+import { changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, sameAssetColumnOrder } from "./asset-update.ts";
+import { projectAssetColumns, validColumnPatch } from "./column-patch.ts";
 import { hasValidDeletionSnapshot } from "./deletion.ts";
 import { isMaintenanceRecord, maintenanceSnapshotMatches, maintenanceTargetFile } from "./document-maintenance.ts";
 import {
@@ -38,7 +38,8 @@ const TYPE_LABELS: Record<ChangeDocumentType, string> = {
 
 export function changeRequiresExistingTarget(record: ChangeRecord): boolean {
   if (isKnowledgeProposal(record) && (record.status === "pending" || record.status === "rejected")) return false;
-  if (record.status === "rejected" && (isMetricProposal(record) || isAssetUpdateProposal(record))) return false;
+  if (record.status === "rejected" && isMetricProposal(record)) return false;
+  if (isAssetUpdateProposal(record) && ["rejected", "withdrawn", "superseded"].includes(record.status)) return false;
   return record.operation !== "delete" &&
     (record.operation !== "create" || record.status === "applied");
 }
@@ -152,7 +153,7 @@ export function checkChange(
 
   if (isAssetUpdateProposal(record)) {
     let proposal = record.proposal;
-    if ((record.status === "applied" || record.status === "rejected") && proposalIssues.length) {
+    if (record.status !== "pending" && record.status !== "applying" && proposalIssues.length) {
       const unknownKeys = new Set(proposalIssues
         .filter(({ code }) => code === "CHANGE_PROPOSAL_UNKNOWN_FIELD").map(({ key }) => key));
       proposal = Object.fromEntries(Object.entries(proposal).filter(([key]) => !unknownKeys.has(key)));
@@ -162,10 +163,30 @@ export function checkChange(
         options.validateSnapshot("asset", candidate).length) {
       errors.push({ code: "ASSET_UPDATE_INVALID_SNAPSHOT", path: "/proposal", message: "资产候选无效或 ID 与提案目标不符。" });
     }
-    if (record.apply && (record.review?.at !== record.apply.at ||
-        !isDeepStrictEqual(record.apply.before, record.proposal_base) ||
-        !isDeepStrictEqual(record.apply.after, candidate))) {
-      errors.push({ code: "ASSET_UPDATE_SNAPSHOT_MISMATCH", path: "/apply", message: "审批快照与资产提案及审阅记录不符。" });
+    const patch = record.column_patch;
+    if (patch) {
+      const submitted = projectAssetColumns(record.proposal_base, patch);
+      if (submitted.conflicts.length || !isDeepStrictEqual(submitted.candidate, candidate)) {
+        errors.push({ code: "CHANGE_INVALID_COLUMN_PATCH", path: "/column_patch", message: "定向列修改必须完整匹配提交基线与候选。" });
+      }
+    }
+    if (record.withdrawal?.session_id !== undefined && record.withdrawal.session_id !== record.dsh_session_id) {
+      errors.push({ code: "ASSET_UPDATE_AUTHORIZATION", path: "/withdrawal/session_id", message: "撤回必须来自原提案会话。" });
+    }
+    if (record.apply) {
+      const { before, after, at } = record.apply;
+      const projected = patch && before ? projectAssetColumns(before, patch) : undefined;
+      const proposed = projected?.candidate ?? candidate;
+      const edited = record.review?.outcome === "approved_with_edits";
+      if (!before || record.review?.at !== at || before.id !== documentId || after.id !== documentId ||
+          (patch ? projected?.conflicts.length || changedAssetIdentity(record.proposal_base, before) ||
+            !sameAssetColumnOrder(before, after)
+            : !isDeepStrictEqual(before, record.proposal_base)) ||
+          changedAssetIdentity(before, after) || isDeepStrictEqual(proposed, after) === edited ||
+          // Previously settled ordinary proposals could approve an empty update.
+          ((patch || edited) && isDeepStrictEqual(before, after))) {
+        errors.push({ code: "ASSET_UPDATE_SNAPSHOT_MISMATCH", path: "/apply", message: "审批快照与资产提案及审阅记录不符。" });
+      }
     }
   }
 

@@ -368,7 +368,9 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await backToChanges(reviews);
     await changeAction(reviews, asset.id, '待审').click();
     await detail.getByText('Original evidence', { exact: true }).waitFor();
-    await decisions('批准更新').click();
+    await detail.getByText('预检未通过', { exact: true }).waitFor();
+    assert.equal(await decisions('批准更新').isDisabled(), true);
+    await decisions('拒绝提案').click();
     await detail.getByLabel('审阅意见（可选）').fill('尚未提交的审阅意见');
     await tab('资产').click();
     const detailRoute = (url) => url.pathname.endsWith('/api/semantic-workbench.asset-updates') && url.searchParams.has('id');
@@ -376,15 +378,13 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await tab('变更').click();
     await detail.getByRole('alert').filter({ hasText: '无法读取提案详情' }).waitFor();
     assert.equal(await detail.getByLabel('审阅意见（可选）').inputValue(), '尚未提交的审阅意见');
-    assert.equal(await decisions('确认批准').isDisabled(), true);
+    assert.equal(await decisions('确认拒绝').isDisabled(), true);
     await page.unroute(detailRoute);
     await detail.getByRole('button', { name: '刷新', exact: true }).click();
     await detail.getByRole('alert').filter({ hasText: '无法读取提案详情' }).waitFor({ state: 'hidden' });
-    await decisions('确认批准').click();
-    await detail.getByRole('alert').filter({ hasText: 'editing baseline' }).waitFor();
     assert.deepEqual(store.getAssetUpdate(original.id), original);
     await decisions('取消').click();
-    await detail.getByRole('alert', { name: '审阅诊断' }).filter({ hasText: 'editing baseline' }).waitFor();
+    await detail.getByRole('alert', { name: '审阅诊断' }).filter({ hasText: '当前资产与提交基线不符' }).waitFor();
     await capture('conflict');
     await decisions('拒绝提案').click();
     await decisions('确认拒绝').click();
@@ -420,7 +420,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await description.getByText('未设置', { exact: true }).waitFor();
     await description.getByText(proposal.description, { exact: true }).waitFor();
     await detail.getByText('审阅基线、提交补丁与完整候选', { exact: true }).click();
-    const candidate = await detail.getByRole('region', { name: '更新后资产候选' }).locator('pre').textContent();
+    const candidate = await detail.getByRole('region', { name: '原提案候选' }).locator('pre').textContent();
     assert.deepEqual(JSON.parse(candidate), { ...updated, ...proposal });
     await decisions('批准更新').click();
     await detail.getByLabel('审阅意见（可选）').fill('按人工编辑后的基线批准');
@@ -494,6 +494,145 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
   } finally {
     await browser.close();
   }
+});
+
+test('DSH preflights and edits a targeted update, then reviews its replacement and withdrawal', { timeout: 120_000 }, async (t) => {
+  const { home, start } = await hostFixture(t);
+  const root = join(home, 'review-catalog');
+  const store = new KnowledgeStore(root);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  const column = { name: 'id', data_type: 'bigint', field_id: field.id };
+  const asset = { schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
+    table_name: 'orders', source_system: 'mysql', columns: [column] };
+  store.create('field', field);
+  store.create('asset', asset);
+  const target = (before, after, rationale) => ({
+    asset_id: asset.id, proposal: { columns: [{ ...column, notes: after }] },
+    column_patch: [{ name: 'id', property: 'notes', before, after }], rationale,
+    evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }],
+  });
+  const model = await proposalModel(t, {
+    'targeted-update': target(null, 'DDL notes', 'Targeted notes'),
+    'conflicting-update': target('Reviewed notes', 'Second DDL notes', 'Conflicting notes'),
+  }, 'submit_asset_update');
+  const url = await start(0, {
+    SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key',
+  }).ready;
+  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US', timezoneId: 'Asia/Shanghai', viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(12_000);
+  const capture = async (name) => {
+    if (process.env.SEMANTIC_EXTENDED_REVIEW_EVIDENCE_DIR) {
+      await page.screenshot({ path: join(process.env.SEMANTIC_EXTENDED_REVIEW_EVIDENCE_DIR, `dsh-${name}.png`),
+        animations: 'disabled' });
+    }
+  };
+  await page.goto(url.href);
+  await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByRole('button', { name: 'New session', exact: true }).last().click();
+  const session = (await currentSession(page)).slice('session:'.length);
+  const input = page.locator('[data-composer-input][contenteditable="true"]').first();
+  const submitTurn = async (key, turn) => {
+    await input.fill(key);
+    await input.press('Enter');
+    await page.getByText('Synthetic model turn finished.', { exact: true }).nth(turn).waitFor();
+  };
+  const collapse = page.getByRole('button', { name: '收起会话', exact: true });
+  await collapse.waitFor();
+  await submitTurn('targeted-update', 0);
+  const [original] = store.listAssetUpdates();
+  assert.ok(original, JSON.stringify({ turns: model.turns, results: model.results }));
+  assert.equal(original.dsh_session_id, session);
+  const live = { ...asset, display_name: 'Audited title' };
+  store.editAsset({ id: generateUlid(Date.now()), assetId: asset.id, before: asset, after: live, by: 'fixture-owner' });
+
+  await collapse.click();
+  await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '变更', exact: true }).click();
+  const changes = page.getByRole('region', { name: '变更' });
+  const detail = changes.getByRole('region', { name: '提案详情' });
+  const button = (name) => detail.getByRole('button', { name, exact: true });
+  const open = (rationale) => changes.getByRole('row').filter({ hasText: rationale }).getByRole('button').click();
+  const notes = detail.locator('textarea[data-field-path="/columns/0/notes"]');
+  await open('Targeted notes');
+  await detail.getByText('预检通过', { exact: true }).waitFor();
+  await detail.getByText('审阅基线、提交补丁与完整候选', { exact: true }).click();
+  await detail.getByRole('region', { name: '原提案候选' }).getByText(/DDL notes/u).waitFor();
+  await capture('original');
+  await button('编辑候选').click();
+  await detail.locator('summary').filter({ hasText: '结构' }).first().click();
+  await notes.fill('Reviewed notes');
+  await detail.getByText('预检通过', { exact: true }).waitFor();
+  await capture('candidate');
+  await button('编辑后批准').click();
+  await detail.getByLabel('审阅意见（可选）').fill('Checked against source');
+  store.create('field', { ...field, id: '01K00000000000000000000002', name: 'customer_id' });
+  await button('确认批准').click();
+  await detail.getByText('预检已过期', { exact: true }).waitFor();
+  assert.equal(await button('确认批准').isDisabled(), true);
+  await capture('stale-preflight');
+  await button('重新预检').click();
+  await detail.getByText('预检通过', { exact: true }).waitFor();
+  await button('确认批准').click();
+  await detail.locator('[data-status="applied"]').getByText('编辑后批准', { exact: true }).waitFor();
+  const applied = store.getAssetUpdate(original.id);
+  assert.equal(applied.review.outcome, 'approved_with_edits');
+  assert.deepEqual(applied.apply.before, live);
+  assert.deepEqual(applied.apply.after, { ...live, columns: [{ ...column, notes: 'Reviewed notes' }] });
+  assert.deepEqual(applied.proposal, original.proposal);
+  assert.deepEqual(applied.evidence, original.evidence);
+  await capture('approved-with-edits');
+
+  const recordPath = join(root, 'changes', original.id + '.yaml');
+  await writeFile(recordPath, stringify({ ...applied, status: 'applying' }, { aliasDuplicateObjects: false }));
+  await button('刷新').click();
+  await button('继续批准').click();
+  await button('确认批准').click();
+  await detail.locator('[data-status="applied"]').getByText('编辑后批准', { exact: true }).waitFor();
+  assert.deepEqual(store.getAssetUpdate(original.id), applied);
+
+  await button('打开来源会话').click();
+  await collapse.waitFor();
+  assert.equal(await currentSession(page), `session:${session}`);
+  await submitTurn('conflicting-update', 1);
+  const conflict = store.listAssetUpdates().find(({ rationale }) => rationale === 'Conflicting notes');
+  assert.ok(conflict, JSON.stringify(model.results));
+  store.editAsset({ id: generateUlid(Date.now()), assetId: asset.id, before: applied.apply.after,
+    after: { ...live, columns: [{ ...column, notes: 'Concurrent notes' }] }, by: 'fixture-owner' });
+  await collapse.click();
+  await backToChanges(changes);
+  await changes.getByRole('button', { name: '刷新', exact: true }).click();
+  await open('Conflicting notes');
+  await detail.getByText('预检未通过', { exact: true }).waitFor();
+  const issue = detail.getByRole('alert', { name: '审阅诊断' });
+  for (const value of ['Reviewed notes', 'Concurrent notes', 'Second DDL notes']) {
+    await issue.getByText(value, { exact: true }).waitFor();
+  }
+  assert.equal(await button('批准更新').isDisabled(), true);
+  await capture('column-conflict');
+  await button('拒绝提案').click();
+  await capture('decision');
+  await button('取消').click();
+  await issue.getByRole('button', { name: '定位 /columns/0/notes', exact: true }).click();
+  await notes.and(page.locator(':focus')).waitFor();
+  await button('替代提案').click();
+  await detail.getByLabel('替代理由').fill('Replacement based on live notes');
+  await notes.fill('Reconciled notes');
+  await button('提交替代提案').click();
+  await detail.getByText('已替代', { exact: true }).waitFor();
+  const newId = store.getAssetUpdate(conflict.id).superseded_by;
+  await capture('superseded');
+  await button(newId).click();
+  await detail.getByText('Replacement based on live notes', { exact: true }).waitFor();
+  await button('撤回提案').click();
+  await detail.getByLabel('撤回原因（可选）').fill('Owner deferred this update');
+  await button('确认撤回').click();
+  await detail.getByText('已撤回', { exact: true }).waitFor();
+  await detail.getByText('Owner deferred this update', { exact: true }).waitFor();
+  await capture('withdrawn');
+  assert.equal(store.getAssetUpdate(newId).status, 'withdrawn');
+  assert.equal(store.get('asset', asset.id).columns[0].notes, 'Concurrent notes');
+  assert.equal(validateCatalog(root).ok, true);
 });
 
 test('the asset catalog keeps filters and audits field and metric picks after an unavailable reference', { timeout: 150_000 }, async (t) => {

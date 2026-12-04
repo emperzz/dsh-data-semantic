@@ -1,5 +1,6 @@
 import type {
-  AssetCreationRecord, AssetEditRecord, AssetUpdateRecord, KnowledgeObjectKind, KnowledgeProposalRecord, MetricProposalRecord,
+  AssetCreationRecord, AssetEditRecord, AssetUpdateDiagnostic, AssetUpdatePreflight, AssetUpdateRecord,
+  KnowledgeObjectKind, KnowledgeProposalRecord, MetricProposalRecord,
 } from 'dsh-semantic-core';
 export type { KnowledgeObjectKind } from 'dsh-semantic-core';
 
@@ -42,6 +43,26 @@ export interface ReviewRequest {
   decision: ReviewDecision;
   note?: string;
 }
+
+export interface WorkbenchDiagnostic {
+  code?: string;
+  source?: string;
+  path?: string;
+  candidate?: boolean;
+  message: string;
+  columnConflict?: AssetUpdateDiagnostic['columnConflict'];
+}
+
+export type AssetUpdateCheck = Pick<AssetUpdatePreflight, 'before' | 'candidate' | 'edited'> & {
+  diagnostics: WorkbenchDiagnostic[];
+} & ({ ok: true; basis: string } | { ok: false; basis?: never });
+
+export type AssetUpdateRequest = { id: string } & (
+  { decision: 'preflight'; candidate?: unknown; draftBase?: unknown } |
+  { decision: 'approve'; note?: string; candidate?: unknown; draftBase?: unknown; basis?: string } |
+  { decision: 'reject' | 'withdraw'; note?: string } |
+  { decision: 'replace'; requestId: string; rationale: string; proposal: unknown; before?: unknown }
+);
 
 export interface AssetEditorDetail {
   asset: Record<string, unknown>;

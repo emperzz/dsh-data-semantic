@@ -10,9 +10,11 @@ import {
   type AssetCreationReviewInput,
 } from "../changes/asset-creation.ts";
 import {
-  assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, isAssetUpdateRecord,
-  type AssetEditInput, type AssetEditRecord, type AssetUpdateInput, type AssetUpdateRecord,
+  assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, isAssetUpdateRecord, sameAssetColumnOrder,
+  type AssetEditInput, type AssetEditRecord, type AssetUpdateActor, type AssetUpdateApproval,
+  type AssetUpdateDiagnostic, type AssetUpdateInput, type AssetUpdatePreflight, type AssetUpdateRecord,
 } from "../changes/asset-update.ts";
+import { projectAssetColumns } from "../changes/column-patch.ts";
 import {
   isMetricProposal,
   matchesMetricApproval,
@@ -549,35 +551,71 @@ export class KnowledgeStore {
     return record && isAssetUpdateProposal(record) ? record : undefined;
   }
 
-  submitAssetUpdate(input: AssetUpdateInput): AssetUpdateRecord {
+  submitAssetUpdate(input: AssetUpdateInput, owner?: { by: string; owner: true }): AssetUpdateRecord {
     const source = this.#directory("change");
     const code = "ASSET_UPDATE_METADATA";
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset update proposal", code);
-    const { assetId, proposal, proposer, rationale, evidence, dshSessionId } = this.#copy("change", input);
+    const { assetId, proposal, proposer, rationale, evidence, dshSessionId, columnPatch, requestId, replaces, replacementBase } =
+      this.#copy("change", input);
     requireText(assetId, source, "/document/id", code);
     requireText(proposer, source, "/proposer", code);
     requireText(rationale, source, "/rationale", code);
     requireText(dshSessionId, source, "/dsh_session_id", code);
     if (!isPlainObject(proposal)) throw invalidMetadata(source, "/proposal", "Expected an asset update object", code);
+    if (requestId !== undefined) requireText(requestId, source, "/request_id", code);
+    if (replaces !== undefined) {
+      requireText(replaces, source, "/replaces", code);
+      requireText(requestId, source, "/request_id", code);
+    }
 
     return this.#withCatalogWrite(() => {
+      const entries = this.#read("change");
+      const updates = entries.entries.map(asChange).filter(isAssetUpdateProposal);
+      const previous = requestId === undefined ? undefined : updates.find((record) =>
+        record.request_id === requestId && record.dsh_session_id === dshSessionId && record.proposer === proposer);
+      if (previous) {
+        const { review, apply, withdrawal, superseded_by, ...original } = previous;
+        if (original.document.id !== assetId || original.rationale !== rationale || original.replaces !== replaces ||
+            !isDeepStrictEqual(original.proposal, proposal) || !isDeepStrictEqual(original.evidence, evidence) ||
+            !isDeepStrictEqual(original.column_patch, columnPatch) ||
+            (replacementBase !== undefined && !isDeepStrictEqual(original.proposal_base, replacementBase))) {
+          throw storageError("change", source, "ASSET_UPDATE_REQUEST_CONFLICT", "该提交标识已用于其他提案内容。");
+        }
+        return { ...original, status: "pending" };
+      }
+      if (replaces !== undefined) {
+        const [priorEntry, prior] = this.#requireAssetUpdate(replaces);
+        this.#authorizeAssetUpdate(prior, owner ?? { by: proposer, sessionId: dshSessionId }, priorEntry.source);
+        if (prior.document.id !== assetId || prior.status !== "pending") {
+          throw storageError("change", priorEntry.source, "ASSET_UPDATE_REPLACEMENT_CONFLICT", "只能替代同一资产的待审提案。");
+        }
+      }
       const existing = this.#read("asset").byId.get(assetId)?.[0];
       if (!existing) {
         throw storageError("asset", this.#directory("asset"), "ASSET_UPDATE_TARGET_MISSING", `Asset "${assetId}" does not exist`);
       }
-      if (this.listAssetUpdates().some((record) =>
+      if (replacementBase !== undefined && !isDeepStrictEqual(existing.document, replacementBase)) {
+        throw storageError("asset", existing.source, "ASSET_UPDATE_BASE_CONFLICT", "替代基线已变化，请重新读取当前资产。");
+      }
+      if (updates.some((record) => record.id !== replaces &&
         record.document.id === assetId && (record.status === "pending" || record.status === "applying"))) {
         throw storageError("asset", existing.source, "ASSET_UPDATE_PENDING", `Asset "${assetId}" already has an open update proposal`);
       }
-      const now = this.#nextChangeTime();
+      const now = this.#nextChangeTime(entries.entries);
       const record: AssetUpdateRecord = {
         schema_version: "1.0", id: generateUlid(now), document: { type: "asset", id: assetId },
         operation: "update", status: "pending", origin: "agent", proposer, rationale, proposal,
         proposal_base: existing.document, dsh_session_id: dshSessionId, created_at: new Date(now).toISOString(),
         ...(evidence === undefined ? {} : { evidence }),
+        ...(columnPatch === undefined ? {} : { column_patch: columnPatch as AssetUpdateRecord["column_patch"] }),
+        ...(requestId === undefined ? {} : { request_id: requestId }),
+        ...(replaces === undefined ? {} : { replaces }),
       };
       this.#validateDocument("change", record);
       const candidate = this.#validateDocument("asset", assetUpdateCandidate(record));
+      if (replaces && isDeepStrictEqual(existing.document, candidate)) {
+        throw storageError("asset", existing.source, "ASSET_UPDATE_NO_CHANGE", "替代提案必须包含有效改动。");
+      }
       const changeWrite = this.#projection("change", record.id + ".yaml", record, reviewYaml);
       requireUnoccupiedPath("change", join(source, changeWrite.fileName));
       this.#validateProjection(changeWrite);
@@ -587,12 +625,40 @@ export class KnowledgeStore {
     });
   }
 
-  approveAssetUpdate(id: string, review: AssetCreationReviewInput): AssetUpdateRecord {
+  preflightAssetUpdate(id: string, candidate?: unknown, draftBase?: unknown): AssetUpdatePreflight {
+    return this.#withCatalogWrite(() => {
+      const [entry, record] = this.#requireAssetUpdate(id);
+      this.#requirePendingAssetUpdate(entry, record);
+      return this.#assetUpdatePlan(entry, record, this.#copy("asset", candidate), this.#copy("asset", draftBase));
+    });
+  }
+
+  approveAssetUpdate(id: string, review: AssetUpdateApproval): AssetUpdateRecord {
     return this.#reviewAssetUpdate(id, review, "approved");
   }
 
   rejectAssetUpdate(id: string, review: AssetCreationReviewInput): AssetUpdateRecord {
     return this.#reviewAssetUpdate(id, review, "rejected");
+  }
+
+  withdrawAssetUpdate(id: string, actor: AssetUpdateActor, note?: string): AssetUpdateRecord {
+    return this.#withCatalogWrite(() => {
+      const [entry, record] = this.#requireAssetUpdate(id);
+      this.#authorizeAssetUpdate(record, actor, entry.source);
+      const review = this.#reviewDecision({ by: actor.by, note }, entry.source, "rejected", "ASSET_UPDATE_METADATA");
+      const sessionId = actor.owner ? undefined : actor.sessionId;
+      if (record.status === "withdrawn" && record.withdrawal?.session_id === sessionId &&
+          record.withdrawal?.by === review.by && record.withdrawal?.note === review.note) return record;
+      this.#requirePendingAssetUpdate(entry, record);
+      const withdrawn: AssetUpdateRecord = { ...record, status: "withdrawn", withdrawal: {
+        by: review.by, at: review.at, ...(sessionId === undefined ? {} : { session_id: sessionId }),
+        ...(note === undefined ? {} : { note }),
+      } };
+      const write = this.#projection("change", entry.fileName, withdrawn, reviewYaml);
+      this.#validateProjection(write);
+      this.#publish(write, "replace");
+      return withdrawn;
+    });
   }
 
   listAssetEdits(id: string): AssetEditRecord[] {
@@ -946,22 +1012,103 @@ export class KnowledgeStore {
     }], undefined, source);
   }
 
-  #reviewAssetUpdate(id: string, input: AssetCreationReviewInput, outcome: "approved" | "rejected"): AssetUpdateRecord {
-    return this.#withCatalogWrite(() => {
-      const entry = this.#read("change").byId.get(id)?.[0];
-      const record = entry && asChange(entry);
-      if (!entry || !record || !isAssetUpdateProposal(record)) {
-        throw storageError("change", this.#directory("change"), "ASSET_UPDATE_NOT_FOUND", `Asset update "${id}" does not exist`);
+  #requireAssetUpdate(id: string): [CatalogEntry, AssetUpdateRecord] {
+    const entry = this.#read("change").byId.get(id)?.[0];
+    const record = entry && asChange(entry);
+    if (!entry || !record || !isAssetUpdateProposal(record)) {
+      throw storageError("change", this.#directory("change"), "ASSET_UPDATE_NOT_FOUND", `Asset update "${id}" does not exist`);
+    }
+    return [entry, record];
+  }
+
+  #requirePendingAssetUpdate(entry: CatalogEntry, record: AssetUpdateRecord): void {
+    if (record.status !== "pending") {
+      throw storageError("change", entry.source, "ASSET_UPDATE_REVIEW_CONFLICT",
+        `当前状态 "${record.status}" 无法记录新的决定。`);
+    }
+  }
+
+  #authorizeAssetUpdate(record: AssetUpdateRecord, actor: AssetUpdateActor, source: string): void {
+    if (actor.owner !== true && actor.sessionId !== record.dsh_session_id) {
+      throw storageError("change", source, "ASSET_UPDATE_AUTHORIZATION", "只能操作当前来源会话的提案。");
+    }
+  }
+
+  #assetUpdatePlan(entry: CatalogEntry, record: AssetUpdateRecord, draft?: unknown, draftBase?: unknown): AssetUpdatePreflight {
+    const existing = this.#read("asset").byId.get(record.document.id)?.[0];
+    const before = existing?.document;
+    const source = existing?.source ?? this.#directory("asset");
+    let candidate = assetUpdateCandidate(record);
+    const invalid = (diagnostics: readonly AssetUpdateDiagnostic[]): AssetUpdatePreflight => ({
+      ok: false, candidate, before, candidateSource: source, diagnostics,
+    });
+    const issue = (path: string, code: string, message: string) =>
+      invalid([{ kind: "asset", source, code, path, message }]);
+    try {
+      validateOpenAssetProposal(record.proposal, entry.source);
+    } catch (error) {
+      if (!(error instanceof KnowledgeStorageError)) throw error;
+      return invalid(error.diagnostics);
+    }
+    if (!existing || !before || changedAssetIdentity(record.proposal_base, before) ||
+        (!record.column_patch && !isDeepStrictEqual(before, record.proposal_base))) {
+      return issue("/id", "ASSET_UPDATE_BASE_CONFLICT", "当前资产与提交基线不符。请检查差异，必要时替代该提案。");
+    }
+    if (record.column_patch) {
+      const projected = projectAssetColumns(before, record.column_patch);
+      candidate = projected.candidate;
+      if (projected.conflicts.length) {
+        return invalid(projected.conflicts.map(({ path, ...columnConflict }) => ({
+          kind: "asset", source, path, columnConflict, code: "ASSET_UPDATE_COLUMN_CONFLICT",
+          message: `列 ${columnConflict.name} 的属性 ${columnConflict.property} 已变化，或目标列缺失或重复。可替代或拒绝此提案。`,
+        })));
       }
+    }
+    const proposed = candidate;
+    if (draft !== undefined) {
+      if (record.column_patch && !isDeepStrictEqual(proposed, draftBase)) {
+        return issue("/columns", "ASSET_UPDATE_DRAFT_CONFLICT", "候选编辑期间，实时资产投影已变化。请重新读取候选后编辑。");
+      }
+      const validation = validateCandidate("asset", draft, { bundle: this.#bundle, source });
+      if (!validation.ok) return invalid(validation.diagnostics);
+      if (!isPlainObject(draft)) return issue("/", "ASSET_UPDATE_METADATA", "审阅候选必须是完整资产。");
+      candidate = draft;
+    }
+    const identity = changedAssetIdentity(before, candidate);
+    if (identity) return issue("/" + identity, "ASSET_UPDATE_IDENTITY", `审阅必须保留资产身份 ${identity}。`);
+    if (record.column_patch && !sameAssetColumnOrder(before, candidate)) {
+      return issue("/columns", "ASSET_UPDATE_COLUMN_STRUCTURE", "定向列提案必须保持实时列名和顺序。");
+    }
+    const write = this.#projection("asset", existing.fileName, candidate, reviewYaml);
+    candidate = parse(write.text) as JsonObject;
+    if (isDeepStrictEqual(before, candidate)) {
+      return issue(record.column_patch ? "/columns" : "/", "ASSET_UPDATE_NO_CHANGE", "候选与当前资产相同，无可发布的差异。");
+    }
+    const catalog: [KnowledgeKind, readonly CatalogEntry[]][] = [];
+    const report = inspectCatalog(this.#root, this.#bundle, [write], undefined, (kind, entries) => {
+      catalog.push([kind, entries]);
+    });
+    if (!report.ok) return invalid(report.diagnostics);
+    const hash = createHash("sha256").update(JSON.stringify([record.id, existing.fileName, before]));
+    for (const [kind, entries] of catalog) {
+      hash.update(JSON.stringify([kind, entries.map(({ fileName, document }) => [fileName, document])]));
+    }
+    return { ok: true, basis: hash.digest("hex"), candidate, before, candidateSource: source,
+      edited: !isDeepStrictEqual(proposed, candidate), diagnostics: [] };
+  }
+
+  #reviewAssetUpdate(id: string, input: AssetUpdateApproval, outcome: "approved" | "rejected"): AssetUpdateRecord {
+    return this.#withCatalogWrite(() => {
+      const [entry, record] = this.#requireAssetUpdate(id);
       if ((record.status === "applied" && outcome === "approved") ||
           (record.status === "rejected" && outcome === "rejected")) return record;
       if (record.status === "applying" && outcome === "approved") {
-        return this.#publishAssetUpdate(record, entry, record.proposal_base, assetUpdateCandidate(record));
+        if (!record.apply?.before) {
+          throw storageError("change", entry.source, "ASSET_UPDATE_SNAPSHOT_MISMATCH", "缺少原批准快照。");
+        }
+        return this.#publishAssetUpdate(record, entry, record.apply.before, record.apply.after);
       }
-      if (record.status !== "pending") {
-        throw storageError("change", entry.source, "ASSET_UPDATE_REVIEW_CONFLICT",
-          `Cannot record a different decision for a proposal in state "${record.status}"`);
-      }
+      this.#requirePendingAssetUpdate(entry, record);
       const review = this.#reviewDecision(input, entry.source, outcome, "ASSET_UPDATE_METADATA");
       if (outcome === "rejected") {
         const rejected: AssetUpdateRecord = { ...record, status: "rejected", review };
@@ -970,11 +1117,21 @@ export class KnowledgeStore {
         this.#publish(write, "replace");
         return rejected;
       }
-      const after = assetUpdateCandidate(record);
+      const plan = this.#assetUpdatePlan(entry, record, this.#copy("asset", input.candidate), this.#copy("asset", input.draftBase));
+      if (!plan.ok || !plan.before || !plan.candidate) {
+        throw new KnowledgeStorageError(plan.diagnostics, undefined, plan.candidateSource);
+      }
+      if ((input.requireBasis || input.basis !== undefined || input.candidate !== undefined || record.column_patch) &&
+          input.basis !== plan.basis) {
+        throw new KnowledgeStorageError([{ kind: "asset", source: plan.candidateSource ?? entry.source,
+          path: "/", code: "ASSET_UPDATE_PREFLIGHT_CONFLICT", message: "预检依据已过期，请重新预检候选。" }]);
+      }
+      const { before, candidate: after } = plan;
       const applying: AssetUpdateRecord = {
-        ...record, status: "applying", review, apply: { at: review.at, before: record.proposal_base, after },
+        ...record, status: "applying", review: plan.edited ? { ...review, outcome: "approved_with_edits" } : review,
+        apply: { at: review.at, before, after },
       };
-      return this.#publishAssetUpdate(applying, entry, record.proposal_base, after);
+      return this.#publishAssetUpdate(applying, entry, before, after);
     });
   }
 
