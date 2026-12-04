@@ -39,7 +39,8 @@ export function inspectAssetBindings(fields: DocumentScan, metricEntries: Catalo
   return { fieldIds, metrics, diagnostics };
 }
 
-export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, writes: readonly CatalogWrite[] = []): CatalogReport {
+export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, writes: readonly CatalogWrite[] = [],
+  removal?: Pick<CatalogWrite, "kind" | "fileName">): CatalogReport {
   const counts = { asset: 0, field: 0, domain: 0, metric: 0, change: 0 };
   const root = catalogRoot.trim() ? resolve(catalogRoot) : catalogRoot;
   const diagnostics: CatalogDiagnostic[] = [];
@@ -58,7 +59,8 @@ export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, write
 
   const contract = bundle ?? getSchemaBundle();
   function scan(kind: KnowledgeKind) {
-    const result = scanDocuments(root, kind, contract, writes.find((write) => write.kind === kind));
+    const result = scanDocuments(root, kind, contract, writes.find((write) => write.kind === kind),
+      removal?.kind === kind ? removal.fileName : undefined);
     counts[kind] = result.total;
     diagnostics.push(...result.diagnostics);
     return result;

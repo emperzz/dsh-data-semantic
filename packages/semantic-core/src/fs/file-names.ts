@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /**
  * Single source of truth for file-name predicates. Scanning stays tolerant
  * (`.yml` participates and surfaces as a naming issue), while writes and
@@ -25,4 +27,9 @@ export function isCanonicalIdFileName(
   id: string,
 ): boolean {
   return id !== "" && fileName === `${id}.yaml`;
+}
+
+export function assetFileName(kind: unknown, id: string, extension = ".yaml"): string {
+  const digest = createHash("sha256").update(id).digest("hex");
+  return `${kind}__${id.slice(0, 160)}__${digest}${extension}`;
 }

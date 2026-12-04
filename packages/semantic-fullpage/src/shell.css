@@ -214,6 +214,31 @@
 .sw-asset-table-wrap .sw-status[data-status="active"] { background: var(--sw-success-soft); color: var(--sw-success); }
 .sw-asset-table-wrap .sw-status[data-status="deprecated"] { background: var(--sw-warning-soft); color: var(--sw-warning); }
 .sw-asset-inspector .sw-actions { margin-top: 12px; }
+.sw-maintenance-dialog {
+  width: min(510px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid var(--sw-border);
+  border-radius: var(--sw-radius-md);
+  background: var(--sw-surface-raised);
+  color: var(--sw-text);
+  overflow-wrap: anywhere;
+}
+.sw-maintenance-dialog::backdrop { background: rgb(0 0 0 / 48%); }
+.sw-maintenance-dialog .sw-field { margin-block: 12px; }
+.sw-maintenance-blockers {
+  padding: 10px 12px;
+  border: 1px solid var(--sw-danger);
+  border-radius: var(--sw-radius-sm);
+  background: var(--sw-danger-soft);
+}
+.sw-maintenance-blockers h4, .sw-maintenance-blockers ul { margin-block: 0; }
+.sw-maintenance-blockers ul { padding-inline-start: 20px; }
+.sw-maintenance-actions { justify-content: flex-end; margin-top: 16px; }
+.sw-danger-action, .sw-maintenance-error { color: var(--sw-danger); }
+.sw-danger-confirm:not(:disabled) { background: var(--sw-danger); color: var(--sw-surface-raised); }
+.sw-maintenance-error { white-space: pre-wrap; }
 .sw-asset-inspector .sw-metadata { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .sw-asset-inspector .sw-column-table { margin-bottom: 10px; }
 .sw-asset-inspector .sw-column-table table { min-width: 300px; }

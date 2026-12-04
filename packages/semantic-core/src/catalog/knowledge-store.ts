@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync, rmdirSync } from "node:fs";
+import { closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse, type CreateNodeOptions } from "yaml";
@@ -27,10 +27,16 @@ import {
   type KnowledgeProposalInput, type KnowledgeProposalKind, type KnowledgeProposalRecord,
 } from "../changes/knowledge-object.ts";
 import { checkProposalKeys } from "../changes/proposal-keys.ts";
-import type { ChangeOperation, ChangeRecord, ChangeReview } from "../changes/types.ts";
+import { isMaintenanceRecord, locatorPaths, maintenanceTargetFile, openChangePaths, referencePaths, renamedAsset,
+  type MaintenanceBlocker, type MaintenanceInput, type MaintenancePreview, type MaintenanceRecord, type MaintenanceRequest,
+} from "../changes/document-maintenance.ts";
+import { validHistoryDeletions, validHistoryEdges } from "../changes/catalog-validation.ts";
+import { findHistoryDeletion, recordBelongsToDocument, resolveDocumentId } from "../changes/rename-chain.ts";
+import { CHANGE_DOCUMENT_TYPES, type ChangeDocumentType, type ChangeOperation, type ChangeRecord, type ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
+import { assetFileName } from "../fs/file-names.ts";
 import { formatCatalogYaml } from "../fs/yaml-format.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
@@ -78,8 +84,7 @@ function requireDirectory(path: string, kind: KnowledgeKind): void {
 
 function fileNameFor(kind: KnowledgeKind, id: string, document: JsonObject): string {
   if (kind === "asset") {
-    const digest = createHash("sha256").update(id).digest("hex");
-    return `${document.kind}__${id.slice(0, 160)}__${digest}.yaml`;
+    return assetFileName(document.kind, id);
   }
   return id + ".yaml";
 }
@@ -132,6 +137,26 @@ function requireUnoccupiedPath(kind: KnowledgeKind, target: string): void {
 
 function asChange(entry: CatalogEntry): ChangeRecord {
   return entry.document as unknown as ChangeRecord;
+}
+
+function fileRevision(path: string): string | undefined {
+  const options = { bigint: true, throwIfNoEntry: false } as const;
+  const stat = lstatSync(path, options);
+  if (!stat) return undefined;
+  if (!stat.isFile()) return "";
+  const identity = [stat.dev, stat.ino, stat.birthtimeNs, stat.mtimeNs, stat.size];
+  const fd = openSync(path, "r");
+  try {
+    const opened = fstatSync(fd, options);
+    if (!opened.isFile() || !isDeepStrictEqual(identity, [opened.dev, opened.ino, opened.birthtimeNs, opened.mtimeNs, opened.size])) return "";
+    const bytes = readFileSync(fd);
+    const current = lstatSync(path, options);
+    if (!current?.isFile() ||
+        !isDeepStrictEqual(identity, [current.dev, current.ino, current.birthtimeNs, current.mtimeNs, current.size])) return "";
+    return createHash("sha256").update(identity.join(":")).update(bytes).digest("hex");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function isAppliedAssetMetricImport(record: ChangeRecord): record is ChangeRecord & {
@@ -254,6 +279,203 @@ export class KnowledgeStore {
     this.#write("replace", kind, document, id);
   }
 
+  previewMaintenance(request: MaintenanceRequest): MaintenancePreview {
+    const { source, after, revision, blockers } = this.#prepareMaintenance(request);
+    return { id: generateUlid(Date.now()), documentId: source.id, revision, blockers,
+      ...(after ? { targetId: asString(after.id) } : {}) };
+  }
+
+  getMaintenance(id: string): MaintenanceRecord | undefined {
+    const entry = this.#read("change").byId.get(id)?.[0];
+    const record = entry && asChange(entry);
+    return record && isMaintenanceRecord(record) ? record : undefined;
+  }
+
+  applyMaintenance(input: MaintenanceInput): MaintenanceRecord {
+    const { id, by, target, reason, revision, kind, documentId } = this.#copy("change", input);
+    const directory = this.#directory("change");
+    requireText(by, directory, "/proposer", "MAINTENANCE_INPUT");
+    if (kind !== "asset" && target !== undefined) {
+      throw invalidMetadata(directory, "/target", "只有资产可以改名。", "MAINTENANCE_INPUT");
+    }
+    if (target === undefined || reason !== undefined) requireText(reason, directory, "/rationale", "MAINTENANCE_INPUT");
+    return this.#withCatalogWrite(() => {
+      const changes = this.#read("change");
+      const entry = changes.byId.get(id)?.[0];
+      if (entry) {
+        const record = asChange(entry);
+        if (isMaintenanceRecord(record) && record.document.type === kind && record.apply.before.id === documentId &&
+            record.proposer === by && record.maintenance.source_revision === revision && record.rationale === reason &&
+            (target === undefined ? record.operation === "delete" : record.operation === "update" &&
+              isDeepStrictEqual(renamedAsset(record.apply.before, target), record.apply.after))) {
+          return this.#settleMaintenance(record, entry);
+        }
+        throw storageError("change", entry.source, "MAINTENANCE_ID_CONFLICT", "该请求 ID 已用于其他操作。");
+      }
+      const prepared = this.#prepareMaintenance({ kind, documentId, target });
+      this.#requireUnblocked(prepared.blockers);
+      if (prepared.revision !== revision) {
+        throw storageError(kind, prepared.source.source, "MAINTENANCE_STALE", `对象 ${documentId} 已变化，请重新预览。`);
+      }
+      const at = new Date(this.#nextChangeTime(changes.entries)).toISOString();
+      const record: MaintenanceRecord = {
+        schema_version: "1.0", id, workflow: "document-maintenance", origin: "human", proposer: by,
+        document: { type: kind, id: prepared.after ? asString(prepared.after.id) : documentId },
+        operation: prepared.after ? "update" : "delete", status: "applying", created_at: at,
+        ...(reason === undefined ? {} : { rationale: reason }),
+        apply: { at, before: prepared.source.document, after: prepared.after ?? {} },
+        maintenance: { source_file: prepared.source.fileName, source_revision: revision,
+          ...(prepared.targetFile ? { target_file: prepared.targetFile } : {}) },
+      };
+      this.#validateDocument("change", record);
+      return this.#settleMaintenance(record);
+    });
+  }
+
+  resumeMaintenance(id: string): MaintenanceRecord {
+    return this.#withCatalogWrite(() => {
+      const entry = this.#read("change").byId.get(id)?.[0];
+      const record = entry && asChange(entry);
+      if (!record || !isMaintenanceRecord(record)) {
+        throw storageError("change", this.#directory("change"), "MAINTENANCE_NOT_FOUND", `找不到操作 ${id}。`);
+      }
+      return this.#settleMaintenance(record, entry);
+    });
+  }
+
+  #prepareMaintenance({ kind, documentId, target }: MaintenanceRequest) {
+    if (!CHANGE_DOCUMENT_TYPES.includes(kind) || (target !== undefined && kind !== "asset")) {
+      throw invalidMetadata(this.#directory("change"), "/document/type", "对象类型不支持此操作。", "MAINTENANCE_INPUT");
+    }
+    const scan = this.#read(kind);
+    const source = scan.byId.get(documentId)?.[0];
+    if (!source) throw storageError(kind, this.#directory(kind), "MAINTENANCE_NOT_FOUND", `找不到对象 ${documentId}。`);
+    const revision = fileRevision(source.source);
+    if (!revision) throw storageError(kind, source.source, "MAINTENANCE_STALE", `对象 ${documentId} 的文件已变化。`);
+    const after = target === undefined ? undefined : this.#validateDocument("asset", renamedAsset(source.document, target));
+    const targetId = after && asString(after.id);
+    const targetFile = after && maintenanceTargetFile(after, source.fileName);
+    const blockers = this.#maintenanceBlockers(kind, documentId, targetId || undefined);
+    if (targetId && targetFile) {
+      for (const path of locatorPaths(source.document, targetId)) {
+        blockers.push({ kind, id: source.id, source: source.source, path, code: "MAINTENANCE_REFERENCE",
+          message: `该上游位置 ${targetId} 会在改名后引用资产自身。` });
+      }
+      const targetPath = join(this.#directory(kind), targetFile);
+      const existing = scan.byId.get(targetId)?.[0];
+      if (existing || fileRevision(targetPath) !== undefined) {
+        blockers.push({ kind, id: targetId, source: existing?.source ?? targetPath, path: "/id",
+          code: "MAINTENANCE_TARGET_OCCUPIED", message: `目标 ${targetId} 已被占用。` });
+      }
+    }
+    return { source, revision, after, targetFile, blockers };
+  }
+
+  #maintenanceBlockers(kind: ChangeDocumentType, id: string, targetId?: string, except?: string): MaintenanceBlocker[] {
+    const blockers: MaintenanceBlocker[] = [];
+    const documents = new Map(CHANGE_DOCUMENT_TYPES.map((type) => [type, this.#read(type)]));
+    for (const from of CHANGE_DOCUMENT_TYPES) {
+      // A rename can briefly have both versions on disk. They are the same subject of the operation.
+      for (const entry of documents.get(from)!.entries) {
+        if (from === kind && (entry.id === id || entry.id === targetId)) continue;
+        for (const path of referencePaths(from, entry.document, kind, id)) {
+          blockers.push({ kind: from, id: entry.id, source: entry.source, path,
+            code: "MAINTENANCE_REFERENCE", message: `${entry.id} 在 ${path} 引用了 ${id}。` });
+        }
+        if (from === "asset") for (const path of locatorPaths(entry.document, targetId)) {
+          blockers.push({ kind: from, id: entry.id, source: entry.source, path, code: "MAINTENANCE_REFERENCE",
+            message: `${entry.id} 的 ${path} 指向改名目标 ${targetId}。` });
+        }
+      }
+    }
+    const changes = this.#read("change").entries;
+    const edges = validHistoryEdges(changes, this.#bundle);
+    for (const entry of changes) {
+      if (entry.id === except) continue;
+      const record = asChange(entry);
+      const resolved = resolveDocumentId(edges, record.document.type, record.document.id, record.created_at, record.id);
+      const live = documents.get(record.document.type)?.byId.get(resolved)?.[0]?.document;
+      for (const path of openChangePaths(record, kind, id, targetId, resolved, live, this.#bundle)) {
+        blockers.push({ kind: "change", id: entry.id, source: entry.source, path,
+          code: "MAINTENANCE_OPEN_CHANGE", message: `请先处理未结束的变更 ${entry.id}。` });
+      }
+    }
+    return blockers;
+  }
+
+  #requireUnblocked(blockers: MaintenanceBlocker[]): void {
+    if (blockers.length) throw new KnowledgeStorageError(blockers.map(({ id, ...blocker }) => ({ ...blocker, relatedId: id })));
+  }
+
+  #settleMaintenance(record: MaintenanceRecord, entry?: CatalogEntry): MaintenanceRecord {
+    if (record.status === "applied") return record;
+    const kind = record.document.type;
+    const { source_file, target_file, source_revision } = record.maintenance;
+    const beforeId = asString(record.apply.before.id);
+    const targetId = target_file ? record.document.id : undefined;
+    const directory = this.#directory(kind);
+    const source = join(directory, source_file);
+    const target = target_file && join(directory, target_file);
+    const staged = join(directory, ".maintenance-" + record.id);
+    const snapshot = record.apply.after;
+    const stagedWrite = target_file && this.#projection(kind, target_file, snapshot, knowledgeYaml);
+    const conflict = (path: string, id: string) => new KnowledgeStorageError([{
+      kind, source: path, path: "/id", relatedId: id, code: "MAINTENANCE_RECOVERY_CONFLICT",
+      message: `对象 ${id} 的文件身份或内容与已保存的操作不符。`,
+    }]);
+    const scan = this.#read(kind);
+    const liveSource = scan.byId.get(beforeId)?.[0];
+    const liveTarget = targetId && scan.byId.get(targetId)?.[0];
+    const revision = fileRevision(source);
+    const installed = target && fileRevision(target);
+    if ((revision !== undefined && (revision !== source_revision || liveSource?.fileName !== source_file ||
+          !isDeepStrictEqual(liveSource?.document, record.apply.before))) || (revision === undefined && liveSource)) {
+      throw conflict(liveSource?.source ?? source, beforeId);
+    }
+    const stageRevision = fileRevision(staged);
+    if (target && targetId) {
+      if ((liveTarget && liveTarget.fileName !== target_file) || (installed !== undefined &&
+          (!installed || installed !== stageRevision || !isDeepStrictEqual(liveTarget && liveTarget.document, snapshot)))) {
+        throw conflict((liveTarget && liveTarget.source) || target, targetId);
+      }
+      if (revision === undefined && installed === undefined) throw conflict(source, beforeId);
+    } else if ((stageRevision !== undefined && stageRevision !== source_revision) ||
+        (revision === undefined && stageRevision === undefined)) {
+      throw conflict(stageRevision === undefined ? source : staged, beforeId);
+    }
+    this.#requireUnblocked(this.#maintenanceBlockers(kind, beforeId, targetId, record.id));
+    const fileName = entry?.fileName ?? record.id + ".yaml";
+    const applied: MaintenanceRecord = { ...record, status: "applied" };
+    const settled = this.#projection("change", fileName, applied, knowledgeYaml);
+    this.#validateProjection(stagedWrite ? [stagedWrite, settled] : settled, source, { kind, fileName: source_file });
+    if (!entry) this.#publish(this.#projection("change", fileName, record, knowledgeYaml), "create");
+    if (target && stagedWrite && installed === undefined) {
+      if (stageRevision === undefined) publishYaml(staged, stagedWrite.text, "create");
+      else if (!stageRevision || readFileSync(staged, "utf8") !== stagedWrite.text) throw conflict(staged, record.document.id);
+      try {
+        linkSync(staged, target);
+      } catch (error) {
+        if (codeOf(error) === "EEXIST") throw conflict(target, record.document.id);
+        throw error;
+      }
+    }
+    const requirePublishedTarget = () => {
+      if (target && stagedWrite && (!fileRevision(staged) || fileRevision(target) !== fileRevision(staged) ||
+          readFileSync(target, "utf8") !== stagedWrite.text)) throw conflict(target, record.document.id);
+    };
+    requirePublishedTarget();
+    if (revision !== undefined) {
+      if (fileRevision(source) !== source_revision) throw conflict(source, beforeId);
+      if (!target && stageRevision === undefined) linkSync(source, staged);
+      if (!target && fileRevision(staged) !== source_revision) throw conflict(staged, beforeId);
+      unlinkSync(source);
+    }
+    requirePublishedTarget();
+    this.#publish(settled, "replace");
+    try { unlinkSync(staged); } catch { /* The settled record and published target are already durable. */ }
+    return applied;
+  }
+
   listAssetCreations(): AssetCreationRecord[] {
     return this.#read("change").entries.map(asChange).filter(isAssetCreation);
   }
@@ -283,7 +505,7 @@ export class KnowledgeStore {
         record.document.type === "asset" && record.document.id === id)) {
         throw storageError("change", source, "ASSET_CREATION_PENDING", `Asset "${id}" already has a pending creation proposal`);
       }
-      const now = Date.now();
+      const now = this.#nextChangeTime();
       const record: AssetCreationRecord = {
         schema_version: "1.0",
         id: generateUlid(now),
@@ -347,7 +569,7 @@ export class KnowledgeStore {
         record.document.id === assetId && (record.status === "pending" || record.status === "applying"))) {
         throw storageError("asset", existing.source, "ASSET_UPDATE_PENDING", `Asset "${assetId}" already has an open update proposal`);
       }
-      const now = Date.now();
+      const now = this.#nextChangeTime();
       const record: AssetUpdateRecord = {
         schema_version: "1.0", id: generateUlid(now), document: { type: "asset", id: assetId },
         operation: "update", status: "pending", origin: "agent", proposer, rationale, proposal,
@@ -383,21 +605,35 @@ export class KnowledgeStore {
     return record && isAssetEdit(record) ? record : undefined;
   }
 
-  listWorkbenchChanges(): (ChangeRecord & { operation: ChangeOperation })[] {
+  listWorkbenchChanges(): ChangeRecord[] {
     return this.#read("change").entries.map(asChange).filter((record) =>
       isAssetCreation(record) || isAssetUpdateProposal(record) || isMetricProposal(record) || isAssetEdit(record) ||
-      isKnowledgeProposal(record) || isKnowledgeEdit(record) || isAppliedAssetMetricImport(record));
+      isKnowledgeProposal(record) || isKnowledgeEdit(record) || isAppliedAssetMetricImport(record) || isMaintenanceRecord(record));
+  }
+
+  listDocumentHistory(kind: ChangeDocumentType, id: string): ChangeRecord[] {
+    const entries = this.#read("change").entries;
+    const edges = validHistoryEdges(entries, this.#bundle);
+    const deletions = validHistoryDeletions(entries, this.#bundle);
+    return this.listWorkbenchChanges().filter((record) => {
+      if (record.document.type !== kind) return false;
+      if (record.operation === "delete") return record.document.id === id;
+      if (isMaintenanceRecord(record) && record.status === "applying") {
+        return record.document.id === id || record.apply.before.id === id;
+      }
+      const deleted = findHistoryDeletion(edges, deletions, record);
+      return deleted ? deleted.document.id === id : recordBelongsToDocument(edges, record, id);
+    });
   }
 
   listKnowledgeObjectChanges(kind: KnowledgeObjectKind, id: string) {
-    return this.listWorkbenchChanges().filter((record) => (record.document.type === kind && record.document.id === id) ||
+    return [...this.listDocumentHistory(kind, id), ...this.listWorkbenchChanges().filter((record) =>
       (kind === "metric" && isAppliedAssetMetricImport(record) &&
-        record.apply?.metrics_after?.some((metric) => metric.id === id)));
+        record.apply?.metrics_after?.some((metric) => metric.id === id)))];
   }
 
   listAssetWorkflow(id: string): (AssetCreationRecord | AssetUpdateRecord | AssetEditRecord)[] {
-    return this.#read("change").entries.map(asChange)
-      .filter((record) => record.document.id === id)
+    return this.listDocumentHistory("asset", id)
       .filter((record) => isAssetCreation(record) || isAssetUpdateProposal(record) || isAssetEdit(record));
   }
 
@@ -421,7 +657,7 @@ export class KnowledgeStore {
         }
         throw storageError("change", entry.source, "ASSET_EDIT_REQUEST_CONFLICT", `Change "${id}" belongs to a different request`);
       }
-      const at = new Date().toISOString();
+      const at = new Date(this.#nextChangeTime()).toISOString();
       const record: AssetEditRecord = {
         schema_version: "1.0", id, document: { type: "asset", id: assetId },
         operation: "create", origin: "human", workflow: "asset-edit", status: "applying",
@@ -460,7 +696,7 @@ export class KnowledgeStore {
         }
         throw storageError("change", entry.source, "ASSET_EDIT_REQUEST_CONFLICT", `Change "${id}" belongs to a different request`);
       }
-      const at = new Date().toISOString();
+      const at = new Date(this.#nextChangeTime()).toISOString();
       const record: AssetEditRecord = {
         schema_version: "1.0", id, document: { type: "asset", id: assetId },
         operation: "update", origin: "human", workflow: "asset-edit", status: "applying",
@@ -546,7 +782,7 @@ export class KnowledgeStore {
       if (operation === "update" && !existing) {
         throw this.#knowledgeConflict(kind, "KNOWLEDGE_BASE_CONFLICT", "The proposal target does not exist");
       }
-      const now = Date.now();
+      const now = this.#nextChangeTime();
       const common = {
         schema_version: "1.0", id: generateUlid(now), document: { type: kind, id: target },
         workflow: "knowledge-proposal", status: "pending", origin: "agent", proposer, rationale, proposal,
@@ -632,7 +868,7 @@ export class KnowledgeStore {
             isDeepStrictEqual(record.apply.after, candidate)) return this.#continueKnowledgeEdit(entry, record);
         throw storageError("change", entry.source, "KNOWLEDGE_EDIT_REQUEST_CONFLICT", `Change "${id}" belongs to a different request`);
       }
-      const at = new Date().toISOString();
+      const at = new Date(this.#nextChangeTime()).toISOString();
       const record: KnowledgeEditRecord = {
         schema_version: "1.0", id, document: { type: kind, id: documentId },
         operation: base ? "update" : "create", origin: "human", workflow: "knowledge-edit", status: "applying",
@@ -800,7 +1036,7 @@ export class KnowledgeStore {
         record.document.id === id && (record.status === "pending" || record.status === "applying"))) {
         throw storageError("change", source, "METRIC_PROPOSAL_PENDING", `Metric "${id}" already has an open proposal`);
       }
-      const now = Date.now();
+      const now = this.#nextChangeTime();
       const common = {
         schema_version: "1.0", id: generateUlid(now), document: { type: "metric", id },
         status: "pending", origin: "agent", proposer, rationale, proposal, dsh_session_id: dshSessionId,
@@ -910,7 +1146,7 @@ export class KnowledgeStore {
     const { by, note } = input;
     requireText(by, source, "/review/by", code);
     if (note !== undefined) requireText(note, source, "/review/note", code);
-    return { by, at: new Date().toISOString(), outcome, ...(note === undefined ? {} : { note }) };
+    return { by, at: new Date(this.#nextChangeTime()).toISOString(), outcome, ...(note === undefined ? {} : { note }) };
   }
 
   #reviewAssetCreation(
@@ -1037,6 +1273,14 @@ export class KnowledgeStore {
     return join(this.#root, catalogDirectories[kind]);
   }
 
+  #nextChangeTime(entries = this.#read("change").entries): number {
+    // Preview IDs can arrive out of order across browser sessions.
+    return entries.reduce((latest, entry) => {
+      const record = asChange(entry);
+      return Math.max(latest, Date.parse(record.apply?.at ?? record.created_at) + 1);
+    }, Date.now());
+  }
+
   #duplicate(kind: KnowledgeKind, id: string, matches: CatalogEntry[]): KnowledgeStorageError {
     return new KnowledgeStorageError(matches.map(({ source }) => ({
       kind, source, code: "STORAGE_DUPLICATE_ID", path: "/id", message: `Document ID "${id}" already exists`,
@@ -1073,9 +1317,10 @@ export class KnowledgeStore {
     return { kind, fileName, text: formatCatalogYaml(document, options) };
   }
 
-  #validateProjection(input: CatalogWrite | CatalogWrite[], candidateSource?: string): void {
+  #validateProjection(input: CatalogWrite | CatalogWrite[], candidateSource?: string,
+    removal?: Pick<CatalogWrite, "kind" | "fileName">): void {
     const writes = Array.isArray(input) ? input : [input];
-    const report = inspectCatalog(this.#root, this.#bundle, writes);
+    const report = inspectCatalog(this.#root, this.#bundle, writes, removal);
     if (!report.ok) {
       const candidate = writes.find(({ kind }) => kind !== "change");
       const projectedSource = candidate && join(this.#directory(candidate.kind), candidate.fileName);
@@ -1137,6 +1382,10 @@ export class KnowledgeStore {
         record?.workflow === "knowledge-edit" || record?.workflow === "knowledge-proposal")) {
         throw storageError("change", existing?.source ?? directory, "KNOWLEDGE_WORKFLOW_REQUIRED",
           "Use the knowledge object workflow to write this record");
+      }
+      if (kind === "change" && [snapshot, existing?.document].some((record) => record?.workflow === "document-maintenance")) {
+        throw storageError("change", existing?.source ?? directory, "MAINTENANCE_WORKFLOW_REQUIRED",
+          "Use the document maintenance workflow to write this record");
       }
       const fileName = existing?.fileName ?? fileNameFor(kind, id, snapshot);
       if (operation === "create") requireUnoccupiedPath(kind, join(directory, fileName));

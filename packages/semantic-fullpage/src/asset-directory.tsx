@@ -8,11 +8,13 @@ import {
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { AssetForm, initialAssetDraft, MutationError } from './asset-form.tsx';
 import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-edit-history.tsx';
+import { MaintenanceActions } from './document-maintenance.tsx';
+import type { MaintenanceRecord } from 'dsh-semantic-core';
 
 type Values = Record<string, unknown>;
 const kindLabel: Record<string, string> = { table: '表', view: '视图' };
 const assetStatus: Record<string, string> = { active: '有效', draft: '草稿', deprecated: '已废弃' };
-const historyLabels = { asset: '创建提案', 'asset-update': '更新提案', 'asset-edit': '人工编辑' };
+const historyLabels = { asset: '创建提案', 'asset-update': '更新提案', 'asset-edit': '人工编辑', 'document-maintenance': '资产改名' };
 
 function UpdatedAt({ value }: { value?: string }) {
   return value ? <time dateTime={value}>{new Date(value).toLocaleString()}</time> : <>未知</>;
@@ -82,6 +84,18 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
     onSelect(id);
     setShowInspector(true);
     refresh();
+  }
+
+  function finishMaintenance(record: MaintenanceRecord) {
+    setCreatedId('');
+    refresh();
+    if (record.operation === 'delete') {
+      onSelect('');
+      onOpenReview(`document-maintenance:${record.id}`);
+    } else {
+      clear();
+      onSelect(record.document.id);
+    }
   }
 
   return (
@@ -159,7 +173,7 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
           {showDetail || editing
             ? <AssetRecord key={selected} id={selected} updatedAt={summary?.updated_at} revision={revision + listRevision}
                 editing={editing} setEditing={setEditing} focusOnLoad={justCreated}
-                busy={busy} setBusy={setBusy} onOpenReview={onOpenReview} onUpdated={refresh} />
+                busy={busy} setBusy={setBusy} onOpenReview={onOpenReview} onUpdated={refresh} onMaintained={finishMaintenance} />
             : <WorkbenchEmpty title="选择一项资产查看详情。" />}
         </section>}
       </div>
@@ -183,10 +197,11 @@ function NewAssetEditor({ busy, setBusy, onSave, onCancel }: {
     creating busy={busy} setBusy={setBusy} onSave={onSave} onCancel={onCancel} />;
 }
 
-function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad, busy, setBusy, onOpenReview, onUpdated }: {
+function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad, busy, setBusy, onOpenReview, onUpdated, onMaintained }: {
   id: string; updatedAt?: string; revision: number; editing: boolean; setEditing: (value: boolean) => void;
   focusOnLoad: boolean; busy: boolean; setBusy: (value: boolean) => void;
   onOpenReview: (selection: ChangeSelection) => void; onUpdated: () => void;
+  onMaintained: (record: MaintenanceRecord) => void;
 }) {
   const [viewRevision, setViewRevision] = useState(revision);
   const [reloadRevision, setReloadRevision] = useState(0);
@@ -256,6 +271,8 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
       <Button variant="primary" size="sm" disabled={busy || applying || detail.refreshing || !!detail.error}
         onClick={() => { setEditing(true); setMessage(''); }}>编辑资产</Button>
       <Button variant="outline" size="sm" onClick={() => historyHeading.current?.focus()}>查看资产历史</Button>
+      <MaintenanceActions kind="asset" item={asset} label="资产" disabled={busy || detail.refreshing || !!detail.error}
+        onSettled={onMaintained} onOpenChange={onOpenReview} />
     </div>
     {detail.error && <WorkbenchEmpty title="无法刷新资产详情。" description={detail.error} error action="重试读取详情" onAction={reload} />}
     {message && <p role="status">{message}</p>}
@@ -269,7 +286,8 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
       {history.data?.toSorted((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)).map((entry) => {
         const edit = detail.data?.edits.find(({ id }) => id === entry.id);
         const label = entry.kind === 'asset-edit' && entry.operation === 'create' ? '人工创建' : historyLabels[entry.kind];
-        const status = entry.kind === 'asset-edit' ? assetEditStatus(entry.status) : reviewStatus[entry.status];
+        const status = entry.kind === 'asset-edit' || entry.kind === 'document-maintenance'
+          ? assetEditStatus(entry.status) : reviewStatus[entry.status];
         return <details key={entry.id} className="sw-history-entry">
           <summary><strong>{label} · <span className="sw-status" data-status={entry.status}>{status}</span></strong><span>{entry.proposer}</span>
             <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time></summary>
@@ -283,7 +301,7 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
               onClick={() => void resume(edit.id)}>继续保存</Button>}
           </>}
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenReview(`${entry.kind}:${entry.id}`)}>
-            {entry.kind === 'asset-edit' ? '查看变更' : '查看提案'}
+            {entry.kind === 'asset-edit' || entry.kind === 'document-maintenance' ? '查看变更' : '查看提案'}
           </Button>
         </details>;
       })}

@@ -3,7 +3,7 @@ import type { AssetEditRecord, ChangeRecord } from 'dsh-semantic-core';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ProposalDetails, ProposalDocument, reviewFeedback, ReviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import {
-  changesPath, knowledgeObjectsPath, knowledgeProposalPaths, proposalPaths,
+  changesPath, knowledgeObjectsPath, knowledgeProposalPaths, maintenancePath, proposalPaths,
   type ChangeSelection, type KnowledgeObjectDetail, type WorkbenchChangeSummary,
 } from '../../semantic-plugin/src/review-api.ts';
 import { ReviewComparison } from '../../semantic-plugin/src/review-comparison.tsx';
@@ -52,11 +52,13 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
     (documentType === 'all' || record.document.type === documentType || (documentType === 'metric' && record.kind === 'asset-import')) &&
     (recordStatus === 'all' || record.status === recordStatus) &&
     record.proposer.toLowerCase().includes(needle))
-    .sort((a, b) => priority[a.status] - priority[b.status] || b.id.localeCompare(a.id));
+    .sort((a, b) => priority[a.status] - priority[b.status] ||
+      b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
   const [kind, id] = selected.split(':');
   const path = kind === 'field' || kind === 'domain' ? knowledgeProposalPaths[kind]
     : Object.hasOwn(proposalPaths, kind) ? proposalPaths[kind as keyof typeof proposalPaths] : undefined;
-  const showDetail = Boolean(id && (path || kind === 'asset-edit' || kind === 'knowledge-edit' || kind === 'asset-import'));
+  const showDetail = Boolean(id && (path || kind === 'asset-edit' || kind === 'knowledge-edit' ||
+    kind === 'asset-import' || kind === 'document-maintenance'));
 
   useLayoutEffect(() => {
     if (showDetail) detailTitle.current?.focus();
@@ -67,9 +69,9 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
   }, [showDetail, selected]);
 
   const clear = () => { setType('all'); setStatus('all'); setProposer(''); };
-  const settled = () => {
+  const settled = (documentType?: ChangeRecord['document']['type']) => {
     refresh();
-    if (kind === 'asset' || kind === 'asset-update' || kind === 'asset-edit') onAssetSettled();
+    if (documentType === 'asset' || kind === 'asset' || kind === 'asset-update' || kind === 'asset-edit') onAssetSettled();
     else onObjectSettled();
   };
   return <section className="sw-page" aria-label="变更">
@@ -112,12 +114,13 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
               <tbody>{records.map((record) => {
                 const { id, kind, status, document, operation, created_at, proposer, rationale } = record;
                 const value: ChangeSelection = `${kind}:${id}`;
-                const edited = kind === 'asset-edit' || kind === 'knowledge-edit';
+                const maintenance = kind === 'document-maintenance';
+                const edited = maintenance || kind === 'asset-edit' || kind === 'knowledge-edit';
                 const action = status === 'pending' ? '审核' : status === 'applying' ? '查看结算' : '查看';
                 return <tr key={value} data-change={value}>
                   <td><time dateTime={created_at}>{formatTime(created_at)}</time></td>
                   <td className="sw-change-document"><span className="sw-change-operation" data-operation={operation}>
-                    {kind === 'asset-import' ? '资产依赖包' : edited
+                    {kind === 'asset-import' ? '资产依赖包' : maintenance ? maintenanceLabel(operation) : edited
                       ? humanAction(kind === 'asset-edit' && operation === 'create') : operation === 'create' ? '新建' : '修改'}
                   </span> <code>{documentTypes[document.type]} · {document.id}</code></td>
                   <td>{proposer}</td>
@@ -178,7 +181,8 @@ function AssetImportDetails({ id, revision }: { id: string; revision: number }) 
 }
 
 function HumanEditDetails({ id, revision, saving, setSaving, onSettled }: {
-  id: string; revision: number; saving: boolean; setSaving: (value: boolean) => void; onSettled: () => void;
+  id: string; revision: number; saving: boolean; setSaving: (value: boolean) => void;
+  onSettled: (type: ChangeRecord['document']['type']) => void;
 }) {
   const detail = useWorkbenchQuery<ChangeRecord>(changesPath, revision, id, true);
   const [error, setError] = useState<Error>();
@@ -186,13 +190,15 @@ function HumanEditDetails({ id, revision, saving, setSaving, onSettled }: {
   if (!detail.data) return readError || <p role="status">正在读取人工编辑记录…</p>;
   const edit = detail.data;
   const type = edit.document.type;
+  const maintenance = edit.workflow === 'document-maintenance';
   async function resume() {
     setSaving(true);
     setError(undefined);
     try {
-      if (type === 'asset') await resumeAssetEdit(id);
+      if (maintenance) await postObject(maintenancePath, { id });
+      else if (type === 'asset') await resumeAssetEdit(id);
       else await postObject(knowledgeObjectsPath, { kind: type, id });
-      onSettled();
+      onSettled(type);
     } catch (reason) {
       setError(reason instanceof Error ? reason : new Error('无法继续保存。'));
     } finally {
@@ -204,16 +210,34 @@ function HumanEditDetails({ id, revision, saving, setSaving, onSettled }: {
     <h3 className="sw-review-heading">{edit.document.id}</h3>
     <section className="sw-review-bar" aria-label="保存记录">
       <div>
-        <p className="sw-review-text">{humanAction(type === 'asset' && edit.operation === 'create')} · <span className="sw-status" data-status={edit.status}>{assetEditStatus(edit.status)}</span> <code>{edit.id}</code></p>
+        <p className="sw-review-text">{maintenance ? maintenanceLabel(edit.operation)
+          : humanAction(type === 'asset' && edit.operation === 'create')} · <span className="sw-status" data-status={edit.status}>
+            {maintenance && edit.status === 'applied' ? edit.operation === 'delete' ? '已删除' : '已改名' : assetEditStatus(edit.status)}
+          </span> <code>{edit.id}</code></p>
         <p className="sw-review-text sw-review-subdued">{edit.proposer} · <time dateTime={edit.created_at}>{formatTime(edit.created_at)}</time></p>
         {edit.rationale && <p className="sw-review-text">{edit.rationale}</p>}
       </div>
       {edit.status === 'applying' && <Button type="button" variant="outline" size="sm"
-        disabled={saving || detail.refreshing || Boolean(detail.error)} onClick={() => void resume()}>继续保存</Button>}
+        disabled={saving || detail.refreshing || Boolean(detail.error)} onClick={() => void resume()}>
+        {maintenance ? '继续结算' : '继续保存'}
+      </Button>}
     </section>
-    {type === 'asset' ? <AssetEditSnapshots edit={edit as AssetEditRecord} error={error} />
+    {maintenance && edit.apply ? <>
+      {error && <p role="alert" className="sw-maintenance-error">{error.message}</p>}
+      {edit.operation === 'update' && edit.apply.before &&
+        <ReviewComparison type="asset" before={edit.apply.before} after={edit.apply.after} resultLabel="结算结果" documents={null} />}
+      <details className="sw-snapshots">
+        <summary>{edit.operation === 'delete' ? '完整删除前像' : '完整前后像'}</summary>
+        {edit.apply.before && <ProposalDocument title={edit.operation === 'delete' ? '删除前' : '改名前'} value={edit.apply.before} />}
+        {edit.operation === 'update' && <ProposalDocument title="改名后" value={edit.apply.after} />}
+      </details>
+    </> : type === 'asset' ? <AssetEditSnapshots edit={edit as AssetEditRecord} error={error} />
       : <KnowledgeEditSnapshots edit={edit} error={error} />}
   </>;
+}
+
+function maintenanceLabel(operation: ChangeRecord['operation']) {
+  return operation === 'delete' ? '人工删除' : '资产改名';
 }
 
 function humanAction(creation: boolean) {

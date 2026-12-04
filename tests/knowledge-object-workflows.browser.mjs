@@ -55,7 +55,8 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
     const native = page.locator('.sw-native-sidebar');
     await native.getByRole('button', { name: '语义工作台', exact: true }).click();
     const collapse = page.getByRole('button', { name: '收起会话', exact: true });
-    await collapse.click();
+    await collapse.or(page.getByRole('button', { name: '展开会话', exact: true })).waitFor();
+    if (await collapse.isVisible()) await collapse.click();
     const navigation = page.getByRole('navigation', { name: '语义工作台导航' });
     const open = (name) => navigation.getByRole('button', { name, exact: true }).click();
     const evidenceName = { 字段: 'field', 领域卡: 'domain', 指标: 'metric' };

@@ -11,6 +11,7 @@ export const assetValidationPath = 'api/semantic-workbench.asset-validation';
 export const assetsPath = 'api/semantic-workbench.assets';
 export const metricProposalsPath = 'api/semantic-workbench.metric-proposals';
 export const changesPath = 'api/semantic-workbench.changes';
+export const maintenancePath = 'api/semantic-workbench.document-maintenance';
 export const knowledgeObjectsPath = 'api/semantic-workbench.knowledge-objects';
 export const knowledgeObjectValidationPath = 'api/semantic-workbench.knowledge-object-validation';
 export const knowledgeProposalPaths = {
@@ -19,13 +20,13 @@ export const knowledgeProposalPaths = {
 };
 
 export const proposalPaths = { asset: assetCreationsPath, 'asset-update': assetUpdatesPath, metric: metricProposalsPath };
-export type ChangeSource = keyof typeof proposalPaths | keyof typeof knowledgeProposalPaths | 'asset-edit' | 'knowledge-edit' | 'asset-import';
+export type ChangeSource = keyof typeof proposalPaths | keyof typeof knowledgeProposalPaths | 'asset-edit' | 'knowledge-edit' | 'asset-import' | 'document-maintenance';
 export type ChangeSelection = `${ChangeSource}:${string}`;
 
 export interface WorkbenchChangeSummary extends Pick<AssetHistoryEntry, 'id' | 'status' | 'created_at' | 'proposer' | 'rationale'> {
   kind: ChangeSource;
   document: { type: 'asset' | KnowledgeObjectKind; id: string };
-  operation: 'create' | 'update';
+  operation: 'create' | 'update' | 'delete';
 }
 
 export type AssetCreationSummary = Pick<AssetCreationRecord, 'id' | 'document' | 'status' | 'created_at'>;
@@ -72,8 +73,8 @@ export interface AssetBindings {
 
 export interface AssetHistoryEntry {
   id: string;
-  kind: 'asset' | 'asset-update' | 'asset-edit';
-  operation?: 'create';
+  kind: 'asset' | 'asset-update' | 'asset-edit' | 'document-maintenance';
+  operation?: 'create' | 'update' | 'delete';
   status: AssetUpdateRecord['status'];
   created_at: string;
   proposer: string;

@@ -19,6 +19,7 @@ export { validateCatalog } from "./catalog/validate-catalog.ts";
 export { KnowledgeStore, KnowledgeStorageError } from "./catalog/knowledge-store.ts";
 export type { CatalogDiagnostic, CatalogReport, CatalogRuleDiagnostic } from "./catalog/types.ts";
 export type { ChangeEvidence, ChangeRecord } from "./changes/types.ts";
+export type { MaintenanceInput, MaintenancePreview, MaintenanceRecord, MaintenanceRequest } from "./changes/document-maintenance.ts";
 export type { AssetCreationInput, AssetCreationRecord, AssetCreationReviewInput } from "./changes/asset-creation.ts";
 export { assetUpdateCandidate } from "./changes/asset-update.ts";
 export type { AssetEditInput, AssetEditRecord, AssetUpdateInput, AssetUpdateRecord } from "./changes/asset-update.ts";

@@ -50,7 +50,17 @@
       "type": "string",
       "enum": ["human", "agent"]
     },
-    "workflow": { "enum": ["asset-edit", "knowledge-edit", "knowledge-proposal"] },
+    "workflow": { "enum": ["asset-edit", "knowledge-edit", "knowledge-proposal", "document-maintenance"] },
+    "maintenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_file", "source_revision"],
+      "properties": {
+        "source_file": { "type": "string", "pattern": "^[^./\\\\:][^/\\\\:]*\\.[yY][aA]?[mM][lL]$" },
+        "source_revision": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "target_file": { "type": "string", "pattern": "^[^./\\\\:][^/\\\\:]*\\.[yY][aA]?[mM][lL]$" }
+      }
+    },
     "proposal": {
       "type": "object"
     },
@@ -167,6 +177,27 @@
     }
   },
   "allOf": [
+    {
+      "if": { "required": ["workflow"], "properties": { "workflow": { "const": "document-maintenance" } } },
+      "then": {
+        "required": ["maintenance", "apply"],
+        "properties": {
+          "origin": { "const": "human" },
+          "status": { "enum": ["applying", "applied"] },
+          "operation": { "enum": ["update", "delete"] },
+          "apply": { "type": "object", "required": ["before"], "properties": { "before": {} } }
+        },
+        "if": { "properties": { "operation": { "const": "update" } } },
+        "then": {
+          "properties": {
+            "document": { "type": "object", "properties": { "type": { "const": "asset" } } },
+            "maintenance": { "type": "object", "required": ["target_file"], "properties": { "target_file": {} } }
+          }
+        },
+        "else": { "properties": { "maintenance": { "type": "object", "not": { "required": ["target_file"] } } } }
+      },
+      "else": { "not": { "required": ["maintenance"] } }
+    },
     {
       "if": {
         "required": ["document"],

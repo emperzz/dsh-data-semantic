@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdir, rmdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { KnowledgeStore, generateUlid, validateCatalog } from 'dsh-semantic-core';
+import { hostFixture } from './support/dev-host.mjs';
+import { proposalModel } from './support/proposal-model.mjs';
+
+test('the locked DSH workbench previews blocked deletion, renames and recovers deletion from history', { timeout: 90_000 }, async (t) => {
+  const { home, start } = await hostFixture(t);
+  const catalogRoot = join(home, 'catalog');
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  const asset = { schema_version: '4.1', id: 'analytics.orders', table_name: 'orders', database: 'analytics',
+    kind: 'table', source_system: 'mysql', columns: [{ name: 'order_id', data_type: 'bigint', field_id: field.id }] };
+  const linked = { ...asset, id: 'analytics.daily_orders', table_name: 'daily_orders', upstream: [{ asset_id: asset.id }] };
+  store.create('field', field);
+  const unused = { ...field, id: '01K00000000000000000000002', name: 'unused_id' };
+  store.create('field', unused);
+  store.createAsset({ id: generateUlid(Date.now()), after: asset, by: 'owner' });
+  store.create('asset', linked);
+  const model = await proposalModel(t, {}, 'submit_field_proposal');
+  const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot,
+    DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-maintenance-browser-key' });
+  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+  try {
+    const evidence = process.env.SEMANTIC_MAINTENANCE_EVIDENCE_DIR;
+    if (evidence) await mkdir(evidence, { recursive: true });
+    const page = await browser.newPage({ locale: 'en-US', timezoneId: 'Asia/Shanghai', viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(9000);
+    const capture = async (name) => {
+      if (evidence) await page.screenshot({ path: join(evidence, `dsh-${name}.png`), animations: 'disabled' });
+    };
+    await page.goto((await host.ready).href);
+    await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByRole('button', { name: 'New session', exact: true }).last().click();
+    await page.locator('.sw-native-sidebar').getByRole('button', { name: '语义工作台', exact: true }).click();
+    const collapse = page.getByRole('button', { name: '收起会话', exact: true });
+    await collapse.or(page.getByRole('button', { name: '展开会话', exact: true })).waitFor();
+    if (await collapse.isVisible()) await collapse.click();
+    const inspector = page.getByRole('region', { name: '资产详情', exact: true });
+    const pick = (id) => page.getByRole('table', { name: '资产列表' }).getByRole('button', { name: id, exact: true }).click();
+    const deletion = page.getByRole('dialog', { name: '删除资产', exact: true });
+    const review = page.getByRole('region', { name: '提案详情' });
+    await pick(asset.id);
+    await inspector.getByRole('heading', { name: asset.id }).waitFor();
+    await capture('asset-detail');
+    await inspector.getByRole('button', { name: '删除资产', exact: true }).click();
+    await deletion.getByText('/upstream/0/asset_id', { exact: false }).first().waitFor();
+    await deletion.getByLabel('删除理由').fill('合成验收');
+    assert.equal(await deletion.getByRole('button', { name: '确认删除' }).isDisabled(), true);
+    await capture('delete-blocked');
+    await page.keyboard.press('Escape');
+    await deletion.waitFor({ state: 'hidden' });
+    await pick(linked.id);
+    await inspector.getByRole('button', { name: '删除资产', exact: true }).click();
+    await deletion.getByText('引用和目标检查通过。').waitFor();
+    assert.equal(await deletion.getByRole('button', { name: '确认删除' }).isDisabled(), true);
+    await deletion.getByLabel('删除理由').fill('下游已退役');
+    await capture('delete-confirmation');
+    await deletion.getByRole('button', { name: '确认删除' }).click();
+    await review.getByText('已删除', { exact: true }).waitFor();
+    await review.getByText('完整删除前像', { exact: true }).click();
+    await review.getByRole('region', { name: '删除前' }).waitFor();
+    await capture('delete-history');
+    assert.equal(store.get('asset', linked.id), undefined);
+    await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '资产', exact: true }).click();
+    await pick(asset.id);
+    await inspector.getByRole('button', { name: '改名资产', exact: true }).click();
+    const rename = page.getByRole('dialog', { name: '改名资产' });
+    await rename.getByLabel('目标表名').fill('archived_orders');
+    await rename.getByRole('button', { name: '检查引用和目标' }).click();
+    await rename.getByText('引用和目标检查通过。').waitFor();
+    await capture('rename-confirmation');
+    await rename.getByRole('button', { name: '确认改名' }).click();
+    await inspector.getByRole('heading', { name: 'analytics.archived_orders' }).waitFor();
+    const history = inspector.getByRole('region', { name: '资产历史' });
+    await history.getByText('人工创建', { exact: false }).waitFor();
+    await history.getByText('资产改名', { exact: false }).click();
+    await history.getByRole('button', { name: '查看变更' }).filter({ visible: true }).click();
+    await review.getByText('已改名', { exact: true }).waitFor();
+    await review.getByText('完整前后像', { exact: true }).click();
+    await review.getByRole('region', { name: '改名前' }).waitFor();
+    await capture('rename-history');
+
+    const pendingRequest = { kind: 'field', documentId: unused.id, reason: '字段未被使用', by: 'dsh-owner' };
+    const { id, revision } = store.previewMaintenance(pendingRequest);
+    const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { KnowledgeStore } from 'dsh-semantic-core';
+      const [root, request] = process.argv.slice(1);
+      fs.renameSync = () => process.exit(42);
+      syncBuiltinESMExports();
+      new KnowledgeStore(root).applyMaintenance(JSON.parse(request));
+    `, catalogRoot, JSON.stringify({ ...pendingRequest, id, revision })], { encoding: 'utf8' });
+    assert.equal(interrupted.status, 42, interrupted.stderr);
+    await rmdir(join(catalogRoot, '.write-lock'));
+    await review.getByRole('button', { name: '返回变更列表' }).click();
+    await page.getByRole('region', { name: '变更', exact: true }).getByLabel('文档类型').selectOption('field');
+    await page.getByRole('button', { name: '刷新', exact: true }).click();
+    await page.getByRole('button', { name: `查看结算 ${unused.id}` }).click();
+    await review.getByRole('button', { name: '继续结算' }).waitFor();
+    await capture('delete-applying');
+    await review.getByRole('button', { name: '继续结算' }).click();
+    await review.getByText('已删除', { exact: true }).waitFor();
+    assert.equal(store.getMaintenance(id).status, 'applied');
+    assert.equal(store.get('field', unused.id), undefined);
+    assert.equal(validateCatalog(catalogRoot).ok, true);
+  } finally {
+    await browser.close();
+  }
+});

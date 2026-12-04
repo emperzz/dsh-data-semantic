@@ -16,6 +16,8 @@ import {
 } from './knowledge-object-fields.tsx';
 import { KnowledgeObjectForm } from './knowledge-object-form.tsx';
 import { ObjectUsage } from './knowledge-object-usage.tsx';
+import { MaintenanceActions } from './document-maintenance.tsx';
+import type { MaintenanceRecord } from 'dsh-semantic-core';
 
 const defaultChoice = { field: 'semantic_type', domain: 'status', metric: 'type' };
 const filterLabels = { field: '语义类型', domain: '状态', metric: '指标类型' };
@@ -216,7 +218,8 @@ export function KnowledgeObjectDirectory({
             {!current && !detail.error && <p role="status">正在读取{label}详情…</p>}
             {current && <ObjectInspector kind={kind} detail={current} updatedAt={matches?.updated_at} titleRef={inspectorTitle}
               names={names} incoming={referencedBy(kind, selected, available).map(({ document }) => itemId(document))} message={message}
-              onEdit={() => setEditor(current)} onOpenChange={change} onOpenAsset={onOpenAsset} onPick={pick} />}
+              onEdit={() => setEditor(current)} onOpenChange={change} onOpenAsset={onOpenAsset} onPick={pick}
+              onMaintained={(record) => { onSelect(''); refresh(); change(`document-maintenance:${record.id}`); }} />}
           </> : <WorkbenchEmpty title={`选择一项${label}查看详情。`} />}
         </section>}
     </div>
@@ -269,10 +272,11 @@ function ObjectEditor({ kind, editor, revision, busy, setBusy, onCancel, onReloa
       usage={editor.usage} onOpenAsset={onOpenAsset} />} />;
 }
 
-function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, message, onEdit, onOpenChange, onOpenAsset, onPick }: {
+function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, message, onEdit, onOpenChange, onOpenAsset, onPick, onMaintained }: {
   kind: KnowledgeObjectKind; detail: KnowledgeObjectDetail; updatedAt?: string; titleRef: RefObject<HTMLHeadingElement>;
   names: Map<string, string>; incoming: string[]; message: string; onEdit: () => void; onOpenChange: (selection: ChangeSelection) => void;
   onOpenAsset: (id: string) => void; onPick: (id: string) => void;
+  onMaintained: (record: MaintenanceRecord) => void;
 }) {
   const history = useRef<HTMLHeadingElement>(null);
   const document = detail.document;
@@ -297,6 +301,8 @@ function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, m
     <div className="sw-actions">
       <Button type="button" variant="primary" size="sm" disabled={Boolean(blocking)} onClick={onEdit}>编辑{label}</Button>
       <Button type="button" variant="outline" size="sm" onClick={() => history.current?.focus()}>查看{label}历史</Button>
+      <MaintenanceActions key={itemId(document)} kind={kind} item={document} label={label}
+        onSettled={onMaintained} onOpenChange={onOpenChange} />
     </div>
     {message && <p role="status">{message}</p>}
     {blocking && <p role="status">有待结算的人工编辑。请在历史中打开变更继续保存。</p>}
@@ -325,9 +331,10 @@ function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, m
       <h4 ref={history} tabIndex={-1}>{label}历史</h4>
       {!detail.history.length && <p>暂无变更记录。</p>}
       {detail.history.toSorted((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)).map((record) => {
-        const edited = record.kind === 'knowledge-edit';
+        const edited = record.kind === 'knowledge-edit' || record.kind === 'document-maintenance';
         return <article key={record.id} className="sw-history-entry">
-          <strong>{record.kind === 'asset-import' ? '资产依赖包' : record.operation === 'create' ? '新建' : '修改'} · <span className="sw-status" data-status={record.status}>
+          <strong>{record.kind === 'asset-import' ? '资产依赖包' : record.operation === 'delete' ? '人工删除'
+            : record.operation === 'create' ? '新建' : '修改'} · <span className="sw-status" data-status={record.status}>
             {edited ? assetEditStatus(record.status) : reviewStatus[record.status]}
           </span></strong>
           <p className="sw-review-subdued">{record.proposer} · <time dateTime={record.created_at}>{new Date(record.created_at).toLocaleString()}</time></p>

@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-client-connection';
 import {
   assetUpdateCandidate, generateUlid, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, KnowledgeStore,
   KnowledgeStorageError, loadSchemaBundle, metricProposalCandidate, type ChangeRecord, type KnowledgeProposalKind,
+  type MaintenanceRequest,
 } from 'dsh-semantic-core';
 import { assetProposalTool } from './asset-proposal-tool.ts';
 import { assetUpdateTool } from './asset-update-tool.ts';
@@ -14,7 +15,7 @@ import {
   assetCreationsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
   type AssetUpdateDetail, type AssetUpdateSummary, type AssetEditorDetail,
   type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
-  changesPath, type WorkbenchChangeSummary,
+  changesPath, maintenancePath, type WorkbenchChangeSummary,
   assetBindingsPath, assetValidationPath,
   knowledgeObjectsPath, knowledgeObjectValidationPath, knowledgeProposalPaths, type KnowledgeObjectKind,
   type KnowledgeObjectDetail, type KnowledgeObjectSummary, type KnowledgeObjectUsage, type KnowledgeProposalDetail,
@@ -54,10 +55,11 @@ function storageFailure(error: unknown, method: string): Response {
   const code = diagnostics[0]?.code;
   const status = code === 'ASSET_CREATION_NOT_FOUND' || code === 'METRIC_PROPOSAL_NOT_FOUND' ||
       code === 'ASSET_UPDATE_NOT_FOUND' || code === 'ASSET_EDIT_NOT_FOUND' ||
-      code === 'KNOWLEDGE_EDIT_NOT_FOUND' || code === 'KNOWLEDGE_PROPOSAL_NOT_FOUND' ? 404
+      code === 'KNOWLEDGE_EDIT_NOT_FOUND' || code === 'KNOWLEDGE_PROPOSAL_NOT_FOUND' || code === 'MAINTENANCE_NOT_FOUND' ? 404
     : code === 'CATALOG_BUSY' || code === 'STORAGE_PATH_OCCUPIED' ||
         code?.startsWith('ASSET_CREATION_') || code?.startsWith('METRIC_PROPOSAL_') ||
-        code === 'KNOWLEDGE_PROPOSAL_PENDING' || code?.endsWith('_CONFLICT') ? 409
+        code === 'KNOWLEDGE_PROPOSAL_PENDING' || ['MAINTENANCE_STALE', 'MAINTENANCE_TARGET_OCCUPIED',
+          'MAINTENANCE_REFERENCE', 'MAINTENANCE_OPEN_CHANGE'].includes(code ?? '') || code?.endsWith('_CONFLICT') ? 409
       : method === 'GET' || code?.startsWith('STORAGE_') ? 500 : 422;
   return json({ message: '语义服务无法完成请求。', diagnostics }, status);
 }
@@ -178,13 +180,16 @@ function assetDirectoryRequest(request: Request, store: KnowledgeStore): Respons
     const id = new URL(request.url).searchParams.get('id');
     if (id !== null) {
       if (!store.get('asset', id)) return json({ message: '找不到资产。' }, 404);
-      return json(store.listAssetWorkflow(id).map((record): AssetHistoryEntry => ({
-        id: record.id,
-        kind: record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
-        ...(record.workflow === 'asset-edit' && record.operation === 'create' ? { operation: 'create' } as const : {}),
-        status: record.status, created_at: record.created_at, proposer: record.proposer,
-        rationale: record.rationale, review: record.review,
-      })));
+      return json(store.listDocumentHistory('asset', id).filter((record) => !record.apply?.metrics_after?.length)
+        .map((record): AssetHistoryEntry => ({
+          id: record.id,
+          kind: record.workflow === 'document-maintenance' ? 'document-maintenance'
+            : record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
+          ...(record.workflow === 'asset-edit' && record.operation === 'create' ? { operation: 'create' } as const : {}),
+          ...(record.workflow === 'document-maintenance' ? { operation: record.operation } : {}),
+          status: record.status, created_at: record.created_at, proposer: record.proposer,
+          rationale: record.rationale, review: record.review,
+        })));
     }
     return json(store.listAssetsWithMetadata().map(({
       document: { id, table_name, kind, database, display_name, description, status }, updatedAt,
@@ -210,9 +215,10 @@ async function assetValidationRequest(request: Request, store: KnowledgeStore): 
   }
 }
 
-function changeSummary(record: ChangeRecord & { operation: 'create' | 'update' }): WorkbenchChangeSummary {
+function changeSummary(record: ChangeRecord): WorkbenchChangeSummary {
   const { id, operation, status, created_at, proposer, rationale, document } = record;
-  const kind = record.workflow === 'knowledge-edit' ? 'knowledge-edit'
+  const kind = record.workflow === 'document-maintenance' ? 'document-maintenance'
+    : record.workflow === 'knowledge-edit' ? 'knowledge-edit'
     : document.type !== 'asset' ? document.type
       : record.workflow === 'asset-edit' ? 'asset-edit'
         : record.apply?.metrics_after?.length ? 'asset-import' : operation === 'create' ? 'asset' : 'asset-update';
@@ -223,7 +229,7 @@ function changesRequest(request: Request, store: KnowledgeStore): Response {
   try {
     const id = new URL(request.url).searchParams.get('id');
     if (id !== null) {
-      const record = store.getAssetEdit(id) ?? store.getKnowledgeEdit(id) ?? store.getAppliedAssetMetricImport(id);
+      const record = store.getMaintenance(id) ?? store.getAssetEdit(id) ?? store.getKnowledgeEdit(id) ?? store.getAppliedAssetMetricImport(id);
       return record ? json(record) : json({ message: '找不到变更记录。' }, 404);
     }
     return json(store.listWorkbenchChanges().map(changeSummary));
@@ -234,6 +240,44 @@ function changesRequest(request: Request, store: KnowledgeStore): Response {
 
 function isKnowledgeKind(value: unknown): value is KnowledgeObjectKind {
   return KNOWLEDGE_OBJECT_KINDS.some((kind) => kind === value);
+}
+
+async function maintenanceRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+  const invalid = () => json({ message: '维护请求无效。' }, 400);
+  try {
+    const params = new URL(request.url).searchParams;
+    if (request.method === 'GET') {
+      const kind = params.get('kind');
+      const documentId = params.get('documentId');
+      const tableName = params.get('tableName');
+      if (!(kind === 'asset' || isKnowledgeKind(kind)) || !documentId?.trim() ||
+          (tableName !== null && (kind !== 'asset' || !tableName.trim()))) return invalid();
+      const preview = store.previewMaintenance({ kind, documentId,
+        ...(tableName === null ? {} : { target: { tableName, database: params.get('database') ?? '' } }) });
+      return json({ ...preview, blockers: preview.blockers.map(({ source, ...blocker }) => ({ ...blocker, source: basename(source) })) });
+    }
+    if (!isJsonRequest(request)) return json({ message: '需要 JSON 维护请求。' }, 415);
+    const body = await request.json().catch(() => undefined) as Record<string, unknown> | undefined;
+    if (!body || typeof body !== 'object' || typeof body.id !== 'string' || !changeId.test(body.id)) return invalid();
+    if (Object.keys(body).length === 1) return json(store.resumeMaintenance(body.id));
+    const { id, kind, documentId, revision, reason, target } = body;
+    if (!Object.keys(body).every((key) => ['id', 'kind', 'documentId', 'revision', 'reason', 'target'].includes(key)) ||
+        !(kind === 'asset' || isKnowledgeKind(kind)) || typeof documentId !== 'string' || !documentId.trim() ||
+        typeof revision !== 'string' || !/^[a-f0-9]{64}$/u.test(revision) ||
+        (reason !== undefined && (typeof reason !== 'string' || !reason.trim())) ||
+        (target === undefined && reason === undefined)) return invalid();
+    let identity: MaintenanceRequest['target'];
+    if (target !== undefined) {
+      if (kind !== 'asset' || typeof target !== 'object' || target === null ||
+          !Object.keys(target).every((key) => key === 'tableName' || key === 'database') ||
+          !('tableName' in target) || typeof target.tableName !== 'string' || !target.tableName.trim() ||
+          !('database' in target) || typeof target.database !== 'string') return invalid();
+      identity = { tableName: target.tableName, database: target.database };
+    }
+    return json(store.applyMaintenance({ id, kind, documentId, revision, reason, target: identity, by: owner }));
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
 }
 
 function knowledgeObjectUsage(store: KnowledgeStore, kind: KnowledgeObjectKind): Map<string, KnowledgeObjectUsage[]> {
@@ -368,6 +412,12 @@ export function apply(ctx: Context, config: Config): void {
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: async (request) => changesRequest(request, store),
+  });
+  ctx.connection.fetch.register({
+    path: `/${maintenancePath}`,
+    methods: ['GET', 'POST'],
+    requestBody: 'buffered',
+    fetch: (request) => maintenanceRequest(request, store),
   });
   ctx.connection.fetch.register({
     path: `/${knowledgeObjectsPath}`,

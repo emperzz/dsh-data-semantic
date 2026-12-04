@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { test } from "node:test";
+import { generateUlid, KnowledgeStore, validateCatalog } from "dsh-semantic-core";
+
+const field = { schema_version: "4.1", id: "01K00000000000000000000001", name: "order_id", semantic_type: "identifier" };
+const asset = { schema_version: "4.1", id: "analytics.orders", table_name: "orders", database: "analytics",
+  kind: "table", source_system: "mysql", columns: [{ name: "order_id", data_type: "bigint", field_id: field.id }] };
+
+function catalog(t) {
+  const root = mkdtempSync(join(tmpdir(), "semantic-maintenance-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return { root, store: new KnowledgeStore(root) };
+}
+
+test("delete rechecks live bindings and reports the exact referring column", (t) => {
+  const { store } = catalog(t);
+  store.create("field", field);
+  const preview = store.previewMaintenance({ kind: "field", documentId: field.id });
+  assert.deepEqual(preview.blockers, []);
+  store.create("asset", asset);
+  const blocked = store.previewMaintenance({ kind: "field", documentId: field.id });
+  assert.deepEqual(blocked.blockers.map(({ id, path }) => [id, path]), [["analytics.orders", "/columns/0/field_id"]]);
+  assert.throws(() => store.applyMaintenance({ kind: "field", documentId: field.id, id: preview.id,
+    revision: preview.revision, reason: "Unused", by: "owner" }), (error) =>
+    error.diagnostics?.some(({ relatedId, path }) => relatedId === asset.id && path === "/columns/0/field_id"));
+  assert.deepEqual(store.get("field", field.id), field);
+  assert.deepEqual(store.list("change"), []);
+});
+
+test("manual delete keeps the first audit and full snapshot after a repeated request", (t) => {
+  const { root, store } = catalog(t);
+  store.create("field", field);
+  const { id, revision } = store.previewMaintenance({ kind: "field", documentId: field.id });
+  const input = { id, revision, kind: "field", documentId: field.id, reason: "Unused", by: "owner" };
+  const deletion = store.applyMaintenance(input);
+  assert.equal(deletion.status, "applied");
+  assert.deepEqual(deletion.apply.before, field);
+  assert.equal(deletion.rationale, "Unused");
+  assert.equal(deletion.proposer, "owner");
+  assert.deepEqual(store.applyMaintenance(input), deletion);
+  assert.equal(store.get("field", field.id), undefined);
+  assert.equal(store.list("change").length, 1);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+test("asset rename settles two consecutive moves and resolves older workbench history", (t) => {
+  const { root, store } = catalog(t);
+  t.mock.method(Date, "now", () => Date.parse("2026-12-04T01:00:00.000Z"));
+  store.create("field", field);
+  const created = store.createAsset({ id: generateUlid(Date.now()), after: asset, by: "owner" });
+  const rename = (documentId, tableName) => {
+    const target = { database: "analytics", tableName };
+    const { id, revision, blockers } = store.previewMaintenance({ kind: "asset", documentId, target });
+    assert.deepEqual(blockers, []);
+    return store.applyMaintenance({ id, revision, kind: "asset", documentId, target, by: "owner" });
+  };
+  const first = rename(asset.id, "new_orders");
+  const second = rename("analytics.new_orders", "processed_orders");
+  assert.deepEqual(first.apply.before, asset);
+  assert.equal(second.apply.after.id, "analytics.processed_orders");
+  assert.equal(store.get("asset", asset.id), undefined);
+  assert.deepEqual(new Set(store.listDocumentHistory("asset", "analytics.processed_orders").map(({ id }) => id)),
+    new Set([created.id, first.id, second.id]));
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+test("renaming a recreated asset keeps the deleted lifecycle under its original ID", (t) => {
+  const { store } = catalog(t);
+  t.mock.method(Date, "now", () => Date.parse("2026-12-04T01:00:00.000Z"));
+  store.create("field", field);
+  const write = (request, reason) => {
+    const { id, revision } = store.previewMaintenance(request);
+    return store.applyMaintenance({ ...request, id, revision, by: "owner", reason });
+  };
+  const original = store.createAsset({ id: generateUlid(Date.now()), after: asset, by: "owner" });
+  const removed = write({ kind: "asset", documentId: asset.id }, "Retired");
+  const second = store.createAsset({ id: generateUlid(Date.now()), after: { ...asset, description: "New lifecycle" }, by: "owner" });
+  const moved = write({ kind: "asset", documentId: asset.id, target: { tableName: "orders_new", database: "analytics" } });
+  assert.deepEqual(new Set(store.listDocumentHistory("asset", "analytics.orders_new").map(({ id }) => id)),
+    new Set([second.id, moved.id]));
+  assert.deepEqual(new Set(store.listDocumentHistory("asset", asset.id).map(({ id }) => id)),
+    new Set([original.id, removed.id]));
+});
+
+test("deletion rejects a same-size source edit that preserves modification time", (t) => {
+  const { root, store } = catalog(t);
+  store.create("field", field);
+  const file = join(root, "fields", field.id + ".yaml");
+  const timestamp = new Date("2026-12-04T01:00:00.000Z");
+  utimesSync(file, timestamp, timestamp);
+  const request = { kind: "field", documentId: field.id };
+  const { id, revision } = store.previewMaintenance(request);
+  writeFileSync(file, readFileSync(file, "utf8").replace("order_id", "other_id"));
+  utimesSync(file, timestamp, timestamp);
+  assert.throws(() => store.applyMaintenance({ ...request, id, revision, by: "owner", reason: "Unused" }),
+    (error) => error.diagnostics?.some(({ code }) => code === "MAINTENANCE_STALE"));
+  assert.equal(store.get("field", field.id).name, "other_id");
+  assert.deepEqual(store.list("change"), []);
+});
+
+test("rename rechecks target occupation and pending locator paths at settlement", (t) => {
+  const { store } = catalog(t);
+  store.create("field", field);
+  store.create("asset", asset);
+  const request = { kind: "asset", documentId: asset.id, target: { tableName: "next_orders", database: "analytics" } };
+  const { id, revision } = store.previewMaintenance(request);
+  const target = { ...asset, id: "analytics.next_orders", table_name: "next_orders" };
+  store.create("asset", target);
+  assert.throws(() => store.applyMaintenance({ ...request, id, revision, by: "owner" }), (error) =>
+    error.diagnostics?.some(({ code, relatedId }) => code === "MAINTENANCE_TARGET_OCCUPIED" && relatedId === target.id));
+  const next = { ...request, target: { ...request.target, tableName: "archived_orders" } };
+  const pending = store.submitAssetUpdate({ assetId: target.id, proposer: "assistant", rationale: "Declare upstream",
+    dshSessionId: "session", proposal: { upstream: [{ locator: "analytics.archived_orders" }] } });
+  assert.deepEqual(store.previewMaintenance(next).blockers.map(({ id, path }) => [id, path]),
+    [[pending.id, "/proposal/upstream/0/locator"]]);
+});
+
+function interrupt(root, input, boundary) {
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    import { basename, dirname } from "node:path";
+    import { KnowledgeStore } from "dsh-semantic-core";
+    const [root, payload, boundary] = process.argv.slice(1);
+    const link = fs.linkSync;
+    const unlink = fs.unlinkSync;
+    const rename = fs.renameSync;
+    fs.linkSync = (source, target) => {
+      if (boundary === "before-target" && basename(source).startsWith(".maintenance-")) process.exit(42);
+      link(source, target);
+      if (boundary === "after-target" && basename(source).startsWith(".maintenance-")) process.exit(42);
+    };
+    fs.unlinkSync = (file) => {
+      if (boundary === "before-remove" && !basename(file).startsWith(".")) process.exit(42);
+      unlink(file);
+      if (boundary === "after-remove" && !basename(file).startsWith(".")) process.exit(42);
+    };
+    fs.renameSync = (source, target) => {
+      if (boundary === "before-settlement" && basename(dirname(target)) === "changes") process.exit(42);
+      rename(source, target);
+    };
+    syncBuiltinESMExports();
+    new KnowledgeStore(root).applyMaintenance(JSON.parse(payload));
+  `, root, JSON.stringify(input), boundary], { encoding: "utf8" });
+  assert.equal(child.status, 42, child.stderr);
+  rmSync(join(root, ".write-lock"), { recursive: true });
+}
+
+for (const boundary of ["before-remove", "after-remove"]) {
+  test(`delete resumes ${boundary} with the first reason and actor`, (t) => {
+    const { root, store } = catalog(t);
+    store.create("field", field);
+    const subject = { kind: "field", documentId: field.id };
+    const { id, revision } = store.previewMaintenance(subject);
+    interrupt(root, { ...subject, id, revision, reason: "Duplicate entry", by: "first-owner" }, boundary);
+    assert.equal(store.getMaintenance(id).status, "applying");
+    assert.throws(() => store.applyMaintenance({ ...subject, id, revision, reason: "Different decision", by: "owner" }),
+      /MAINTENANCE_ID_CONFLICT|请求 ID/u);
+    const applied = store.resumeMaintenance(id);
+    assert.deepEqual(applied.apply.before, field);
+    assert.equal(applied.proposer, "first-owner");
+    assert.equal(applied.rationale, "Duplicate entry");
+    assert.equal(store.get("field", field.id), undefined);
+    assert.equal(validateCatalog(root).ok, true);
+  });
+}
+
+for (const boundary of ["before-target", "after-target", "before-settlement"]) {
+  test(`rename resumes ${boundary} and preserves the .yml extension`, (t) => {
+    const { root, store } = catalog(t);
+    store.create("field", field);
+    store.create("asset", asset);
+    const folder = join(root, "assets");
+    const original = readdirSync(folder)[0];
+    renameSync(join(folder, original), join(folder, original.replace(/\.yaml$/u, ".yml")));
+    const request = { kind: "asset", documentId: asset.id, target: { database: "analytics", tableName: "archived_orders" } };
+    const { id, revision } = store.previewMaintenance(request);
+    interrupt(root, { ...request, id, revision, by: "owner" }, boundary);
+    assert.equal(store.getMaintenance(id).status, "applying");
+    assert.equal(store.resumeMaintenance(id).document.id, "analytics.archived_orders");
+    assert.deepEqual(store.list("asset").map(({ id: assetId }) => assetId), ["analytics.archived_orders"]);
+    assert.deepEqual(readdirSync(folder).map((name) => name.slice(-4)), [".yml"]);
+    assert.equal(validateCatalog(root).ok, true);
+  });
+}
+
+test("resume refuses a byte-identical replacement target with different file identity", (t) => {
+  const { root, store } = catalog(t);
+  store.create("field", field);
+  store.create("asset", asset);
+  const request = { kind: "asset", documentId: asset.id, target: { database: "analytics", tableName: "archived_orders" } };
+  const { id, revision } = store.previewMaintenance(request);
+  interrupt(root, { ...request, id, revision, by: "owner" }, "after-target");
+  const folder = join(root, "assets");
+  const target = join(folder, store.getMaintenance(id).maintenance.target_file);
+  const bytes = readFileSync(target);
+  rmSync(target);
+  copyFileSync(join(folder, ".maintenance-" + id), target);
+  assert.throws(() => store.resumeMaintenance(id), (error) =>
+    error.diagnostics?.some(({ code, source }) => code === "MAINTENANCE_RECOVERY_CONFLICT" && basename(source) === basename(target)));
+  assert.deepEqual(readFileSync(target), bytes);
+  assert.deepEqual(store.get("asset", asset.id), asset);
+  assert.equal(store.getMaintenance(id).status, "applying");
+});
+
+test("preview identifies lineage, domain-card links, metric dependencies and references in open proposals", (t) => {
+  const { store } = catalog(t);
+  store.create("field", field);
+  store.create("asset", asset);
+  const downstream = { ...asset, id: "analytics.daily_orders", table_name: "daily_orders", upstream: [{ asset_id: asset.id }] };
+  store.create("asset", downstream);
+  const metric = { schema_version: "3.0", id: "01K00000000000000000000002", name: "Order count", type: "atomic",
+    calculation: { type: "aggregate", expression: { function_id: "count_rows", operands: [] } } };
+  const derived = { schema_version: "3.0", id: "01K00000000000000000000003", name: "Paid orders", type: "derived",
+    parent_metric_ids: [metric.id], where: { conjunction: "AND", conditions: [{ field_id: field.id, operator: "IS NOT NULL" }] } };
+  store.create("metric", metric);
+  store.create("metric", derived);
+  const domain = { schema_version: "1.0", id: "01K00000000000000000000004", title: "Orders", summary: "Order terms",
+    status: "active", body: "Orders" };
+  store.create("domain", domain);
+  const pending = store.submitKnowledgeProposal({ kind: "domain", operation: "create", proposer: "assistant",
+    rationale: "Document billing", dshSessionId: "session", document: { ...domain, id: "01K00000000000000000000005",
+      title: "Billing", related_cards: [domain.id] } });
+  const locations = (kind, documentId) => store.previewMaintenance({ kind, documentId }).blockers
+    .map(({ id, path }) => [id, path]);
+  assert.deepEqual(locations("asset", asset.id), [[downstream.id, "/upstream/0/asset_id"]]);
+  assert.deepEqual(locations("metric", metric.id), [[derived.id, "/parent_metric_ids/0"]]);
+  assert.ok(locations("field", field.id).some(([id, path]) => id === derived.id && path === "/where/conditions/0/field_id"));
+  assert.deepEqual(locations("domain", domain.id), [[pending.id, "/proposal/related_cards/0"]]);
+  store.reviewKnowledgeProposal("domain", pending.id, { by: "owner" }, "approved");
+  assert.deepEqual(locations("domain", domain.id), [[pending.document.id, "/related_cards/0"]]);
+});

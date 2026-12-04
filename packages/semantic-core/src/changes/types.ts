@@ -80,7 +80,8 @@ export interface ChangeRecord {
   operation: RecordedChangeOperation;
   status: ChangeStatus;
   origin: ChangeOrigin;
-  workflow?: "asset-edit" | "knowledge-edit" | "knowledge-proposal";
+  workflow?: "asset-edit" | "knowledge-edit" | "knowledge-proposal" | "document-maintenance";
+  maintenance?: { source_file: string; source_revision: string; target_file?: string };
   proposal?: ProposalMap;
   proposal_base?: ProposalMap;
   column_patch?: AssetColumnChange[];

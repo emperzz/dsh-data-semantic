@@ -11,6 +11,34 @@ import { KnowledgeStore } from 'dsh-semantic-core';
 import { stringify } from 'yaml';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
 
+test('the owner can preview and settle document maintenance through the DSH connection', async (t) => {
+  const { catalogRoot, connection, shared, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  store.create('field', field);
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  const base = 'http://127.0.0.1/api/semantic-workbench.';
+  const read = (path, peer = connection.browserPeer) => shared.fetch(new Request(base + path), peer);
+  const write = (body, peer = connection.browserPeer) => shared.fetch(new Request(base + 'document-maintenance', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), peer);
+  const path = `document-maintenance?kind=field&documentId=${field.id}`;
+  assert.equal((await read(path, guest)).status, 403);
+  const { id, revision, blockers } = await (await read(path)).json();
+  assert.deepEqual(blockers, []);
+  const body = { kind: 'field', documentId: field.id, id, revision, reason: 'Unused field' };
+  assert.equal((await write(body, guest)).status, 403);
+  assert.equal((await write({ ...body, by: 'forged' })).status, 400);
+  assert.equal((await write(body)).status, 200);
+  const audit = await (await read(`changes?id=${id}`)).json();
+  assert.equal(audit.proposer, 'dsh-owner');
+  assert.deepEqual(audit.apply.before, field);
+  assert.equal(audit.operation, 'delete');
+  assert.equal((await write({ id }, guest)).status, 403);
+  assert.deepEqual(await (await write({ id })).json(), audit);
+});
+
 async function setup(t) {
   const home = await mkdtemp(join(tmpdir(), 'semantic-plugin-'));
   const catalogRoot = join(home, 'knowledge');

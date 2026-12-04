@@ -3,6 +3,7 @@ import type { CatalogError, ValidationError } from "../api-types.ts";
 import { changedAssetIdentity, isAssetEdit, isAssetUpdateProposal } from "./asset-update.ts";
 import { validColumnPatch } from "./column-patch.ts";
 import { hasValidDeletionSnapshot } from "./deletion.ts";
+import { isMaintenanceRecord, maintenanceSnapshotMatches, maintenanceTargetFile } from "./document-maintenance.ts";
 import {
   isKnowledgeEdit, isKnowledgeProposal, knowledgeProposalCandidate, matchesKnowledgeEditSnapshots,
   matchesKnowledgeProposalSnapshots,
@@ -194,6 +195,15 @@ export function checkChange(
 
   if (isKnowledgeEdit(record) && !matchesKnowledgeEditSnapshots(record)) {
     errors.push({ code: "KNOWLEDGE_EDIT_SNAPSHOT_MISMATCH", path: "/apply", message: "人工编辑快照与目标或编辑记录不符。" });
+  }
+
+  if (isMaintenanceRecord(record) && (!maintenanceSnapshotMatches(record) ||
+      options.validateSnapshot(type, record.apply.before).length)) {
+    errors.push({ code: "MAINTENANCE_SNAPSHOT_MISMATCH", path: "/apply", message: "操作快照与目标或原始意图不符。" });
+  }
+  if (isMaintenanceRecord(record) && record.operation === "update" && record.maintenance.target_file !==
+      maintenanceTargetFile(record.apply.after, record.maintenance.source_file)) {
+    errors.push({ code: "MAINTENANCE_TARGET_PATH", path: "/maintenance/target_file", message: "改名目标文件名与保存的快照不符。" });
   }
 
   if (record.status === "applying") {

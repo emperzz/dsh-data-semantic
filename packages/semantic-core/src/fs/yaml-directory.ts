@@ -29,7 +29,7 @@ function messageOf(error: unknown): string {
 }
 
 /** Read files in name order and keep scanning after an individual file fails. */
-export function readYamlDirectory(directory: string, kind: KnowledgeKind, write?: YamlWrite): YamlDirectoryScan {
+export function readYamlDirectory(directory: string, kind: KnowledgeKind, write?: YamlWrite, removed?: string): YamlDirectoryScan {
   const files: YamlFile[] = [];
   const diagnostics: CatalogRuleDiagnostic[] = [];
   let entries: Dirent[];
@@ -43,7 +43,7 @@ export function readYamlDirectory(directory: string, kind: KnowledgeKind, write?
   }
 
   const names = entries
-    .filter((entry) => entry.isFile() && isYamlFileName(entry.name) && !isHiddenFile(entry.name))
+    .filter((entry) => entry.name !== removed && entry.isFile() && isYamlFileName(entry.name) && !isHiddenFile(entry.name))
     .map((entry) => entry.name);
   if (write && !names.includes(write.fileName)) names.push(write.fileName);
   names.sort();

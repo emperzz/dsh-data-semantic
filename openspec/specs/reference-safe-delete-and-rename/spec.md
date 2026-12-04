@@ -1,8 +1,9 @@
-## Purpose
+# reference-safe-delete-and-rename Specification
 
+## Purpose
 规定所有者执行可追溯删除和资产改名的引用保护、预览、写锁校验、历史路径和中断恢复，并保留已结算记录的读取能力。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 对象详情呈现阻断原因和确认决定
 
@@ -35,6 +36,11 @@
 
 - **WHEN** 同一资产经历可区分顺序的多次改名
 - **THEN** 按当前身份能找到较早历史，只有已应用且有效的边影响解析
+
+#### Scenario: 删除后重新使用资产 ID
+
+- **WHEN** 已删除资产的 ID 被新的资产使用，新资产后来改名
+- **THEN** 新资产的历史沿自身改名链查询，早期资产的删除与历史保留在原身份下
 
 #### Scenario: 中断后续做与冲突
 
