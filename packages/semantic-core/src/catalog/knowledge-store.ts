@@ -225,8 +225,14 @@ export class KnowledgeStore {
     return { fields: summarize(fields, bindings.fieldIds), metrics: summarize(metrics, bindings.metrics.usableIds) };
   }
 
-  validateAssetDraft(assetId: string, after: unknown): void {
+  validateAssetDraft(assetId: string | undefined, after: unknown): void {
     const candidate = this.#validateDocument("asset", after);
+    if (assetId === undefined) {
+      const write = this.#assetCreationWrite(candidate);
+      this.#checkManualAssetCreation(candidate, write);
+      this.#validateProjection(write);
+      return;
+    }
     const existing = this.#read("asset").byId.get(assetId)?.[0];
     if (!existing) {
       throw storageError("asset", this.#directory("asset"), "ASSET_EDIT_NOT_FOUND", `Asset "${assetId}" does not exist`);
@@ -267,7 +273,7 @@ export class KnowledgeStore {
     if (dshSessionId !== undefined) requireText(dshSessionId, source, "/dsh_session_id");
     const candidate = this.#validateDocument("asset", asset);
     const id = asString(candidate.id);
-    const assetWrite = this.#projection("asset", fileNameFor("asset", id, candidate), candidate, reviewYaml);
+    const assetWrite = this.#assetCreationWrite(candidate);
 
     return this.#withCatalogWrite(() => {
       this.#checkAssetTarget(id, assetWrite);
@@ -395,6 +401,39 @@ export class KnowledgeStore {
       .filter((record) => isAssetCreation(record) || isAssetUpdateProposal(record) || isAssetEdit(record));
   }
 
+  createAsset(input: Omit<AssetEditInput, "assetId" | "before">): AssetEditRecord {
+    const source = this.#directory("change");
+    const code = "ASSET_EDIT_METADATA";
+    if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset creation request", code);
+    const { id, after, by, note } = this.#copy("change", input);
+    requireText(by, source, "/proposer", code);
+    if (note !== undefined) requireText(note, source, "/rationale", code);
+    const candidate = this.#validateDocument("asset", after);
+    const assetId = asString(candidate.id);
+
+    return this.#withCatalogWrite(() => {
+      const entry = this.#read("change").byId.get(id)?.[0];
+      if (entry) {
+        const record = asChange(entry);
+        if (isAssetEdit(record) && record.operation === "create" && record.proposer === by &&
+            record.rationale === note && isDeepStrictEqual(record.apply.after, candidate)) {
+          return this.#continueAssetEdit(entry, record);
+        }
+        throw storageError("change", entry.source, "ASSET_EDIT_REQUEST_CONFLICT", `Change "${id}" belongs to a different request`);
+      }
+      const at = new Date().toISOString();
+      const record: AssetEditRecord = {
+        schema_version: "1.0", id, document: { type: "asset", id: assetId },
+        operation: "create", origin: "human", workflow: "asset-edit", status: "applying",
+        proposer: by, created_at: at, apply: { at, after: candidate },
+        ...(note === undefined ? {} : { rationale: note }),
+      };
+      this.#validateDocument("change", record);
+      requireUnoccupiedPath("change", join(source, id + ".yaml"));
+      return this.#publishAssetCreation(record, undefined, candidate);
+    });
+  }
+
   editAsset(input: AssetEditInput): AssetEditRecord {
     const source = this.#directory("change");
     const code = "ASSET_EDIT_METADATA";
@@ -446,7 +485,14 @@ export class KnowledgeStore {
   }
 
   #continueAssetEdit(entry: CatalogEntry, record: AssetEditRecord): AssetEditRecord {
-    return record.status === "applied" ? record : this.#publishAssetUpdate(record, entry, record.apply.before, record.apply.after);
+    if (record.status === "applied") return record;
+    const { at, after } = record.apply;
+    if (record.operation === "update") return this.#publishAssetUpdate(record, entry, record.apply.before, after);
+    if (at !== record.created_at || after.id !== record.document.id) {
+      throw storageError("change", entry.source, "ASSET_CREATION_RECOVERY_CONFLICT",
+        "The stored snapshot does not match the manual creation");
+    }
+    return this.#publishAssetCreation(record, entry, this.#validateDocument("asset", after));
   }
 
   getKnowledgeProposal(kind: KnowledgeProposalKind, id: string): KnowledgeProposalRecord | undefined {
@@ -911,10 +957,35 @@ export class KnowledgeStore {
       throw storageError("change", entry.source, "ASSET_CREATION_RECOVERY_CONFLICT",
         "The stored approval does not match the asset creation proposal");
     }
-    const candidate = this.#validateDocument("asset", apply.after);
-    const assetWrite = this.#projection("asset", fileNameFor("asset", document.id, candidate), candidate, reviewYaml);
-    const continuing = entry.document.status === "applying";
-    const existing = this.#checkAssetTarget(document.id, assetWrite, continuing ? candidate : undefined);
+    return this.#publishAssetCreation(applying, entry, this.#validateDocument("asset", apply.after));
+  }
+
+  #assetCreationWrite(candidate: JsonObject): CatalogWrite {
+    return this.#projection("asset", fileNameFor("asset", asString(candidate.id), candidate), candidate, reviewYaml);
+  }
+
+  #checkManualAssetCreation(candidate: JsonObject, write: CatalogWrite): undefined {
+    const id = asString(candidate.id);
+    this.#checkAssetTarget(id, write);
+    const pending = this.#read("change").entries.find((entry) => {
+      const record = asChange(entry);
+      return record.document.type === "asset" && record.document.id === id &&
+        record.operation === "create" && record.status === "pending";
+    });
+    if (pending) {
+      throw storageError("change", pending.source, "ASSET_CREATION_PENDING",
+        `资产 "${id}" 已有待审创建提案，请先在「变更」中处理该提案。`);
+    }
+  }
+
+  #publishAssetCreation<T extends AssetCreationRecord | AssetEditRecord>(
+    applying: T, entry: CatalogEntry | undefined, candidate: JsonObject,
+  ): T {
+    const assetWrite = this.#assetCreationWrite(candidate);
+    const continuing = entry?.document.status === "applying";
+    const existing = applying.origin === "human" && !entry
+      ? this.#checkManualAssetCreation(candidate, assetWrite)
+      : this.#checkAssetTarget(applying.document.id, assetWrite, continuing ? candidate : undefined);
     return this.#settleDocumentChange(applying, entry, existing ? undefined : assetWrite, "create", existing?.source);
   }
 
@@ -945,7 +1016,7 @@ export class KnowledgeStore {
       }
       if (existing.fileName !== write.fileName || !isDeepStrictEqual(existing.document, recoverySnapshot)) {
         throw storageError("asset", existing.source, "ASSET_CREATION_RECOVERY_CONFLICT",
-          `Existing asset "${id}" does not match the stored approval snapshot and path`);
+          `Existing asset "${id}" does not match the stored creation snapshot and path`);
       }
       return existing;
     }
@@ -1047,8 +1118,8 @@ export class KnowledgeStore {
         throw storageError(kind, directory, "STORAGE_NOT_FOUND", `Document "${id}" does not exist`);
       }
       if ((kind === "asset" && operation === "replace") ||
-          (kind === "change" && (isAssetUpdateRecord(snapshot as unknown as ChangeRecord) ||
-            (existing && isAssetUpdateRecord(asChange(existing)))))) {
+          (kind === "change" && (snapshot.workflow === "asset-edit" || existing?.document.workflow === "asset-edit" ||
+            isAssetUpdateRecord(snapshot as unknown as ChangeRecord) || (existing && isAssetUpdateRecord(asChange(existing)))))) {
         throw storageError(kind, existing?.source ?? directory, "ASSET_UPDATE_WORKFLOW_REQUIRED",
           "Use the asset update proposal or human edit workflow");
       }

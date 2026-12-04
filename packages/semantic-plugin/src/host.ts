@@ -135,8 +135,11 @@ async function reviewRequest(request: Request, store: KnowledgeStore,
 async function assetEditRequest(request: Request, store: KnowledgeStore): Promise<Response> {
   try {
     if (request.method === 'GET') {
-      const id = new URL(request.url).searchParams.get('id');
-      if (id === null) return json(store.list('asset').map((asset) => asset.id));
+      const params = new URL(request.url).searchParams;
+      const id = params.get('id');
+      if (id === null) return params.get('draft') === '1'
+        ? json({ editId: generateUlid(Date.now()) })
+        : json(store.list('asset').map((asset) => asset.id));
       const asset = store.get('asset', id);
       return asset
         ? json({ asset, editId: generateUlid(Date.now()), edits: store.listAssetEdits(id) } satisfies AssetEditorDetail)
@@ -151,10 +154,16 @@ async function assetEditRequest(request: Request, store: KnowledgeStore): Promis
     }
     if (Object.keys(body).length === 1) return json(store.resumeAssetEdit(body.id));
     const note = 'note' in body ? body.note : undefined;
+    if (note !== undefined && (typeof note !== 'string' || !note.trim())) {
+      return json({ message: '资产编辑请求无效。' }, 400);
+    }
+    if ('operation' in body && body.operation === 'create' && 'after' in body &&
+        Object.keys(body).every((key) => ['id', 'operation', 'after', 'note'].includes(key))) {
+      return json(store.createAsset({ id: body.id, after: body.after, by: owner, note }), 201);
+    }
     if (!Object.keys(body).every((key) => ['id', 'assetId', 'before', 'after', 'note'].includes(key)) ||
         !('assetId' in body) || typeof body.assetId !== 'string' || !body.assetId.trim() ||
-        !('before' in body) || !('after' in body) ||
-        (note !== undefined && (typeof note !== 'string' || !note.trim()))) {
+        !('before' in body) || !('after' in body)) {
       return json({ message: '资产编辑请求无效。' }, 400);
     }
     return json(store.editAsset({ id: body.id, assetId: body.assetId, before: body.before, after: body.after,
@@ -172,6 +181,7 @@ function assetDirectoryRequest(request: Request, store: KnowledgeStore): Respons
       return json(store.listAssetWorkflow(id).map((record): AssetHistoryEntry => ({
         id: record.id,
         kind: record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
+        ...(record.workflow === 'asset-edit' && record.operation === 'create' ? { operation: 'create' } as const : {}),
         status: record.status, created_at: record.created_at, proposer: record.proposer,
         rationale: record.rationale, review: record.review,
       })));
@@ -187,13 +197,13 @@ function assetDirectoryRequest(request: Request, store: KnowledgeStore): Respons
 async function assetValidationRequest(request: Request, store: KnowledgeStore): Promise<Response> {
   if (!isJsonRequest(request)) return json({ message: '需要 JSON 校验请求。' }, 415);
   const body: unknown = await request.json().catch(() => undefined);
-  if (typeof body !== 'object' || body === null || !('assetId' in body) ||
-      typeof body.assetId !== 'string' || !body.assetId.trim() || !('after' in body) ||
+  if (typeof body !== 'object' || body === null || !('after' in body) ||
+      ('assetId' in body && (typeof body.assetId !== 'string' || !body.assetId.trim())) ||
       !Object.keys(body).every((key) => key === 'assetId' || key === 'after')) {
     return json({ message: '资产校验请求无效。' }, 400);
   }
   try {
-    store.validateAssetDraft(body.assetId, body.after);
+    store.validateAssetDraft('assetId' in body ? body.assetId as string : undefined, body.after);
     return json({ ok: true });
   } catch (error) {
     return storageFailure(error, request.method);

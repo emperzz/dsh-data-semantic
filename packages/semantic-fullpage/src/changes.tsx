@@ -117,7 +117,8 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
                 return <tr key={value} data-change={value}>
                   <td><time dateTime={created_at}>{formatTime(created_at)}</time></td>
                   <td className="sw-change-document"><span className="sw-change-operation" data-operation={operation}>
-                    {kind === 'asset-import' ? '资产依赖包' : edited ? '人工编辑' : operation === 'create' ? '新建' : '修改'}
+                    {kind === 'asset-import' ? '资产依赖包' : edited
+                      ? humanAction(kind === 'asset-edit' && operation === 'create') : operation === 'create' ? '新建' : '修改'}
                   </span> <code>{documentTypes[document.type]} · {document.id}</code></td>
                   <td>{proposer}</td>
                   <td>{edited ? <span className="sw-status" data-status={status}>{assetEditStatus(status)}</span>
@@ -203,7 +204,7 @@ function HumanEditDetails({ id, revision, saving, setSaving, onSettled }: {
     <h3 className="sw-review-heading">{edit.document.id}</h3>
     <section className="sw-review-bar" aria-label="保存记录">
       <div>
-        <p className="sw-review-text">人工编辑 · <span className="sw-status" data-status={edit.status}>{assetEditStatus(edit.status)}</span> <code>{edit.id}</code></p>
+        <p className="sw-review-text">{humanAction(type === 'asset' && edit.operation === 'create')} · <span className="sw-status" data-status={edit.status}>{assetEditStatus(edit.status)}</span> <code>{edit.id}</code></p>
         <p className="sw-review-text sw-review-subdued">{edit.proposer} · <time dateTime={edit.created_at}>{formatTime(edit.created_at)}</time></p>
         {edit.rationale && <p className="sw-review-text">{edit.rationale}</p>}
       </div>
@@ -213,6 +214,10 @@ function HumanEditDetails({ id, revision, saving, setSaving, onSettled }: {
     {type === 'asset' ? <AssetEditSnapshots edit={edit as AssetEditRecord} error={error} />
       : <KnowledgeEditSnapshots edit={edit} error={error} />}
   </>;
+}
+
+function humanAction(creation: boolean) {
+  return creation ? '人工创建' : '人工编辑';
 }
 
 function KnowledgeEditSnapshots({ edit, error }: { edit: ChangeRecord; error?: Error }) {

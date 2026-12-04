@@ -396,6 +396,41 @@ test('metric history links to the original asset package without exposing it as 
   assert.equal((await read(`metric-proposals?id=${bundle.id}`)).status, 404);
 });
 
+test('only the DSH owner can validate and publish a manual asset creation', async (t) => {
+  const { catalogRoot, connection, shared, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  store.create('field', field);
+  const asset = {
+    schema_version: '4.1', id: 'raw.orders', kind: 'table', table_name: 'orders', database: 'raw', source_system: 'mysql',
+    columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
+  };
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  function call(path, body, peer = connection.browserPeer) {
+    return shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.' + path, body === undefined ? undefined : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }), peer);
+  }
+  assert.equal((await call('asset-edits?draft=1', undefined, guest)).status, 403);
+  const { editId } = await (await call('asset-edits?draft=1')).json();
+  const body = { id: editId, operation: 'create', after: asset };
+  assert.equal((await call('asset-validation', { after: asset }, guest)).status, 403);
+  assert.equal((await call('asset-validation', { after: asset })).status, 200);
+  assert.equal((await call('asset-edits', body, guest)).status, 403);
+  assert.equal((await call('asset-edits', { ...body, by: 'forged' })).status, 400);
+  assert.equal((await call('asset-edits', { ...body, before: asset })).status, 400);
+  assert.equal(store.get('asset', asset.id), undefined);
+  const saved = await call('asset-edits', body);
+  assert.equal(saved.status, 201);
+  const record = await saved.json();
+  assert.equal(record.proposer, 'dsh-owner');
+  assert.deepEqual(record.apply.after, asset);
+  assert.deepEqual((await (await call('changes?id=' + editId)).json()), record);
+  const { editId: nextId } = await (await call('asset-edits?draft=1')).json();
+  assert.equal((await call('asset-edits', { ...body, id: nextId })).status, 409);
+});
+
 test('asset update and manual edit bind the DSH session and owner separately', async (t) => {
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
   await mount().await();

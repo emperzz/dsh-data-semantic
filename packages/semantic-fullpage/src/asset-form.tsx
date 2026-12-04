@@ -1,5 +1,5 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { IDENTITY_KEYS } from '../../semantic-core/src/changes/keys.ts';
 import { formatCatalogYaml } from '../../semantic-core/src/fs/yaml-format.ts';
 import type { ModelManifestField } from '../../semantic-core/src/model-manifest.ts';
@@ -22,6 +22,21 @@ const refreshOptions = {
 const booleanOptions = { true: '是', false: '否' };
 const issueSeverity = { low: '低', medium: '中', high: '高' };
 const identityKeys = new Set<string>(IDENTITY_KEYS.asset);
+const newAssetKind = { table: '表', view: '视图' };
+const newColumn = () => ({ name: '', data_type: '', field_id: '' });
+
+export const initialAssetDraft = {
+  schema_version: assetModel.schema_version, id: '', kind: 'table', table_name: '', source_system: '',
+  columns: [newColumn()],
+};
+
+function assetCreationCandidate(values: Values): Values {
+  const table_name = typeof values.table_name === 'string' ? values.table_name.trim() : '';
+  const database = typeof values.database === 'string' ? values.database.trim() : '';
+  const source_system = typeof values.source_system === 'string' ? values.source_system.trim() : '';
+  const id = table_name && database ? `${database}.${table_name}` : table_name;
+  return { ...put(values, 'database', database || undefined), id, table_name, source_system };
+}
 type FieldCopy = { label: string; description?: string };
 type BindingDirectory = { data?: AssetBindings; error?: string };
 
@@ -118,9 +133,9 @@ function fieldKey(field: ModelManifestField): string {
   return field.path.slice(field.path.lastIndexOf('.') + 1);
 }
 
-function ObjectField({ field, values, update, parent = '', multiline, date, options }: {
+function ObjectField({ field, values, update, parent = '', multiline, date, options, editableIdentity }: {
   field: ModelManifestField; values: Values; update: Update; parent?: string;
-  multiline?: boolean; date?: boolean; options?: Record<string, string>;
+  multiline?: boolean; date?: boolean; options?: Record<string, string>; editableIdentity?: boolean;
 }) {
   const key = fieldKey(field);
   const path = parent + formatJsonPointer([key]);
@@ -128,7 +143,7 @@ function ObjectField({ field, values, update, parent = '', multiline, date, opti
   return options
     ? <SelectField {...field} path={path} value={values[key]} options={options} onChange={onChange} />
     : <TextField {...field} path={path} value={values[key]} multiline={multiline} date={date}
-        onChange={identityKeys.has(field.path) ? undefined : onChange} />;
+        onChange={identityKeys.has(field.path) && !editableIdentity ? undefined : onChange} />;
 }
 
 function ColumnFields({ fields, column, path, update, references }: {
@@ -173,8 +188,9 @@ function UpstreamFields({ fields, value, path, update }: {
   </div>;
 }
 
-function AssetField({ field, fields, values, update, references }: {
+function AssetField({ field, fields, values, update, references, creating, candidateId }: {
   field: ModelManifestField; fields: ModelManifestField[]; values: Values; update: Update; references: BindingDirectory;
+  creating: boolean; candidateId: unknown;
 }) {
   const key = field.path;
   const path = formatJsonPointer([key]);
@@ -185,11 +201,17 @@ function AssetField({ field, fields, values, update, references }: {
   const children = fields.filter((child) => child.path.startsWith(key + '.') || child.path.startsWith(key + '[].'));
 
   switch (key) {
+    case 'id':
+      return <TextField {...field} path={path} value={candidateId} />;
+    case 'kind':
+      return creating
+        ? <SelectField {...field} path={path} value={value} options={newAssetKind} onChange={set} empty={false} />
+        : <TextField {...field} path={path} value={value} />;
     case 'tags':
     case 'usage_notes':
       return <Strings {...field} path={path} values={value} onChange={set} unset={unset} multiline={key === 'usage_notes'} />;
     case 'columns':
-      return <Entries {...field} itemLabel="列" path={path} items={value as Values[]} create={() => ({ name: '', data_type: '', field_id: '' })}
+      return <Entries {...field} itemLabel="列" path={path} items={value as Values[]} create={newColumn}
         onChange={set} render={(column, itemPath, change) =>
           <ColumnFields fields={children} column={column} path={itemPath} update={change} references={references} />} />;
     case 'grain_columns':
@@ -225,21 +247,25 @@ function AssetField({ field, fields, values, update, references }: {
         )} />;
     default:
       return <ObjectField field={field} values={values} update={update}
+        editableIdentity={creating && key !== 'schema_version'}
         multiline={key === 'description' || key === 'quality_notes'} date={key === 'deprecated_at'}
         options={key === 'status' ? statusOptions : key === 'refresh_frequency' ? refreshOptions : undefined} />;
   }
 }
 
-function AssetFields({ values, update, references }: { values: Values; update: Update; references: BindingDirectory }) {
+function AssetFields({ values, update, references, creating, candidateId }: {
+  values: Values; update: Update; references: BindingDirectory; creating: boolean; candidateId: unknown;
+}) {
   return <>{assetModel.groups.map((group) => (
-    <details className="sw-edit-section" key={group.id}>
+    <details className="sw-edit-section" key={group.id} open={creating && group.id === 'identity' || undefined}>
       <summary>
         <strong>{group.label}</strong>
         <small className="sw-field-description">{group.description}</small>
       </summary>
       <fieldset className="sw-form-section" aria-label={group.label} data-model-group={group.id} tabIndex={-1}>
         {group.fields.filter(({ path }) => !path.includes('.')).map((field) =>
-          <AssetField key={field.path} field={field} fields={group.fields} values={values} update={update} references={references} />
+          <AssetField key={field.path} field={field} fields={group.fields} values={values} update={update}
+            references={references} creating={creating} candidateId={candidateId} />
         )}
       </fieldset>
     </details>
@@ -272,10 +298,10 @@ export function MutationError({ error, fieldForPath, onLocate }: {
   );
 }
 
-export function AssetForm({ detail, busy, setBusy, reloading, reloadError, onSave, onCancel, onReload }: {
+export function AssetForm({ detail, creating = false, busy, setBusy, reloading, reloadError, onSave, onCancel, onReload }: {
   detail: AssetEditorDetail; busy: boolean; setBusy: (value: boolean) => void;
-  reloading?: boolean; reloadError?: string;
-  onSave: () => void; onCancel: () => void; onReload: () => void;
+  creating?: boolean; reloading?: boolean; reloadError?: string;
+  onSave: (assetId: string) => void; onCancel: () => void; onReload?: () => void;
 }) {
   const [values, setValues] = useState(detail.asset);
   const [note, setNote] = useState('');
@@ -283,12 +309,14 @@ export function AssetForm({ detail, busy, setBusy, reloading, reloadError, onSav
   const [tab, setTab] = useState<'validation' | 'yaml'>('validation');
   const [showFeedback, setShowFeedback] = useState(false);
   const [checkRevision, checkAgain] = useState(0);
+  const candidate = useMemo(() => creating ? assetCreationCandidate(values) : values, [creating, values]);
+  const assetId = creating ? undefined : detail.asset.id;
   const [checked, setChecked] = useState<{ candidate: Values; revision: number; error?: Error }>();
   const references = useWorkbenchQuery<AssetBindings>(assetBindingsPath, checkRevision);
   const form = useRef<HTMLFormElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
-  const pendingCheck = checked?.candidate !== values || checked.revision !== checkRevision;
+  const pendingCheck = checked?.candidate !== candidate || checked.revision !== checkRevision;
   const checkError = pendingCheck ? undefined : checked.error;
   const changed = !sameValue(values, detail.asset);
   const blocked = detail.edits.some((record) => record.status === 'applying');
@@ -302,16 +330,16 @@ export function AssetForm({ detail, busy, setBusy, reloading, reloadError, onSav
     const timer = window.setTimeout(() => {
       void requestWorkbench(new URL(assetValidationPath, document.baseURI), {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: controller.signal,
-        body: JSON.stringify({ assetId: detail.asset.id, after: values }),
+        body: JSON.stringify({ assetId, after: candidate }),
       }).then(
-        () => { if (!controller.signal.aborted) setChecked({ candidate: values, revision: checkRevision }); },
+        () => { if (!controller.signal.aborted) setChecked({ candidate, revision: checkRevision }); },
         (error: Error) => {
-          if (!controller.signal.aborted) setChecked({ candidate: values, revision: checkRevision, error });
+          if (!controller.signal.aborted) setChecked({ candidate, revision: checkRevision, error });
         },
       );
     }, 300);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [values, detail.asset.id, checkRevision]);
+  }, [assetId, candidate, checkRevision]);
 
   function fieldForPath(path: string): HTMLElement | null {
     const root = form.current;
@@ -342,15 +370,18 @@ export function AssetForm({ detail, busy, setBusy, reloading, reloadError, onSav
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || reloading || blocked || !changed) return;
+    if (busy || reloading || blocked || (!creating && !changed)) return;
     setBusy(true);
     setError(undefined);
     try {
-      await requestWorkbench(new URL(assetEditsPath, document.baseURI), {
+      const saved = await requestWorkbench<{ document: { id: string } }>(new URL(assetEditsPath, document.baseURI), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: detail.editId, assetId: detail.asset.id, before: detail.asset, after: values, note: note.trim() || undefined }),
+        body: JSON.stringify({
+          id: detail.editId, after: candidate, note: note.trim() || undefined,
+          ...(creating ? { operation: 'create' } : { assetId, before: detail.asset }),
+        }),
       });
-      onSave();
+      onSave(saved.document.id);
     } catch (error) {
       setError(error instanceof Error ? error : new Error('无法保存资产。'));
       checkAgain((revision) => revision + 1);
@@ -365,13 +396,15 @@ export function AssetForm({ detail, busy, setBusy, reloading, reloadError, onSav
   return <form ref={form} className="sw-form sw-edit-form" onSubmit={(event) => void submit(event)}>
     <header className="sw-edit-header">
       <div>
-        <p className="sw-eyebrow">Edit Asset</p>
-        <h2 ref={heading} tabIndex={-1}>编辑 {String(detail.asset.id)}</h2>
-        <p className="sw-edit-state">{changed ? '有未保存的修改' : '当前资产版本'}</p>
+        <p className="sw-eyebrow">{creating ? 'New Asset' : 'Edit Asset'}</p>
+        <h2 ref={heading} tabIndex={-1}>{creating ? '新建资产' : `编辑 ${String(assetId)}`}</h2>
+        {(!creating || changed) && <p className="sw-edit-state">{changed ? '有未保存的修改' : '当前资产版本'}</p>}
       </div>
       <div className="sw-actions">
-        <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>取消编辑</Button>
-        <Button type="submit" variant="primary" disabled={busy || reloading || blocked || !changed}>{busy ? '正在保存…' : '保存资产'}</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>{creating ? '取消新建' : '取消编辑'}</Button>
+        <Button type="submit" variant="primary" disabled={busy || reloading || blocked || (!creating && !changed)}>
+          {busy ? '正在保存…' : '保存资产'}
+        </Button>
       </div>
     </header>
     {reloadError && <p className="sw-error" role="alert">无法读取最新资产。{reloadError}</p>}
@@ -384,8 +417,9 @@ export function AssetForm({ detail, busy, setBusy, reloading, reloadError, onSav
             onClick={() => locate(form.current?.querySelector(`[data-model-group="${CSS.escape(group.id)}"]`) ?? null)}>{group.label}</button>)}
         </nav>
         <fieldset disabled={busy || reloading || blocked} className="sw-form-fields">
-          <AssetFields values={values} references={references} update={(next) => { setValues(next); setError(undefined); }} />
-          <TextField label="编辑说明（可选）" path="/note" value={note} onChange={setNote} multiline />
+          <AssetFields values={values} creating={creating} candidateId={candidate.id}
+            references={references} update={(next) => { setValues(next); setError(undefined); }} />
+          <TextField label={creating ? '建档说明（可选）' : '编辑说明（可选）'} path="/note" value={note} onChange={setNote} multiline />
         </fieldset>
         {blocked && <p>这项资产有待结算的人工编辑。请先在历史中继续保存。</p>}
       </div>
@@ -395,10 +429,10 @@ export function AssetForm({ detail, busy, setBusy, reloading, reloadError, onSav
           <button type="button" aria-pressed={tab === 'yaml'} onClick={() => setTab('yaml')}>YAML 预览</button>
         </div>
         {tab === 'yaml'
-          ? <pre aria-label="资产草稿 YAML" tabIndex={0}>{formatCatalogYaml(values, { aliasDuplicateObjects: false })}</pre>
+          ? <pre aria-label="资产草稿 YAML" tabIndex={0}>{formatCatalogYaml(candidate, { aliasDuplicateObjects: false })}</pre>
           : <div ref={feedback} className="sw-validation-feedback" tabIndex={-1}>
             {error && <MutationError error={error} fieldForPath={fieldForPath} onLocate={(path) => locate(fieldForPath(path))} />}
-            {error instanceof WorkbenchRequestError && error.diagnostics.some(({ code }) => code === 'ASSET_UPDATE_BASE_CONFLICT') &&
+            {onReload && error instanceof WorkbenchRequestError && error.diagnostics.some(({ code }) => code === 'ASSET_UPDATE_BASE_CONFLICT') &&
               <Button type="button" variant="outline" disabled={busy || reloading} onClick={onReload}>放弃草稿并读取最新版本</Button>}
             {!error && (checkError
               ? <MutationError error={checkError} fieldForPath={fieldForPath} onLocate={(path) => locate(fieldForPath(path))} />

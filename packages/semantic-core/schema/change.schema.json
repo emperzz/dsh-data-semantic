@@ -273,11 +273,20 @@
         "properties": {
           "document": { "type": "object", "properties": { "type": { "const": "asset" } } },
           "origin": { "const": "human" },
-          "operation": { "const": "update" },
+          "operation": { "enum": ["create", "update"] },
           "status": { "enum": ["applying", "applied"] },
           "proposer": { "type": "string", "pattern": "\\S" },
-          "rationale": { "type": "string", "pattern": "\\S" },
-          "apply": { "$ref": "#/$defs/AssetUpdateSnapshots" }
+          "rationale": { "type": "string", "pattern": "\\S" }
+        },
+        "if": { "properties": { "operation": { "const": "update" } } },
+        "then": { "properties": { "apply": { "$ref": "#/$defs/AssetUpdateSnapshots" } } },
+        "else": {
+          "properties": {
+            "apply": {
+              "type": "object",
+              "properties": { "after": { "$ref": "https://myceloom.local/schema/data-asset.schema.json" } }
+            }
+          }
         }
       }
     },

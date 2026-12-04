@@ -169,8 +169,8 @@ export function checkChange(
   }
 
   if (isAssetEdit(record) && (record.apply.at !== record.created_at ||
-      record.apply.before.id !== documentId || record.apply.after.id !== documentId ||
-      changedAssetIdentity(record.apply.before, record.apply.after))) {
+      record.apply.after.id !== documentId || (record.operation === "update" &&
+        (record.apply.before.id !== documentId || changedAssetIdentity(record.apply.before, record.apply.after))))) {
     errors.push({ code: "ASSET_EDIT_SNAPSHOT_MISMATCH", path: "/apply", message: "人工编辑快照与资产目标或编辑记录不符。" });
   }
 

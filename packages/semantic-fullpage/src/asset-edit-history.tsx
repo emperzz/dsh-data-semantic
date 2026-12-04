@@ -17,8 +17,8 @@ export function AssetEditSnapshots({ edit, error }: { edit: AssetEditRecord; err
   const resultLabel = edit.status === 'applying' ? '待结算快照' : '保存结果';
   return <ReviewComparison type="asset" before={edit.apply.before} after={edit.apply.after}
     resultLabel={resultLabel} feedback={reviewFeedback(error)} documents={
-      <details className="sw-snapshots"><summary>完整前后像</summary>
-        <ProposalDocument title="编辑前" value={edit.apply.before} />
+      <details className="sw-snapshots"><summary>{edit.operation === 'create' ? '完整保存快照' : '完整前后像'}</summary>
+        {edit.operation === 'update' && <ProposalDocument title="编辑前" value={edit.apply.before} />}
         <ProposalDocument title={resultLabel} value={edit.apply.after} />
       </details>
     } />;

@@ -6,7 +6,7 @@ import {
   assetEditsPath, assetsPath, type AssetEditorDetail, type AssetHistoryEntry, type AssetSummary, type ChangeSelection,
 } from '../../semantic-plugin/src/review-api.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
-import { AssetForm, MutationError } from './asset-form.tsx';
+import { AssetForm, initialAssetDraft, MutationError } from './asset-form.tsx';
 import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-edit-history.tsx';
 
 type Values = Record<string, unknown>;
@@ -30,11 +30,14 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
   const [kind, setKind] = useState('');
   const [status, setStatus] = useState('');
   const [editing, setEditing] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createdId, setCreatedId] = useState('');
   const [showInspector, setShowInspector] = useState(inspectorRequest > 0);
   const [listRevision, setListRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const catalogList = useRef<HTMLDivElement>(null);
   const inspectorBack = useRef<HTMLButtonElement>(null);
+  const createButton = useRef<HTMLButtonElement>(null);
   const assets = useWorkbenchQuery<AssetSummary[]>(assetsPath, revision + listRevision, undefined, true);
   const needle = query.trim().toLowerCase();
   const entries = assets.data?.filter((asset) => (!kind || asset.kind === kind) &&
@@ -42,6 +45,7 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
     [asset.id, asset.table_name, asset.display_name, asset.description].some((value) => value?.toLowerCase().includes(needle)));
   const summary = assets.data?.find(({ id }) => id === selected);
   const showDetail = !!selected && (summary || !assets.data);
+  const justCreated = Boolean(createdId && selected === createdId);
   const refresh = () => setListRevision((value) => value + 1);
   const clear = () => { setQuery(''); setKind(''); setStatus(''); };
 
@@ -66,17 +70,35 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
     if (inspectorRequest) openInspector();
   }, [inspectorRequest]);
 
+  function cancelCreation() {
+    setCreating(false);
+    requestAnimationFrame(() => createButton.current?.focus());
+  }
+
+  function finishCreation(id: string) {
+    setCreating(false);
+    setCreatedId(id);
+    clear();
+    onSelect(id);
+    setShowInspector(true);
+    refresh();
+  }
+
   return (
     <section className="sw-page sw-catalog" aria-label="资产目录" data-editing={editing || undefined}>
       <div className="sw-catalog-layout" data-populated={!!assets.data?.length || undefined}
         data-inspector={showInspector && !!showDetail || undefined}>
-        <div className="sw-catalog-list" ref={catalogList} hidden={editing}>
+        <div className="sw-catalog-list" ref={catalogList} hidden={editing || creating}>
           <p className="sw-eyebrow">Asset Catalog</p>
           <header className="sw-page-title">
             <h2>资产目录</h2>
             <div className="sw-actions">
               <Button variant="outline" size="sm" disabled={busy || assets.refreshing} onClick={refresh}>刷新资产列表</Button>
-              <Button variant="primary" size="sm" onClick={onOpenConversation}>发起资产提案</Button>
+              <Button variant="outline" size="sm" onClick={onOpenConversation}>发起资产提案</Button>
+              <Button ref={createButton} variant="primary" size="sm" onClick={() => {
+                setCreatedId('');
+                setCreating(true);
+              }}>新建资产</Button>
             </div>
           </header>
           <div className="sw-catalog-filters">
@@ -106,7 +128,7 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
           {assets.error && <WorkbenchEmpty title="无法读取资产目录。" description={assets.error} error
             action="重试读取资产" onAction={refresh} disabled={busy} />}
           {!assets.data && !assets.error && <p className="sw-loading" role="status">正在读取资产…</p>}
-          {assets.data?.length === 0 && <WorkbenchEmpty title="目录尚无资产。" description="发起第一条资产提案后可在此查阅已发布资产。" />}
+          {assets.data?.length === 0 && <WorkbenchEmpty title="目录尚无资产。" />}
           {!!assets.data?.length && !entries?.length && <WorkbenchEmpty title="没有匹配的资产。"
             description="调整搜索关键字或筛选条件。" />}
           {!!entries?.length && <div className="sw-changes-table-wrap sw-asset-table-wrap" tabIndex={0} role="region" aria-label="资产表格滚动区">
@@ -127,23 +149,43 @@ export function AssetDirectory({ selected, onSelect, revision, onOpenReview, onO
             </table>
           </div>}
         </div>
-        <section className={editing ? 'sw-asset-editor' : 'sw-sheet sw-review-workbench sw-asset-inspector'}
+        {creating ? <section className="sw-asset-editor" aria-label="资产新建">
+          <NewAssetEditor busy={busy} setBusy={setBusy} onSave={finishCreation} onCancel={cancelCreation} />
+        </section> : <section className={editing ? 'sw-asset-editor' : 'sw-sheet sw-review-workbench sw-asset-inspector'}
           aria-label={editing ? '资产编辑' : '资产详情'} hidden={!editing && !assets.data?.length && !showDetail}>
           {!editing && <button ref={inspectorBack} type="button" className="sw-inspector-toggle sw-change-link"
             onClick={closeInspector}>返回资产列表</button>}
+          {!editing && justCreated && <p role="status">资产已创建。</p>}
           {showDetail || editing
             ? <AssetRecord key={selected} id={selected} updatedAt={summary?.updated_at} revision={revision + listRevision}
-                editing={editing} setEditing={setEditing} busy={busy} setBusy={setBusy} onOpenReview={onOpenReview} onUpdated={refresh} />
+                editing={editing} setEditing={setEditing} focusOnLoad={justCreated}
+                busy={busy} setBusy={setBusy} onOpenReview={onOpenReview} onUpdated={refresh} />
             : <WorkbenchEmpty title="选择一项资产查看详情。" />}
-        </section>
+        </section>}
       </div>
     </section>
   );
 }
 
-function AssetRecord({ id, updatedAt, revision, editing, setEditing, busy, setBusy, onOpenReview, onUpdated }: {
+function NewAssetEditor({ busy, setBusy, onSave, onCancel }: {
+  busy: boolean; setBusy: (value: boolean) => void; onSave: (id: string) => void; onCancel: () => void;
+}) {
+  const [attempt, setAttempt] = useState(0);
+  const draft = useWorkbenchQuery<Pick<AssetEditorDetail, 'editId'>>(`${assetEditsPath}?draft=1`, attempt);
+  if (!draft.data) return <>
+    <Button variant="outline" size="sm" onClick={onCancel}>取消新建</Button>
+    {draft.error
+      ? <WorkbenchEmpty title="无法打开新建表单。" description={draft.error} error
+          action="重试" onAction={() => setAttempt((value) => value + 1)} />
+      : <p role="status">正在准备新建表单…</p>}
+  </>;
+  return <AssetForm detail={{ asset: initialAssetDraft, editId: draft.data.editId, edits: [] }}
+    creating busy={busy} setBusy={setBusy} onSave={onSave} onCancel={onCancel} />;
+}
+
+function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad, busy, setBusy, onOpenReview, onUpdated }: {
   id: string; updatedAt?: string; revision: number; editing: boolean; setEditing: (value: boolean) => void;
-  busy: boolean; setBusy: (value: boolean) => void;
+  focusOnLoad: boolean; busy: boolean; setBusy: (value: boolean) => void;
   onOpenReview: (selection: ChangeSelection) => void; onUpdated: () => void;
 }) {
   const [viewRevision, setViewRevision] = useState(revision);
@@ -154,9 +196,13 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, busy, setBu
   const historyHeading = useRef<HTMLHeadingElement>(null);
   const detail = useWorkbenchQuery<AssetEditorDetail>(assetEditsPath, viewRevision + reloadRevision, id, true);
   const history = useWorkbenchQuery<AssetHistoryEntry[]>(assetsPath, revision, id);
+  const ready = Boolean(detail.data);
   useEffect(() => {
     if (!editing) setViewRevision(revision);
   }, [editing, revision]);
+  useEffect(() => {
+    if (focusOnLoad && ready) recordHeading.current?.focus();
+  }, [focusOnLoad, ready]);
   const applying = detail.data?.edits.some(({ status }) => status === 'applying') ?? false;
   const leaveEditor = () => {
     setEditing(false);
@@ -222,7 +268,7 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, busy, setBu
       {error && <MutationError error={error} />}
       {history.data?.toSorted((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)).map((entry) => {
         const edit = detail.data?.edits.find(({ id }) => id === entry.id);
-        const label = historyLabels[entry.kind];
+        const label = entry.kind === 'asset-edit' && entry.operation === 'create' ? '人工创建' : historyLabels[entry.kind];
         const status = entry.kind === 'asset-edit' ? assetEditStatus(entry.status) : reviewStatus[entry.status];
         return <details key={entry.id} className="sw-history-entry">
           <summary><strong>{label} · <span className="sw-status" data-status={entry.status}>{status}</span></strong><span>{entry.proposer}</span>

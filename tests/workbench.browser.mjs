@@ -25,6 +25,91 @@ async function currentSession(page) {
   return `session:${await saved.jsonValue()}`;
 }
 
+test('creates a manual asset from the empty Web catalog and opens its audit', { timeout: 90_000 }, async (t) => {
+  const { home, start } = await hostFixture(t);
+  const catalogRoot = join(home, 'isolated-catalog');
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'return_id', semantic_type: 'identifier' };
+  store.create('field', field);
+  const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot });
+  const url = await host.ready;
+  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+  try {
+    const page = await browser.newPage({ locale: 'en-US', timezoneId: 'Asia/Shanghai', viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(10_000);
+    const capture = async (name) => {
+      const directory = process.env.SEMANTIC_ASSET_CREATION_EVIDENCE_DIR;
+      if (directory) await page.screenshot({ path: join(directory, `dsh-${name}.png`), animations: 'disabled' });
+    };
+    await page.goto(url.href, { waitUntil: 'commit' });
+    await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('dialog', { name: 'Get started', exact: true }).getByRole('button', { name: 'Add API Key' }).click();
+    await page.getByRole('button', { name: 'Configure later' }).click();
+    const directory = page.getByRole('region', { name: '资产目录' });
+    const create = directory.getByRole('button', { name: '新建资产', exact: true });
+    await directory.getByText('目录尚无资产。', { exact: true }).waitFor();
+    await capture('empty-catalog');
+    await create.click();
+    const editor = directory.getByRole('region', { name: '资产新建' });
+    const save = editor.getByRole('button', { name: '保存资产', exact: true });
+    await editor.getByRole('heading', { name: '新建资产' }).waitFor();
+    await save.click();
+    await editor.getByRole('button', { name: '定位 /table_name' }).click();
+    const tableName = editor.getByLabel('表名', { exact: true });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-field-path') === '/table_name');
+    await tableName.fill(' returns ');
+    await editor.getByLabel('数据库', { exact: true }).fill('analytics');
+    await editor.getByLabel('源系统', { exact: true }).fill('mysql');
+    await editor.getByLabel('展示名', { exact: true }).fill('退款明细');
+    assert.equal(await editor.getByLabel('资产 ID', { exact: true }).inputValue(), 'analytics.returns');
+    await editor.getByRole('navigation', { name: '编辑分组' }).getByRole('button', { name: '结构', exact: true }).click();
+    const column = editor.getByRole('group', { name: '列 1', exact: true });
+    await column.getByLabel('表内字段名', { exact: true }).fill('id');
+    await column.getByLabel('数据类型', { exact: true }).fill('bigint');
+    await pickBinding(column, '逻辑字段 ID', field.name, new RegExp(field.name, 'u'));
+    await editor.getByText('结构和目录校验通过。').waitFor();
+    await capture('create-form');
+    await editor.getByRole('button', { name: 'YAML 预览', exact: true }).click();
+    const preview = parse(await editor.getByLabel('资产草稿 YAML').innerText());
+    assert.equal(preview.id, 'analytics.returns');
+    assert.equal(preview.table_name, 'returns');
+    await capture('yaml-preview');
+    store.create('asset', { ...preview, id: 'analytics.reserved', table_name: 'reserved' });
+    await tableName.fill('reserved');
+    const conflict = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith('/api/semantic-workbench.asset-edits') && response.request().method() === 'POST');
+    await save.click();
+    assert.equal((await conflict).status(), 409);
+    await editor.getByRole('alert').getByText(/analytics\.reserved/).waitFor();
+    assert.equal(await tableName.inputValue(), 'reserved');
+    assert.equal(await column.getByLabel('表内字段名', { exact: true }).inputValue(), 'id');
+    await tableName.fill('returns');
+    await save.press('Enter');
+    await directory.getByRole('table', { name: '资产列表' }).getByRole('button', { name: 'analytics.returns', exact: true }).waitFor();
+    const detail = directory.getByRole('region', { name: '资产详情' });
+    await detail.getByRole('heading', { name: '退款明细' }).waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent === '退款明细');
+    const audit = detail.getByRole('region', { name: '资产历史' }).getByText('人工创建', { exact: false });
+    await audit.click();
+    await detail.getByText('完整保存快照', { exact: true }).click();
+    await detail.getByRole('region', { name: '保存结果' }).getByText(/analytics\.returns/u).waitFor();
+    await detail.getByRole('button', { name: '查看变更', exact: true }).click();
+    const changes = page.getByRole('region', { name: '变更' });
+    await changes.getByRole('region', { name: '保存记录' }).getByText(/人工创建 · 已保存/u).waitFor();
+    await capture('creation-audit');
+    await backToChanges(changes);
+    await changes.getByRole('row').filter({ hasText: 'analytics.returns' }).getByText('人工创建', { exact: true }).waitFor();
+    const [record] = new KnowledgeStore(catalogRoot).listAssetEdits(preview.id);
+    assert.equal(record.operation, 'create');
+    assert.equal(record.proposer, 'dsh-owner');
+    assert.deepEqual(record.apply.after, preview);
+    assert.deepEqual(store.get('asset', preview.id), preview);
+    assert.equal(validateCatalog(catalogRoot).ok, true);
+  } finally {
+    await browser.close();
+  }
+});
+
 test('full-page DSH reviews a refreshed asset proposal after an audited form edit', { timeout: 150_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'isolated-catalog');

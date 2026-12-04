@@ -23,6 +23,8 @@ const reviewer = { by: "reviewer", note: "Verified candidate" };
 const editId = "01K00000000000000000000001";
 const humanAsset = { ...asset, display_name: "Human title" };
 const edit = { id: editId, assetId: asset.id, before: asset, after: humanAsset, by: "owner", note: "Owner edit" };
+const newAsset = { ...asset, id: "analytics.returns", table_name: "returns" };
+const creation = { id: editId, after: newAsset, by: "owner" };
 
 function catalog(t) {
   const root = mkdtempSync(join(tmpdir(), "semantic-asset-update-"));
@@ -42,6 +44,88 @@ const hasCode = (code, path) => (error) => error.diagnostics?.some((item) =>
 
 function submit(store, proposal = { description: "Assistant description" }) {
   return store.submitAssetUpdate({ ...metadata, proposal });
+}
+
+test("publishes an audited manual creation once without allowing generic audit writes", (t) => {
+  const { root, store } = catalog(t);
+  store.validateAssetDraft(undefined, newAsset);
+  assert.deepEqual(store.listAssetEdits(newAsset.id), []);
+  const record = store.createAsset(creation);
+  assert.equal(record.operation, "create");
+  assert.equal(record.origin, "human");
+  assert.equal(record.status, "applied");
+  assert.deepEqual(record.apply, { at: record.created_at, after: newAsset });
+  assert.deepEqual(new KnowledgeStore(root).get("asset", newAsset.id), newAsset);
+  assert.deepEqual(store.listAssetWorkflow(newAsset.id), [record]);
+  assert.deepEqual(store.createAsset(creation), record);
+  assert.throws(() => store.createAsset({ ...creation, by: "different-owner" }), hasCode("ASSET_EDIT_REQUEST_CONFLICT"));
+  const otherId = "01K00000000000000000000002";
+  assert.throws(() => store.createAsset({ ...creation, id: otherId }), hasCode("ASSET_CREATION_TARGET_EXISTS"));
+  assert.throws(() => store.create("change", { ...record, id: otherId }), hasCode("ASSET_UPDATE_WORKFLOW_REQUIRED"));
+  assert.throws(() => store.replace("change", record.id, { ...record, proposer: "forged" }), hasCode("ASSET_UPDATE_WORKFLOW_REQUIRED"));
+  assert.equal(validateCandidate("change", { ...record, apply: { ...record.apply, after: { id: newAsset.id } } }).ok, false);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+test("manual creation preserves the existing pending assistant proposal and reports candidate errors", (t) => {
+  const { store, changePath } = catalog(t);
+  const invalid = { ...newAsset, columns: [{ ...newAsset.columns[0], field_id: "01K00000000000000000000009" }] };
+  assert.throws(() => store.createAsset({ ...creation, after: invalid }), (error) =>
+    error.diagnostics.some((item) => item.path === "/columns/0/field_id" && item.source === error.candidateSource));
+  const pending = store.submitAssetCreation({ asset: newAsset, proposer: "assistant", rationale: "Verified" });
+  const before = readFileSync(changePath(pending.id));
+  assert.throws(() => store.createAsset(creation), hasCode("ASSET_CREATION_PENDING"));
+  assert.deepEqual(readFileSync(changePath(pending.id)), before);
+  assert.equal(store.get("asset", newAsset.id), undefined);
+  assert.equal(store.getAssetEdit(creation.id), undefined);
+});
+
+for (const published of [false, true]) {
+  test(`continues manual creation interrupted ${published ? "after" : "before"} publication`, (t) => {
+    const { root, store } = catalog(t);
+    const script = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { KnowledgeStore } from "dsh-semantic-core";
+      const [root, stage, payload] = process.argv.slice(1);
+      const link = fs.linkSync;
+      fs.linkSync = (source, target) => {
+        if (stage === "before" && target.includes("__analytics.returns__")) process.exit(42);
+        return link(source, target);
+      };
+      const rename = fs.renameSync;
+      fs.renameSync = (source, target) => {
+        if (stage === "after") process.exit(42);
+        return rename(source, target);
+      };
+      syncBuiltinESMExports();
+      new KnowledgeStore(root).createAsset(JSON.parse(payload));
+    `;
+    const result = spawnSync(process.execPath,
+      ["--input-type=module", "-e", script, root, published ? "after" : "before", JSON.stringify(creation)],
+      { cwd: repoRoot, encoding: "utf8" });
+    assert.equal(result.status, 42, result.stderr);
+    const applying = store.getAssetEdit(creation.id);
+    assert.equal(applying.status, "applying");
+    assert.deepEqual(store.get("asset", newAsset.id), published ? newAsset : undefined);
+    rmdirSync(join(root, ".write-lock"));
+    if (published) {
+      const directory = join(root, "assets");
+      const path = join(directory, readdirSync(directory).find((name) => name.includes("__analytics.returns__")));
+      const original = readFileSync(path);
+      writeFileSync(path, stringify({ ...newAsset, display_name: "Different content" }));
+      assert.throws(() => store.resumeAssetEdit(creation.id), hasCode("ASSET_CREATION_RECOVERY_CONFLICT"));
+      assert.equal(store.getAssetEdit(creation.id).status, "applying");
+      writeFileSync(path, Buffer.concat([Buffer.from("# preserved comment\n"), original]));
+      const commented = readFileSync(path);
+      assert.deepEqual(store.resumeAssetEdit(creation.id), { ...applying, status: "applied" });
+      assert.deepEqual(readFileSync(path), commented);
+    } else {
+      assert.deepEqual(store.createAsset(creation), { ...applying, status: "applied" });
+    }
+    assert.deepEqual(store.get("asset", newAsset.id), newAsset);
+    assert.equal(validateCatalog(root).ok, true);
+  });
 }
 
 test("human edit preserves audit and invalidates a pending assistant baseline", (t) => {

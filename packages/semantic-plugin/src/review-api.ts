@@ -73,6 +73,7 @@ export interface AssetBindings {
 export interface AssetHistoryEntry {
   id: string;
   kind: 'asset' | 'asset-update' | 'asset-edit';
+  operation?: 'create';
   status: AssetUpdateRecord['status'];
   created_at: string;
   proposer: string;

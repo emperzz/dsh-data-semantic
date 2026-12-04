@@ -21,6 +21,7 @@
 | 1C | [improve-asset-catalog-navigation（已归档）](../openspec/changes/archive/2026-12-03-improve-asset-catalog-navigation/proposal.md) | 1B 的导航、现有目录规则及[资产元数据](../openspec/specs/asset-schema-metadata/spec.md) | 从中央资产表格选择记录，在右侧查详情，进入分区表单核对校验与 YAML，绑定列、保存并回查历史。 |
 | 1D | [port-review-interaction-patterns（已归档）](../openspec/changes/archive/2026-12-03-port-review-interaction-patterns/verification.md) | 1B 的变更入口与 1C 的资产编辑呈现 | 从变更列表打开有多列变化的提案，在审阅页定位字段、查证据和历史，走通批准和续做。 |
 | 2 | [add-knowledge-object-workflows（已归档）](../openspec/changes/archive/2026-12-03-add-knowledge-object-workflows/verification.md) | 1C 的共享目录查询和 1D 的审阅呈现 | 逐个开放字段、领域知识、指标导航，用相应对象的目录、编辑和审阅页面验收。 |
+| 2A | [add-web-asset-creation（已归档）](../openspec/changes/archive/2026-12-04-add-web-asset-creation/verification.md) | 1C 的资产表单和资产事务结算 | 从空资产目录填表直接建档，核对校验、保存快照、冲突和中断续做。 |
 | 3 | [add-reference-safe-delete-and-rename](../openspec/changes/add-reference-safe-delete-and-rename/proposal.md) | 各对象维护入口与单文件恢复 | 预览具体引用，验证人工删除、资产改名、历史链和中断恢复。 |
 | 4A | [extend-asset-update-review](../openspec/changes/extend-asset-update-review/proposal.md) | 只读差异和普通资产审批 | 定向列冲突可定位，预检和批准由领域层判断，编辑后批准、撤回和替代可追溯。 |
 | 4B | [add-batch-proposals-and-auto-review](../openspec/changes/add-batch-proposals-and-auto-review/proposal.md) | 4A 的审批前置判断和结算 | 批量条目部分成功、逐项重试，显式自动策略受限且有审计。 |

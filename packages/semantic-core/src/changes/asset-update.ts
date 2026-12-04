@@ -31,14 +31,15 @@ export interface AssetUpdateRecord extends ChangeRecord {
   dsh_session_id: string;
 }
 
-export interface AssetEditRecord extends ChangeRecord {
+export type AssetEditRecord = ChangeRecord & {
   document: { type: "asset"; id: string };
-  operation: "update";
   origin: "human";
   workflow: "asset-edit";
   status: "applying" | "applied";
-  apply: ChangeApply & { before: ProposalMap };
-}
+} & (
+  { operation: "update"; apply: ChangeApply & { before: ProposalMap } } |
+  { operation: "create"; apply: ChangeApply & { before?: never } }
+);
 
 export function isAssetUpdateRecord(record: ChangeRecord): boolean {
   return record.document?.type === "asset" && record.operation === "update";
