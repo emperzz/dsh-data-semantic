@@ -8,8 +8,49 @@ import { HostConnectionService } from '@deepseek-ai/dsh-client-connection';
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt';
 import { ToolsService } from '@deepseek-ai/dsh-tools';
 import { KnowledgeStore } from 'dsh-semantic-core';
+import { assetFileName } from '../packages/semantic-core/src/fs/file-names.ts';
 import { stringify } from 'yaml';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
+
+test('the owner previews and confirms a lineage attachment with a host-bound actor', async (t) => {
+  const { catalogRoot, connection, shared, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  store.create('field', field);
+  const orders = { schema_version: '4.1', id: 'analytics.orders', database: 'analytics', table_name: 'orders',
+    kind: 'table', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] };
+  const returns = { ...orders, id: 'analytics.returns', table_name: 'returns', upstream: [{ locator: orders.id }] };
+  store.create('asset', orders);
+  await writeFile(join(catalogRoot, 'assets', assetFileName(returns.kind, returns.id)), stringify(returns));
+
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  const path = 'http://127.0.0.1/api/semantic-workbench.lineage-attachments';
+  const read = (query, peer = connection.browserPeer) => shared.fetch(new Request(path + query), peer);
+  const write = (body, peer = connection.browserPeer) => shared.fetch(new Request(path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), peer);
+  const candidatesPath = '?candidates=1&id=' + orders.id;
+  assert.equal((await read(candidatesPath, guest)).status, 403);
+  const { id, upstreamRevision, members } = await (await read(candidatesPath)).json();
+  const request = { id, upstreamRevision, upstreamId: orders.id,
+    selected: members.map(({ id, path, revision }) => ({ id, path, revision })) };
+  const preview = await write({ action: 'preview', request });
+  assert.equal(preview.status, 200);
+  assert.equal((await preview.json()).members[0].path, '/upstream/0/locator');
+  assert.equal(store.get('change', id), undefined);
+  assert.equal((await write({ action: 'confirm', request }, guest)).status, 403);
+  const confirmation = await write({ action: 'confirm', request });
+  assert.equal(confirmation.status, 200);
+  const saved = await confirmation.json();
+  assert.equal(saved.proposer, 'dsh-owner');
+  assert.deepEqual(saved.lineage_attachment.members[0].before, returns);
+  assert.equal((await write({ action: 'resume', id }, guest)).status, 403);
+  assert.deepEqual(await (await write({ action: 'resume', id })).json(), saved);
+  const history = await shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.assets?id=' + returns.id),
+    connection.browserPeer);
+  assert.deepEqual((await history.json()).map(({ id, kind }) => ({ id, kind })), [{ id, kind: 'lineage-attachment' }]);
+});
 
 test('the owner can preview and settle document maintenance through the DSH connection', async (t) => {
   const { catalogRoot, connection, shared, mount } = await setup(t);

@@ -1,8 +1,9 @@
-## Purpose
+# audited-lineage-attachment Specification
 
+## Purpose
 规定将已有下游资产的物理上游定位挂接到已建档资产的人工确认、可定位图校验、逐文件完整快照和恢复审计。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 血缘确认与历史按下游成员呈现
 
@@ -26,6 +27,11 @@
 
 - **WHEN** 预览后目标或某下游被改动，或整组投影形成环
 - **THEN** 在发布前报告相关对象或路径，现有文件和历史保留
+
+#### Scenario: 只确认部分候选
+
+- **WHEN** 所有者只确认同一上游的部分候选，未选路径仍保留原物理定位
+- **THEN** 挂载只替换所选路径，其他原样保留的待处理定位仍可在后续挂载中选择，常规目录校验继续报告这些定位
 
 ### Requirement: 血缘写入的部分发布可恢复
 

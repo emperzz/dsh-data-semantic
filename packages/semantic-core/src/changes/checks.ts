@@ -5,6 +5,7 @@ import { changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, sameAssetColu
 import { projectAssetColumns, validColumnPatch } from "./column-patch.ts";
 import { hasValidDeletionSnapshot } from "./deletion.ts";
 import { isMaintenanceRecord, maintenanceSnapshotMatches, maintenanceTargetFile } from "./document-maintenance.ts";
+import { isLineageAttachment, lineageMemberMatches } from "./lineage-attachment.ts";
 import {
   isKnowledgeEdit, isKnowledgeProposal, knowledgeProposalCandidate, matchesKnowledgeEditSnapshots,
   matchesKnowledgeProposalSnapshots,
@@ -227,6 +228,26 @@ export function checkChange(
   if (isMaintenanceRecord(record) && record.operation === "update" && record.maintenance.target_file !==
       maintenanceTargetFile(record.apply.after, record.maintenance.source_file)) {
     errors.push({ code: "MAINTENANCE_TARGET_PATH", path: "/maintenance/target_file", message: "改名目标文件名与保存的快照不符。" });
+  }
+
+  if (isLineageAttachment(record)) {
+    const ids = new Set([documentId]);
+    const files = new Set([record.lineage_attachment.upstream_file]);
+    for (const [index, member] of record.lineage_attachment.members.entries()) {
+      const path = `/lineage_attachment/members/${index}`;
+      if (ids.has(member.id) || files.has(member.file) || !lineageMemberMatches(member, documentId)) {
+        errors.push({ code: "LINEAGE_SNAPSHOT_MISMATCH", path, relatedId: member.id,
+          message: "挂载快照、路径或成员身份与首次确认不符。" });
+      }
+      ids.add(member.id);
+      files.add(member.file);
+      const related = { ...record, document: { ...record.document, id: member.id } };
+      if (record.status === "applied" && !options.documentExists("asset", member.id, record.created_at, record.id, true) &&
+          !options.hasLaterDeletion?.(related)) {
+        errors.push({ code: "CHANGE_UNKNOWN_DOCUMENT", path: path + "/id", relatedId: member.id,
+          message: `挂载下游 ${member.id} 不存在。` });
+      }
+    }
   }
 
   if (record.status === "applying") {

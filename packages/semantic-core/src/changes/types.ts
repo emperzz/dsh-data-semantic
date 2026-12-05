@@ -1,4 +1,5 @@
 import type { MetricDocument } from "../metrics/metric.ts";
+import type { LineageIntent } from "./lineage-attachment.ts";
 
 export type ChangeStatus =
   | "pending"
@@ -94,7 +95,8 @@ export interface ChangeRecord {
   operation: RecordedChangeOperation;
   status: ChangeStatus;
   origin: ChangeOrigin;
-  workflow?: "asset-edit" | "knowledge-edit" | "knowledge-proposal" | "document-maintenance" | "asset-dependency-import";
+  workflow?: "asset-edit" | "knowledge-edit" | "knowledge-proposal" | "document-maintenance" | "asset-dependency-import" | "lineage-attachment";
+  lineage_attachment?: LineageIntent;
   maintenance?: { source_file: string; source_revision: string; target_file?: string };
   proposal?: ProposalMap;
   proposal_base?: ProposalMap;

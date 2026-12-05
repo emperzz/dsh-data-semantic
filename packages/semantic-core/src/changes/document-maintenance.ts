@@ -112,6 +112,10 @@ export function openChangePaths(record: ChangeRecord, kind: ChangeDocumentType, 
     resolvedId === id || resolvedId === targetId)) return ["/document/id"];
   if (isMaintenanceRecord(record) && kind === "asset" &&
       (record.apply.before.id === id || record.apply.before.id === targetId)) return ["/apply/before/id"];
+  if (record.lineage_attachment && kind === "asset") {
+    const member = record.lineage_attachment.members.findIndex((item) => item.id === id || item.id === targetId);
+    if (member >= 0) return [`/lineage_attachment/members/${member}/id`];
+  }
   const base = record.proposal_base ?? (record.operation === "update" ? live : undefined);
   const candidate = record.apply?.after ?? (base && record.proposal
     ? applyDimensionPatch(base, record.proposal)

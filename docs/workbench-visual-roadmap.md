@@ -26,7 +26,7 @@
 | 4A | [extend-asset-update-review（已归档）](../openspec/changes/archive/2026-12-04-extend-asset-update-review/verification.md) | 只读差异和普通资产审批 | 定向列冲突可定位，预检和批准由领域层判断，编辑后批准、撤回和替代可追溯。 |
 | 4B | [add-batch-proposals-and-auto-review（已归档）](../openspec/changes/archive/2026-12-04-add-batch-proposals-and-auto-review/verification.md) | 4A 的审批前置判断和结算 | 批量条目部分成功、逐项重试，显式自动策略受限且有审计。 |
 | 5 | [add-asset-dependency-import（已归档）](../openspec/changes/archive/2026-12-05-add-asset-dependency-import/verification.md) | 字段和指标目录规则、资产审批与只读对照 | 纯字段包与字段加指标包分别预览，现有依赖可确认，资产和新依赖只结算一次。 |
-| 6 | [add-audited-lineage-attachment](../openspec/changes/add-audited-lineage-attachment/proposal.md) | 第 3 批的引用保护与第 5 批的多文件恢复机制 | 对已有下游预览血缘挂载，验证成环、局部发布失败、分歧和续做。 |
+| 6 | [add-audited-lineage-attachment（已归档）](../openspec/changes/archive/2026-12-05-add-audited-lineage-attachment/verification.md) | 第 3 批的引用保护与第 5 批的多文件恢复机制 | 对已有下游预览血缘挂载，验证成环、局部发布失败、分歧和续做。 |
 
 先用现有资产和指标提案完成第 1 批验收，再逐个开放新对象目录。引用选择可先完成共享查询。第 3 批和 4A 的业务先决关系独立，两者都会修改领域写入与记录契约。第 5 批与自动审批没有硬依赖。短会话可以交付表中一个 change 或第 2 批中的一个对象，按实际验证更新相应待办。
 

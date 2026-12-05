@@ -50,7 +50,35 @@
       "type": "string",
       "enum": ["human", "agent"]
     },
-    "workflow": { "enum": ["asset-edit", "knowledge-edit", "knowledge-proposal", "document-maintenance", "asset-dependency-import"] },
+    "workflow": { "enum": ["asset-edit", "knowledge-edit", "knowledge-proposal", "document-maintenance", "asset-dependency-import", "lineage-attachment"] },
+    "lineage_attachment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["upstream_file", "upstream_revision", "upstream_digest", "members"],
+      "properties": {
+        "upstream_file": { "$ref": "#/$defs/LineageFile" },
+        "upstream_revision": { "$ref": "#/$defs/LineageDigest" },
+        "upstream_digest": { "$ref": "#/$defs/LineageDigest" },
+        "members": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "path", "file", "revision", "digest", "before", "after"],
+            "properties": {
+              "id": { "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/AssetId" },
+              "path": { "type": "string", "pattern": "^/upstream/(0|[1-9][0-9]*)/locator$" },
+              "file": { "$ref": "#/$defs/LineageFile" },
+              "revision": { "$ref": "#/$defs/LineageDigest" },
+              "digest": { "$ref": "#/$defs/LineageDigest" },
+              "before": { "$ref": "https://myceloom.local/schema/data-asset.schema.json" },
+              "after": { "$ref": "https://myceloom.local/schema/data-asset.schema.json" }
+            }
+          }
+        }
+      }
+    },
     "maintenance": {
       "type": "object",
       "additionalProperties": false,
@@ -215,6 +243,23 @@
     }
   },
   "allOf": [
+    {
+      "if": { "required": ["workflow"], "properties": { "workflow": { "const": "lineage-attachment" } } },
+      "then": {
+        "required": ["lineage_attachment"],
+        "properties": {
+          "document": { "type": "object", "properties": { "type": { "const": "asset" } } },
+          "origin": { "const": "human" },
+          "operation": { "const": "update" },
+          "status": { "enum": ["applying", "applied"] }
+        },
+        "not": { "anyOf": [
+          { "required": ["apply"] }, { "required": ["proposal_base"] }, { "required": ["column_patch"] },
+          { "required": ["withdrawal"] }, { "required": ["replaces"] }, { "required": ["request_id"] }
+        ] }
+      },
+      "else": { "not": { "required": ["lineage_attachment"] } }
+    },
     {
       "if": {
         "required": ["review"],
@@ -701,7 +746,8 @@
             "enum": ["applying", "applied"]
           }
         },
-        "required": ["status"]
+        "required": ["status"],
+        "not": { "required": ["workflow"], "properties": { "workflow": { "const": "lineage-attachment" } } }
       },
       "then": {
         "required": ["apply"]
@@ -814,6 +860,8 @@
     }
   ],
   "$defs": {
+    "LineageFile": { "type": "string", "pattern": "^[^./\\\\:][^/\\\\:]*\\.[yY][aA]?[mM][lL]$" },
+    "LineageDigest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "AssetUpdateSnapshots": {
       "type": "object",
       "required": ["before"],

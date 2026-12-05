@@ -10,6 +10,7 @@ import { AssetForm, initialAssetDraft, MutationError } from './asset-form.tsx';
 import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-edit-history.tsx';
 import { AssetImportStatus } from './asset-import-review.tsx';
 import { MaintenanceActions } from './document-maintenance.tsx';
+import { AssetLineage, LineageStatus } from './lineage-attachment.tsx';
 import type { MaintenanceRecord } from 'dsh-semantic-core';
 
 type Values = Record<string, unknown>;
@@ -17,6 +18,7 @@ const kindLabel: Record<string, string> = { table: '表', view: '视图' };
 const assetStatus: Record<string, string> = { active: '有效', draft: '草稿', deprecated: '已废弃' };
 const historyLabels = {
   asset: '创建提案', 'asset-update': '更新提案', 'asset-edit': '人工编辑', 'asset-import': '资产依赖包', 'document-maintenance': '资产改名',
+  'lineage-attachment': '血缘挂载',
 };
 
 function UpdatedAt({ value }: { value?: string }) {
@@ -280,6 +282,8 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
     {detail.error && <WorkbenchEmpty title="无法刷新资产详情。" description={detail.error} error action="重试读取详情" onAction={reload} />}
     {message && <p role="status">{message}</p>}
     <AssetDefinition asset={asset} />
+    <AssetLineage asset={asset} disabled={busy || detail.refreshing === true || Boolean(detail.error)}
+      onUpdated={onUpdated} onOpenChange={onOpenReview} />
     <section className="sw-history" aria-label="资产历史">
       <h4 ref={historyHeading} tabIndex={-1}>资产历史</h4>
       {history.error && <p role="alert">{history.error}</p>}
@@ -293,6 +297,7 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
           ? assetEditStatus(entry.status) : reviewStatus[entry.status];
         return <details key={entry.id} className="sw-history-entry">
           <summary><strong>{label} · {entry.kind === 'asset-import' ? <AssetImportStatus status={entry.status} />
+            : entry.kind === 'lineage-attachment' ? <LineageStatus status={entry.status === 'applying' ? 'applying' : 'applied'} />
             : <span className="sw-status" data-status={entry.status}>{status}</span>}</strong><span>{entry.proposer}</span>
             <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time></summary>
           <p className="sw-id"><code>{entry.id}</code></p>
@@ -306,6 +311,7 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
           </>}
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenReview(`${entry.kind}:${entry.id}`)}>
             {entry.kind === 'asset-import' ? '查看资产依赖包'
+              : entry.kind === 'lineage-attachment' ? '查看血缘挂载'
               : entry.kind === 'asset-edit' || entry.kind === 'document-maintenance' ? '查看变更' : '查看提案'}
           </Button>
         </details>;

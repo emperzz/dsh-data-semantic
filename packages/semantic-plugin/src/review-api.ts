@@ -6,6 +6,7 @@ export type { KnowledgeObjectKind } from 'dsh-semantic-core';
 
 export const assetCreationsPath = 'api/semantic-workbench.asset-creations';
 export const assetImportsPath = 'api/semantic-workbench.asset-imports';
+export const lineageAttachmentsPath = 'api/semantic-workbench.lineage-attachments';
 export const assetUpdatesPath = 'api/semantic-workbench.asset-updates';
 export const assetEditsPath = 'api/semantic-workbench.asset-edits';
 export const assetBindingsPath = 'api/semantic-workbench.asset-bindings';
@@ -28,7 +29,8 @@ export const knowledgeProposalPaths = {
 };
 
 export const proposalPaths = { asset: assetCreationsPath, 'asset-update': assetUpdatesPath, metric: metricProposalsPath };
-export type ChangeSource = keyof typeof proposalPaths | keyof typeof knowledgeProposalPaths | 'asset-edit' | 'knowledge-edit' | 'asset-import' | 'document-maintenance';
+export type ChangeSource = keyof typeof proposalPaths | keyof typeof knowledgeProposalPaths | 'asset-edit' | 'knowledge-edit' | 'asset-import'
+  | 'document-maintenance' | 'lineage-attachment';
 export type ChangeSelection = `${ChangeSource}:${string}`;
 
 export interface WorkbenchChangeSummary extends Pick<AssetHistoryEntry, 'id' | 'status' | 'created_at' | 'proposer' | 'rationale'> {
@@ -102,7 +104,7 @@ export interface AssetBindings {
 
 export interface AssetHistoryEntry {
   id: string;
-  kind: 'asset' | 'asset-update' | 'asset-edit' | 'asset-import' | 'document-maintenance';
+  kind: 'asset' | 'asset-update' | 'asset-edit' | 'asset-import' | 'document-maintenance' | 'lineage-attachment';
   operation?: 'create' | 'update' | 'delete';
   status: AssetUpdateRecord['status'];
   created_at: string;

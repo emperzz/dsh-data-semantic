@@ -15,6 +15,7 @@ import { postObject } from './knowledge-object-form.tsx';
 import { ObjectUsage } from './knowledge-object-usage.tsx';
 import { ProposalBatches } from './proposal-batches.tsx';
 import { AutoReviewSettings } from './auto-review-policy.tsx';
+import { LineageHistory, LineageStatus } from './lineage-attachment.tsx';
 
 const priority = { applying: 0, pending: 1, applied: 2, rejected: 2, withdrawn: 2, superseded: 2 };
 const documentTypes = { all: '全部', asset: '资产', field: '字段', domain: '领域卡', metric: '指标' };
@@ -66,7 +67,7 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
   const path = kind === 'field' || kind === 'domain' ? knowledgeProposalPaths[kind]
     : Object.hasOwn(proposalPaths, kind) ? proposalPaths[kind as keyof typeof proposalPaths] : undefined;
   const showDetail = Boolean(id && (path || kind === 'asset-edit' || kind === 'knowledge-edit' ||
-    kind === 'asset-import' || kind === 'document-maintenance'));
+    kind === 'asset-import' || kind === 'document-maintenance' || kind === 'lineage-attachment'));
 
   useLayoutEffect(() => {
     if (showDetail) detailTitle.current?.focus();
@@ -143,11 +144,12 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
                 return <tr key={value} data-change={value}>
                   <td><time dateTime={created_at}>{formatTime(created_at)}</time></td>
                   <td className="sw-change-document"><span className="sw-change-operation" data-operation={operation}>
-                    {kind === 'asset-import' ? '资产依赖包' : maintenance ? maintenanceLabel(operation) : edited
+                    {kind === 'lineage-attachment' ? '血缘挂载' : kind === 'asset-import' ? '资产依赖包' : maintenance ? maintenanceLabel(operation) : edited
                       ? humanAction(kind === 'asset-edit' && operation === 'create') : operation === 'create' ? '新建' : '修改'}
                   </span> <code>{documentTypes[document.type]} · {document.id}</code></td>
                   <td>{proposer}</td>
                   <td>{kind === 'asset-import' ? <AssetImportStatus status={status} />
+                    : kind === 'lineage-attachment' ? <LineageStatus status={status === 'applying' ? 'applying' : 'applied'} />
                     : edited ? <span className="sw-status" data-status={status}>{assetEditStatus(status)}</span>
                     : <ReviewStatus status={status} />}</td>
                   <td className="sw-change-rationale">{rationale}</td>
@@ -177,7 +179,9 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
         : kind === 'asset-import' ? <AssetImportDetails key={selected} id={id} revision={revision}
             saving={saving} setSaving={setSaving} onRefresh={refresh} onSettled={() => settled('asset')}
             onOpenSourceSession={onOpenSourceSession} />
-          : <HumanEditDetails key={selected} id={id} revision={revision} saving={saving} setSaving={setSaving} onSettled={settled} />}
+          : kind === 'lineage-attachment' ? <LineageHistory key={selected} id={id} revision={revision}
+            saving={saving} setSaving={setSaving} onRefresh={refresh} onSettled={() => settled('asset')} />
+            : <HumanEditDetails key={selected} id={id} revision={revision} saving={saving} setSaving={setSaving} onSettled={settled} />}
     </section>}
   </section>;
 }

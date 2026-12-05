@@ -14,7 +14,7 @@ import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
 import { proposalBatchTool } from './proposal-batch-tool.ts';
 import {
-  assetCreationsPath, assetImportsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
+  assetCreationsPath, assetImportsPath, lineageAttachmentsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
   type AssetUpdateCheck, type AssetUpdateDetail, type AssetUpdateRequest, type AssetUpdateSummary, type AssetEditorDetail,
   type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
   changesPath, maintenancePath, proposalBatchesPath, autoReviewPolicyPath, type WorkbenchChangeSummary,
@@ -62,7 +62,7 @@ function storageFailure(error: unknown, method: string): Response {
   const status = code === 'ASSET_CREATION_NOT_FOUND' || code === 'METRIC_PROPOSAL_NOT_FOUND' ||
       code === 'ASSET_UPDATE_NOT_FOUND' || code === 'ASSET_EDIT_NOT_FOUND' ||
       code === 'KNOWLEDGE_EDIT_NOT_FOUND' || code === 'KNOWLEDGE_PROPOSAL_NOT_FOUND' ||
-      code === 'MAINTENANCE_NOT_FOUND' || code === 'BATCH_NOT_FOUND' || code === 'ASSET_IMPORT_NOT_FOUND' ? 404
+      code === 'MAINTENANCE_NOT_FOUND' || code === 'BATCH_NOT_FOUND' || code === 'ASSET_IMPORT_NOT_FOUND' || code === 'LINEAGE_NOT_FOUND' ? 404
     : code === 'ASSET_UPDATE_AUTHORIZATION' || code === 'AUTO_REVIEW_AUTHORIZATION' ? 403
     : code === 'CATALOG_BUSY' || code === 'STORAGE_PATH_OCCUPIED' ||
         code?.startsWith('ASSET_CREATION_') || code?.startsWith('METRIC_PROPOSAL_') ||
@@ -248,6 +248,36 @@ async function assetImportRequest(request: Request, store: KnowledgeStore): Prom
   }
 }
 
+async function lineageAttachmentRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+  const invalid = () => json({ message: '血缘挂载请求无效。' }, 400);
+  try {
+    if (request.method === 'GET') {
+      const params = new URL(request.url).searchParams;
+      const id = params.get('id');
+      if (!id?.trim()) return invalid();
+      if (params.get('candidates') === '1') return json(store.getLineageCandidates(id));
+      if (!changeId.test(id)) return invalid();
+      const detail = store.getLineageAttachment(id);
+      return detail ? json({ ...detail, diagnostics: workbenchDiagnostics(detail.diagnostics) })
+        : json({ message: '找不到血缘挂载记录。' }, 404);
+    }
+    if (!isJsonRequest(request)) return json({ message: '需要 JSON 血缘挂载请求。' }, 415);
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!body || typeof body !== 'object' || !('action' in body)) return invalid();
+    if (body.action === 'resume' && 'id' in body && typeof body.id === 'string' && changeId.test(body.id)) {
+      return json(store.resumeLineageAttachment(body.id));
+    }
+    if (!('request' in body)) return invalid();
+    if (body.action === 'preview') {
+      const preview = store.previewLineageAttachment(body.request);
+      return json({ ...preview, diagnostics: workbenchDiagnostics(preview.diagnostics) });
+    }
+    return body.action === 'confirm' ? json(store.attachLineage(body.request, owner)) : invalid();
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
+}
+
 function assetDirectoryRequest(request: Request, store: KnowledgeStore): Response {
   try {
     const id = new URL(request.url).searchParams.get('id');
@@ -256,7 +286,8 @@ function assetDirectoryRequest(request: Request, store: KnowledgeStore): Respons
       return json(store.listDocumentHistory('asset', id)
         .map((record): AssetHistoryEntry => ({
           id: record.id,
-          kind: record.workflow === 'document-maintenance' ? 'document-maintenance'
+          kind: record.workflow === 'lineage-attachment' ? 'lineage-attachment'
+            : record.workflow === 'document-maintenance' ? 'document-maintenance'
             : record.import_fields !== undefined ? 'asset-import'
               : record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
           ...(record.workflow === 'asset-edit' && record.operation === 'create' ? { operation: 'create' } as const : {}),
@@ -291,7 +322,8 @@ async function assetValidationRequest(request: Request, store: KnowledgeStore): 
 
 function changeSummary(record: ChangeRecord): WorkbenchChangeSummary {
   const { id, operation, status, created_at, proposer, rationale, document } = record;
-  const kind = record.workflow === 'document-maintenance' ? 'document-maintenance'
+  const kind = record.workflow === 'lineage-attachment' ? 'lineage-attachment'
+    : record.workflow === 'document-maintenance' ? 'document-maintenance'
     : record.workflow === 'knowledge-edit' ? 'knowledge-edit'
     : document.type !== 'asset' ? document.type
       : record.workflow === 'asset-edit' ? 'asset-edit'
@@ -533,7 +565,7 @@ export function apply(ctx: Context, config: Config): void {
     fetch: async (request) => changesRequest(request, store),
   });
   for (const [path, handler] of [[proposalBatchesPath, proposalBatchRequest], [autoReviewPolicyPath, autoReviewPolicyRequest],
-    [assetImportsPath, assetImportRequest]] as const) {
+    [assetImportsPath, assetImportRequest], [lineageAttachmentsPath, lineageAttachmentRequest]] as const) {
     ctx.connection.fetch.register({
       path: `/${path}`, methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: (request) => handler(request, store),
