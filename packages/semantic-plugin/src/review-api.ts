@@ -5,6 +5,7 @@ import type {
 export type { KnowledgeObjectKind } from 'dsh-semantic-core';
 
 export const assetCreationsPath = 'api/semantic-workbench.asset-creations';
+export const assetImportsPath = 'api/semantic-workbench.asset-imports';
 export const assetUpdatesPath = 'api/semantic-workbench.asset-updates';
 export const assetEditsPath = 'api/semantic-workbench.asset-edits';
 export const assetBindingsPath = 'api/semantic-workbench.asset-bindings';
@@ -34,6 +35,7 @@ export interface WorkbenchChangeSummary extends Pick<AssetHistoryEntry, 'id' | '
   kind: ChangeSource;
   document: { type: 'asset' | KnowledgeObjectKind; id: string };
   operation: 'create' | 'update' | 'delete';
+  memberTypes?: ('field' | 'metric')[];
 }
 
 export type AssetCreationSummary = Pick<AssetCreationRecord, 'id' | 'document' | 'status' | 'created_at'>;
@@ -100,7 +102,7 @@ export interface AssetBindings {
 
 export interface AssetHistoryEntry {
   id: string;
-  kind: 'asset' | 'asset-update' | 'asset-edit' | 'document-maintenance';
+  kind: 'asset' | 'asset-update' | 'asset-edit' | 'asset-import' | 'document-maintenance';
   operation?: 'create' | 'update' | 'delete';
   status: AssetUpdateRecord['status'];
   created_at: string;

@@ -8,12 +8,13 @@ import {
   type AssetUpdateDiagnostic, type MaintenanceRequest,
 } from 'dsh-semantic-core';
 import { assetProposalTool } from './asset-proposal-tool.ts';
+import { assetImportTool } from './asset-import-tool.ts';
 import { assetUpdateTool, withdrawAssetUpdateTool } from './asset-update-tool.ts';
 import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
 import { proposalBatchTool } from './proposal-batch-tool.ts';
 import {
-  assetCreationsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
+  assetCreationsPath, assetImportsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
   type AssetUpdateCheck, type AssetUpdateDetail, type AssetUpdateRequest, type AssetUpdateSummary, type AssetEditorDetail,
   type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
   changesPath, maintenancePath, proposalBatchesPath, autoReviewPolicyPath, type WorkbenchChangeSummary,
@@ -61,11 +62,12 @@ function storageFailure(error: unknown, method: string): Response {
   const status = code === 'ASSET_CREATION_NOT_FOUND' || code === 'METRIC_PROPOSAL_NOT_FOUND' ||
       code === 'ASSET_UPDATE_NOT_FOUND' || code === 'ASSET_EDIT_NOT_FOUND' ||
       code === 'KNOWLEDGE_EDIT_NOT_FOUND' || code === 'KNOWLEDGE_PROPOSAL_NOT_FOUND' ||
-      code === 'MAINTENANCE_NOT_FOUND' || code === 'BATCH_NOT_FOUND' ? 404
+      code === 'MAINTENANCE_NOT_FOUND' || code === 'BATCH_NOT_FOUND' || code === 'ASSET_IMPORT_NOT_FOUND' ? 404
     : code === 'ASSET_UPDATE_AUTHORIZATION' || code === 'AUTO_REVIEW_AUTHORIZATION' ? 403
     : code === 'CATALOG_BUSY' || code === 'STORAGE_PATH_OCCUPIED' ||
         code?.startsWith('ASSET_CREATION_') || code?.startsWith('METRIC_PROPOSAL_') ||
-        code === 'KNOWLEDGE_PROPOSAL_PENDING' || ['MAINTENANCE_STALE', 'MAINTENANCE_TARGET_OCCUPIED',
+        code === 'KNOWLEDGE_PROPOSAL_PENDING' || ['ASSET_IMPORT_DEPENDENCY_CHANGED', 'ASSET_IMPORT_DEPENDENCY_UNAVAILABLE',
+          'ASSET_IMPORT_TARGET_EXISTS', 'MAINTENANCE_STALE', 'MAINTENANCE_TARGET_OCCUPIED',
           'MAINTENANCE_REFERENCE', 'MAINTENANCE_OPEN_CHANGE'].includes(code ?? '') || code?.endsWith('_CONFLICT') ? 409
       : method === 'GET' || code?.startsWith('STORAGE_') ? 500 : 422;
   return json({ message: '语义服务无法完成请求。', diagnostics }, status);
@@ -222,16 +224,41 @@ async function assetEditRequest(request: Request, store: KnowledgeStore): Promis
   }
 }
 
+async function assetImportRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+  try {
+    if (request.method === 'GET') {
+      const id = new URL(request.url).searchParams.get('id');
+      if (!id || !changeId.test(id)) return json({ message: '联合建档请求无效。' }, 400);
+      const preview = store.getAssetImport(id);
+      if (!preview) return json({ message: '找不到联合建档提案。' }, 404);
+      return json({ ...preview, members: preview.members.map((member) => ({ ...member, path: basename(member.path) })),
+        diagnostics: preview.diagnostics.map((item) => ({ ...item, source: basename(item.source) })) });
+    }
+    if (!isJsonRequest(request)) return json({ message: '需要 JSON 审阅请求。' }, 415);
+    const body: unknown = await request.json().catch(() => undefined);
+    if (!body || typeof body !== 'object') return json({ message: '联合建档审阅请求无效。' }, 400);
+    const { confirmation, ...review } = body as Record<string, unknown>;
+    if (!isReviewRequest(review) || (confirmation !== undefined &&
+        (review.decision !== 'approve' || typeof confirmation !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(confirmation)))) {
+      return json({ message: '联合建档审阅请求无效。' }, 400);
+    }
+    return json(store.reviewAssetImport(review.id, review.decision, { by: owner, note: review.note, confirmation }));
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
+}
+
 function assetDirectoryRequest(request: Request, store: KnowledgeStore): Response {
   try {
     const id = new URL(request.url).searchParams.get('id');
     if (id !== null) {
       if (!store.get('asset', id)) return json({ message: '找不到资产。' }, 404);
-      return json(store.listDocumentHistory('asset', id).filter((record) => !record.apply?.metrics_after?.length)
+      return json(store.listDocumentHistory('asset', id)
         .map((record): AssetHistoryEntry => ({
           id: record.id,
           kind: record.workflow === 'document-maintenance' ? 'document-maintenance'
-            : record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
+            : record.import_fields !== undefined ? 'asset-import'
+              : record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
           ...(record.workflow === 'asset-edit' && record.operation === 'create' ? { operation: 'create' } as const : {}),
           ...(record.workflow === 'document-maintenance' ? { operation: record.operation } : {}),
           status: record.status, created_at: record.created_at, proposer: record.proposer,
@@ -268,8 +295,12 @@ function changeSummary(record: ChangeRecord): WorkbenchChangeSummary {
     : record.workflow === 'knowledge-edit' ? 'knowledge-edit'
     : document.type !== 'asset' ? document.type
       : record.workflow === 'asset-edit' ? 'asset-edit'
-        : record.apply?.metrics_after?.length ? 'asset-import' : operation === 'create' ? 'asset' : 'asset-update';
-  return { id, kind, document, operation, status, created_at, proposer, rationale };
+        : record.import_fields !== undefined ? 'asset-import' : operation === 'create' ? 'asset' : 'asset-update';
+  const memberTypes: WorkbenchChangeSummary['memberTypes'] = kind === 'asset-import' ? [
+    ...(record.import_fields?.length ? ['field' as const] : []),
+    ...(record.import_metrics?.length ? ['metric' as const] : []),
+  ] : undefined;
+  return { id, kind, document, operation, status, created_at, proposer, rationale, memberTypes };
 }
 
 function changesRequest(request: Request, store: KnowledgeStore): Response {
@@ -450,6 +481,7 @@ export function apply(ctx: Context, config: Config): void {
   const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
 
   ctx.tools.register(assetProposalTool(store));
+  ctx.tools.register(assetImportTool(store));
   ctx.tools.register(assetUpdateTool(store));
   ctx.tools.register(proposalBatchTool(store));
   ctx.tools.register(withdrawAssetUpdateTool(store));
@@ -500,7 +532,8 @@ export function apply(ctx: Context, config: Config): void {
     requestBody: 'buffered',
     fetch: async (request) => changesRequest(request, store),
   });
-  for (const [path, handler] of [[proposalBatchesPath, proposalBatchRequest], [autoReviewPolicyPath, autoReviewPolicyRequest]] as const) {
+  for (const [path, handler] of [[proposalBatchesPath, proposalBatchRequest], [autoReviewPolicyPath, autoReviewPolicyRequest],
+    [assetImportsPath, assetImportRequest]] as const) {
     ctx.connection.fetch.register({
       path: `/${path}`, methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: (request) => handler(request, store),

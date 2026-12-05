@@ -50,6 +50,7 @@ export interface ChangeApply {
   fields_after?: ProposalMap[];
   metrics_after?: MetricDocument[];
   import_dependencies?: ImportDependency[];
+  import_targets?: ImportTarget[];
 }
 
 export type ProposalMap = Record<string, unknown>;
@@ -59,6 +60,12 @@ export interface ImportDependency {
   id: string;
   name: string;
   hash: string;
+}
+
+export interface ImportTarget {
+  type: "field" | "metric" | "asset";
+  id: string;
+  file: string;
 }
 
 /** Column attributes are scalar in the schema; `null` means "absent". */
@@ -87,7 +94,7 @@ export interface ChangeRecord {
   operation: RecordedChangeOperation;
   status: ChangeStatus;
   origin: ChangeOrigin;
-  workflow?: "asset-edit" | "knowledge-edit" | "knowledge-proposal" | "document-maintenance";
+  workflow?: "asset-edit" | "knowledge-edit" | "knowledge-proposal" | "document-maintenance" | "asset-dependency-import";
   maintenance?: { source_file: string; source_revision: string; target_file?: string };
   proposal?: ProposalMap;
   proposal_base?: ProposalMap;

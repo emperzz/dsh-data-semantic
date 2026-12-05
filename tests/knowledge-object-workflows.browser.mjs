@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
+import { stringify } from 'yaml';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
@@ -206,12 +207,14 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
     const packageId = '01K00000000000000000000006';
     const at = '2026-12-03T03:00:00.000Z';
     store.create('asset', packageAsset);
-    store.create('change', { schema_version: '1.0', id: packageId, document: { type: 'asset', id: packageAsset.id },
+    await mkdir(join(catalogRoot, 'changes'), { recursive: true });
+    await writeFile(join(catalogRoot, 'changes', `${packageId}.yaml`), stringify({
+      schema_version: '1.0', id: packageId, document: { type: 'asset', id: packageAsset.id },
       operation: 'create', origin: 'agent', status: 'applied', proposer: 'package-assistant', rationale: '登记订单汇总',
       created_at: at, proposal: packageAsset, import_fields: [], import_metrics: [metric], import_dependencies: [],
       review: { by: 'owner', at, outcome: 'approved' },
       apply: { at, after: packageAsset, fields_after: [], metrics_after: [metric], import_dependencies: [] },
-    });
+    }));
     await page.getByRole('table', { name: '指标列表' }).getByRole('button', { name: metric.name, exact: true }).click();
     await page.getByRole('region', { name: '指标历史', exact: true }).getByRole('button', { name: '查看资产依赖包', exact: true }).click();
     await review.getByRole('region', { name: '订单总数', exact: true }).getByText(/count_rows/u).waitFor();

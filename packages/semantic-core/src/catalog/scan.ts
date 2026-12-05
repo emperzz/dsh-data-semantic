@@ -34,10 +34,10 @@ export function scanDocuments(
   root: string,
   kind: KnowledgeKind,
   bundle: SchemaBundle,
-  write?: YamlWrite,
+  writes?: readonly YamlWrite[],
   removed?: string,
 ) {
-  const scan = readYamlDirectory(join(root, catalogDirectories[kind]), kind, write, removed);
+  const scan = readYamlDirectory(join(root, catalogDirectories[kind]), kind, writes, removed);
   const diagnostics: CatalogDiagnostic[] = [...scan.diagnostics];
   const entries: CatalogEntry[] = [];
   for (const { document, fileName, source } of scan.files) {

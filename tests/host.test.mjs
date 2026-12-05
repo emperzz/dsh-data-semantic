@@ -471,12 +471,48 @@ test('metric history links to the original asset package without exposing it as 
     created_at: at, proposal: asset, import_fields: [], import_metrics: [metric], import_dependencies: [],
     review: { by: 'owner', at, outcome: 'approved' },
     apply: { at, after: asset, fields_after: [], metrics_after: [metric], import_dependencies: [] } };
-  store.create('change', bundle);
+  // A historical bundle was written by the old producer, before the managed workflow existed.
+  await writeFile(join(catalogRoot, 'changes', bundle.id + '.yaml'), stringify(bundle));
   const read = (path) => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.' + path), connection.browserPeer);
   const detail = await (await read(`knowledge-objects?kind=metric&id=${metric.id}`)).json();
   assert.ok(detail.history.some(({ id, kind }) => id === bundle.id && kind === 'asset-import'));
   assert.deepEqual(await (await read(`changes?id=${bundle.id}`)).json(), bundle);
   assert.equal((await read(`metric-proposals?id=${bundle.id}`)).status, 404);
+});
+
+test('the import tool binds the source DSH session and only the owner can review', async (t) => {
+  const { catalogRoot, connection, shared, tools, mount } = await setup(t);
+  await mount().await();
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  const asset = { schema_version: '4.1', id: 'orders', kind: 'table', table_name: 'orders', source_system: 'warehouse',
+    columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] };
+  const tool = tools.get('submit_asset_import');
+  const exec = { signal: new AbortController().signal };
+  const input = { asset, fields: [field], metrics: [], rationale: 'Register orders and the identifier together' };
+  await assert.rejects(() => tool.execute(input, exec), /requires a DSH agent session/);
+  const session = { agent: { session: { id: 'actual-import-session' } }, ...exec };
+  await assert.rejects(() => tool.execute({ ...input, dshSessionId: 'forged' }, session), /unexpected argument/);
+  const receipt = await tool.execute(input, session);
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  const call = (path, body, peer = connection.browserPeer) => shared.fetch(
+    new Request('http://127.0.0.1/api/semantic-workbench.' + path, body === undefined ? undefined : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }), peer);
+  const path = `asset-imports?id=${receipt.id}`;
+  const review = { id: receipt.id, decision: 'approve' };
+  assert.equal((await call('asset-imports', review, guest)).status, 403);
+  assert.equal((await call('asset-imports', { ...review, by: 'forged' })).status, 400);
+  assert.equal((await call('asset-creations', review)).status, 404);
+  const pending = await (await call(path)).json();
+  assert.equal(pending.record.dsh_session_id, 'actual-import-session');
+  assert.equal(pending.record.status, 'pending');
+  const response = await call('asset-imports', review);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).review.by, 'dsh-owner');
+  const store = new KnowledgeStore(catalogRoot);
+  assert.deepEqual(store.get('field', field.id), field);
+  assert.deepEqual(store.get('asset', asset.id), asset);
+  assert.equal((await (await call('assets?id=orders')).json())[0].kind, 'asset-import');
 });
 
 test('only the DSH owner can validate and publish a manual asset creation', async (t) => {

@@ -29,7 +29,7 @@ function messageOf(error: unknown): string {
 }
 
 /** Read files in name order and keep scanning after an individual file fails. */
-export function readYamlDirectory(directory: string, kind: KnowledgeKind, write?: YamlWrite, removed?: string): YamlDirectoryScan {
+export function readYamlDirectory(directory: string, kind: KnowledgeKind, writes: readonly YamlWrite[] = [], removed?: string): YamlDirectoryScan {
   const files: YamlFile[] = [];
   const diagnostics: CatalogRuleDiagnostic[] = [];
   let entries: Dirent[];
@@ -42,18 +42,18 @@ export function readYamlDirectory(directory: string, kind: KnowledgeKind, write?
     return { files, total: 0, diagnostics };
   }
 
-  const names = entries
+  const projected = new Map(writes.map(({ fileName, text }) => [fileName, text]));
+  const names = new Set(entries
     .filter((entry) => entry.name !== removed && entry.isFile() && isYamlFileName(entry.name) && !isHiddenFile(entry.name))
-    .map((entry) => entry.name);
-  if (write && !names.includes(write.fileName)) names.push(write.fileName);
-  names.sort();
+    .map((entry) => entry.name));
+  for (const fileName of projected.keys()) names.add(fileName);
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const maxBytes = 5 * 1024 * 1024;
-  for (const fileName of names) {
+  for (const fileName of [...names].sort()) {
     const source = join(directory, fileName);
     let text: string;
     try {
-      const proposed = write?.fileName === fileName ? write.text : undefined;
+      const proposed = projected.get(fileName);
       if (kind === "metric" && (proposed === undefined ? statSync(source).size : Buffer.byteLength(proposed)) > maxBytes) {
         diagnostics.push({ kind, source, code: "METRIC_FILE_TOO_LARGE", message: "File exceeds the " + maxBytes + "-byte limit" });
         continue;
@@ -71,5 +71,5 @@ export function readYamlDirectory(directory: string, kind: KnowledgeKind, write?
     }
   }
 
-  return { files, total: names.length, diagnostics };
+  return { files, total: names.size, diagnostics };
 }

@@ -60,7 +60,7 @@ export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, write
 
   const contract = bundle ?? getSchemaBundle();
   function scan(kind: KnowledgeKind) {
-    const result = scanDocuments(root, kind, contract, writes.find((write) => write.kind === kind),
+    const result = scanDocuments(root, kind, contract, writes.filter((write) => write.kind === kind),
       removal?.kind === kind ? removal.fileName : undefined);
     counts[kind] = result.total;
     diagnostics.push(...result.diagnostics);

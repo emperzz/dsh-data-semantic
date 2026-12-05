@@ -10,6 +10,10 @@ import {
   type AssetCreationReviewInput,
 } from "../changes/asset-creation.ts";
 import {
+  importDependencyKeys, importFingerprint, importMembers, isAssetImport, matchesAssetImportApproval,
+  type AssetImportInput, type AssetImportPreview, type AssetImportRecord,
+} from "../changes/asset-import.ts";
+import {
   assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, isAssetUpdateRecord, sameAssetColumnOrder,
   type AssetEditInput, type AssetEditRecord, type AssetUpdateActor, type AssetUpdateApproval,
   type AssetUpdateDiagnostic, type AssetUpdateInput, type AssetUpdatePreflight, type AssetUpdateRecord,
@@ -38,12 +42,13 @@ import { isMaintenanceRecord, locatorPaths, maintenanceTargetFile, openChangePat
 } from "../changes/document-maintenance.ts";
 import { validHistoryDeletions, validHistoryEdges } from "../changes/catalog-validation.ts";
 import { findHistoryDeletion, recordBelongsToDocument, resolveDocumentId } from "../changes/rename-chain.ts";
-import { CHANGE_DOCUMENT_TYPES, type ChangeDocumentType, type ChangeEvidence, type ChangeOperation, type ChangeRecord, type ChangeReview } from "../changes/types.ts";
+import { CHANGE_DOCUMENT_TYPES, type ChangeDocumentType, type ChangeEvidence, type ChangeOperation, type ChangeRecord, type ChangeReview, type ImportDependency } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
 import { assetFileName } from "../fs/file-names.ts";
 import { formatCatalogYaml } from "../fs/yaml-format.ts";
+import type { MetricDocument } from "../metrics/metric.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
@@ -609,6 +614,243 @@ export class KnowledgeStore {
     return this.#reviewAssetCreation(id, review, "rejected");
   }
 
+  submitAssetImport(input: AssetImportInput): AssetImportRecord {
+    const source = this.#directory("change");
+    const code = "ASSET_IMPORT_INPUT";
+    const request = this.#copy("change", input);
+    if (!isPlainObject(request)) throw invalidMetadata(source, "/", "需要联合建档请求。", code);
+    const extra = Object.keys(request).find((key) =>
+      !["asset", "fields", "metrics", "rationale", "evidence", "dshSessionId"].includes(key));
+    if (extra) throw invalidMetadata(source, "/" + extra, "联合建档请求包含未支持的参数。", code);
+    const { asset, fields, metrics, rationale, evidence, dshSessionId } = request;
+    requireText(dshSessionId, source, "/dsh_session_id", code);
+    requireText(rationale, source, "/rationale", code);
+    if (!Array.isArray(fields) || !fields.length || !Array.isArray(metrics)) {
+      throw invalidMetadata(source, "/import_fields", "至少需要一个新字段，指标使用数组。", code);
+    }
+    const snapshot = (kind: "asset" | "field" | "metric", definition: unknown) =>
+      this.#validateDocument(kind, parse(formatCatalogYaml(this.#validateDocument(kind, definition), knowledgeYaml)));
+    const proposal = snapshot("asset", asset);
+    const newFields = fields.map((field) => snapshot("field", field));
+    const newMetrics = metrics.map((metric) => snapshot("metric", metric) as unknown as MetricDocument);
+    if (new Set(newFields.map(({ id }) => id)).size !== newFields.length ||
+        new Set(newMetrics.map(({ id }) => id)).size !== newMetrics.length) {
+      throw invalidMetadata(source, "/import_fields", "联合包内的新建成员 ID 重复。", "ASSET_IMPORT_DUPLICATE_MEMBER");
+    }
+    return this.#withCatalogWrite(() => {
+      const dependencies = this.#readImportDependencies(proposal, newFields, newMetrics);
+      this.#requireImportDiagnostics(dependencies.diagnostics);
+      const entries = this.#read("change").entries;
+      const assetId = asString(proposal.id);
+      if (entries.map(asChange).some((record) => record.operation === "create" &&
+          record.status === "pending" && record.document.type === "asset" && record.document.id === assetId)) {
+        throw storageError("change", source, "ASSET_CREATION_PENDING", `资产 "${assetId}" 已有待审创建提案。`);
+      }
+      const now = this.#nextChangeTime(entries);
+      const record: AssetImportRecord = {
+        schema_version: "1.0", id: generateUlid(now), workflow: "asset-dependency-import", operation: "create",
+        origin: "agent", document: { type: "asset", id: assetId }, status: "pending", proposer: assistant,
+        dsh_session_id: dshSessionId, rationale, ...(evidence === undefined ? {} : { evidence }),
+        created_at: new Date(now).toISOString(), proposal, import_fields: newFields, import_metrics: newMetrics,
+        import_dependencies: dependencies.current,
+      };
+      const targets = this.#inspectImportMembers(record);
+      this.#requireImportDiagnostics(targets.diagnostics);
+      const changeWrite = this.#projection("change", record.id + ".yaml", record, knowledgeYaml);
+      requireUnoccupiedPath("change", join(source, changeWrite.fileName));
+      this.#validateProjection([...targets.writes, changeWrite]);
+      this.#publish(changeWrite, "create");
+      return parse(changeWrite.text) as AssetImportRecord;
+    });
+  }
+
+  getAssetImport(id: string): AssetImportPreview | undefined {
+    const entry = this.#read("change").byId.get(id)?.[0];
+    if (!entry) return undefined;
+    const record = asChange(entry);
+    if (record.import_fields === undefined) return undefined;
+    if (!isAssetImport(record)) {
+      return { record, members: [], diagnostics: [], dependencies: (record.import_dependencies ?? []).map((before) => ({
+        before, current: record.apply?.import_dependencies?.find(({ type, id }) => type === before.type && id === before.id) ?? before,
+      })) };
+    }
+    const targets = this.#inspectImportMembers(record);
+    const dependencyCheck = this.#inspectImportDependencies(record);
+    const diagnostics = [...targets.diagnostics, ...dependencyCheck.diagnostics];
+    if ((record.status === "pending" || record.status === "applying") && !diagnostics.length) {
+      try {
+        const projected = record.status === "pending" ? record : { ...record, status: "applied" as const };
+        this.#validateProjection([...targets.writes, this.#projection("change", entry.fileName, projected, knowledgeYaml)]);
+      } catch (error) {
+        if (!(error instanceof KnowledgeStorageError)) throw error;
+        diagnostics.push(...error.diagnostics);
+      }
+    }
+    return {
+      record, members: targets.members, diagnostics, dependencies: dependencyCheck.differences,
+      confirmation: dependencyCheck.confirmation,
+    };
+  }
+
+  reviewAssetImport(id: string, decision: "approve" | "reject",
+    input: AssetCreationReviewInput & { confirmation?: string }): AssetImportRecord {
+    return this.#withCatalogWrite(() => {
+      const entry = this.#read("change").byId.get(id)?.[0];
+      const record = entry && asChange(entry);
+      if (!entry || !record || !isAssetImport(record)) {
+        throw storageError("change", this.#directory("change"), "ASSET_IMPORT_NOT_FOUND", `找不到联合建档提案 ${id}。`);
+      }
+      if (decision !== "approve" && decision !== "reject") {
+        throw invalidMetadata(entry.source, "/review/outcome", "联合建档审阅决定无效。", "ASSET_IMPORT_INPUT");
+      }
+      const review = this.#reviewDecision(input, entry.source, decision === "approve" ? "approved" : "rejected", "ASSET_IMPORT_INPUT");
+      if ((record.status === "applied" && decision === "approve") ||
+          (record.status === "rejected" && decision === "reject")) return record;
+      if (record.status === "applying" && decision === "approve") {
+        const targets = this.#inspectImportMembers(record);
+        this.#requireImportDiagnostics([...targets.diagnostics, ...this.#inspectImportDependencies(record).diagnostics]);
+        return this.#settleDocumentChange(record, entry, targets.writes, "create");
+      }
+      if (record.status !== "pending") {
+        throw storageError("change", entry.source, "ASSET_IMPORT_REVIEW_CONFLICT", `状态 ${record.status} 已有审阅决定。`);
+      }
+      if (decision === "reject") {
+        const rejected: AssetImportRecord = { ...record, status: "rejected", review };
+        const write = this.#projection("change", entry.fileName, rejected, knowledgeYaml);
+        this.#validateProjection(write);
+        this.#publish(write, "replace");
+        return rejected;
+      }
+      const targets = this.#inspectImportMembers(record);
+      const dependencies = this.#inspectImportDependencies(record);
+      this.#requireImportDiagnostics([...targets.diagnostics, ...dependencies.diagnostics]);
+      if (dependencies.confirmation !== input.confirmation) {
+        const changed = dependencies.differences.flatMap(({ before, current }, index): CatalogDiagnostic[] =>
+          isDeepStrictEqual(before, current) ? [] : [{
+            kind: "change", source: entry.source, path: `/import_dependencies/${index}`,
+            relatedId: current?.id ?? before?.id, code: "ASSET_IMPORT_DEPENDENCY_CHANGED",
+            message: `依赖 ${current?.name ?? before?.name}（${current?.id ?? before?.id}）已变化，请在预览中重新确认。`,
+          }]);
+        if (!changed.length) changed.push({
+          kind: "change", source: entry.source, path: "/import_dependencies", code: "ASSET_IMPORT_DEPENDENCY_CHANGED",
+          message: "依赖已恢复为提案提交时的定义，请返回预览并核对当前依赖。",
+        });
+        this.#requireImportDiagnostics(changed);
+      }
+      const applying: AssetImportRecord = {
+        ...record, status: "applying", review,
+        apply: { at: review.at, after: record.proposal, fields_after: record.import_fields, metrics_after: record.import_metrics,
+          import_dependencies: dependencies.current, import_targets: targets.targets },
+      };
+      return this.#settleDocumentChange(applying, entry, targets.writes, "create");
+    });
+  }
+
+  #requireImportDiagnostics(diagnostics: CatalogDiagnostic[]): void {
+    if (diagnostics.length) throw new KnowledgeStorageError(diagnostics);
+  }
+
+  #readImportDependencies(asset: JsonObject, fields: JsonObject[], metrics: MetricDocument[]) {
+    const scans = {
+      field: scanDocuments(this.#root, "field", this.#bundle),
+      metric: scanDocuments(this.#root, "metric", this.#bundle),
+    };
+    const current: ImportDependency[] = [];
+    const definitions = new Map<string, JsonObject>();
+    const diagnostics: CatalogDiagnostic[] = [];
+    const { keys, unusedFields, unusedMetrics } = importDependencyKeys(asset, fields, metrics, (id) => {
+      const entries = scans.metric.byId.get(id);
+      return entries?.length === 1 && entries[0]?.schemaValid
+        ? entries[0].document as unknown as MetricDocument : undefined;
+    });
+    if (unusedFields.length || unusedMetrics.length) {
+      diagnostics.push({
+        kind: "change", source: this.#directory("change"), path: "/import_fields", code: "ASSET_IMPORT_UNUSED_MEMBER",
+        message: "资产未引用这些成员：" + [...unusedFields, ...unusedMetrics].map(({ id }) => id).join("、"),
+      });
+    }
+    for (const { type, id } of keys) {
+      const entries = scans[type].byId.get(id) ?? [];
+      const entry = entries[0];
+      if (entries.length !== 1 || !entry?.schemaValid) {
+        diagnostics.push({ kind: type, source: entry?.source ?? this.#directory(type), path: "/id", relatedId: id,
+          code: "ASSET_IMPORT_DEPENDENCY_UNAVAILABLE", message: `无法读取唯一且有效的依赖 ${id}。` });
+      } else {
+        current.push({ type, id, name: asString(entry.document.name), hash: importFingerprint(entry.document) });
+        definitions.set(type + ":" + id, entry.document);
+      }
+    }
+    return { current, diagnostics, definitions };
+  }
+
+  #inspectImportDependencies(record: AssetImportRecord) {
+    const original = record.import_dependencies;
+    const settled = record.apply?.import_dependencies ?? original;
+    const closed = record.status === "applied" || record.status === "rejected";
+    const { current, diagnostics, definitions } = closed ? { current: settled, diagnostics: [] as CatalogDiagnostic[], definitions: undefined }
+      : this.#readImportDependencies(record.proposal, record.import_fields, record.import_metrics);
+    const compare = (prior: ImportDependency[]) => {
+      const priorByKey = new Map(prior.map((item) => [item.type + ":" + item.id, item]));
+      const currentByKey = new Map(current.map((item) => [item.type + ":" + item.id, item]));
+      return [...new Set([...priorByKey.keys(), ...currentByKey.keys()])].sort()
+        .map((key) => ({ before: priorByKey.get(key), current: currentByKey.get(key), definition: definitions?.get(key) }));
+    };
+    if (record.status === "applying") {
+      for (const difference of compare(settled)) {
+        if (!isDeepStrictEqual(difference.current, difference.before)) {
+          const dependency = difference.before ?? difference.current!;
+          diagnostics.push({ kind: dependency.type, source: this.#directory(dependency.type), path: "/id", relatedId: dependency.id,
+            code: "ASSET_IMPORT_RECOVERY_CONFLICT", message: `依赖 ${dependency.name}（${dependency.id}）与首次批准时的定义不符。` });
+        }
+      }
+    }
+    const confirmation = record.status === "pending" && !diagnostics.length && !isDeepStrictEqual(original, current)
+      ? importFingerprint({ id: record.id, original, current }) : undefined;
+    return { current, diagnostics, differences: compare(original), confirmation };
+  }
+
+  #inspectImportMembers(record: AssetImportRecord) {
+    const members: AssetImportPreview["members"] = [];
+    const writes: CatalogWrite[] = [];
+    const diagnostics: CatalogDiagnostic[] = [];
+    const snapshots = importMembers(record.proposal, record.import_fields, record.import_metrics);
+    const targets = snapshots.map(({ target }) => target);
+    const continuing = record.status === "applying";
+    if (continuing && !matchesAssetImportApproval(record)) {
+      diagnostics.push({ kind: "change", source: join(this.#directory("change"), record.id + ".yaml"), path: "/apply",
+        code: "ASSET_IMPORT_RECOVERY_CONFLICT", message: "首次批准保存的成员快照、目标路径或决定与联合提案不符。" });
+    }
+    const scans = new Map<"asset" | "field" | "metric", ReturnType<typeof scanDocuments>>();
+    for (const { target: { type, id, file }, document } of snapshots) {
+      const path = join(this.#directory(type), file);
+      if (record.status === "applied" || record.status === "rejected") {
+        members.push({ type, id, path, status: record.status === "applied" ? "applied" : "pending" });
+        continue;
+      }
+      let scan = scans.get(type);
+      if (!scan) {
+        scan = scanDocuments(this.#root, type, this.#bundle);
+        scans.set(type, scan);
+      }
+      const existing = scan.byId.get(id) ?? [];
+      const occupant = lstatSync(path, { throwIfNoEntry: false });
+      if (continuing && existing.length === 1 && existing[0]?.fileName === file &&
+          occupant?.isFile() && existing[0].schemaValid && isDeepStrictEqual(existing[0].document, document)) {
+        members.push({ type, id, path, status: "published" });
+      } else if (existing.length || occupant) {
+        const source = existing.find(({ fileName }) => fileName !== file)?.source ?? path;
+        const code = continuing ? "ASSET_IMPORT_RECOVERY_CONFLICT" : existing.length ? "ASSET_IMPORT_TARGET_EXISTS" : "STORAGE_PATH_OCCUPIED";
+        members.push({ type, id, path: source, status: "conflict" });
+        diagnostics.push({ kind: type, source, path: "/id", relatedId: id, code,
+          message: continuing ? `成员 ${id} 的文件内容或路径与首次批准不符。` : `成员 ${id} 的目标已占用。` });
+      } else {
+        members.push({ type, id, path, status: "pending" });
+        writes.push(this.#projection(type, file, document, knowledgeYaml));
+      }
+    }
+    return { members, targets, writes, diagnostics };
+  }
+
   listAssetUpdates(): AssetUpdateRecord[] {
     return this.#read("change").entries.map(asChange).filter(isAssetUpdateProposal);
   }
@@ -953,7 +1195,7 @@ export class KnowledgeStore {
   listWorkbenchChanges(): ChangeRecord[] {
     return this.#read("change").entries.map(asChange).filter((record) =>
       isAssetCreation(record) || isAssetUpdateProposal(record) || isMetricProposal(record) || isAssetEdit(record) ||
-      isKnowledgeProposal(record) || isKnowledgeEdit(record) || isAppliedAssetMetricImport(record) || isMaintenanceRecord(record));
+      isKnowledgeProposal(record) || isKnowledgeEdit(record) || record.import_fields !== undefined || isMaintenanceRecord(record));
   }
 
   listDocumentHistory(kind: ChangeDocumentType, id: string): ChangeRecord[] {
@@ -961,6 +1203,10 @@ export class KnowledgeStore {
     const edges = validHistoryEdges(entries, this.#bundle);
     const deletions = validHistoryDeletions(entries, this.#bundle);
     return this.listWorkbenchChanges().filter((record) => {
+      if (record.status === "applied" && record.import_fields !== undefined) {
+        if (kind === "field") return Boolean(record.apply?.fields_after?.some((field) => field.id === id));
+        if (kind === "metric") return Boolean(record.apply?.metrics_after?.some((metric) => metric.id === id));
+      }
       if (record.document.type !== kind) return false;
       if (record.operation === "delete") return record.document.id === id;
       if (isMaintenanceRecord(record) && record.status === "applying") {
@@ -972,9 +1218,7 @@ export class KnowledgeStore {
   }
 
   listKnowledgeObjectChanges(kind: KnowledgeObjectKind, id: string) {
-    return [...this.listDocumentHistory(kind, id), ...this.listWorkbenchChanges().filter((record) =>
-      (kind === "metric" && isAppliedAssetMetricImport(record) &&
-        record.apply?.metrics_after?.some((metric) => metric.id === id)))];
+    return this.listDocumentHistory(kind, id);
   }
 
   listAssetWorkflow(id: string): (AssetCreationRecord | AssetUpdateRecord | AssetEditRecord)[] {
@@ -1700,18 +1944,19 @@ export class KnowledgeStore {
   }
 
   #settleDocumentChange<T extends ChangeRecord>(
-    applying: T, entry: CatalogEntry | undefined, write: CatalogWrite | undefined, operation: "create" | "replace",
+    applying: T, entry: CatalogEntry | undefined, write: CatalogWrite | CatalogWrite[] | undefined, operation: "create" | "replace",
     candidateSource?: string,
   ): T {
     const fileName = entry?.fileName ?? applying.id + ".yaml";
     const applied: T = { ...applying, status: "applied" };
-    const yaml = isKnowledgeEdit(applying) || isKnowledgeProposal(applying) ? knowledgeYaml : reviewYaml;
+    const yaml = isKnowledgeEdit(applying) || isKnowledgeProposal(applying) || isAssetImport(applying) ? knowledgeYaml : reviewYaml;
     const settledWrite = this.#projection("change", fileName, applied, yaml);
-    this.#validateProjection(write ? [write, settledWrite] : settledWrite, candidateSource);
+    const writes = Array.isArray(write) ? write : write ? [write] : [];
+    this.#validateProjection([...writes, settledWrite], candidateSource);
     if (entry?.document.status !== "applying") {
       this.#publish(this.#projection("change", fileName, applying, yaml), entry ? "replace" : "create");
     }
-    if (write) this.#publish(write, operation);
+    for (const member of writes) this.#publish(member, operation);
     this.#publish(settledWrite, "replace");
     return applied;
   }
@@ -1851,6 +2096,11 @@ export class KnowledgeStore {
           (existing?.schemaValid && isAssetCreation(asChange(existing))))) {
         throw storageError(kind, existing?.source ?? directory, "ASSET_CREATION_WORKFLOW_REQUIRED",
           "Use the asset creation proposal and review workflow to write this record");
+      }
+      if (kind === "change" && [snapshot, existing?.document].some((record) => record &&
+          (record.import_fields !== undefined || record.workflow === "asset-dependency-import"))) {
+        throw storageError(kind, existing?.source ?? directory, "ASSET_IMPORT_WORKFLOW_REQUIRED",
+          "Use the asset dependency import proposal and review workflow to write this record");
       }
       if (kind === "change" && (isMetricProposal(snapshot as unknown as ChangeRecord) ||
           (existing?.schemaValid && isMetricProposal(asChange(existing))))) {

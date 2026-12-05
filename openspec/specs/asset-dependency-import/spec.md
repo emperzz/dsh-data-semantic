@@ -1,8 +1,9 @@
-## Purpose
+# asset-dependency-import Specification
 
+## Purpose
 规定单资产与新字段、可选新指标的联合建档，明确提案及应用快照的依赖证据、同一次审核和结算以及逐成员恢复。
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: 同一审阅页分组呈现联合建档预览
 
@@ -26,6 +27,11 @@
 
 - **WHEN** 预览后改动已有依赖定义，或占用拟建目标
 - **THEN** 审批报告变化成员及原因，不开始发布，原提案保留
+
+#### Scenario: 复用指标的间接依赖变化
+
+- **WHEN** 复用指标的上游指标或计算字段发生变化，或依赖在用户确认后再次变动
+- **THEN** 审批要求重新核对实际依赖定义与证据，旧确认不能触发写入
 
 ### Requirement: 联合包按一次决定和结算恢复
 

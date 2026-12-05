@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { CatalogError, ValidationError } from "../api-types.ts";
+import { isAssetImport, matchesAssetImportApproval, matchesImportDependencies } from "./asset-import.ts";
 import { changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, sameAssetColumnOrder } from "./asset-update.ts";
 import { projectAssetColumns, validColumnPatch } from "./column-patch.ts";
 import { hasValidDeletionSnapshot } from "./deletion.ts";
@@ -86,6 +87,7 @@ export function checkChange(
     operation === "create" &&
     record.status === "pending" &&
     !isKnowledgeProposal(record) &&
+    !isAssetImport(record) &&
     options.documentExists(type, documentId, record.created_at, record.id, false)
   ) {
     errors.push({
@@ -259,6 +261,25 @@ export function checkChange(
         path: "/apply/after",
         message: `变更 ${record.id} 的 after 快照不合法：${schemaErrors[0]?.message ?? "schema error"}`,
       });
+    }
+  }
+
+  if (isAssetImport(record)) {
+    if (record.proposal.id !== documentId ||
+        !matchesImportDependencies(record.proposal, record.import_fields, record.import_metrics, record.import_dependencies)) {
+      errors.push({ code: "ASSET_IMPORT_INVALID_MEMBERS", path: "/import_fields",
+        message: "联合包的成员、依赖或资产 ID 与提案不符。" });
+    }
+    if ((record.status === "applying" || record.status === "applied") && !matchesAssetImportApproval(record)) {
+      errors.push({ code: "ASSET_IMPORT_RECOVERY_CONFLICT", path: "/apply", message: "批准快照与联合包或原决定不符。" });
+    }
+    if (record.status === "applied") for (const [index, field] of (record.apply?.fields_after ?? []).entries()) {
+      const id = String(field.id);
+      const member = { ...record, document: { type: "field" as const, id } };
+      if (!options.documentExists("field", id, record.created_at, record.id, true) && !options.hasLaterDeletion?.(member)) {
+        errors.push({ code: "CHANGE_UNKNOWN_DOCUMENT", path: `/apply/fields_after/${index}/id`, relatedId: id,
+          message: `已批准的字段 ${id} 不存在` });
+      }
     }
   }
 

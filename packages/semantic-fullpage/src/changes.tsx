@@ -10,6 +10,7 @@ import { ReviewComparison } from '../../semantic-plugin/src/review-comparison.ts
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-edit-history.tsx';
 import { AssetReviewFields } from './asset-form.tsx';
+import { AssetImportDetails, AssetImportStatus } from './asset-import-review.tsx';
 import { postObject } from './knowledge-object-form.tsx';
 import { ObjectUsage } from './knowledge-object-usage.tsx';
 import { ProposalBatches } from './proposal-batches.tsx';
@@ -54,7 +55,9 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
   const actorFilter = proposer.trim();
   const needle = actorFilter.toLowerCase();
   const records = list.data?.filter((record) =>
-    (documentType === 'all' || record.document.type === documentType || (documentType === 'metric' && record.kind === 'asset-import')) &&
+    (documentType === 'all' || record.document.type === documentType ||
+      (record.kind === 'asset-import' && (documentType === 'field' || documentType === 'metric') &&
+        (record.memberTypes ?? ['metric']).includes(documentType))) &&
     (recordStatus === 'all' || record.status === recordStatus) &&
     record.proposer.toLowerCase().includes(needle))
     .sort((a, b) => priority[a.status] - priority[b.status] ||
@@ -144,7 +147,8 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
                       ? humanAction(kind === 'asset-edit' && operation === 'create') : operation === 'create' ? '新建' : '修改'}
                   </span> <code>{documentTypes[document.type]} · {document.id}</code></td>
                   <td>{proposer}</td>
-                  <td>{edited ? <span className="sw-status" data-status={status}>{assetEditStatus(status)}</span>
+                  <td>{kind === 'asset-import' ? <AssetImportStatus status={status} />
+                    : edited ? <span className="sw-status" data-status={status}>{assetEditStatus(status)}</span>
                     : <ReviewStatus status={status} />}</td>
                   <td className="sw-change-rationale">{rationale}</td>
                   <td><button className="sw-change-link" type="button" aria-label={`${action} ${document.id}`}
@@ -170,7 +174,9 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
             onOpenRelated={(related) => onSelect(`asset-update:${related}`)}
             renderContext={kind === 'field' ? (record) => <FieldUsage key={record.document.id} id={record.document.id}
               published={record.operation === 'update' || record.status === 'applied'} revision={revision} onOpenAsset={onOpenAsset} /> : undefined} />
-        : kind === 'asset-import' ? <AssetImportDetails key={selected} id={id} revision={revision} />
+        : kind === 'asset-import' ? <AssetImportDetails key={selected} id={id} revision={revision}
+            saving={saving} setSaving={setSaving} onRefresh={refresh} onSettled={() => settled('asset')}
+            onOpenSourceSession={onOpenSourceSession} />
           : <HumanEditDetails key={selected} id={id} revision={revision} saving={saving} setSaving={setSaving} onSettled={settled} />}
     </section>}
   </section>;
@@ -183,26 +189,6 @@ function FieldUsage({ id, published, revision, onOpenAsset }: {
   if (detail.error) return <p role="alert">无法读取当前字段引用。{detail.error}</p>;
   if (published && !detail.data) return <p role="status">正在读取当前字段引用…</p>;
   return <ObjectUsage title="当前字段引用范围" usage={detail.data?.usage ?? []} onOpenAsset={onOpenAsset} />;
-}
-
-function AssetImportDetails({ id, revision }: { id: string; revision: number }) {
-  const detail = useWorkbenchQuery<ChangeRecord>(changesPath, revision, id, true);
-  const readError = detail.error && <p role="alert">无法读取资产依赖包。{detail.error}</p>;
-  if (!detail.data) return readError || <p role="status">正在读取资产依赖包…</p>;
-  const record = detail.data;
-  return <>
-    {readError}
-    <h3 className="sw-review-heading">资产依赖包</h3>
-    <section className="sw-review-bar" aria-label="依赖包记录">
-      <div>
-        <p className="sw-review-text"><ReviewStatus status={record.status} /> <code>{record.document.id}</code></p>
-        <p className="sw-review-text sw-review-subdued">{record.proposer} · <time dateTime={record.created_at}>{formatTime(record.created_at)}</time></p>
-        {record.rationale && <p className="sw-review-text">{record.rationale}</p>}
-      </div>
-      <code>{record.id}</code>
-    </section>
-    {record.apply?.metrics_after?.map((metric) => <ProposalDocument key={metric.id} title={metric.name} value={{ ...metric }} />)}
-  </>;
 }
 
 function HumanEditDetails({ id, revision, saving, setSaving, onSettled }: {
