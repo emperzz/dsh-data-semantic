@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -15,7 +15,7 @@ const field = { schema_version: '4.1', id: '01K00000000000000000000003', name: '
 const update = { key: 'orders', kind: 'asset', operation: 'update', asset_id: asset.id,
   rationale: 'Confirmed by owner', proposal: { description: 'Order facts' } };
 const creation = { key: 'field', kind: 'field', operation: 'create', field, rationale: 'Document ID' };
-const enabled = { enabled: true, operation: 'update', assetIds: [asset.id], dimensions: ['description'] };
+const enabled = { enabled: true };
 
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), 'semantic-batch-'));
@@ -51,7 +51,7 @@ test('batch binds the session, stable keys and input across restarts and retries
   assert.notEqual(restarted.submitProposalBatch('another-session', 'batch-1', [creation]).id, first.id);
 });
 
-test('owner policy is opt-in, checks exact assets and full dimensions, and preserves the decided version', (t) => {
+test('owner policy is opt-in, approves creations and updates globally, and preserves the decided version', (t) => {
   const { root, store } = setup(t);
   const other = { ...asset, id: 'analytics.returns', table_name: 'returns' };
   const third = { ...asset, id: 'analytics.items', table_name: 'items' };
@@ -64,8 +64,13 @@ test('owner policy is opt-in, checks exact assets and full dimensions, and prese
   const policy = store.saveAutoReviewPolicy(enabled, original.version, { by: 'owner', owner: true });
   assert.throws(() => store.saveAutoReviewPolicy(enabled, original.version, { by: 'owner', owner: true }),
     (error) => error.diagnostics[0].code === 'AUTO_REVIEW_POLICY_CONFLICT');
-  const result = store.submitProposalBatch(session, 'enabled', [update, creation, { ...update, key: 'other', asset_id: other.id }]);
-  assert.deepEqual(result.items.map(({ status }) => status), ['automatic-applied', 'pending', 'pending'], JSON.stringify(result.items));
+  const newAsset = { ...asset, id: 'analytics.new_orders', table_name: 'new_orders' };
+  const result = store.submitProposalBatch(session, 'enabled', [update, creation,
+    { key: 'new-asset', kind: 'asset', operation: 'create', asset: newAsset, rationale: 'Create asset' },
+    { ...update, key: 'other', asset_id: other.id }]);
+  assert.deepEqual(result.items.map(({ status }) => status), Array(4).fill('automatic-applied'), JSON.stringify(result.items));
+  assert.deepEqual(store.get('asset', newAsset.id), newAsset);
+  assert.deepEqual(store.get('field', field.id), field);
   const applied = store.getAssetUpdate(result.items[0].changeId);
   assert.equal(applied.review.automatic, true);
   assert.equal(applied.review.policy.version, policy.version);
@@ -75,14 +80,40 @@ test('owner policy is opt-in, checks exact assets and full dimensions, and prese
   const outside = store.submitProposalBatch(session, 'outside-dimension', [
     { ...update, proposal: { description: 'More facts', display_name: 'Orders' } },
   ]);
-  assert.equal(outside.items[0].status, 'pending');
-  store.rejectAssetUpdate(outside.items[0].changeId, { by: 'owner' });
+  assert.equal(outside.items[0].status, 'automatic-applied');
   store.saveAutoReviewPolicy({ ...enabled, enabled: false }, policy.version, { by: 'owner', owner: true });
   const stopped = store.submitProposalBatch(session, 'stopped', [{ ...update, proposal: { description: 'New order facts' } }]);
   assert.equal(stopped.items[0].status, 'pending', JSON.stringify(stopped.items));
   assert.equal(store.getProposalBatch(result.id).items[0].status, 'automatic-applied');
   assert.equal(store.getAssetUpdate(applied.id).review.policy.version, policy.version);
   assert.equal(validateCatalog(root).ok, true);
+});
+
+test('an enabled legacy policy is read as disabled until the owner saves the global switch', (t) => {
+  const { root, store } = setup(t);
+  const legacy = { enabled: true, operation: 'update', assetIds: [asset.id], dimensions: ['description'],
+    version: '01K00000000000000000000001', configuredBy: 'owner', configuredAt: '2026-12-04T00:00:00.000Z' };
+  writeFileSync(join(root, '.auto-review.json'), JSON.stringify(legacy));
+  const policy = store.getAutoReviewPolicy();
+  assert.equal(policy.enabled, false);
+  assert.equal(policy.version, legacy.version);
+  const before = store.submitProposalBatch(session, 'legacy', [update]);
+  assert.equal(before.items[0].status, 'pending');
+  assert.equal(store.saveAutoReviewPolicy(enabled, policy.version, { by: 'owner', owner: true }).enabled, true);
+  assert.deepEqual(store.submitProposalBatch(session, 'legacy', [update]), before);
+});
+
+test('a new assistant replacement is reviewed without re-evaluating the replaced proposal', (t) => {
+  const { store } = setup(t);
+  const input = { assetId: asset.id, dshSessionId: session, proposal: update.proposal, rationale: update.rationale };
+  const { record: prior } = store.submitAssistantAssetUpdate(input);
+  store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  const replacement = { ...input, requestId: 'replacement', replaces: prior.id, proposal: { description: 'Corrected order facts' } };
+  const { record } = store.submitAssistantAssetUpdate(replacement);
+  assert.equal(record.status, 'applied');
+  assert.equal(record.review.automatic, true);
+  assert.equal(store.getAssetUpdate(prior.id).status, 'superseded');
+  assert.deepEqual(store.submitAssistantAssetUpdate(replacement).record, record);
 });
 
 function interruptBatch(root, stage) {
@@ -144,10 +175,10 @@ for (const stage of ['before-asset', 'before-settlement']) {
   });
 }
 
-test('no-op, targeted column patches and previously accepted items stay in human review', (t) => {
+test('targeted column updates apply while no-ops and previously accepted proposals stay pending', (t) => {
   const { store } = setup(t);
   const before = store.submitProposalBatch(session, 'previously-accepted', [update]);
-  const policy = store.saveAutoReviewPolicy({ ...enabled, dimensions: ['description', 'columns'] }, null, { by: 'owner', owner: true });
+  const policy = store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
   assert.deepEqual(store.submitProposalBatch(session, 'previously-accepted', [update]), before);
   store.approveAssetUpdate(before.items[0].changeId, { by: 'owner' });
   const noOp = store.submitAssistantAssetUpdate({ dshSessionId: session, assetId: asset.id,
@@ -158,7 +189,8 @@ test('no-op, targeted column patches and previously accepted items stay in human
   const targeted = store.submitAssistantAssetUpdate({ dshSessionId: session, assetId: asset.id,
     rationale: update.rationale, proposal: { columns: [{ ...asset.columns[0], notes: 'New DDL notes' }] },
     columnPatch: [{ name: 'id', property: 'notes', before: null, after: 'New DDL notes' }] });
-  assert.equal(targeted.record.status, 'pending');
+  assert.equal(targeted.record.status, 'applied');
+  assert.equal(targeted.record.apply.after.columns[0].notes, 'New DDL notes');
   assert.equal(store.getAutoReviewPolicy().version, policy.version);
 });
 

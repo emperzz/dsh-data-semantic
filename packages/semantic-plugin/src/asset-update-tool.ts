@@ -1,6 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { KnowledgeStorageError, type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, rationaleParameter } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 const columnValue = { required: true, oneOf: [{ type: 'string' }, { type: 'boolean' }, { type: 'null' }] } as const;
@@ -34,8 +34,7 @@ export function assetUpdateTool(store: KnowledgeStore) {
         properties: {
           id: { type: 'string', required: true },
           asset_id: { type: 'string', required: true },
-          status: { type: 'string', required: true, enum: ['pending', 'applying', 'applied', 'rejected', 'withdrawn', 'superseded', 'automatic-applied'] },
-          diagnostics: { type: 'array', items: { type: 'string' } },
+          ...proposalReceiptProperties,
         },
       },
       render: (_args, value) => [{
@@ -52,9 +51,7 @@ export function assetUpdateTool(store: KnowledgeStore) {
       try {
         const { record, diagnostics } = store.submitAssistantAssetUpdate({ assetId: asset_id, proposal, rationale, evidence,
           columnPatch: column_patch, requestId: request_id, replaces, dshSessionId });
-        return { id: record.id, asset_id: record.document.id,
-          status: record.status === 'applied' && record.review?.automatic ? 'automatic-applied' as const : record.status,
-          ...(diagnostics.length ? { diagnostics: diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')) } : {}) };
+        return { ...proposalReceipt(record, diagnostics), asset_id: record.document.id };
       } catch (error) {
         if (!(error instanceof KnowledgeStorageError)) throw error;
         throw new Error(error.diagnostics.map((item) =>

@@ -45,9 +45,6 @@ export interface StoredProposalBatch {
 
 export interface AutoReviewPolicyInput {
   enabled: boolean;
-  operation: "update";
-  assetIds: string[];
-  dimensions: string[];
 }
 
 export interface AutoReviewPolicy extends AutoReviewPolicyInput {

@@ -1,11 +1,12 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { KnowledgeStorageError, type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, rationaleParameter } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter } from './proposal-tool-parameters.ts';
+import { proposalBatchLabels } from './review-api.ts';
 
 export function assetImportTool(store: KnowledgeStore) {
   return defineTool({
     name: 'submit_asset_import',
-    description: 'Submit a new asset with at least one new field and optional new metrics as one proposal for human review. Use submit_asset_creation when all bindings already exist. Only supply new definitions used by this asset or its new metrics. The catalog resolves existing references and records their fingerprints.',
+    description: 'Submit a new asset with at least one new field and optional new metrics as one proposal for review. Use submit_asset_creation when all bindings already exist. Only supply new definitions used by this asset or its new metrics. The catalog resolves existing references and records their fingerprints.',
     parameters: {
       asset: { type: 'object', required: true, additionalProperties: true,
         description: 'Complete 4.1 asset definition with columns bound through field_id or metric_id.' },
@@ -24,11 +25,11 @@ export function assetImportTool(store: KnowledgeStore) {
         properties: {
           id: { type: 'string', required: true },
           asset_id: { type: 'string', required: true },
-          status: { type: 'string', required: true, const: 'pending' },
+          ...proposalReceiptProperties,
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: `Asset import ${value.id} for ${value.asset_id} is pending human review in 语义工作台.`,
+        type: 'text', text: [`Asset import ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? [])].join('\n'),
       }],
     },
     async execute({ asset, fields, metrics, rationale, evidence, ...extra }, exec) {
@@ -38,8 +39,8 @@ export function assetImportTool(store: KnowledgeStore) {
       if (!dshSessionId) throw new Error('submit_asset_import requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const record = store.submitAssetImport({ asset, fields, metrics, rationale, evidence, dshSessionId });
-        return { id: record.id, asset_id: record.document.id, status: 'pending' as const };
+        const { record, diagnostics } = store.submitAssistantAssetImport({ asset, fields, metrics, rationale, evidence, dshSessionId });
+        return { ...proposalReceipt(record, diagnostics), asset_id: record.document.id };
       } catch (error) {
         if (!(error instanceof KnowledgeStorageError)) throw error;
         throw new Error(error.diagnostics.map((item) =>

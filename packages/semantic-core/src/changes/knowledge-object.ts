@@ -65,7 +65,7 @@ export function knowledgeProposalCandidate(record: KnowledgeProposalRecord): Pro
 }
 
 export function matchesKnowledgeProposalSnapshots(record: KnowledgeProposalRecord, snapshots: ChangeApply): boolean {
-  return record.review?.outcome === "approved" && !record.review.automatic &&
+  return record.review?.outcome === "approved" &&
     snapshots.at === record.review.at && isDeepStrictEqual(snapshots.before, record.proposal_base) &&
     isDeepStrictEqual(snapshots.after, knowledgeProposalCandidate(record));
 }

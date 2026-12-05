@@ -120,7 +120,7 @@ export function matchesImportDependencies(asset: JsonObject, fields: JsonObject[
 export function matchesAssetImportApproval(record: AssetImportRecord): record is AssetImportRecord & { apply: AssetImportApply } {
   const { apply, review, proposal, import_fields, import_metrics } = record;
   return Boolean(apply?.fields_after && apply.metrics_after && apply.import_dependencies && apply.import_targets &&
-    review?.outcome === "approved" && !review.automatic && apply.at === review.at && proposal.id === record.document.id &&
+    review?.outcome === "approved" && apply.at === review.at && proposal.id === record.document.id &&
     isDeepStrictEqual(apply.after, proposal) && isDeepStrictEqual(apply.fields_after, import_fields) &&
     isDeepStrictEqual(apply.metrics_after, import_metrics) &&
     matchesImportDependencies(proposal, import_fields, import_metrics, apply.import_dependencies) &&

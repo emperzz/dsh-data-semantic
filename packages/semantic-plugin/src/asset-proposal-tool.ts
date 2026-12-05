@@ -1,11 +1,12 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { KnowledgeStorageError, type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, rationaleParameter } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter } from './proposal-tool-parameters.ts';
+import { proposalBatchLabels } from './review-api.ts';
 
 export function assetProposalTool(store: KnowledgeStore) {
   return defineTool({
     name: 'submit_asset_creation',
-    description: 'Submit a complete new data asset for human review in the Semantic Workbench. The asset is published only after approval.',
+    description: 'Submit a complete new data asset for review in the Semantic Workbench. The asset is published only after approval.',
     parameters: {
       asset: {
         type: 'object', required: true, additionalProperties: true,
@@ -40,11 +41,11 @@ export function assetProposalTool(store: KnowledgeStore) {
         properties: {
           id: { type: 'string', required: true },
           asset_id: { type: 'string', required: true },
-          status: { type: 'string', required: true, const: 'pending' },
+          ...proposalReceiptProperties,
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: `Proposal ${value.id} for ${value.asset_id} is pending human review in 语义工作台.`,
+        type: 'text', text: [`Proposal ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? [])].join('\n'),
       }],
     },
     async execute({ asset, rationale, evidence, ...extra }, exec) {
@@ -54,8 +55,8 @@ export function assetProposalTool(store: KnowledgeStore) {
       if (!dshSessionId) throw new Error('submit_asset_creation requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const record = store.submitAssetCreation({ asset, rationale, evidence, proposer: 'dsh-assistant', dshSessionId });
-        return { id: record.id, asset_id: record.document.id, status: 'pending' as const };
+        const { record, diagnostics } = store.submitAssistantAssetCreation({ asset, rationale, evidence, dshSessionId });
+        return { ...proposalReceipt(record, diagnostics), asset_id: record.document.id };
       } catch (error) {
         if (!(error instanceof KnowledgeStorageError)) throw error;
         throw new Error(error.diagnostics.map((item) =>

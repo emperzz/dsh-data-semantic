@@ -81,6 +81,18 @@ function interruptApproval(root, id, stage) {
   assert.equal(result.status, 42, result.stderr);
 }
 
+test("refuses to recover an automatic creation without its authorizing policy", (t) => {
+  const { root, store } = catalog(t);
+  const pending = store.submitAssetCreation(proposal());
+  const oldIntent = { ...pending, status: "applying",
+    review: { by: "automatic", at: pending.created_at, outcome: "approved", automatic: true },
+    apply: { at: pending.created_at, after: pending.proposal } };
+  writeFileSync(recordPath(root, pending), stringify(oldIntent));
+  assert.throws(() => store.approveAssetCreation(pending.id, review), diagnostic("ASSET_CREATION_RECOVERY_CONFLICT"));
+  assert.equal(store.get("asset", pending.document.id), undefined);
+  assert.deepEqual(store.getAssetCreation(pending.id), oldIntent);
+});
+
 test("persists the candidate, rationale and evidence for review without publishing the asset", (t) => {
   const { root, store } = catalog(t);
   const input = proposal();

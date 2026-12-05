@@ -269,7 +269,7 @@ test('metric tool only proposes in a session and metric review requires the owne
   assert.deepEqual(store.get('metric', metric.id), metric);
 });
 
-test('the DSH owner controls auto-review and C4 proposals remain pending in both submission paths', async (t) => {
+test('the DSH owner controls global auto-review for both single and batch proposals', async (t) => {
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
   await mount().await();
   const store = new KnowledgeStore(catalogRoot);
@@ -288,7 +288,7 @@ test('the DSH owner controls auto-review and C4 proposals remain pending in both
   store.create('asset', asset);
   const { version, enabled } = await (await get(policyPath)).json();
   assert.equal(enabled, false);
-  const body = { version, scope: { enabled: true, operation: 'update', assetIds: [asset.id], dimensions: ['description'] } };
+  const body = { version, scope: { enabled: true } };
   assert.equal((await get(policyPath, guest)).status, 403);
   assert.equal((await post(policyPath, body, guest)).status, 403);
   assert.equal((await post(policyPath, { ...body, by: 'forged' })).status, 400);
@@ -314,14 +314,38 @@ test('the DSH owner controls auto-review and C4 proposals remain pending in both
     { key: 'metric', kind: 'metric', ...metricArgs },
     { key: 'forged', kind: 'asset', operation: 'update', ...assetArgs, review: { by: 'dsh-owner' } },
   ] }, exec);
-  assert.deepEqual(receipt.items.map(({ status }) => status), ['pending', 'failed']);
+  assert.deepEqual(receipt.items.map(({ status }) => status), ['automatic-applied', 'failed']);
   assert.equal((await get(batchPath, guest)).status, 403);
   assert.equal((await post(batchPath, { id: receipt.id, key: 'metric' }, guest)).status, 403);
   assert.deepEqual(await (await get(`${batchPath}?id=${receipt.id}`)).json(), receipt);
   const standalone = await metricTool.execute({ ...metricArgs, metric: { ...metric,
     id: '01K00000000000000000000003', name: 'Return count' } }, exec);
-  assert.equal(standalone.status, 'pending');
-  assert.equal(store.list('metric').length, 0);
+  assert.equal(standalone.status, 'automatic-applied');
+  assert.equal(store.list('metric').length, 2);
+  const assetCreation = tools.get('submit_asset_creation');
+  const created = await assetCreation.execute({ asset: { ...asset, id: 'analytics.returns', table_name: 'returns' },
+    rationale: 'Register return source' }, exec);
+  assert.equal(created.status, 'automatic-applied');
+  assert.equal(store.getAssetCreation(created.id).review.policy.version, policy.version);
+  const domainTool = tools.get('submit_domain_proposal');
+  const domain = { schema_version: '1.0', id: '01K00000000000000000000004', title: 'Orders domain',
+    summary: 'Order context', status: 'active', body: 'Order definitions' };
+  const card = await domainTool.execute({ operation: 'create', domain, rationale: 'Document order definitions' }, exec);
+  assert.equal(card.status, 'automatic-applied');
+  const edited = await domainTool.execute({ operation: 'update', domain_id: domain.id,
+    proposal: { summary: 'Order and return context' }, rationale: 'Include returns' }, exec);
+  assert.equal(edited.status, 'automatic-applied');
+  assert.equal(store.get('domain', domain.id).summary, 'Order and return context');
+  const noOp = await domainTool.execute({ operation: 'update', domain_id: domain.id,
+    proposal: { summary: 'Order and return context' }, rationale: 'Confirm current scope' }, exec);
+  assert.equal(noOp.status, 'pending');
+  assert.match(noOp.diagnostics[0], /AUTO_REVIEW_NO_CHANGE/u);
+  const unchanged = await batch.execute({ batch_key: 'no-op-metric', entries: [
+    { key: 'same', kind: 'metric', operation: 'update', metric_id: metric.id,
+      proposal: { name: metric.name }, rationale: 'Confirm metric name' },
+  ] }, exec);
+  assert.equal(unchanged.items[0].status, 'pending');
+  assert.equal(unchanged.items[0].diagnostics[0].code, 'AUTO_REVIEW_NO_CHANGE');
 });
 
 test('the owner can query binding availability and validate an asset draft without writing', async (t) => {

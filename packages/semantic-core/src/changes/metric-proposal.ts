@@ -38,7 +38,7 @@ export function metricProposalCandidate(record: MetricProposalRecord): ProposalM
 }
 
 export function matchesMetricApproval(record: MetricProposalRecord, candidate: ProposalMap): boolean {
-  return record.review?.outcome === "approved" && !record.review.automatic &&
+  return record.review?.outcome === "approved" &&
     record.apply?.at === record.review.at &&
     isDeepStrictEqual(record.apply?.before, record.proposal_base) &&
     isDeepStrictEqual(record.apply?.after, candidate);

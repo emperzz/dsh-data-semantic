@@ -3,7 +3,7 @@ import type { AssetImportPreview, ChangeRecord } from 'dsh-semantic-core';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { asString } from '../../semantic-core/src/document.ts';
 import {
-  ProposalDocument, reviewFeedback, ReviewStatus, useWorkbenchQuery,
+  AutomaticReviewDecision, ProposalDocument, reviewFeedback, ReviewStatus, useWorkbenchQuery,
 } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import { assetImportsPath, type ReviewDecision, type WorkbenchDiagnostic } from '../../semantic-plugin/src/review-api.ts';
 import { postObject } from './knowledge-object-form.tsx';
@@ -70,6 +70,7 @@ export function AssetImportDetails({ id, revision, saving, setSaving, onRefresh,
         {record.rationale && <p className="sw-review-text">{record.rationale}</p>}
         {record.review && <>
           <p className="sw-review-text sw-review-subdued">审阅人 {record.review.by} · <time dateTime={record.review.at}>{time.format(new Date(record.review.at))}</time></p>
+          <AutomaticReviewDecision record={record} />
           {record.review.note && <p className="sw-review-text">{record.review.note}</p>}
         </>}
       </div>

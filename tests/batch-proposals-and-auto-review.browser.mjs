@@ -25,7 +25,9 @@ test('the locked DSH workbench reports mixed proposal batches, controls automati
       proposer: 'assistant', dshSessionId: 'synthetic-session', rationale: 'Independent open proposal' });
     const model = await proposalModel(t, {
       'disabled-policy': { batch_key: 'disabled-policy', entries: [entry('disabled', 'disabled')] },
-      'mixed-batch': { batch_key: 'mixed-batch', entries: [entry('matching', 'orders'), entry('outside', 'outside'),
+      'mixed-batch': { batch_key: 'mixed-batch', entries: [entry('matching', 'orders'),
+        { key: 'create', kind: 'asset', operation: 'create', rationale: 'Create a new asset',
+          asset: { ...store.get('asset', 'analytics.outside'), id: 'analytics.new_asset', table_name: 'new_asset' } },
         entry('conflict', 'blocked'), entry('invalid', 'orders', 'short')] },
       'stopped-policy': { batch_key: 'stopped-policy', entries: [entry('after-disable', 'orders', 'New wording after stop')] },
     }, 'submit_proposal_batch');
@@ -70,17 +72,18 @@ test('the locked DSH workbench reports mixed proposal batches, controls automati
     await capture('policy-disabled');
     const enable = settings.getByRole('checkbox', { name: '启用自动审批' });
     await enable.check();
-    await settings.getByLabel('资产 ID（每行一个）').fill('analytics.orders\nanalytics.recover');
-    await settings.getByRole('checkbox', { name: '描述', exact: true }).check();
+    assert.equal(await settings.getByRole('textbox').count(), 0);
+    assert.equal(await settings.getByRole('checkbox').count(), 1);
     await settings.getByRole('button', { name: '保存自动审批设置' }).click();
     await settings.getByText('设置已生效。').waitFor();
     const policy = store.getAutoReviewPolicy();
-    assert.deepEqual(policy.assetIds, ['analytics.orders', 'analytics.recover']);
+    assert.equal(policy.enabled, true);
     await capture('policy-enabled');
     await turn('mixed-batch', 1);
     await view('批量提案').click();
     const card = changes.getByRole('article').filter({ has: page.getByRole('heading', { name: 'mixed-batch', exact: true }) });
-    await card.getByText('已自动应用 1 条 / 待审 1 条 / 失败 2 条', { exact: true }).waitFor();
+    await card.getByText('已自动应用 2 条 / 失败 2 条', { exact: true }).waitFor();
+    assert.equal(store.get('asset', 'analytics.new_asset').table_name, 'new_asset');
     await card.getByText('ASSET_UPDATE_PENDING', { exact: true }).waitFor();
     assert.equal(await card.getByRole('button', { name: '重试条目 invalid' }).count(), 0);
     await capture('mixed-batch');
@@ -92,9 +95,13 @@ test('the locked DSH workbench reports mixed proposal batches, controls automati
     await page.getByText('mixed-batch', { exact: true }).filter({ visible: true }).first().waitFor();
     await collapse.click();
     await detail.getByRole('button', { name: '返回批量提案' }).click();
+    await card.getByRole('button', { name: '查看变更 create' }).click();
+    await detail.getByText(policy.version, { exact: true }).waitFor();
+    await capture('automatic-creation');
+    await detail.getByRole('button', { name: '返回批量提案' }).click();
     store.rejectAssetUpdate(blocked.id, { by: 'fixture-owner' });
     await card.getByRole('button', { name: '重试条目 conflict' }).click();
-    await card.getByText('已自动应用 1 条 / 待审 2 条 / 失败 1 条', { exact: true }).waitFor();
+    await card.getByText('已自动应用 3 条 / 失败 1 条', { exact: true }).waitFor();
     await card.getByRole('button', { name: '查看变更 conflict' }).waitFor();
     await capture('retried-item');
 

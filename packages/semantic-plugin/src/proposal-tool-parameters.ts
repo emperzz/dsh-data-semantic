@@ -1,3 +1,5 @@
+import type { ChangeRecord, ProposalDiagnostic } from 'dsh-semantic-core';
+
 export const rationaleParameter = {
   type: 'string', required: true, description: 'Why this change should be made.',
 } as const;
@@ -16,3 +18,18 @@ export const evidenceParameter = {
     },
   },
 } as const;
+
+export const proposalReceiptProperties = {
+  status: { type: 'string', required: true, enum: ['pending', 'applying', 'applied', 'rejected', 'withdrawn', 'superseded', 'automatic-applied'] },
+  diagnostics: { type: 'array', items: { type: 'string' } },
+} as const;
+
+export function proposalReceipt(record: ChangeRecord, diagnostics: ProposalDiagnostic[]) {
+  return {
+    id: record.id,
+    status: record.status === 'applied' && record.review?.automatic ? 'automatic-applied' as const : record.status,
+    ...(diagnostics.length ? {
+      diagnostics: diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')),
+    } : {}),
+  };
+}

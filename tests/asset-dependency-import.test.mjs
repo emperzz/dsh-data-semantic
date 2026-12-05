@@ -46,6 +46,21 @@ function diagnostic(code) {
   return (error) => error.diagnostics?.some((item) => item.code === code);
 }
 
+test("auto-approves a verified asset import as one audited change", (t) => {
+  const { root, store, metric, request } = setup(t);
+  const policy = store.saveAutoReviewPolicy({ enabled: true }, null, { ...review, owner: true });
+  const { record, diagnostics } = store.submitAssistantAssetImport(request([metric]));
+  assert.deepEqual(diagnostics, []);
+  assert.equal(record.status, "applied");
+  assert.equal(record.review.policy.version, policy.version);
+  assert.equal(record.review.automatic, true);
+  assert.deepEqual(record.apply.import_dependencies, record.import_dependencies);
+  assert.deepEqual(store.get("field", fresh.id), fresh);
+  assert.deepEqual(store.get("metric", metric.id), metric);
+  assert.equal(store.listWorkbenchChanges().length, 1);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
 test("submits, previews and approves field-only and metric bundles as one change each", async (t) => {
   for (const withMetric of [false, true]) await t.test(String(withMetric), (t) => {
     const { root, store, metric, request } = setup(t);
@@ -112,16 +127,17 @@ test("rejects invalid input and prevents generic creation or replacement of impo
   assert.equal(store.get("asset", record.document.id), undefined);
 });
 
-function interrupt(root, id, stage) {
+function interrupt(root, submission, stage) {
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
+    import { basename, dirname } from "node:path";
     import { KnowledgeStore } from "dsh-semantic-core";
-    const [root, id, stage] = process.argv.slice(1);
+    const [root, input, stage] = process.argv.slice(1);
     const link = fs.linkSync;
     let publishes = 0;
     fs.linkSync = (from, to) => {
-      if (++publishes === Number(stage)) process.exit(42);
+      if (basename(dirname(to)) !== "changes" && ++publishes === Number(stage)) process.exit(42);
       return link(from, to);
     };
     const rename = fs.renameSync;
@@ -131,11 +147,32 @@ function interrupt(root, id, stage) {
       return rename(from, to);
     };
     syncBuiltinESMExports();
-    new KnowledgeStore(root).reviewAssetImport(id, "approve", { by: "original-owner" });
-  `, root, id, stage], { cwd, encoding: "utf8" });
+    const store = new KnowledgeStore(root);
+    const submission = JSON.parse(input);
+    if (typeof submission === "string") store.reviewAssetImport(submission, "approve", { by: "original-owner" });
+    else store.submitAssistantAssetImport(submission);
+  `, root, JSON.stringify(submission), stage], { cwd, encoding: "utf8" });
   assert.equal(result.status, 42, result.stderr);
   rmdirSync(join(root, ".write-lock"));
 }
+
+test("resumes a partially published automatic import after disabling the global policy", (t) => {
+  const { root, store, metric, request } = setup(t);
+  const actor = { ...review, owner: true };
+  const policy = store.saveAutoReviewPolicy({ enabled: true }, null, actor);
+  interrupt(root, request([metric]), "2");
+  const [original] = store.listWorkbenchChanges();
+  assert.equal(original.status, "applying");
+  assert.equal(original.review.policy.version, policy.version);
+  assert.deepEqual(store.get("field", fresh.id), fresh);
+  assert.equal(store.get("asset", original.document.id), undefined);
+  store.saveAutoReviewPolicy({ enabled: false }, policy.version, actor);
+  const applied = store.reviewAssetImport(original.id, "approve", { by: "resuming-owner" });
+  assert.deepEqual(applied, { ...original, status: "applied" });
+  assert.deepEqual(store.reviewAssetImport(original.id, "approve", review), applied);
+  assert.equal(store.listWorkbenchChanges().length, 1);
+  assert.equal(validateCatalog(root).ok, true);
+});
 
 test("recovers at each publication boundary and keeps the original decision and published bytes", async (t) => {
   for (const stage of ["1", "2", "3", "4", "audit"]) await t.test(stage, (t) => {

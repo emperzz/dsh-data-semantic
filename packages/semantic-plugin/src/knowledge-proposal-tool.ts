@@ -1,6 +1,7 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { generateUlid, KnowledgeStorageError, PROPOSAL_KEYS, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, rationaleParameter } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter } from './proposal-tool-parameters.ts';
+import { proposalBatchLabels } from './review-api.ts';
 import { fieldVocabulary } from './field-metadata.ts';
 
 /**
@@ -32,7 +33,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
   const idParameter = { type: 'string', description: `For update, the existing ${label} ID.` } as const;
   return defineTool({
     name,
-    description: `Propose a ${label} creation or update for human review in the Semantic Workbench.`,
+    description: `Propose a ${label} creation or update for review in the Semantic Workbench.`,
     parameters: {
       operation: { type: 'string', required: true, enum: ['create', 'update'] },
       ...({ [kind]: documentParameter } as Partial<Record<KnowledgeProposalKind, typeof documentParameter>>),
@@ -50,11 +51,11 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
         properties: {
           id: { type: 'string', required: true },
           document_id: { type: 'string', required: true },
-          status: { type: 'string', required: true, const: 'pending' },
+          ...proposalReceiptProperties,
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: `Proposal ${value.id} for ${value.document_id} is pending human review in 语义工作台.`,
+        type: 'text', text: [`Proposal ${value.id} for ${value.document_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? [])].join('\n'),
       }],
     },
     async execute({ operation, proposal, rationale, evidence, ...args }, exec) {
@@ -73,8 +74,8 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
           : undefined;
       if (!draft) throw new ToolArgsError([`create requires ${kind} only; update requires ${documentId} and proposal only`]);
       try {
-        const record = store.submitKnowledgeProposal(draft);
-        return { id: record.id, document_id: record.document.id, status: 'pending' as const };
+        const { record, diagnostics } = store.submitAssistantKnowledgeProposal(draft);
+        return { ...proposalReceipt(record, diagnostics), document_id: record.document.id };
       } catch (error) {
         if (!(error instanceof KnowledgeStorageError)) throw error;
         throw new Error(error.diagnostics.map((item) =>

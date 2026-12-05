@@ -1,11 +1,12 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { KnowledgeStorageError, type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, rationaleParameter } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter } from './proposal-tool-parameters.ts';
+import { proposalBatchLabels } from './review-api.ts';
 
 export function metricProposalTool(store: KnowledgeStore) {
   return defineTool({
     name: 'submit_metric_proposal',
-    description: 'Propose an independent metric creation or update for human review in the Semantic Workbench.',
+    description: 'Propose an independent metric creation or update for review in the Semantic Workbench.',
     parameters: {
       operation: { type: 'string', required: true, enum: ['create', 'update'] },
       metric: {
@@ -31,11 +32,11 @@ export function metricProposalTool(store: KnowledgeStore) {
         properties: {
           id: { type: 'string', required: true },
           metric_id: { type: 'string', required: true },
-          status: { type: 'string', required: true, const: 'pending' },
+          ...proposalReceiptProperties,
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: `Proposal ${value.id} for ${value.metric_id} is pending human review in 语义工作台.`,
+        type: 'text', text: [`Proposal ${value.id} for ${value.metric_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? [])].join('\n'),
       }],
     },
     async execute({ operation, metric, metric_id, proposal, rationale, evidence, ...extra }, exec) {
@@ -52,8 +53,8 @@ export function metricProposalTool(store: KnowledgeStore) {
           : undefined;
       if (!draft) throw new ToolArgsError(['create requires metric only; update requires metric_id and proposal only']);
       try {
-        const record = store.submitMetricProposal(draft);
-        return { id: record.id, metric_id: record.document.id, status: 'pending' as const };
+        const { record, diagnostics } = store.submitAssistantMetricProposal(draft);
+        return { ...proposalReceipt(record, diagnostics), metric_id: record.document.id };
       } catch (error) {
         if (!(error instanceof KnowledgeStorageError)) throw error;
         throw new Error(error.diagnostics.map((item) =>

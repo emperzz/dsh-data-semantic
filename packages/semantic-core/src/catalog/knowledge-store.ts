@@ -276,6 +276,10 @@ function normalizeBatchInput(value: unknown): unknown {
 }
 
 function isPolicyInput(value: unknown): value is AutoReviewPolicyInput {
+  return isPlainObject(value) && Object.keys(value).length === 1 && typeof value.enabled === "boolean";
+}
+
+function isLegacyPolicyInput(value: unknown): boolean {
   if (!isPlainObject(value) || Object.keys(value).some((key) => !["enabled", "operation", "assetIds", "dimensions"].includes(key))) return false;
   const { enabled, operation, assetIds, dimensions } = value;
   return typeof enabled === "boolean" && operation === "update" &&
@@ -597,6 +601,10 @@ export class KnowledgeStore {
     return this.#submitAssetCreation(input);
   }
 
+  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">) {
+    return this.#submitForAutomaticReview((id) => this.#submitAssetCreation({ ...input, proposer: assistant }, id));
+  }
+
   #submitAssetCreation(input: AssetCreationInput, reservedId?: string): AssetCreationRecord {
     const source = this.#directory("change");
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset creation request");
@@ -651,6 +659,14 @@ export class KnowledgeStore {
   }
 
   submitAssetImport(input: AssetImportInput): AssetImportRecord {
+    return this.#submitAssetImport(input);
+  }
+
+  submitAssistantAssetImport(input: AssetImportInput) {
+    return this.#submitForAutomaticReview((id) => this.#submitAssetImport(input, id));
+  }
+
+  #submitAssetImport(input: AssetImportInput, reservedId?: string): AssetImportRecord {
     const source = this.#directory("change");
     const code = "ASSET_IMPORT_INPUT";
     const request = this.#copy("change", input);
@@ -673,7 +689,7 @@ export class KnowledgeStore {
         new Set(newMetrics.map(({ id }) => id)).size !== newMetrics.length) {
       throw invalidMetadata(source, "/import_fields", "联合包内的新建成员 ID 重复。", "ASSET_IMPORT_DUPLICATE_MEMBER");
     }
-    return this.#withCatalogWrite(() => {
+    return this.#writeProposal(reservedId, () => {
       const dependencies = this.#readImportDependencies(proposal, newFields, newMetrics);
       this.#requireImportDiagnostics(dependencies.diagnostics);
       const entries = this.#read("change").entries;
@@ -684,7 +700,7 @@ export class KnowledgeStore {
       }
       const now = this.#nextChangeTime(entries);
       const record: AssetImportRecord = {
-        schema_version: "1.0", id: generateUlid(now), workflow: "asset-dependency-import", operation: "create",
+        schema_version: "1.0", id: reservedId ?? generateUlid(now), workflow: "asset-dependency-import", operation: "create",
         origin: "agent", document: { type: "asset", id: assetId }, status: "pending", proposer: assistant,
         dsh_session_id: dshSessionId, rationale, ...(evidence === undefined ? {} : { evidence }),
         created_at: new Date(now).toISOString(), proposal, import_fields: newFields, import_metrics: newMetrics,
@@ -757,29 +773,33 @@ export class KnowledgeStore {
         this.#publish(write, "replace");
         return rejected;
       }
-      const targets = this.#inspectImportMembers(record);
-      const dependencies = this.#inspectImportDependencies(record);
-      this.#requireImportDiagnostics([...targets.diagnostics, ...dependencies.diagnostics]);
-      if (dependencies.confirmation !== input.confirmation) {
-        const changed = dependencies.differences.flatMap(({ before, current }, index): CatalogDiagnostic[] =>
-          isDeepStrictEqual(before, current) ? [] : [{
-            kind: "change", source: entry.source, path: `/import_dependencies/${index}`,
-            relatedId: current?.id ?? before?.id, code: "ASSET_IMPORT_DEPENDENCY_CHANGED",
-            message: `依赖 ${current?.name ?? before?.name}（${current?.id ?? before?.id}）已变化，请在预览中重新确认。`,
-          }]);
-        if (!changed.length) changed.push({
-          kind: "change", source: entry.source, path: "/import_dependencies", code: "ASSET_IMPORT_DEPENDENCY_CHANGED",
-          message: "依赖已恢复为提案提交时的定义，请返回预览并核对当前依赖。",
-        });
-        this.#requireImportDiagnostics(changed);
-      }
-      const applying: AssetImportRecord = {
-        ...record, status: "applying", review,
-        apply: { at: review.at, after: record.proposal, fields_after: record.import_fields, metrics_after: record.import_metrics,
-          import_dependencies: dependencies.current, import_targets: targets.targets },
-      };
-      return this.#settleDocumentChange(applying, entry, targets.writes, "create");
+      return this.#approveAssetImport(entry, record, review, input.confirmation);
     });
+  }
+
+  #approveAssetImport(entry: CatalogEntry, record: AssetImportRecord, review: ChangeReview, confirmation?: string): AssetImportRecord {
+    const targets = this.#inspectImportMembers(record);
+    const dependencies = this.#inspectImportDependencies(record);
+    this.#requireImportDiagnostics([...targets.diagnostics, ...dependencies.diagnostics]);
+    if (dependencies.confirmation !== confirmation) {
+      const changed = dependencies.differences.flatMap(({ before, current }, index): CatalogDiagnostic[] =>
+        isDeepStrictEqual(before, current) ? [] : [{
+          kind: "change", source: entry.source, path: `/import_dependencies/${index}`,
+          relatedId: current?.id ?? before?.id, code: "ASSET_IMPORT_DEPENDENCY_CHANGED",
+          message: `依赖 ${current?.name ?? before?.name}（${current?.id ?? before?.id}）已变化，请在预览中重新确认。`,
+        }]);
+      if (!changed.length) changed.push({
+        kind: "change", source: entry.source, path: "/import_dependencies", code: "ASSET_IMPORT_DEPENDENCY_CHANGED",
+        message: "依赖已恢复为提案提交时的定义，请返回预览并核对当前依赖。",
+      });
+      this.#requireImportDiagnostics(changed);
+    }
+    const applying: AssetImportRecord = {
+      ...record, status: "applying", review,
+      apply: { at: review.at, after: record.proposal, fields_after: record.import_fields, metrics_after: record.import_metrics,
+        import_dependencies: dependencies.current, import_targets: targets.targets },
+    };
+    return this.#settleDocumentChange(applying, entry, targets.writes, "create");
   }
 
   #requireImportDiagnostics(diagnostics: CatalogDiagnostic[]): void {
@@ -1121,14 +1141,15 @@ export class KnowledgeStore {
   getAutoReviewPolicy(): AutoReviewPolicy {
     const path = join(this.#root, ".auto-review.json");
     const saved = storedJson<AutoReviewPolicy>(path);
-    if (saved === undefined) return { enabled: false, operation: "update", assetIds: [], dimensions: [], version: null };
+    if (saved === undefined) return { enabled: false, version: null };
     const { version, configuredBy, configuredAt, ...scope } = saved ?? {};
-    if (!isPolicyInput(scope) || typeof version !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/u.test(version) ||
+    const current = isPolicyInput(scope);
+    if ((!current && !isLegacyPolicyInput(scope)) || typeof version !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/u.test(version) ||
         typeof configuredBy !== "string" || !configuredBy.trim() || typeof configuredAt !== "string" ||
         !Number.isFinite(Date.parse(configuredAt))) {
       throw storageError("catalog", path, "STORAGE_AUTO_REVIEW_POLICY", "自动审批策略记录无效。");
     }
-    return saved;
+    return { enabled: current && scope.enabled, version, configuredBy, configuredAt };
   }
 
   saveAutoReviewPolicy(scope: unknown, version: string | null, actor: AssetUpdateActor): AutoReviewPolicy {
@@ -1138,15 +1159,14 @@ export class KnowledgeStore {
     }
     const input = this.#copy("change", scope);
     if (!isPolicyInput(input)) {
-      throw invalidMetadata(path, "/", "请选择有效操作、具体资产 ID 和允许的维度。", "AUTO_REVIEW_POLICY_INVALID");
+      throw invalidMetadata(path, "/", "自动审批设置需要有效的启用状态。", "AUTO_REVIEW_POLICY_INVALID");
     }
     return this.#withCatalogWrite(() => {
       if (this.getAutoReviewPolicy().version !== version) {
         throw storageError("catalog", path, "AUTO_REVIEW_POLICY_CONFLICT", "策略已变化，请重新读取后保存。");
       }
       const now = Date.now();
-      const saved = { ...input, assetIds: [...new Set(input.assetIds)].sort(), dimensions: [...new Set(input.dimensions)].sort(),
-        version: generateUlid(now), configuredBy: actor.by, configuredAt: new Date(now).toISOString() };
+      const saved = { enabled: input.enabled, version: generateUlid(now), configuredBy: actor.by, configuredAt: new Date(now).toISOString() };
       publishYaml(path, JSON.stringify(saved), version === null ? "create" : "replace");
       return saved;
     });
@@ -1276,7 +1296,7 @@ export class KnowledgeStore {
         const record = this.#submitBatchEntry(batch.sessionId, entry);
         entry.accepted = true;
         delete entry.failure;
-        if (isAssetUpdateProposal(record)) {
+        if (record.id === entry.changeId) {
           const diagnostics = this.#tryAutomaticReview(record);
           if (diagnostics.length) entry.reviewDiagnostics = diagnostics;
         }
@@ -1327,11 +1347,16 @@ export class KnowledgeStore {
   }
 
   submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">) {
+    return this.#submitForAutomaticReview((id) => this.#submitAssetUpdate({ ...input, proposer: assistant }, undefined, id));
+  }
+
+  #submitForAutomaticReview<T extends ChangeRecord>(submit: (id: string) => T): { record: T; diagnostics: ProposalDiagnostic[] } {
     return this.#withCatalogWrite(() => {
       const id = generateUlid(this.#nextChangeTime());
-      const record = this.#submitAssetUpdate({ ...input, proposer: assistant }, undefined, id);
+      const record = submit(id);
       const diagnostics = record.id === id ? this.#tryAutomaticReview(record) : [];
-      return { record: this.getAssetUpdate(record.id) ?? record, diagnostics };
+      const entry = this.#read("change").byId.get(record.id)?.[0];
+      return { record: entry ? asChange(entry) as T : record, diagnostics };
     });
   }
 
@@ -1614,6 +1639,10 @@ export class KnowledgeStore {
     return this.#submitKnowledgeProposal(input);
   }
 
+  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput) {
+    return this.#submitForAutomaticReview((id) => this.#submitKnowledgeProposal({ ...input, proposer: assistant }, id));
+  }
+
   #submitKnowledgeProposal(input: KnowledgeProposalInput, reservedId?: string): KnowledgeProposalRecord {
     const source = this.#directory("change");
     const code = "KNOWLEDGE_PROPOSAL_METADATA";
@@ -1696,10 +1725,16 @@ export class KnowledgeStore {
         this.#publish(write, "replace");
         return rejected;
       }
-      const apply = { at: review.at, after: knowledgeProposalCandidate(record),
-        ...(record.operation === "update" ? { before: record.proposal_base } : {}) };
-      return this.#publishKnowledgeChange({ ...record, status: "applying", review, apply }, entry, apply);
+      return this.#applyKnowledgeProposal(entry, record, review);
     });
+  }
+
+  #applyKnowledgeProposal(entry: CatalogEntry, record: KnowledgeProposalRecord, review: ChangeReview): KnowledgeProposalRecord {
+    const candidate = knowledgeProposalCandidate(record);
+    this.#checkAutomaticUpdate(entry, record, review, candidate);
+    const apply = { at: review.at, after: candidate,
+      ...(record.operation === "update" ? { before: record.proposal_base } : {}) };
+    return this.#publishKnowledgeChange({ ...record, status: "applying", review, apply }, entry, apply);
   }
 
   validateKnowledgeDraft(kind: KnowledgeObjectKind, documentId: string, after: unknown, before?: unknown): void {
@@ -1929,23 +1964,30 @@ export class KnowledgeStore {
     });
   }
 
-  #tryAutomaticReview(record: AssetUpdateRecord): ProposalDiagnostic[] {
-    if (record.column_patch || record.replaces || record.status !== "pending") return [];
+  #tryAutomaticReview(record: ChangeRecord): ProposalDiagnostic[] {
+    if (record.origin !== "agent" || record.status !== "pending") return [];
     try {
       const policy = this.getAutoReviewPolicy();
-      if (!policy.enabled || !policy.version || !policy.configuredBy || !policy.configuredAt ||
-          !policy.assetIds.includes(record.document.id) ||
-          !Object.keys(record.proposal).every((key) => policy.dimensions.includes(key))) return [];
-      const [entry, pending] = this.#requireAssetUpdate(record.id);
-      this.#requirePendingAssetUpdate(entry, pending);
-      const plan = this.#assetUpdatePlan(entry, pending, undefined, undefined);
-      if (!plan.ok) return proposalDiagnostics(new KnowledgeStorageError(plan.diagnostics));
+      if (!policy.enabled || !policy.version || !policy.configuredBy || !policy.configuredAt) return [];
+      const entry = this.#read("change").byId.get(record.id)?.[0];
+      if (!entry) return [];
       const review: ChangeReview = {
-        ...this.#reviewDecision({ by: automaticReviewer }, entry.source, "approved", "ASSET_UPDATE_METADATA"),
+        ...this.#reviewDecision({ by: automaticReviewer }, entry.source, "approved"),
         automatic: true,
         policy: { version: policy.version, configured_by: policy.configuredBy, configured_at: policy.configuredAt },
       };
-      this.#applyAssetUpdatePlan(entry, pending, plan, review);
+      if (isAssetUpdateProposal(record)) {
+        this.#requirePendingAssetUpdate(entry, record);
+        this.#applyAssetUpdatePlan(entry, record, this.#assetUpdatePlan(entry, record), review);
+      } else if (isAssetCreation(record)) {
+        this.#applyAssetCreation(entry, record, review);
+      } else if (isAssetImport(record)) {
+        this.#approveAssetImport(entry, record, review);
+      } else if (isMetricProposal(record)) {
+        this.#applyMetricProposal(entry, record, review);
+      } else if (isKnowledgeProposal(record)) {
+        this.#applyKnowledgeProposal(entry, record, review);
+      }
       return [];
     } catch (error) {
       return proposalDiagnostics(error);
@@ -1995,6 +2037,10 @@ export class KnowledgeStore {
 
   submitMetricProposal(input: MetricProposalInput): MetricProposalRecord {
     return this.#submitMetricProposal(input);
+  }
+
+  submitAssistantMetricProposal(input: MetricProposalInput) {
+    return this.#submitForAutomaticReview((id) => this.#submitMetricProposal({ ...input, proposer: assistant }, id));
   }
 
   #submitMetricProposal(input: MetricProposalInput, reservedId?: string): MetricProposalRecord {
@@ -2084,14 +2130,26 @@ export class KnowledgeStore {
         this.#publish(write, "replace");
         return rejected;
       }
-      return this.#publishMetricApproval(entry, {
-        ...record, status: "applying", review,
-        apply: {
-          at: review.at, after: metricProposalCandidate(record),
-          ...(record.operation === "update" ? { before: record.proposal_base } : {}),
-        },
-      });
+      return this.#applyMetricProposal(entry, record, review);
     });
+  }
+
+  #applyMetricProposal(entry: CatalogEntry, record: MetricProposalRecord, review: ChangeReview): MetricProposalRecord {
+    const candidate = metricProposalCandidate(record);
+    this.#checkAutomaticUpdate(entry, record, review, candidate);
+    return this.#publishMetricApproval(entry, {
+      ...record, status: "applying", review,
+      apply: {
+        at: review.at, after: candidate,
+        ...(record.operation === "update" ? { before: record.proposal_base } : {}),
+      },
+    });
+  }
+
+  #checkAutomaticUpdate(entry: CatalogEntry, record: ChangeRecord, review: ChangeReview, candidate: JsonObject): void {
+    if (review.automatic && record.operation === "update" && isDeepStrictEqual(candidate, record.proposal_base)) {
+      throw storageError("change", entry.source, "AUTO_REVIEW_NO_CHANGE", "提案没有实际修改，仍可人工审阅。");
+    }
   }
 
   #publishMetricApproval(entry: CatalogEntry, applying: MetricProposalRecord): MetricProposalRecord {
@@ -2169,16 +2227,20 @@ export class KnowledgeStore {
         return rejected;
       }
 
-      const applying: AssetCreationRecord = {
-        ...record, status: "applying", review, apply: { at: review.at, after: record.proposal },
-      };
-      return this.#publishApproval(entry, applying);
+      return this.#applyAssetCreation(entry, record, review);
+    });
+  }
+
+  #applyAssetCreation(entry: CatalogEntry, record: AssetCreationRecord, review: ChangeReview): AssetCreationRecord {
+    return this.#publishApproval(entry, {
+      ...record, status: "applying", review, apply: { at: review.at, after: record.proposal },
     });
   }
 
   #publishApproval(entry: CatalogEntry, applying: AssetCreationRecord): AssetCreationRecord {
     const { apply, document, review } = applying;
-    if (!apply || apply.after.id !== document.id || review?.outcome !== "approved" || review.automatic ||
+    if (!apply || apply.after.id !== document.id || review?.outcome !== "approved" ||
+        (review.automatic && !review.policy) ||
         apply.at !== review.at || !isDeepStrictEqual(apply.after, applying.proposal)) {
       throw storageError("change", entry.source, "ASSET_CREATION_RECOVERY_CONFLICT",
         "The stored approval does not match the asset creation proposal");
