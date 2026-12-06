@@ -6,6 +6,7 @@ import {
 } from '../../semantic-core/src/metrics/metric.ts';
 import { semanticTypes } from '../../semantic-plugin/src/field-metadata.ts';
 import { reviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
+import { AskAssistant } from './ask-assistant.tsx';
 import {
   knowledgeObjectsPath, type ChangeSelection, type KnowledgeObjectDetail, type KnowledgeObjectKind, type KnowledgeObjectSummary,
 } from '../../semantic-plugin/src/review-api.ts';
@@ -218,7 +219,7 @@ export function KnowledgeObjectDirectory({
             {!current && !detail.error && <p role="status">正在读取{label}详情…</p>}
             {current && <ObjectInspector kind={kind} detail={current} updatedAt={matches?.updated_at} titleRef={inspectorTitle}
               names={names} incoming={referencedBy(kind, selected, available).map(({ document }) => itemId(document))} message={message}
-              onEdit={() => setEditor(current)} onOpenChange={change} onOpenAsset={onOpenAsset} onPick={pick}
+              onEdit={() => setEditor(current)} onOpenChange={change} onOpenAsset={onOpenAsset} onPick={pick} onReload={refresh}
               onMaintained={(record) => { onSelect(''); refresh(); change(`document-maintenance:${record.id}`); }} />}
           </> : <WorkbenchEmpty title={`选择一项${label}查看详情。`} />}
         </section>}
@@ -272,11 +273,13 @@ function ObjectEditor({ kind, editor, revision, busy, setBusy, onCancel, onReloa
       usage={editor.usage} onOpenAsset={onOpenAsset} />} />;
 }
 
-function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, message, onEdit, onOpenChange, onOpenAsset, onPick, onMaintained }: {
+function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, message, onEdit, onOpenChange, onOpenAsset, onPick,
+  onMaintained, onReload }: {
   kind: KnowledgeObjectKind; detail: KnowledgeObjectDetail; updatedAt?: string; titleRef: RefObject<HTMLHeadingElement>;
   names: Map<string, string>; incoming: string[]; message: string; onEdit: () => void; onOpenChange: (selection: ChangeSelection) => void;
   onOpenAsset: (id: string) => void; onPick: (id: string) => void;
   onMaintained: (record: MaintenanceRecord) => void;
+  onReload: () => void;
 }) {
   const history = useRef<HTMLHeadingElement>(null);
   const document = detail.document;
@@ -300,6 +303,7 @@ function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, m
     </dl>
     <div className="sw-actions">
       <Button type="button" variant="primary" size="sm" disabled={Boolean(blocking)} onClick={onEdit}>编辑{label}</Button>
+      <AskAssistant kind={kind} id={itemId(document)} onReload={onReload} />
       <Button type="button" variant="outline" size="sm" onClick={() => history.current?.focus()}>查看{label}历史</Button>
       <MaintenanceActions key={itemId(document)} kind={kind} item={document} label={label}
         onSettled={onMaintained} onOpenChange={onOpenChange} />

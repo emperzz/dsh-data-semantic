@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
 import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client';
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store';
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type { ILayout, PanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client';
 import {
   CENTER_MIN, computeColumns, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MIN,
@@ -24,6 +25,7 @@ import { readSelection, writeSelection } from '../../semantic-plugin/src/browser
 import { injectStyle } from '../../semantic-plugin/src/style.ts';
 import { injectWorkbenchStyles, injectWorkbenchTokens } from '../../semantic-plugin/src/workbench-styles.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
+import { createAskAboutObject } from './assistant-object-context.ts';
 import { ColumnHandle } from './column-handle.tsx';
 import { WorkbenchPanel, workbenchPanelId, type WorkbenchControls } from './workbench-panel.tsx';
 import shellStyles from './shell.css';
@@ -218,6 +220,7 @@ export function apply(ctx: Context): void {
     };
     const visibility = new EventTarget();
     let open = readSelection('conversation') === 'open';
+    let returnToObject: (() => void) | undefined;
     const conversation: HostObservable<boolean> = {
       getSnapshot: () => open,
       subscribe: (listener) => {
@@ -230,6 +233,10 @@ export function apply(ctx: Context): void {
       open = value;
       writeSelection('conversation', value ? 'open' : 'closed');
       visibility.dispatchEvent(new Event('change'));
+      if (!value && returnToObject) {
+        requestAnimationFrame(returnToObject);
+        returnToObject = undefined;
+      }
     };
     // The locked dock treats null as an on-screen conversation. Keep the real
     // panel selection for navigation while reporting the side conversation to
@@ -250,9 +257,11 @@ export function apply(ctx: Context): void {
       const { viewportWidth, narrowExpanded } = instance.getSnapshot().layoutInfo;
       if (viewportWidth < SIDEBAR_AUTO_COLLAPSE && narrowExpanded) native.toggleSidebar();
     };
+    let navigationRevision = 0;
     const layout: ILayout = {
       panelInfo: conversationPanelInfo,
       selectPanel: (id) => {
+        navigationRevision++;
         // In the workbench, selecting a session reveals its side pane.
         const next = id === null && panelInfo.getSnapshot().activePanelId === workbenchPanelId ? workbenchPanelId : id;
         native.selectPanel(next);
@@ -260,7 +269,7 @@ export function apply(ctx: Context): void {
         if (id === null) setConversation(true);
         else if (instance.getSnapshot().layoutInfo.viewportWidth < CENTER_MIN + RIGHTBAR_MIN) setConversation(false);
       },
-      beginNavigation: () => native.beginNavigation(),
+      beginNavigation: () => { navigationRevision++; return native.beginNavigation(); },
       toggleSidebar: () => {
         const { viewportWidth, sidebar } = instance.getSnapshot().layoutInfo;
         native.toggleSidebar();
@@ -271,6 +280,23 @@ export function apply(ctx: Context): void {
     };
     const stopPanelInfo = ctx.slots.provideRoot({ hooks: { panelInfo } });
     const stopLayout = ctx.reflect.provide('layout', layout);
+    const unavailable: WorkbenchControls['askAboutObject'] = async () => 'unavailable';
+    let askAboutObject = unavailable;
+    const stopAsk = ctx.inject(['uiWorkspace', 'sessions', 'workspaces', 'conversation'], (scope) => {
+      let installed = true;
+      askAboutObject = createAskAboutObject({
+        uiWorkspace: scope.uiWorkspace, sessions: scope.sessions, workspaces: scope.workspaces, conversation: scope.conversation,
+        navigationRevision: () => navigationRevision,
+        available: () => installed && hasConversation.getSnapshot(),
+        reveal: (restoreFocus) => {
+          const revision = navigationRevision;
+          returnToObject = () => { if (!open && navigationRevision === revision) restoreFocus(); };
+          setConversation(true);
+        },
+        canFocus: () => open && panelInfo.getSnapshot().activePanelId === workbenchPanelId,
+      });
+      return () => { installed = false; askAboutObject = unavailable; };
+    });
     let openSource: WorkbenchControls['openSourceSession'] = () => false;
     const stopSource = ctx.inject(['uiWorkspace', 'sessions', 'workspaces'], (scope) => {
       const sessions = scope.sessions as unknown as ISessions;
@@ -289,6 +315,7 @@ export function apply(ctx: Context): void {
       const unregister = ctx.slots.register({
         name: 'main', key: workbenchPanelId, inject: (): WorkbenchControls => ({
           openConversation: () => setConversation(true), openSourceSession: (id) => openSource(id),
+          askAboutObject: (object, origin) => askAboutObject(object, origin),
         }),
       }, WorkbenchPanel);
       instance.actions.selectPanel(workbenchPanelId);
@@ -312,7 +339,7 @@ export function apply(ctx: Context): void {
       instance.actions.retainMainPanels(ctx.slots.entries('main').flatMap(({ options }) => options.key ?? [])));
     return () => {
       stopPanels(); stopEntry(); stopWorkbench(); stopFrame(); stopPanelInfo(); native.dispose();
-      void stopSource.dispose(); void stopLayout();
+      void stopAsk.dispose(); void stopSource.dispose(); void stopLayout();
     };
   });
 }

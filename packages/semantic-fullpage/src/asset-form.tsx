@@ -10,6 +10,7 @@ import {
   requestWorkbench, useWorkbenchQuery, WorkbenchRequestError, type ReviewEditorProps, type WorkbenchDiagnostic,
 } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import { assetBindingsPath, assetEditsPath, assetValidationPath, type AssetBindings, type AssetEditorDetail } from '../../semantic-plugin/src/review-api.ts';
+import { AskAssistant } from './ask-assistant.tsx';
 import { AssetBindingPicker } from './asset-binding-picker.tsx';
 
 type Values = Record<string, unknown>;
@@ -420,6 +421,7 @@ export function AssetForm({ detail, creating = false, busy, setBusy, reloading, 
         {(!creating || changed) && <p className="sw-edit-state">{changed ? '有未保存的修改' : '当前资产版本'}</p>}
       </div>
       <div className="sw-actions">
+        {typeof assetId === 'string' && <AskAssistant kind="asset" id={assetId} dirty={changed} disabled={busy || reloading} onReload={onReload} />}
         <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>{creating ? '取消新建' : '取消编辑'}</Button>
         <Button type="submit" variant="primary" disabled={busy || reloading || blocked || (!creating && !changed)}>
           {busy ? '正在保存…' : '保存资产'}

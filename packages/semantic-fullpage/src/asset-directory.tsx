@@ -7,6 +7,7 @@ import {
 } from '../../semantic-plugin/src/review-api.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { AssetForm, initialAssetDraft, MutationError } from './asset-form.tsx';
+import { AskAssistant } from './ask-assistant.tsx';
 import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-edit-history.tsx';
 import { AssetImportStatus } from './asset-import-review.tsx';
 import { MaintenanceActions } from './document-maintenance.tsx';
@@ -275,6 +276,7 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
     <div className="sw-actions">
       <Button variant="primary" size="sm" disabled={busy || applying || detail.refreshing || !!detail.error}
         onClick={() => { setEditing(true); setMessage(''); }}>编辑资产</Button>
+      <AskAssistant kind="asset" id={id} disabled={busy || detail.refreshing} onReload={reload} />
       <Button variant="outline" size="sm" onClick={() => historyHeading.current?.focus()}>查看资产历史</Button>
       <MaintenanceActions kind="asset" item={asset} label="资产" disabled={busy || detail.refreshing || !!detail.error}
         onSettled={onMaintained} onOpenChange={onOpenReview} />

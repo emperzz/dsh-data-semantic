@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 
 // Exchange Messages SSE with the real DSH model adapter using synthetic data.
-export async function proposalModel(t, proposals, toolName = 'submit_asset_creation') {
+export async function proposalModel(t, proposals, toolName = 'submit_asset_creation', matches = (text, key) => text === key) {
   const turns = [];
   const results = [];
   const errors = [];
@@ -16,7 +16,7 @@ export async function proposalModel(t, proposals, toolName = 'submit_asset_creat
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       const content = body.messages.at(-1)?.content;
       const blocks = Array.isArray(content) ? content : [{ type: 'text', text: content }];
-      const key = blocks.find(({ type, text }) => type === 'text' && Object.hasOwn(proposals, text))?.text;
+      const key = Object.keys(proposals).find((key) => blocks.some(({ type, text }) => type === 'text' && matches(text, key)));
       const tool = typeof toolName === 'function' ? toolName(key) : toolName;
       const call = key && body.tools?.some(({ name }) => name === tool) ? proposals[key] : undefined;
       if (key) turns.push({ key, declared: !!call });
@@ -31,7 +31,7 @@ export async function proposalModel(t, proposals, toolName = 'submit_asset_creat
           content: [], usage: { input_tokens: 3, output_tokens: 0 },
         } },
         { type: 'content_block_start', index: 0, content_block: call
-          ? { type: 'tool_use', id: `semantic-${key}`, name: tool, input: {} }
+          ? { type: 'tool_use', id: `semantic-${key.replace(/[^\w-]/gu, '-')}`, name: tool, input: {} }
           : { type: 'text', text: '' } },
         { type: 'content_block_delta', index: 0, delta: call
           ? { type: 'input_json_delta', partial_json: JSON.stringify(call) }

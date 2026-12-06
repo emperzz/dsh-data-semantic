@@ -249,6 +249,7 @@
 .sw-asset-table-wrap .sw-status[data-status="active"] { background: var(--sw-success-soft); color: var(--sw-success); }
 .sw-asset-table-wrap .sw-status[data-status="deprecated"] { background: var(--sw-warning-soft); color: var(--sw-warning); }
 .sw-asset-inspector .sw-actions { margin-top: 12px; }
+.sw-ask-assistant { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .sw-maintenance-dialog {
   width: min(510px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);

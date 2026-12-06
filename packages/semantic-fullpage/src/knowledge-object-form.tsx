@@ -9,6 +9,7 @@ import {
 } from '../../semantic-plugin/src/review-api.ts';
 import { sameValue } from '../../semantic-plugin/src/review-diff.ts';
 import { MutationError, TextField } from './asset-form.tsx';
+import { AskAssistant } from './ask-assistant.tsx';
 import { KnowledgeObjectFields, objectGroups, objectLabels, objectName, type Reference, type Values } from './knowledge-object-fields.tsx';
 
 export function postObject<Value>(path: string, body: Record<string, unknown>, signal?: AbortSignal) {
@@ -111,6 +112,7 @@ export function KnowledgeObjectForm({
         <p className="sw-edit-state">{changed ? '有未保存的修改' : creating ? '新建草稿' : '当前版本'}</p>
       </div>
       <div className="sw-actions">
+        {!creating && <AskAssistant kind={kind} id={documentId} dirty={changed} disabled={busy} onReload={onReload} />}
         <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>取消编辑</Button>
         <Button type="submit" variant="primary" disabled={busy || !changed || interrupted}>{busy ? '正在保存…' : `保存${label}`}</Button>
       </div>

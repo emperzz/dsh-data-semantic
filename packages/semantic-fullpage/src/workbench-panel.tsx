@@ -3,6 +3,8 @@ import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { useState } from 'react';
 import { readSelection, useSelection } from '../../semantic-plugin/src/browser-state.ts';
 import type { ChangeSelection, KnowledgeObjectKind } from '../../semantic-plugin/src/review-api.ts';
+import type { AskAboutObject } from './assistant-object-context.ts';
+import { AssistantObjectActions } from './ask-assistant.tsx';
 import { AssetDirectory } from './asset-directory.tsx';
 import { ChangeList } from './changes.tsx';
 import { KnowledgeObjectDirectory } from './knowledge-object-directory.tsx';
@@ -15,9 +17,10 @@ export const workbenchPanelId = 'semantic-workbench' as MainPanelId;
 export type WorkbenchControls = {
   openConversation: () => void;
   openSourceSession: (id: string) => boolean;
+  askAboutObject: AskAboutObject;
 };
 
-export function WorkbenchPanel({ openConversation, openSourceSession, usePanelInfo }: PropsRuntime<'main'> & InjectFace<WorkbenchControls>) {
+export function WorkbenchPanel({ openConversation, openSourceSession, askAboutObject, usePanelInfo }: PropsRuntime<'main'> & InjectFace<WorkbenchControls>) {
   const [savedTab, saveTab] = useSelection('tab');
   const legacyType = savedTab === 'reviews' ? 'asset' : savedTab === 'metrics' ? 'metric' : 'all';
   const tab: Tab = legacyType !== 'all' ? 'changes' : Object.hasOwn(tabs, savedTab) ? savedTab as Tab : 'assets';
@@ -54,7 +57,7 @@ export function WorkbenchPanel({ openConversation, openSourceSession, usePanelIn
     pick('assets');
   };
 
-  return <div className="sw-workbench">
+  return <AssistantObjectActions activePage={active ? tab : undefined} insert={askAboutObject}><div className="sw-workbench">
     <nav className="sw-business-nav" aria-label="语义工作台导航">
       <p className="sw-business-label">业务</p>
       {(Object.entries(tabs) as [Tab, string][]).map(([key, label]) =>
@@ -80,7 +83,7 @@ export function WorkbenchPanel({ openConversation, openSourceSession, usePanelIn
           onObjectSettled={() => setObjectRevision((revision) => revision + 1)} />
       </div>}
     </div>
-  </div>;
+  </div></AssistantObjectActions>;
 }
 
 function ObjectPane({ kind, selectedTab, ...props }: {
