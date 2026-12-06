@@ -1,6 +1,6 @@
 ## Context
 
-[`KnowledgeStore`](../../../packages/semantic-core/src/catalog/knowledge-store.ts) 已供页面和提案工具读取目录并校验拟写入内容。[`host.ts`](../../../packages/semantic-plugin/src/host.ts) 已注册提案工具。以 Myceloom `d0d8346` 的 `server/agent/tools/read-tools.ts`、`schema-tools.ts`、`propose-batch-tools.ts` 和 `knowledge-agent` 规格为参照，核对查询摘要、字段候选、校验与批内反馈。对应的用户可见面是原生会话里的工具回执与变更入口。
+[`KnowledgeStore`](../../../../packages/semantic-core/src/catalog/knowledge-store.ts) 已供页面和提案工具读取目录并校验拟写入内容。[`host.ts`](../../../../packages/semantic-plugin/src/host.ts) 已注册提案工具。以 Myceloom `d0d8346` 的 `server/agent/tools/read-tools.ts`、`schema-tools.ts`、`propose-batch-tools.ts` 和 `knowledge-agent` 规格为参照，核对查询摘要、字段候选、校验与批内反馈。对应的用户可见面是原生会话里的工具回执与变更入口。
 
 ## Decisions
 
@@ -18,6 +18,8 @@
 | `list_pending_changes`、`get_knowledge_change` | 按类型和目标筛选待审摘要，或按变更 ID 返回候选与可用审阅信息。列表复用检索上限。 |
 | `get_knowledge_schema` | 按 `kind` 查询现行版本与 Schema，提供可解析的引用和适用的清单、示例。 |
 | `validate_knowledge_candidate` | 按 `kind` 和操作接收与单项提案相同的候选数据，或接收现行独立批次大小范围内带 `key` 的条目。返回诊断，可选返回规范候选。预检无需提案理由、证据或请求键。 |
+
+字段和领域卡的单项创建预检沿用宿主分配对象 ID 的规则。正式提交时可沿用候选里的 ID，也可省略 ID 由宿主重新分配。独立批次沿用现行批次输入规则。变更详情中的资产更新诊断复用审阅规划，按读取基线计算，不获取写锁。
 
 ## Alternatives considered
 

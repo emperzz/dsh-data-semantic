@@ -8,7 +8,7 @@ import { fieldVocabulary } from './field-metadata.ts';
  * The host allocates the object ID when a proposal does not carry one, so an
  * assistant never has to mint a ULID for a new field or card.
  */
-function withObjectId(document: unknown): unknown {
+export function withObjectId(document: unknown): unknown {
   if (typeof document !== 'object' || document === null) return document;
   const draft = document as Record<string, unknown>;
   if (typeof draft.id === 'string' && draft.id.trim()) return document;

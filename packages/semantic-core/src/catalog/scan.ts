@@ -5,7 +5,7 @@ import type { ChangeRecord } from "../changes/types.ts";
 import { asString, isPlainObject } from "../document.ts";
 import { buildEntryIndex } from "../fs/entry-index.ts";
 import { isCanonicalIdFileName } from "../fs/file-names.ts";
-import { readYamlDirectory, type YamlWrite } from "../fs/yaml-directory.ts";
+import { projectYamlDirectory, readYamlDirectory, type YamlDirectoryScan, type YamlWrite } from "../fs/yaml-directory.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import type { CatalogDiagnostic } from "./types.ts";
@@ -36,8 +36,11 @@ export function scanDocuments(
   bundle: SchemaBundle,
   writes?: readonly YamlWrite[],
   removed?: string,
+  baseline?: YamlDirectoryScan,
 ) {
-  const scan = readYamlDirectory(join(root, catalogDirectories[kind]), kind, writes, removed);
+  const directory = join(root, catalogDirectories[kind]);
+  const scan = baseline ? projectYamlDirectory(directory, kind, baseline, writes ?? []) :
+    readYamlDirectory(directory, kind, writes, removed);
   const diagnostics: CatalogDiagnostic[] = [...scan.diagnostics];
   const entries: CatalogEntry[] = [];
   for (const { document, fileName, source } of scan.files) {

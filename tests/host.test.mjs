@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -10,6 +10,8 @@ import { ToolsService } from '@deepseek-ai/dsh-tools';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { assetFileName } from '../packages/semantic-core/src/fs/file-names.ts';
 import { stringify } from 'yaml';
+import Ajv2020 from 'ajv/dist/2020.js';
+import addFormats from 'ajv-formats';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
 
 test('the owner previews and confirms a lineage attachment with a host-bound actor', async (t) => {
@@ -99,6 +101,169 @@ async function setup(t) {
     mount: () => root.plugin(workbench, { catalogRoot }),
   };
 }
+
+const discoveryField = { schema_version: '4.1', id: '01K00000000000000000000001',
+  name: 'order_id', semantic_type: 'identifier', aliases: ['订单编号', 'lookup', 'shared'] };
+const discoveryAsset = { schema_version: '4.1', id: 'analytics.orders', database: 'analytics', table_name: 'orders',
+  kind: 'table', source_system: 'mysql', display_name: '采购订单',
+  columns: [{ name: 'physical_order_key', data_type: 'bigint', field_id: discoveryField.id }] };
+const discoveryDomain = { schema_version: '1.0', id: '01K00000000000000000000002', title: '订单结算',
+  summary: '交易术语', status: 'active', body: '订单结算定义' };
+const discoveryMetric = { schema_version: '3.0', id: '01K00000000000000000000003', name: '订单数量', type: 'atomic',
+  calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } };
+
+test('DSH tools find only published knowledge, explain binding matches and read existing changes', async (t) => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  const plugin = mount();
+  await plugin.await();
+  const store = new KnowledgeStore(catalogRoot);
+  const exec = { agent: { session: { id: 'discovery-session' } }, signal: new AbortController().signal };
+  const run = (name, args) => tools.get(name).execute(args, exec);
+  const other = { ...discoveryField, id: '01K00000000000000000000004', name: 'other_order_id', aliases: ['shared'] };
+  const second = { ...discoveryAsset, id: 'analytics.returns', table_name: 'returns', columns: [
+    { ...discoveryAsset.columns[0], name: 'return_order_key' },
+  ], display_name: '退货订单' };
+  for (const [kind, document] of [['field', discoveryField], ['field', other], ['asset', discoveryAsset], ['asset', second],
+    ['domain', discoveryDomain], ['metric', discoveryMetric]]) store.create(kind, document);
+  const pending = { ...discoveryField, id: '01K00000000000000000000005', name: 'pending_field' };
+  const receipt = await run('submit_field_proposal', { operation: 'create', field: pending, rationale: 'Synthetic proposal' });
+
+  for (const [kind, query, document] of [['asset', 'orders', discoveryAsset], ['field', 'lookup', discoveryField],
+    ['domain', '交易术语', discoveryDomain], ['metric', '订单数量', discoveryMetric]]) {
+    assert.equal((await run('search_knowledge', { kind, query })).matches[0].id, document.id);
+    assert.deepEqual((await run('get_knowledge', { kind, id: document.id })).document, document);
+  }
+  assert.equal((await run('search_knowledge', { kind: 'asset', query: '采购订单' })).matches[0].id, discoveryAsset.id);
+  const table = 'x'.repeat(513);
+  const longAsset = { ...discoveryAsset, id: `analytics.${table}`, table_name: table, display_name: 'Long object',
+    columns: [{ ...discoveryAsset.columns[0], field_id: other.id }] };
+  store.create('asset', longAsset);
+  assert.equal((await run('search_knowledge', { kind: 'asset', query: longAsset.id })).matches[0].id, longAsset.id);
+  assert.deepEqual((await run('get_knowledge', { kind: 'asset', id: longAsset.id })).document, longAsset);
+  const { matches } = await run('search_knowledge', { kind: 'asset', query: '订单编号' });
+  assert.deepEqual(matches.map(({ id, bindings }) => [id, bindings[0].column]), [
+    [discoveryAsset.id, 'physical_order_key'], [second.id, 'return_order_key'],
+  ]);
+  assert.deepEqual((await run('search_knowledge', { kind: 'field', query: 'pending_field' })).matches, []);
+  assert.equal((await run('search_knowledge', { kind: 'asset', query: '订单编号', limit: 1 })).matches.length, 1);
+  await assert.rejects(run('search_knowledge', { kind: 'asset', query: '', limit: 51 }), /limit/u);
+  const { items } = await run('resolve_knowledge_fields', { queries: [
+    { key: 'normalized', query: '  ＬＯＯＫＵＰ  ' }, { key: 'duplicate', query: 'shared' },
+    { key: 'missing', query: 'absent' }, { key: 'physical', query: 'return_order_key' },
+    { key: 'limited', query: 'shared', limit: 1 },
+  ] });
+  assert.deepEqual(items.map(({ key, status }) => [key, status]), [
+    ['normalized', 'exact'], ['duplicate', 'candidates'], ['missing', 'no_match'], ['physical', 'exact'], ['limited', 'candidates'],
+  ]);
+  assert.deepEqual(items[1].candidates.map(({ id }) => id), [discoveryField.id, other.id]);
+  assert.ok(items[3].candidates[0].bindings.some(({ assetId, column }) => assetId === second.id && column === 'return_order_key'));
+  assert.equal(items[4].candidates.length, 1);
+  assert.deepEqual((await run('list_pending_changes', { kind: 'field', document_id: pending.id })).changes.map(({ id }) => id), [receipt.id]);
+  assert.deepEqual((await run('list_pending_changes', { kind: 'asset', document_id: pending.id })).changes, []);
+  const { change } = await run('get_knowledge_change', { id: receipt.id });
+  assert.deepEqual(change.proposal, pending);
+  assert.equal(change.status, 'pending');
+  assert.equal(store.list('change').length, 1);
+  const update = await run('submit_asset_update', { asset_id: discoveryAsset.id, proposal: { description: 'Candidate description' }, rationale: 'Review first' });
+  await writeFile(join(catalogRoot, 'assets', assetFileName(discoveryAsset.kind, discoveryAsset.id)),
+    stringify({ ...discoveryAsset, description: 'Later catalog edit' }));
+  const lock = join(catalogRoot, '.write-lock');
+  await mkdir(lock);
+  const detail = await run('get_knowledge_change', { id: update.id });
+  assert.equal(detail.candidate.description, 'Candidate description');
+  assert.ok(detail.diagnostics.some(({ code }) => code === 'ASSET_UPDATE_BASE_CONFLICT'));
+  assert.deepEqual(await readdir(lock), []);
+  await rmdir(lock);
+  await writeFile(join(catalogRoot, 'assets', assetFileName(second.kind, second.id)), 'schema_version: [\n');
+  await assert.rejects(run('resolve_knowledge_fields', { queries: [{ key: 'unreadable', query: 'return_order_key' }] }), /CATALOG_YAML/u);
+  await assert.rejects(run('get_knowledge', { kind: 'field', id: pending.id }), /KNOWLEDGE_NOT_FOUND/u);
+  await assert.rejects(run('get_knowledge', { kind: 'field', id: other.id, path: '../outside.yaml' }), /path/u);
+  await writeFile(join(catalogRoot, 'fields', `${other.id}.yaml`), stringify({ ...other, name: discoveryField.name }));
+  await assert.rejects(run('get_knowledge', { kind: 'field', id: other.id }), /FIELD_DUPLICATE_NAME/u);
+  await writeFile(join(catalogRoot, 'fields', `${other.id}.yaml`), 'schema_version: [\n');
+  await assert.rejects(run('get_knowledge', { kind: 'field', id: other.id }), /CATALOG_YAML/u);
+  assert.deepEqual((await run('get_knowledge', { kind: 'field', id: discoveryField.id })).document, discoveryField);
+  await plugin.dispose();
+  assert.equal(tools.get('search_knowledge'), undefined);
+});
+
+test('DSH contract and candidate tools reuse proposal rules without writing even under automatic approval', async (t) => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const exec = { agent: { session: { id: 'preflight-session' } }, signal: new AbortController().signal };
+  const run = (name, args) => tools.get(name).execute(args, exec);
+  const validate = (args) => run('validate_knowledge_candidate', args);
+  const existing = { asset: discoveryAsset, field: discoveryField, domain: discoveryDomain, metric: discoveryMetric };
+  for (const kind of ['field', 'asset', 'domain', 'metric']) {
+    store.create(kind, existing[kind]);
+    const { version, schema, references, model, examples } = await run('get_knowledge_schema', { kind });
+    assert.equal(version, existing[kind].schema_version);
+    assert.equal(!!model, kind === 'field' || kind === 'asset');
+    const ajv = new Ajv2020({ strict: false });
+    addFormats(ajv);
+    for (const reference of references) ajv.addSchema(reference);
+    const check = ajv.compile(schema);
+    assert.ok(examples.length > 0 && examples.every((example) => check(example)));
+  }
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const snapshot = async () => {
+    const files = (await readdir(catalogRoot, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile());
+    return Object.fromEntries(await Promise.all(files.map(async ({ parentPath, name }) => {
+      const path = join(parentPath, name);
+      return [path, await readFile(path, 'utf8')];
+    })));
+  };
+  const before = await snapshot();
+  const field = { ...discoveryField, id: '01K00000000000000000000004', name: 'future_order_key' };
+  const asset = { ...discoveryAsset, id: 'analytics.future_orders', table_name: 'future_orders' };
+  const domain = { ...discoveryDomain, id: '01K00000000000000000000005', title: '新领域卡' };
+  const metric = { ...discoveryMetric, id: '01K00000000000000000000006', name: '新指标' };
+  const column = { ...asset.columns[0], notes: '列说明' };
+  const inputs = [
+    { key: 'dependent', kind: 'asset', operation: 'create', asset: { ...asset, columns: [{ ...column, field_id: field.id }] } },
+    { key: 'field-create', kind: 'field', operation: 'create', field },
+    { key: 'asset-create', kind: 'asset', operation: 'create', asset },
+    { key: 'domain-create', kind: 'domain', operation: 'create', domain },
+    { key: 'metric-create', kind: 'metric', operation: 'create', metric },
+    { key: 'asset-update', kind: 'asset', operation: 'update', asset_id: discoveryAsset.id, proposal: { columns: [column] },
+      column_patch: [{ name: column.name, property: 'notes', before: null, after: column.notes }] },
+    { key: 'field-update', kind: 'field', operation: 'update', field_id: discoveryField.id, proposal: { aliases: null } },
+    { key: 'domain-update', kind: 'domain', operation: 'update', domain_id: discoveryDomain.id, proposal: { summary: '补充摘要' } },
+    { key: 'metric-update', kind: 'metric', operation: 'update', metric_id: discoveryMetric.id, proposal: { description: '补充指标说明' } },
+    { key: 'immutable', kind: 'asset', operation: 'update', asset_id: discoveryAsset.id, proposal: { id: asset.id } },
+    { key: 'bad-column', kind: 'asset', operation: 'update', asset_id: discoveryAsset.id, proposal: { columns: [column] },
+      column_patch: [{ name: column.name, property: 'notes', before: 'stale', after: column.notes }] },
+  ];
+  const lock = join(catalogRoot, '.write-lock');
+  await mkdir(lock);
+  const checked = await validate({ entries: inputs, include_candidate: true });
+  assert.deepEqual(checked.items.map(({ key, ok }) => [key, ok]), inputs.map(({ key }) =>
+    [key, !['dependent', 'immutable', 'bad-column'].includes(key)]));
+  const [missing, , , , , patched, fieldUpdated, , , immutable, badColumn] = checked.items;
+  assert.ok(missing.diagnostics.some(({ code, path, relatedId }) => code === 'CATALOG_MISSING_FIELD' &&
+    path === '/columns/0/field_id' && relatedId === field.id));
+  assert.equal(patched.candidate.columns[0].notes, '列说明');
+  assert.equal('aliases' in fieldUpdated.candidate, false);
+  assert.ok(immutable.diagnostics.some(({ path }) => path === '/proposal/id'), JSON.stringify(immutable));
+  assert.ok(badColumn.diagnostics.some(({ path }) => path === '/column_patch'));
+  const diagnosticOnly = await validate({ kind: 'asset', operation: 'create', asset });
+  assert.equal(diagnosticOnly.ok, true);
+  assert.equal('candidate' in diagnosticOnly, false);
+  for (const kind of ['field', 'domain']) {
+    const { id, ...document } = kind === 'field' ? field : domain;
+    const item = await validate({ kind, operation: 'create', [kind]: document, include_candidate: true });
+    assert.ok(item.ok, JSON.stringify(item));
+    assert.match(item.candidate.id, /^[0-9A-HJKMNP-TV-Z]{26}$/u);
+  }
+  assert.deepEqual(await snapshot(), before);
+  await rmdir(lock);
+
+  // Simulate a later catalog write by an external publisher, then submit via the ordinary tool.
+  await unlink(join(catalogRoot, 'fields', `${discoveryField.id}.yaml`));
+  await assert.rejects(run('submit_asset_creation', { asset, rationale: 'Live recheck' }), /field_id/u);
+  assert.equal(store.list('change').length, 0);
+});
 
 test('the DSH Connection exposes the read-only asset list only while the plugin is mounted', async (t) => {
   const { connection, shared, mount } = await setup(t);

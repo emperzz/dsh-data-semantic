@@ -16,4 +16,4 @@
 
 ## Impact
 
-影响 `semantic-core` 的目录查询与候选准备，以及 `semantic-plugin` 的工具注册和回执。交付从真实 DSH 会话验收。对象详情发起会话及指标口径匹配的交付顺序见[路线图](../../../docs/workbench-visual-roadmap.md#执行顺序)。
+影响 `semantic-core` 的目录查询与候选准备，以及 `semantic-plugin` 的工具注册和回执。交付从真实 DSH 会话验收。对象详情发起会话及指标口径匹配的交付顺序见[路线图](../../../../docs/workbench-visual-roadmap.md#执行顺序)。

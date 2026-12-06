@@ -1,13 +1,18 @@
 import { copyFile, mkdir, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { knowledgeContractExamples } from '../semantic-core/src/validation/knowledge-contract.ts';
 
 const core = fileURLToPath(new URL('../semantic-core/', import.meta.url));
 const schema = join(core, 'schema');
 const schemaFiles = (await readdir(schema)).filter((file) => file.endsWith('.schema.json'));
-await mkdir('lib/schema', { recursive: true });
-await Promise.all(schemaFiles.map((file) => copyFile(join(schema, file), join('lib', 'schema', file))));
+const resources = [...schemaFiles, 'model.json', 'field-model.json', ...Object.values(knowledgeContractExamples)];
+await Promise.all(resources.map(async (file) => {
+  const target = join('lib', 'schema', file);
+  await mkdir(dirname(target), { recursive: true });
+  await copyFile(join(schema, file), target);
+}));
 
 await build({
   entryPoints: ['src/host.ts'],

@@ -8,6 +8,7 @@ import { checkDomainDocument } from "../domain/checks.ts";
 import { checkFieldDocument } from "../fields/checks.ts";
 import { buildEntryIndex } from "../fs/entry-index.ts";
 import { isTolerantIdFileName } from "../fs/file-names.ts";
+import type { YamlDirectoryScan } from "../fs/yaml-directory.ts";
 import { checkMetricCatalog } from "../metrics/catalog-validation.ts";
 import type { KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
@@ -41,13 +42,14 @@ export function inspectAssetBindings(fields: DocumentScan, metricEntries: Catalo
 
 export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, writes: readonly CatalogWrite[] = [],
   removal?: Pick<CatalogWrite, "kind" | "fileName">,
-  onScan?: (kind: KnowledgeKind, entries: readonly CatalogEntry[]) => void): CatalogReport {
+  onScan?: (kind: KnowledgeKind, entries: readonly CatalogEntry[]) => void,
+  baseline?: ReadonlyMap<KnowledgeKind, YamlDirectoryScan>): CatalogReport {
   const counts = { asset: 0, field: 0, domain: 0, metric: 0, change: 0 };
   const root = catalogRoot.trim() ? resolve(catalogRoot) : catalogRoot;
   const diagnostics: CatalogDiagnostic[] = [];
   try {
     if (!root) throw new Error("An explicit catalog directory is required");
-    readdirSync(root);
+    if (!baseline) readdirSync(root);
   } catch (error) {
     return {
       root, ok: false, total: 0, counts,
@@ -61,7 +63,7 @@ export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, write
   const contract = bundle ?? getSchemaBundle();
   function scan(kind: KnowledgeKind) {
     const result = scanDocuments(root, kind, contract, writes.filter((write) => write.kind === kind),
-      removal?.kind === kind ? removal.fileName : undefined);
+      removal?.kind === kind ? removal.fileName : undefined, baseline?.get(kind));
     counts[kind] = result.total;
     diagnostics.push(...result.diagnostics);
     onScan?.(kind, result.entries);

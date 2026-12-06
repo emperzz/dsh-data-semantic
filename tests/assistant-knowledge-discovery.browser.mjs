@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { KnowledgeStore } from 'dsh-semantic-core';
+import { hostFixture } from './support/dev-host.mjs';
+import { proposalModel } from './support/proposal-model.mjs';
+
+test('locked DSH discovers, preflights and submits knowledge in the same native session', { timeout: 150_000 }, async (t) => {
+  const { home, start } = await hostFixture(t);
+  const catalogRoot = join(home, 'catalog');
+  const store = new KnowledgeStore(catalogRoot);
+  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id',
+    aliases: ['订单编号', '共享编号'], semantic_type: 'identifier' };
+  const second = { ...field, id: '01K00000000000000000000002', name: 'return_id', aliases: ['共享编号'] };
+  const asset = { schema_version: '4.1', id: 'analytics.orders', database: 'analytics', table_name: 'orders',
+    kind: 'table', source_system: 'mysql', columns: [{ name: 'physical_order_key', data_type: 'bigint', field_id: field.id }] };
+  store.create('field', field);
+  store.create('field', second);
+  store.create('asset', asset);
+  const candidate = { ...asset, id: 'analytics.order_items', table_name: 'order_items' };
+  const invalid = { ...candidate, columns: [{ ...candidate.columns[0], field_id: '01K00000000000000000000099' }] };
+  const pending = { kind: 'asset', document_id: candidate.id };
+  const calls = {
+    'search-published': ['search_knowledge', { kind: 'asset', query: '订单编号' }],
+    'search-empty': ['search_knowledge', { kind: 'field', query: 'none-at-all' }],
+    'read-published': ['get_knowledge', { kind: 'asset', id: asset.id }],
+    'read-missing': ['get_knowledge', { kind: 'field', id: '01K00000000000000000000099' }],
+    'resolve-fields': ['resolve_knowledge_fields', { queries: [
+      { key: '精准', query: '订单编号' }, { key: '歧义', query: '共享编号' }, { key: '缺失', query: '未登记' },
+    ] }],
+    'read-contract': ['get_knowledge_schema', { kind: 'asset' }],
+    'preflight-error': ['validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset: invalid }],
+    'preflight-fixed': ['validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset: candidate, include_candidate: true }],
+    'submit-fixed': ['submit_asset_creation', { asset: candidate, rationale: '复用已登记订单编号' }],
+    'list-pending': ['list_pending_changes', pending],
+  };
+  const args = Object.fromEntries(Object.entries(calls).map(([key, [, value]]) => [key, value]));
+  const model = await proposalModel(t, args, (key) => calls[key]?.[0]);
+  const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL,
+    DEEPSEEK_API_KEY: 'semantic-browser-test-key' });
+  const url = await host.ready;
+  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+  try {
+    const page = await browser.newPage({ colorScheme: 'light', locale: 'en-US', timezoneId: 'Asia/Shanghai',
+      viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(15_000);
+    await page.goto(url.href);
+    await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByRole('button', { name: 'New session', exact: true }).last().click();
+    const readSession = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
+    const session = await readSession();
+    const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
+    const finished = page.getByText('Synthetic model turn finished.', { exact: true });
+    const evidenceDir = process.env.SEMANTIC_DISCOVERY_EVIDENCE_DIR;
+    if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
+    let turn = 0;
+    async function send(key, proof, evidence) {
+      await composer.fill(key);
+      await composer.press('Enter');
+      await finished.nth(turn++).waitFor();
+      const block = model.results.find(({ tool_use_id }) => tool_use_id === `semantic-${key}`);
+      assert.ok(block, key);
+      assert.match(JSON.stringify(block.content), proof, key);
+      if (evidence) {
+        await page.getByText(/^Completed in /u).last().click();
+        await page.getByText('Called tools', { exact: true }).last().click();
+        const receipt = page.getByText(new RegExp(`^${calls[key][0]}(?: ·|$)`, 'u')).last();
+        await receipt.click();
+        const visible = page.getByText(proof).last();
+        await visible.waitFor();
+        if (evidenceDir) {
+          await visible.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+          await page.screenshot({ path: join(evidenceDir, evidence), animations: 'disabled' });
+        }
+      }
+    }
+
+    await send('search-published', /physical_order_key/u, 'dsh-search.png');
+    await send('search-empty', /未找到匹配的已发布知识/u, 'dsh-empty.png');
+    await send('read-published', /physical_order_key/u);
+    await send('read-missing', /KNOWLEDGE_NOT_FOUND/u);
+    await send('resolve-fields', /缺失 · 无匹配/u, 'dsh-batch-fields.png');
+    await send('read-contract', /4\.1/u);
+    await send('preflight-error', /CATALOG_MISSING_FIELD/u, 'dsh-preflight-error.png');
+    await send('preflight-fixed', /预检通过/u, 'dsh-preflight-passed.png');
+    assert.deepEqual(store.listWorkbenchChanges(), []);
+    await send('submit-fixed', /待审/u);
+    const [change] = store.listWorkbenchChanges();
+    assert.equal(change.document.id, candidate.id);
+    assert.equal(change.dsh_session_id, session);
+    await send('list-pending', new RegExp(change.id, 'u'));
+    calls['read-change'] = ['get_knowledge_change'];
+    args['read-change'] = { id: change.id };
+    await send('read-change', /复用已登记订单编号/u);
+    assert.equal(store.listWorkbenchChanges().length, 1);
+    assert.ok(model.turns.every(({ declared }) => declared));
+    assert.deepEqual(model.errors, []);
+
+    await page.getByRole('button', { name: '收起会话', exact: true }).click();
+    await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '变更', exact: true }).click();
+    const changes = page.getByRole('region', { name: '变更', exact: true });
+    await changes.getByRole('button', { name: `审核 ${candidate.id}`, exact: true }).click();
+    const detail = changes.getByRole('region', { name: '提案详情', exact: true });
+    await detail.getByText('复用已登记订单编号', { exact: true }).waitFor();
+    if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'dsh-review.png'), animations: 'disabled' });
+    await page.setViewportSize({ width: 390, height: 850 });
+    await detail.getByRole('button', { name: '打开来源会话' }).press('Enter');
+    await composer.waitFor();
+    assert.equal(await readSession(), session);
+    if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'dsh-narrow-session.png'), animations: 'disabled' });
+  } finally {
+    await browser.close();
+  }
+});

@@ -18,10 +18,45 @@ export interface YamlWrite {
   text: string;
 }
 
-interface YamlDirectoryScan {
+export interface YamlDirectoryScan {
   files: YamlFile[];
+  directoryNames: readonly string[];
   total: number;
   diagnostics: CatalogRuleDiagnostic[];
+}
+
+/** Apply an in-memory write to a directory already read for this operation. */
+export function projectYamlDirectory(directory: string, kind: KnowledgeKind, baseline: YamlDirectoryScan,
+  writes: readonly YamlWrite[]): YamlDirectoryScan {
+  if (!writes.length) return baseline;
+  const projected = new Map(writes.map(({ fileName, text }) => [fileName, text]));
+  const sources = new Set([...projected.keys()].map((name) => join(directory, name)));
+  const diagnostics = baseline.diagnostics.filter(({ source }) => !sources.has(source));
+  const files = baseline.files.filter(({ fileName }) => !projected.has(fileName));
+  const replaced = new Set([
+    ...baseline.files.filter(({ source }) => sources.has(source)).map(({ source }) => source),
+    ...baseline.diagnostics.filter(({ source }) => sources.has(source)).map(({ source }) => source),
+  ]);
+  for (const [fileName, text] of projected) {
+    readYamlText(kind, fileName, join(directory, fileName), text, files, diagnostics);
+  }
+  files.sort((left, right) => left.fileName < right.fileName ? -1 : Number(left.fileName > right.fileName));
+  return { ...baseline, files, total: baseline.total + projected.size - replaced.size, diagnostics };
+}
+
+const maxMetricBytes = 5 * 1024 * 1024;
+
+function readYamlText(kind: KnowledgeKind, fileName: string, source: string, text: string,
+  files: YamlFile[], diagnostics: CatalogRuleDiagnostic[]) {
+  if (kind === "metric" && Buffer.byteLength(text) > maxMetricBytes) {
+    diagnostics.push({ kind, source, code: "METRIC_FILE_TOO_LARGE", message: "File exceeds the " + maxMetricBytes + "-byte limit" });
+    return;
+  }
+  try {
+    files.push({ source, fileName, document: parse(text, { uniqueKeys: true, strict: true }) });
+  } catch (error) {
+    diagnostics.push({ kind, source, code: "CATALOG_YAML", ...toYamlError(error) });
+  }
 }
 
 function messageOf(error: unknown): string {
@@ -39,7 +74,7 @@ export function readYamlDirectory(directory: string, kind: KnowledgeKind, writes
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       diagnostics.push({ kind, source: directory, code: "CATALOG_READ_DIRECTORY", message: messageOf(error) });
     }
-    return { files, total: 0, diagnostics };
+    return { files, directoryNames: [], total: 0, diagnostics };
   }
 
   const projected = new Map(writes.map(({ fileName, text }) => [fileName, text]));
@@ -48,14 +83,13 @@ export function readYamlDirectory(directory: string, kind: KnowledgeKind, writes
     .map((entry) => entry.name));
   for (const fileName of projected.keys()) names.add(fileName);
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const maxBytes = 5 * 1024 * 1024;
   for (const fileName of [...names].sort()) {
     const source = join(directory, fileName);
     let text: string;
     try {
       const proposed = projected.get(fileName);
-      if (kind === "metric" && (proposed === undefined ? statSync(source).size : Buffer.byteLength(proposed)) > maxBytes) {
-        diagnostics.push({ kind, source, code: "METRIC_FILE_TOO_LARGE", message: "File exceeds the " + maxBytes + "-byte limit" });
+      if (kind === "metric" && proposed === undefined && statSync(source).size > maxMetricBytes) {
+        diagnostics.push({ kind, source, code: "METRIC_FILE_TOO_LARGE", message: "File exceeds the " + maxMetricBytes + "-byte limit" });
         continue;
       }
       text = proposed ?? decoder.decode(readFileSync(source));
@@ -64,12 +98,8 @@ export function readYamlDirectory(directory: string, kind: KnowledgeKind, writes
       continue;
     }
 
-    try {
-      files.push({ source, fileName, document: parse(text, { uniqueKeys: true, strict: true }) });
-    } catch (error) {
-      diagnostics.push({ kind, source, code: "CATALOG_YAML", ...toYamlError(error) });
-    }
+    readYamlText(kind, fileName, source, text, files, diagnostics);
   }
 
-  return { files, total: names.size, diagnostics };
+  return { files, directoryNames: entries.map(({ name }) => name), total: names.size, diagnostics };
 }

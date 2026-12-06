@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse, type CreateNodeOptions } from "yaml";
 import {
@@ -50,15 +50,18 @@ import { CHANGE_DOCUMENT_TYPES, type ChangeDocumentType, type ChangeEvidence, ty
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
-import { assetFileName } from "../fs/file-names.ts";
+import { assetFileName, isTolerantIdFileName } from "../fs/file-names.ts";
 import { formatCatalogYaml } from "../fs/yaml-format.ts";
+import { readYamlDirectory, type YamlDirectoryScan } from "../fs/yaml-directory.ts";
 import type { MetricDocument } from "../metrics/metric.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
+import { readKnowledgeContract } from "../validation/knowledge-contract.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import { catalogDirectories, scanDocuments, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 import { inspectAssetBindings, inspectCatalog } from "./validate-catalog.ts";
+import { createKnowledgeSearch, discoveryLimit, normalizeKnowledgeQuery, type FieldQuery } from "./knowledge-discovery.ts";
 
 const knowledgeKinds = Object.keys(catalogDirectories) as KnowledgeKind[];
 // Snapshots can repeat objects from the proposal or baseline.
@@ -69,6 +72,12 @@ const batchIdPattern = /^[a-f0-9]{64}$/u;
 const assistant = "dsh-assistant";
 const automaticReviewer = "semantic-auto-review";
 const policyDimensions = new Set<string>(PROPOSAL_KEYS.asset);
+const proposalBatchLimit = 50;
+
+interface ProposalPreview {
+  baseline: ReadonlyMap<KnowledgeKind, YamlDirectoryScan>;
+  candidate?: JsonObject;
+}
 
 export class KnowledgeStorageError extends Error {
   readonly diagnostics: readonly CatalogDiagnostic[];
@@ -297,6 +306,23 @@ function batchTarget(input: JsonObject): Pick<ProposalBatchItem, "document" | "o
   return typeof id === "string" && id.trim() ? { document: { type: kind, id }, operation } : {};
 }
 
+function boundedLimit(limit: number, maximum: number) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > maximum) {
+    throw new RangeError(`limit must be an integer from 1 to ${maximum}`);
+  }
+  return limit;
+}
+
+function requireQuery(query: string) {
+  if (!normalizeKnowledgeQuery(query)) throw new RangeError("query must be non-blank");
+}
+
+function isWorkbenchChange(record: ChangeRecord) {
+  return isAssetCreation(record) || isAssetUpdateProposal(record) || isMetricProposal(record) || isAssetEdit(record) ||
+    isKnowledgeProposal(record) || isKnowledgeEdit(record) || record.import_fields !== undefined || isMaintenanceRecord(record) ||
+    isLineageAttachment(record);
+}
+
 /** File-backed knowledge storage for domain services. */
 export class KnowledgeStore {
   readonly #root: string;
@@ -380,6 +406,112 @@ export class KnowledgeStore {
 
   get(kind: KnowledgeKind, id: string): JsonObject | undefined {
     return this.#read(kind).byId.get(id)?.[0]?.document;
+  }
+
+  searchKnowledge(kind: ChangeDocumentType, query: string, limit = 20) {
+    boundedLimit(limit, discoveryLimit.search);
+    requireQuery(query);
+    return this.#publishedKnowledgeSearch(kind)(query, limit);
+  }
+
+  resolveKnowledgeFields(queries: readonly FieldQuery[]) {
+    if (queries.length < 1 || queries.length > discoveryLimit.fields) {
+      throw new RangeError(`queries must contain 1 to ${discoveryLimit.fields} items`);
+    }
+    const keys = new Set<string>();
+    for (const { key, query, limit = 5 } of queries) {
+      if (!key.trim() || key.length > 128 || keys.has(key)) throw new RangeError("queries must have unique non-blank keys");
+      keys.add(key);
+      requireQuery(query);
+      boundedLimit(limit, discoveryLimit.fieldCandidates);
+    }
+    const search = this.#publishedKnowledgeSearch("field");
+    return { items: queries.map(({ key, query, limit = 5 }) => {
+      const { status, matches } = search(query, limit);
+      return { key, query, status, candidates: matches };
+    }) };
+  }
+
+  getPublishedKnowledge(kind: ChangeDocumentType, id: string) {
+    const { document } = this.#discoveryEntry(kind, id);
+    return { kind, id, document };
+  }
+
+  getKnowledgeSchema(kind: ChangeDocumentType) {
+    return readKnowledgeContract(kind, this.#bundle);
+  }
+
+  listPendingChanges({ kind, documentId, limit = 20 }: { kind?: ChangeDocumentType; documentId?: string; limit?: number } = {}) {
+    boundedLimit(limit, discoveryLimit.search);
+    if (documentId !== undefined && !documentId.trim()) throw new RangeError("document_id must be non-blank");
+    const { entries, diagnostics } = this.#discoveryCatalog(["change"]);
+    if (diagnostics.length) throw new KnowledgeStorageError(diagnostics);
+    const changes = (entries.get("change") ?? []).map(asChange).filter((record) =>
+      record.status === "pending" && isWorkbenchChange(record) &&
+      (kind === undefined || record.document.type === kind) && (documentId === undefined || record.document.id === documentId));
+    changes.sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at) ||
+      (left.id < right.id ? -1 : Number(left.id > right.id)));
+    return { changes: changes.slice(0, limit).map(({ id, document, operation, status, rationale, created_at, workflow }) => ({
+      id, document, operation, status, created_at, ...(rationale ? { rationale: rationale.slice(0, 240) } : {}),
+      ...(workflow ? { workflow } : {}),
+    })) };
+  }
+
+  getKnowledgeChange(id: string) {
+    const baseline = this.#proposalBaseline();
+    const entry = this.#discoveryEntry("change", id, baseline);
+    const change = asChange(entry);
+    let candidate = change.apply?.after ?? (isAssetUpdateProposal(change) ? assetUpdateCandidate(change) :
+      isMetricProposal(change) ? metricProposalCandidate(change) : isKnowledgeProposal(change) ? knowledgeProposalCandidate(change) :
+      change.proposal);
+    let diagnostics: readonly CatalogDiagnostic[] = [];
+    try {
+      if (isAssetUpdateProposal(change) && change.status === "pending") {
+        const plan = this.#assetUpdatePlan(entry, change, undefined, undefined, baseline);
+        candidate = plan.candidate ?? candidate;
+        diagnostics = plan.diagnostics;
+      } else if (change.import_fields !== undefined) {
+        diagnostics = this.#assetImportDetail(entry, change).diagnostics;
+      } else if (isLineageAttachment(change)) {
+        diagnostics = this.#lineageDetail(entry, change).diagnostics;
+      }
+    } catch (error) {
+      if (!(error instanceof KnowledgeStorageError)) throw error;
+      diagnostics = error.diagnostics;
+    }
+    return { change, ...(candidate ? { candidate } : {}), diagnostics };
+  }
+
+  #discoveryCatalog(kinds: readonly KnowledgeKind[], baseline?: ProposalPreview["baseline"]) {
+    if (!baseline) for (const kind of knowledgeKinds) requireDirectory(this.#directory(kind), kind);
+    const entries = new Map<KnowledgeKind, readonly CatalogEntry[]>();
+    const { diagnostics } = inspectCatalog(this.#root, this.#bundle, [], undefined, (type, found) => entries.set(type, found), baseline);
+    return { entries, diagnostics: diagnostics.filter((item) => item.kind === "catalog" || kinds.includes(item.kind)) };
+  }
+
+  #publishedKnowledgeSearch(kind: ChangeDocumentType) {
+    const hasBindings = kind === "asset" || kind === "field";
+    const { entries, diagnostics } = this.#discoveryCatalog(hasBindings ? ["asset", "field"] : [kind]);
+    if (diagnostics.length) throw new KnowledgeStorageError(diagnostics);
+    const of = (type: KnowledgeKind) => (entries.get(type) ?? []).filter(({ schemaValid }) => schemaValid);
+    return createKnowledgeSearch(kind, of(kind), hasBindings ? of("asset") : [], kind === "asset" ? of("field") : []);
+  }
+
+  #discoveryEntry(kind: KnowledgeKind, id: string, baseline?: ProposalPreview["baseline"]) {
+    if (!id.trim() || /[/\\]/u.test(id)) throw new RangeError("id must be a stable knowledge ID");
+    const { entries, diagnostics } = this.#discoveryCatalog([kind], baseline);
+    const matches = entries.get(kind)?.filter((entry) => entry.id === id) ?? [];
+    const sources = new Set(matches.map(({ source }) => source));
+    const issues = diagnostics.filter(({ source }) => {
+      if (sources.has(source) || source === this.#directory(kind) || source === this.#root) return true;
+      const name = basename(source);
+      return kind === "asset" ? ["table", "view"].some((type) => name === assetFileName(type, id) || name === assetFileName(type, id, ".yml")) :
+        isTolerantIdFileName(name, id);
+    });
+    if (issues.length) throw new KnowledgeStorageError(issues);
+    if (matches.length > 1) throw this.#duplicate(kind, id, matches);
+    if (!matches[0]) throw storageError(kind, this.#directory(kind), "KNOWLEDGE_NOT_FOUND", `Knowledge ${kind} "${id}" does not exist`);
+    return matches[0];
   }
 
   create(kind: KnowledgeKind, document: unknown): void {
@@ -605,7 +737,7 @@ export class KnowledgeStore {
     return this.#submitForAutomaticReview((id) => this.#submitAssetCreation({ ...input, proposer: assistant }, id));
   }
 
-  #submitAssetCreation(input: AssetCreationInput, reservedId?: string): AssetCreationRecord {
+  #submitAssetCreation(input: AssetCreationInput, reservedId?: string, preview?: ProposalPreview): AssetCreationRecord {
     const source = this.#directory("change");
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset creation request");
     const { asset, proposer, rationale, evidence, dshSessionId } = this.#copy("change", input);
@@ -617,14 +749,14 @@ export class KnowledgeStore {
     const assetWrite = this.#assetCreationWrite(candidate);
 
     return this.#writeProposal(reservedId, () => {
-      this.#checkAssetTarget(id, assetWrite);
-      const changes = this.#read("change");
+      this.#checkAssetTarget(id, assetWrite, undefined, preview?.baseline);
+      const changes = this.#read("change", preview?.baseline);
       if (changes.entries.map(asChange).some((record) =>
         record.operation === "create" && record.status === "pending" &&
         record.document.type === "asset" && record.document.id === id)) {
         throw storageError("change", source, "ASSET_CREATION_PENDING", `Asset "${id}" already has a pending creation proposal`);
       }
-      const now = this.#nextChangeTime();
+      const now = this.#nextChangeTime(changes.entries);
       const record: AssetCreationRecord = {
         schema_version: "1.0",
         id: reservedId ?? generateUlid(now),
@@ -641,13 +773,14 @@ export class KnowledgeStore {
       };
       this.#validateDocument("change", record);
       const changeWrite = this.#projection("change", record.id + ".yaml", record, reviewYaml);
-      requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#validateProjection(assetWrite);
-      this.#validateProjection(changeWrite);
+      if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
+      this.#verifyProposalProjection(assetWrite, preview);
+      this.#verifyProposalProjection(changeWrite, preview);
       const persisted = parse(changeWrite.text) as AssetCreationRecord;
-      this.#publish(changeWrite, "create");
+      if (preview) preview.candidate = persisted.proposal;
+      else this.#publish(changeWrite, "create");
       return persisted;
-    });
+    }, preview);
   }
 
   approveAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {
@@ -721,6 +854,10 @@ export class KnowledgeStore {
     if (!entry) return undefined;
     const record = asChange(entry);
     if (record.import_fields === undefined) return undefined;
+    return this.#assetImportDetail(entry, record);
+  }
+
+  #assetImportDetail(entry: CatalogEntry, record: ChangeRecord): AssetImportPreview {
     if (!isAssetImport(record)) {
       return { record, members: [], diagnostics: [], dependencies: (record.import_dependencies ?? []).map((before) => ({
         before, current: record.apply?.import_dependencies?.find(({ type, id }) => type === before.type && id === before.id) ?? before,
@@ -966,6 +1103,10 @@ export class KnowledgeStore {
     if (!entry) return undefined;
     const record = asChange(entry);
     if (!isLineageAttachment(record)) return undefined;
+    return this.#lineageDetail(entry, record);
+  }
+
+  #lineageDetail(entry: CatalogEntry, record: LineageRecord): LineageDetail {
     const { members, writes, diagnostics } = this.#inspectLineage(record);
     if (record.status === "applying" && !diagnostics.length) {
       try {
@@ -1177,25 +1318,10 @@ export class KnowledgeStore {
     const invalid = (path: string, message: string) => invalidMetadata(directory, path, message, "BATCH_METADATA");
     requireText(sessionId, directory, "/session", "BATCH_METADATA");
     if (typeof requestId !== "string" || !requestId.trim() || requestId.length > 128 ||
-        !Array.isArray(entries) || entries.length < 1 || entries.length > 50) {
+        !Array.isArray(entries) || entries.length < 1 || entries.length > proposalBatchLimit) {
       throw invalid("/", "需提供批次键和 1 至 50 个条目。");
     }
-    let normalized: unknown;
-    try {
-      normalized = normalizeBatchInput(entries);
-    } catch {
-      throw invalid("/entries", "批次条目必须使用 JSON 数据。");
-    }
-    if (!Array.isArray(normalized)) throw invalid("/entries", "批次条目必须是数组。");
-    const keys = new Set<string>();
-    const input = normalized.map((entry, index) => {
-      if (!isPlainObject(entry) || typeof entry.key !== "string" || !entry.key.trim() ||
-          entry.key.length > 128 || keys.has(entry.key)) {
-        throw invalid("/entries/" + index + "/key", "批次内每个条目都需要唯一的条目键。");
-      }
-      keys.add(entry.key);
-      return { key: entry.key, input: entry };
-    });
+    const input = this.#independentEntries(entries, directory);
     const id = createHash("sha256").update(JSON.stringify([sessionId, requestId])).digest("hex");
     return this.#withCatalogWrite(() => {
       mkdirSync(directory, { recursive: true });
@@ -1215,6 +1341,61 @@ export class KnowledgeStore {
       this.#writeBatch(batch, "create");
       return this.#processBatch(batch);
     });
+  }
+
+  #independentEntries(entries: unknown, source: string) {
+    const invalid = (path: string, message: string) => invalidMetadata(source, path, message, "BATCH_METADATA");
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > proposalBatchLimit) {
+      throw invalid("/entries", "需提供 1 至 50 个条目。");
+    }
+    let normalized: unknown;
+    try {
+      normalized = normalizeBatchInput(entries);
+    } catch {
+      throw invalid("/entries", "批次条目必须使用 JSON 数据。");
+    }
+    if (!Array.isArray(normalized)) throw invalid("/entries", "批次条目必须是数组。");
+    const keys = new Set<string>();
+    return normalized.map((entry, index) => {
+      if (!isPlainObject(entry) || typeof entry.key !== "string" || !entry.key.trim() ||
+          entry.key.length > 128 || keys.has(entry.key)) {
+        throw invalid("/entries/" + index + "/key", "批次内每个条目都需要唯一的条目键。");
+      }
+      keys.add(entry.key);
+      return { key: entry.key, input: entry };
+    });
+  }
+
+  validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false) {
+    const baseline = this.#proposalBaseline();
+    return this.#previewIndependentEntry(input, baseline, includeCandidate);
+  }
+
+  validateKnowledgeProposalBatch(entries: unknown, includeCandidate = false) {
+    const items = this.#independentEntries(entries, this.#directory("change"));
+    const baseline = this.#proposalBaseline();
+    return { items: items.map(({ key, input }) => ({ key, ...this.#previewIndependentEntry(input, baseline, includeCandidate) })) };
+  }
+
+  #proposalBaseline() {
+    return new Map(knowledgeKinds.map((kind): [KnowledgeKind, YamlDirectoryScan] => {
+      const directory = this.#directory(kind);
+      requireDirectory(directory, kind);
+      return [kind, readYamlDirectory(directory, kind)];
+    }));
+  }
+
+  #previewIndependentEntry(input: JsonObject, baseline: ProposalPreview["baseline"], includeCandidate: boolean) {
+    const target = batchTarget(input);
+    const preview: ProposalPreview = { baseline };
+    try {
+      const record = this.#submitBatchEntry("candidate-preflight", { input }, preview);
+      return { ...target, document: record.document, ok: true, diagnostics: [],
+        ...(includeCandidate && preview.candidate ? { candidate: preview.candidate } : {}) };
+    } catch (error) {
+      if (!(error instanceof KnowledgeStorageError)) throw error;
+      return { ...target, ok: false, diagnostics: error.diagnostics };
+    }
   }
 
   listProposalBatches(): ProposalBatchResult[] {
@@ -1309,19 +1490,23 @@ export class KnowledgeStore {
     return this.#batchResult(batch, this.#read("change").byId);
   }
 
-  #submitBatchEntry(sessionId: string, { input, changeId }: StoredProposalBatch["entries"][number]): ChangeRecord {
+  #submitBatchEntry(sessionId: string, { input, changeId }: { input: JsonObject; changeId?: string }, preview?: ProposalPreview): ChangeRecord {
     const { key, kind, operation, rationale, evidence, ...payload } = input;
     const source = this.#directory("change");
     const invalid = (path: string, message: string) => invalidMetadata(source, path, message, "BATCH_ITEM_INVALID");
-    requireText(rationale, source, "/rationale", "BATCH_ITEM_INVALID");
-    const args = { rationale, evidence: evidence as ChangeEvidence[] | undefined, proposer: assistant, dshSessionId: sessionId };
+    if (preview && (rationale !== undefined || evidence !== undefined)) {
+      throw invalid("/", "候选预检只接受文档和补丁参数。");
+    }
+    const reason = preview ? "Candidate preflight" : rationale;
+    requireText(reason, source, "/rationale", "BATCH_ITEM_INVALID");
+    const args = { rationale: reason, evidence: evidence as ChangeEvidence[] | undefined, proposer: assistant, dshSessionId: sessionId };
     if (kind !== "asset" && kind !== "field" && kind !== "domain" && kind !== "metric") {
       throw invalid("/kind", "请选择资产、字段、领域卡或指标。");
     }
     if (operation === "create" && Object.keys(payload).every((name) => name === kind)) {
-      if (kind === "asset") return this.#submitAssetCreation({ ...args, asset: payload.asset }, changeId);
-      if (kind === "metric") return this.#submitMetricProposal({ ...args, operation, metric: payload.metric }, changeId);
-      return this.#submitKnowledgeProposal({ ...args, kind, operation, document: payload[kind] }, changeId);
+      if (kind === "asset") return this.#submitAssetCreation({ ...args, asset: payload.asset }, changeId, preview);
+      if (kind === "metric") return this.#submitMetricProposal({ ...args, operation, metric: payload.metric }, changeId, preview);
+      return this.#submitKnowledgeProposal({ ...args, kind, operation, document: payload[kind] }, changeId, preview);
     }
     const idKey = kind + "_id";
     const target = payload[idKey];
@@ -1331,9 +1516,9 @@ export class KnowledgeStore {
     }
     requireText(target, source, "/" + idKey, "BATCH_ITEM_INVALID");
     const { proposal } = payload;
-    if (kind === "asset") return this.#submitAssetUpdate({ ...args, assetId: target, proposal, columnPatch: payload.column_patch }, undefined, changeId);
-    if (kind === "metric") return this.#submitMetricProposal({ ...args, operation, metricId: target, proposal }, changeId);
-    return this.#submitKnowledgeProposal({ ...args, kind, operation, documentId: target, proposal }, changeId);
+    if (kind === "asset") return this.#submitAssetUpdate({ ...args, assetId: target, proposal, columnPatch: payload.column_patch }, undefined, changeId, preview);
+    if (kind === "metric") return this.#submitMetricProposal({ ...args, operation, metricId: target, proposal }, changeId, preview);
+    return this.#submitKnowledgeProposal({ ...args, kind, operation, documentId: target, proposal }, changeId, preview);
   }
 
   getAssetUpdate(id: string): AssetUpdateRecord | undefined {
@@ -1360,7 +1545,7 @@ export class KnowledgeStore {
     });
   }
 
-  #submitAssetUpdate(input: AssetUpdateInput, owner?: { by: string; owner: true }, reservedId?: string): AssetUpdateRecord {
+  #submitAssetUpdate(input: AssetUpdateInput, owner?: { by: string; owner: true }, reservedId?: string, preview?: ProposalPreview): AssetUpdateRecord {
     const source = this.#directory("change");
     const code = "ASSET_UPDATE_METADATA";
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset update proposal", code);
@@ -1378,7 +1563,7 @@ export class KnowledgeStore {
     }
 
     return this.#writeProposal(reservedId, () => {
-      const entries = this.#read("change");
+      const entries = this.#read("change", preview?.baseline);
       const updates = entries.entries.map(asChange).filter(isAssetUpdateProposal);
       const previous = requestId === undefined ? undefined : updates.find((record) =>
         record.request_id === requestId && record.dsh_session_id === dshSessionId && record.proposer === proposer);
@@ -1399,7 +1584,7 @@ export class KnowledgeStore {
           throw storageError("change", priorEntry.source, "ASSET_UPDATE_REPLACEMENT_CONFLICT", "只能替代同一资产的待审提案。");
         }
       }
-      const existing = this.#read("asset").byId.get(assetId)?.[0];
+      const existing = this.#read("asset", preview?.baseline).byId.get(assetId)?.[0];
       if (!existing) {
         throw storageError("asset", this.#directory("asset"), "ASSET_UPDATE_TARGET_MISSING", `Asset "${assetId}" does not exist`);
       }
@@ -1426,12 +1611,14 @@ export class KnowledgeStore {
         throw storageError("asset", existing.source, "ASSET_UPDATE_NO_CHANGE", "替代提案必须包含有效改动。");
       }
       const changeWrite = this.#projection("change", record.id + ".yaml", record, reviewYaml);
-      requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#validateProjection(changeWrite);
-      this.#validateProjection(this.#projection("asset", existing.fileName, candidate, reviewYaml));
-      this.#publish(changeWrite, "create");
+      if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
+      this.#verifyProposalProjection(changeWrite, preview);
+      const documentWrite = this.#projection("asset", existing.fileName, candidate, reviewYaml);
+      this.#verifyProposalProjection(documentWrite, preview);
+      if (preview) preview.candidate = parse(documentWrite.text) as JsonObject;
+      else this.#publish(changeWrite, "create");
       return parse(changeWrite.text) as AssetUpdateRecord;
-    });
+    }, preview);
   }
 
   preflightAssetUpdate(id: string, candidate?: unknown, draftBase?: unknown): AssetUpdatePreflight {
@@ -1481,10 +1668,7 @@ export class KnowledgeStore {
   }
 
   listWorkbenchChanges(): ChangeRecord[] {
-    return this.#read("change").entries.map(asChange).filter((record) =>
-      isAssetCreation(record) || isAssetUpdateProposal(record) || isMetricProposal(record) || isAssetEdit(record) ||
-      isKnowledgeProposal(record) || isKnowledgeEdit(record) || record.import_fields !== undefined || isMaintenanceRecord(record) ||
-      isLineageAttachment(record));
+    return this.#read("change").entries.map(asChange).filter(isWorkbenchChange);
   }
 
   listDocumentHistory(kind: ChangeDocumentType, id: string): ChangeRecord[] {
@@ -1643,7 +1827,7 @@ export class KnowledgeStore {
     return this.#submitForAutomaticReview((id) => this.#submitKnowledgeProposal({ ...input, proposer: assistant }, id));
   }
 
-  #submitKnowledgeProposal(input: KnowledgeProposalInput, reservedId?: string): KnowledgeProposalRecord {
+  #submitKnowledgeProposal(input: KnowledgeProposalInput, reservedId?: string, preview?: ProposalPreview): KnowledgeProposalRecord {
     const source = this.#directory("change");
     const code = "KNOWLEDGE_PROPOSAL_METADATA";
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected a knowledge proposal", code);
@@ -1666,17 +1850,17 @@ export class KnowledgeStore {
     })));
 
     return this.#writeProposal(reservedId, () => {
-      const changes = this.#read("change");
+      const changes = this.#read("change", preview?.baseline);
       if (changes.entries.map(asChange).some((record) => isKnowledgeProposal(record) &&
           record.document.type === kind && record.document.id === target &&
           (record.status === "pending" || record.status === "applying"))) {
         throw storageError("change", source, "KNOWLEDGE_PROPOSAL_PENDING", `"${target}" already has an open proposal`);
       }
-      const existing = this.#read(kind).byId.get(target)?.[0];
+      const existing = this.#read(kind, preview?.baseline).byId.get(target)?.[0];
       if (operation === "update" && !existing) {
         throw this.#knowledgeConflict(kind, "KNOWLEDGE_BASE_CONFLICT", "The proposal target does not exist");
       }
-      const now = this.#nextChangeTime();
+      const now = this.#nextChangeTime(changes.entries);
       const common = {
         schema_version: "1.0", id: reservedId ?? generateUlid(now), document: { type: kind, id: target },
         workflow: "knowledge-proposal", status: "pending", origin: "agent", proposer, rationale, proposal,
@@ -1687,14 +1871,15 @@ export class KnowledgeStore {
         ? { ...common, operation, proposal_base: existing.document }
         : { ...common, operation: "create" };
       const candidate = this.#validateDocument(kind, knowledgeProposalCandidate(record));
-      const documentWrite = this.#knowledgeDocumentWrite(kind, target, operation, record.proposal_base, candidate);
-      if (documentWrite) this.#validateProjection(documentWrite);
+      const documentWrite = this.#knowledgeDocumentWrite(kind, target, operation, record.proposal_base, candidate, false, preview?.baseline);
+      if (documentWrite) this.#verifyProposalProjection(documentWrite, preview);
       const changeWrite = this.#projection("change", record.id + ".yaml", record, knowledgeYaml);
-      requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#validateProjection(changeWrite);
-      this.#publish(changeWrite, "create");
+      if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
+      this.#verifyProposalProjection(changeWrite, preview);
+      if (preview) preview.candidate = documentWrite ? parse(documentWrite.text) as JsonObject : candidate;
+      else this.#publish(changeWrite, "create");
       return record;
-    });
+    }, preview);
   }
 
   reviewKnowledgeProposal(kind: KnowledgeProposalKind, id: string, input: AssetCreationReviewInput,
@@ -1811,14 +1996,14 @@ export class KnowledgeStore {
   }
 
   #knowledgeDocumentWrite(kind: KnowledgeObjectKind, id: string, operation: ChangeOperation,
-    before: JsonObject | undefined, after: JsonObject, continuing = false): CatalogWrite | undefined {
+    before: JsonObject | undefined, after: JsonObject, continuing = false, baseline?: ProposalPreview["baseline"]): CatalogWrite | undefined {
     if (after.id !== id || (before && before.id !== id)) {
       throw this.#knowledgeConflict(kind, "KNOWLEDGE_IDENTITY", "The document ID must remain stable");
     }
     if (before && before.schema_version !== after.schema_version) {
       throw this.#knowledgeConflict(kind, "KNOWLEDGE_IDENTITY", "The schema version must remain stable", undefined, "/schema_version");
     }
-    const existing = this.#read(kind).byId.get(id)?.[0];
+    const existing = this.#read(kind, baseline).byId.get(id)?.[0];
     const fileName = existing?.fileName ?? fileNameFor(kind, id, after);
     if (continuing && existing && (operation === "update" || fileName === fileNameFor(kind, id, after)) &&
         isDeepStrictEqual(existing.document, after)) return undefined;
@@ -1826,7 +2011,7 @@ export class KnowledgeStore {
     if (operation === "create") {
       if (existing) throw this.#knowledgeConflict(kind, continuing ? "KNOWLEDGE_RECOVERY_CONFLICT" : "KNOWLEDGE_TARGET_CONFLICT",
         `"${id}" already exists`, existing.source);
-      requireUnoccupiedPath(kind, join(this.#directory(kind), fileName));
+      this.#requireProposalTargetAvailable(kind, fileName, baseline);
     } else if (!existing || !isDeepStrictEqual(existing.document, before)) {
       throw this.#knowledgeConflict(kind, continuing ? "KNOWLEDGE_RECOVERY_CONFLICT" : "KNOWLEDGE_BASE_CONFLICT",
         `Current document "${id}" does not match the stored baseline`, existing?.source);
@@ -1868,8 +2053,9 @@ export class KnowledgeStore {
     }
   }
 
-  #assetUpdatePlan(entry: CatalogEntry, record: AssetUpdateRecord, draft?: unknown, draftBase?: unknown): AssetUpdatePreflight {
-    const existing = this.#read("asset").byId.get(record.document.id)?.[0];
+  #assetUpdatePlan(entry: CatalogEntry, record: AssetUpdateRecord, draft?: unknown, draftBase?: unknown,
+    baseline?: ProposalPreview["baseline"]): AssetUpdatePreflight {
+    const existing = this.#read("asset", baseline).byId.get(record.document.id)?.[0];
     const before = existing?.document;
     const source = existing?.source ?? this.#directory("asset");
     let candidate = assetUpdateCandidate(record);
@@ -1921,7 +2107,7 @@ export class KnowledgeStore {
     const catalog: [KnowledgeKind, readonly CatalogEntry[]][] = [];
     const report = inspectCatalog(this.#root, this.#bundle, [write], undefined, (kind, entries) => {
       catalog.push([kind, entries]);
-    });
+    }, baseline);
     if (!report.ok) return invalid(report.diagnostics);
     const hash = createHash("sha256").update(JSON.stringify([record.id, existing.fileName, before]));
     for (const [kind, entries] of catalog) {
@@ -2043,7 +2229,7 @@ export class KnowledgeStore {
     return this.#submitForAutomaticReview((id) => this.#submitMetricProposal({ ...input, proposer: assistant }, id));
   }
 
-  #submitMetricProposal(input: MetricProposalInput, reservedId?: string): MetricProposalRecord {
+  #submitMetricProposal(input: MetricProposalInput, reservedId?: string, preview?: ProposalPreview): MetricProposalRecord {
     const source = this.#directory("change");
     const code = "METRIC_PROPOSAL_METADATA";
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected a metric proposal", code);
@@ -2061,18 +2247,19 @@ export class KnowledgeStore {
     requireText(id, source, "/document/id", code);
 
     return this.#writeProposal(reservedId, () => {
-      const existing = this.#read("metric").byId.get(id)?.[0];
+      const existing = this.#read("metric", preview?.baseline).byId.get(id)?.[0];
       if (operation === "create" && existing) {
         throw storageError("metric", existing.source, "METRIC_PROPOSAL_TARGET_EXISTS", `Metric "${id}" already exists`);
       }
       if (operation === "update" && !existing) {
         throw storageError("metric", source, "METRIC_PROPOSAL_TARGET_MISSING", `Metric "${id}" does not exist`);
       }
-      if (this.listMetricProposals().some((record) =>
+      const changes = this.#read("change", preview?.baseline);
+      if (changes.entries.map(asChange).filter(isMetricProposal).some((record) =>
         record.document.id === id && (record.status === "pending" || record.status === "applying"))) {
         throw storageError("change", source, "METRIC_PROPOSAL_PENDING", `Metric "${id}" already has an open proposal`);
       }
-      const now = this.#nextChangeTime();
+      const now = this.#nextChangeTime(changes.entries);
       const common = {
         schema_version: "1.0", id: reservedId ?? generateUlid(now), document: { type: "metric", id },
         status: "pending", origin: "agent", proposer, rationale, proposal, dsh_session_id: dshSessionId,
@@ -2085,14 +2272,16 @@ export class KnowledgeStore {
       this.#validateDocument("change", record);
       const candidate = this.#validateDocument("metric", metricProposalCandidate(record));
       const fileName = existing?.fileName ?? fileNameFor("metric", id, candidate);
-      if (!existing) requireUnoccupiedPath("metric", join(this.#directory("metric"), fileName));
+      if (!existing) this.#requireProposalTargetAvailable("metric", fileName, preview?.baseline);
       const changeWrite = this.#projection("change", record.id + ".yaml", record, reviewYaml);
-      requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#validateProjection(this.#projection("metric", fileName, candidate, reviewYaml));
-      this.#validateProjection(changeWrite);
-      this.#publish(changeWrite, "create");
+      if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
+      const documentWrite = this.#projection("metric", fileName, candidate, reviewYaml);
+      this.#verifyProposalProjection(documentWrite, preview);
+      this.#verifyProposalProjection(changeWrite, preview);
+      if (preview) preview.candidate = parse(documentWrite.text) as JsonObject;
+      else this.#publish(changeWrite, "create");
       return parse(changeWrite.text) as MetricProposalRecord;
-    });
+    }, preview);
   }
 
   approveMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {
@@ -2303,9 +2492,9 @@ export class KnowledgeStore {
     return applied;
   }
 
-  #checkAssetTarget(id: string, write: CatalogWrite, recoverySnapshot?: JsonObject): CatalogEntry | undefined {
+  #checkAssetTarget(id: string, write: CatalogWrite, recoverySnapshot?: JsonObject, baseline?: ProposalPreview["baseline"]): CatalogEntry | undefined {
     const directory = this.#directory("asset");
-    const entries = this.#read("asset").byId.get(id) ?? [];
+    const entries = this.#read("asset", baseline).byId.get(id) ?? [];
     const existing = entries[0];
     if (existing) {
       if (!recoverySnapshot) {
@@ -2317,12 +2506,21 @@ export class KnowledgeStore {
       }
       return existing;
     }
-    requireUnoccupiedPath("asset", join(directory, write.fileName));
+    this.#requireProposalTargetAvailable("asset", write.fileName, baseline);
   }
 
-  #read(kind: KnowledgeKind) {
-    requireDirectory(this.#directory(kind), kind);
-    const scan = scanDocuments(this.#root, kind, this.#bundle);
+  #requireProposalTargetAvailable(kind: KnowledgeKind, fileName: string, baseline?: ProposalPreview["baseline"]) {
+    const target = join(this.#directory(kind), fileName);
+    const names = baseline?.get(kind)?.directoryNames;
+    if (!names) return requireUnoccupiedPath(kind, target);
+    const occupied = process.platform === "win32" ? names.some((name) => name.toLowerCase() === fileName.toLowerCase()) :
+      names.includes(fileName);
+    if (occupied) throw storageError(kind, target, "STORAGE_PATH_OCCUPIED", "The target path is occupied");
+  }
+
+  #read(kind: KnowledgeKind, baseline?: ProposalPreview["baseline"]) {
+    if (!baseline) requireDirectory(this.#directory(kind), kind);
+    const scan = scanDocuments(this.#root, kind, this.#bundle, undefined, undefined, baseline?.get(kind));
     if (scan.diagnostics.length) throw new KnowledgeStorageError(scan.diagnostics);
     for (const [id, matches] of scan.byId) {
       if (matches.length > 1) throw this.#duplicate(kind, id, matches);
@@ -2379,15 +2577,20 @@ export class KnowledgeStore {
   }
 
   #validateProjection(input: CatalogWrite | CatalogWrite[], candidateSource?: string,
-    removal?: Pick<CatalogWrite, "kind" | "fileName">, ignoreDiagnostic?: (item: CatalogDiagnostic) => boolean): void {
+    removal?: Pick<CatalogWrite, "kind" | "fileName">, ignoreDiagnostic?: (item: CatalogDiagnostic) => boolean,
+    baseline?: ProposalPreview["baseline"]): void {
     const writes = Array.isArray(input) ? input : [input];
-    const report = inspectCatalog(this.#root, this.#bundle, writes, removal);
+    const report = inspectCatalog(this.#root, this.#bundle, writes, removal, undefined, baseline);
     const diagnostics = ignoreDiagnostic ? report.diagnostics.filter((item) => !ignoreDiagnostic(item)) : report.diagnostics;
     if (diagnostics.length) {
       const candidate = writes.find(({ kind }) => kind !== "change");
       const projectedSource = candidate && join(this.#directory(candidate.kind), candidate.fileName);
       throw new KnowledgeStorageError(diagnostics, undefined, projectedSource ?? candidateSource);
     }
+  }
+
+  #verifyProposalProjection(write: CatalogWrite, preview?: ProposalPreview) {
+    this.#validateProjection(write, undefined, undefined, undefined, preview?.baseline);
   }
 
   #publish({ kind, fileName, text }: CatalogWrite, operation: "create" | "replace"): void {
@@ -2409,9 +2612,9 @@ export class KnowledgeStore {
     });
   }
 
-  #writeProposal<T>(reservedId: string | undefined, write: () => T): T {
-    // Only the managed submission methods pass a reserved ID, while holding the catalog lock.
-    return reservedId ? write() : this.#withCatalogWrite(write);
+  #writeProposal<T>(reservedId: string | undefined, prepare: () => T, preview?: ProposalPreview): T {
+    // Managed submissions already hold the lock. Preflight projects into its in-memory baseline.
+    return reservedId || preview ? prepare() : this.#withCatalogWrite(prepare);
   }
 
   #write(operation: "create" | "replace", kind: KnowledgeKind, document: unknown, expectedId?: string): void {

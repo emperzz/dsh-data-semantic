@@ -12,6 +12,7 @@ import { assetImportTool } from './asset-import-tool.ts';
 import { assetUpdateTool, withdrawAssetUpdateTool } from './asset-update-tool.ts';
 import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
+import { knowledgeDiscoveryTools } from './knowledge-discovery-tools.ts';
 import { proposalBatchTool } from './proposal-batch-tool.ts';
 import {
   assetCreationsPath, assetImportsPath, lineageAttachmentsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
@@ -519,6 +520,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(withdrawAssetUpdateTool(store));
   ctx.tools.register(metricProposalTool(store));
   for (const kind of ['field', 'domain'] as const) ctx.tools.register(knowledgeProposalTool(store, kind));
+  for (const tool of knowledgeDiscoveryTools(store)) ctx.tools.register(tool);
   for (const [kind, path] of [['asset', assetCreationsPath], ['asset-update', assetUpdatesPath],
     ['metric', metricProposalsPath], ['field', knowledgeProposalPaths.field], ['domain', knowledgeProposalPaths.domain]] as const) {
     ctx.connection.fetch.register({
