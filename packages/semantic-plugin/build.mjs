@@ -14,6 +14,10 @@ await Promise.all(resources.map(async (file) => {
   await copyFile(join(schema, file), target);
 }));
 
+await mkdir(join('lib', 'skills'), { recursive: true });
+await Promise.all((await readdir('skills')).filter((file) => file.endsWith('.md')).map((file) =>
+  copyFile(join('skills', file), join('lib', 'skills', file))));
+
 await build({
   entryPoints: ['src/host.ts'],
   outfile: 'lib/host.js',

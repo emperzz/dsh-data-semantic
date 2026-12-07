@@ -1,7 +1,11 @@
-import { basename, isAbsolute } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-client-connection';
+import { resolveDshHome } from '@deepseek-ai/dsh-home-paths';
+import type {} from '@deepseek-ai/dsh-plugin-manager/types';
+import type {} from '@deepseek-ai/dsh-session';
 import {
   assetUpdateCandidate, generateUlid, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, KnowledgeStore,
   KnowledgeStorageError, loadSchemaBundle, metricProposalCandidate, type ChangeRecord, type KnowledgeProposalKind,
@@ -14,6 +18,8 @@ import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
 import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discovery-tools.ts';
 import { proposalBatchTool } from './proposal-batch-tool.ts';
+import { ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
+import { managedSkillsPath } from './skill-api.ts';
 import {
   assetCreationsPath, assetImportsPath, lineageAttachmentsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
   type AssetUpdateCheck, type AssetUpdateDetail, type AssetUpdateRequest, type AssetUpdateSummary, type AssetEditorDetail,
@@ -546,6 +552,24 @@ export function apply(ctx: Context, config: Config): void {
   }
   const schemaDir = fileURLToPath(new URL('./schema/', import.meta.url));
   const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
+
+  ctx.inject(['skills'], (scope) => {
+    const defaults = new Map(['asset-maintenance', 'domain-knowledge', 'source-library', 'proposal-tools']
+      .map((id) => [id, readFileSync(new URL('./skills/' + id + '.md', import.meta.url), 'utf8')]));
+    const skills = new ManagedSkills(join(resolveDshHome(), 'semantic-skills'), defaults);
+    const invalidate = registerManagedSkills(scope.skills, skills);
+    scope.on('session/event', (_session, event) => {
+      if (event.type === 'turn/start') invalidate();
+    });
+    scope.connection.fetch.register({
+      path: '/' + managedSkillsPath, methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: (request) => managedSkillsRequest(request, skills, () => {
+        invalidate();
+        // RC.5's native composer refreshes its cached slash catalog on this forwarded plugin event.
+        scope.emit('plugin-manager/changed', { reason: 'plugin' });
+      }),
+    });
+  });
 
   ctx.tools.register(assetProposalTool(store));
   ctx.tools.register(assetImportTool(store));

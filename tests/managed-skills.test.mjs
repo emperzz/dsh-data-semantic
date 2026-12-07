@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { ManagedSkills, managedSkillsRequest, registerManagedSkills } from '../packages/semantic-plugin/src/managed-skills.ts';
+
+function fixture(t) {
+  const home = mkdtempSync(join(tmpdir(), 'managed-skills-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, 'skills');
+  const defaults = new Map([['sample', '---\nname: 默认技能\ndescription: 测试默认\n---\nDefault body\n']]);
+  return { home, dir, defaults, store: new ManagedSkills(dir, defaults) };
+}
+
+const draft = { name: '订单知识', description: '核对已发布知识', body: '# 示例\n\n完成。\n', enabled: true };
+
+test('managed Markdown survives reload and guards duplicate or stale writes', (t) => {
+  const { dir, store, defaults } = fixture(t);
+  assert.equal(store.list()[0].id, 'sample');
+  assert.throws(() => readdirSync(dir), { code: 'ENOENT' });
+  const saved = store.create('custom.skill', draft);
+  assert.equal(saved.body, draft.body);
+  assert.match(readFileSync(join(dir, 'custom.skill.md'), 'utf8'), /^---\n/u);
+  assert.throws(() => store.create('custom.skill', draft), { code: 'SKILL_EXISTS' });
+  assert.throws(() => store.create('../outside', draft), { code: 'SKILL_INVALID' });
+  assert.throws(() => store.create('con.foo', draft), { code: 'SKILL_INVALID' });
+  assert.throws(() => store.update(saved.id, saved.version, { ...draft, description: 'first\nsecond' }), { code: 'SKILL_INVALID' });
+  const edited = store.update(saved.id, saved.version, { ...draft, enabled: false, body: 'changed' });
+  assert.throws(() => store.remove(saved.id, saved.version), { code: 'SKILL_STALE' });
+  const restarted = new ManagedSkills(dir, defaults);
+  assert.deepEqual(restarted.get(saved.id), edited);
+  assert.equal(Object.hasOwn(restarted.list().find(({ id }) => id === saved.id), 'body'), false);
+  restarted.remove(edited.id, edited.version);
+  assert.equal(store.get(saved.id), undefined);
+});
+
+test('a deleted default stays deleted across restart, and malformed files remain removable', (t) => {
+  const { dir, defaults, store } = fixture(t);
+  const original = store.get('sample');
+  store.update(original.id, original.version, { ...draft, body: 'override' });
+  assert.equal(new ManagedSkills(dir, defaults).get('sample').body, 'override');
+  store.remove('sample', store.get('sample').version);
+  assert.deepEqual(new ManagedSkills(dir, defaults).list(), []);
+  assert.equal(store.create('sample', draft).body, draft.body);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'bad.md'), 'not frontmatter');
+  const invalid = store.list().find(({ id }) => id === 'bad');
+  writeFileSync(join(dir, 'Bad Name.md'), 'noncanonical id');
+  const invalidId = store.list().find(({ id }) => id === 'Bad Name');
+  assert.equal(invalidId.status, 'invalid');
+  store.remove(invalidId.id, invalidId.version);
+  assert.equal(store.get(invalidId.id), undefined);
+  assert.equal(invalid.status, 'invalid');
+  assert.ok(invalid.error);
+  assert.throws(() => store.update(invalid.id, invalid.version, draft), { code: 'SKILL_INVALID' });
+  store.remove(invalid.id, invalid.version);
+  assert.equal(store.get('bad'), undefined);
+});
+
+test('native provider advertises summaries and rereads current enabled content', async (t) => {
+  const { store } = fixture(t);
+  let implementation;
+  let revisions = 0;
+  const invalidated = registerManagedSkills({ registerProvider(create) {
+    implementation = create({ signal: new AbortController().signal, invalidate: () => revisions++ });
+    return () => undefined;
+  } }, store);
+  const records = ['a.b', 'a_b', 'a-b', 'id-612e62'].map((id) => store.create(id, draft));
+  invalidated();
+  assert.equal(revisions, 1);
+  const candidates = await implementation.list({});
+  assert.equal(new Set(candidates.map(({ name }) => name)).size, 5);
+  assert.equal(store.create('compact', draft).invocationName, 'semantic-compact');
+  const item = candidates.find(({ locator }) => locator === records[0].id);
+  assert.match(item.description, /订单知识.*核对/u);
+  assert.equal(Object.hasOwn(item, 'content'), false);
+  assert.equal((await implementation.get(item, {})).content, draft.body);
+  const updated = store.update(records[0].id, records[0].version, { ...draft, body: 'updated' });
+  assert.equal((await implementation.get(item, {})).content, 'updated');
+  store.update(updated.id, updated.version, { ...draft, enabled: false });
+  assert.equal(await implementation.get(item, {}), undefined);
+  assert.equal((await implementation.list({})).some(({ name }) => name === item.name), false);
+});
+
+test('the management endpoint separates summaries from bodies and invalidates only after a successful mutation', async (t) => {
+  const { store } = fixture(t);
+  let changes = 0;
+  const base = 'http://localhost/api/semantic-workbench.skills';
+  const request = (url = base, init) => managedSkillsRequest(new Request(url, init), store, () => changes++);
+  const post = (payload) => request(base, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  const create = { operation: 'create', id: 'my-skill', draft };
+  assert.equal((await request(base, { method: 'POST', body: JSON.stringify(create) })).status, 415);
+  assert.equal((await post({ ...create, id: '../next' })).status, 422);
+  const response = await post(create);
+  assert.equal(response.status, 201);
+  const record = await response.json();
+  assert.equal((await post(create)).status, 409);
+  assert.equal((await post({ operation: 'update', id: record.id, version: 'wrong', draft })).status, 409);
+  assert.equal(changes, 1);
+
+  const list = await (await request()).json();
+  assert.equal(Object.hasOwn(list.find(({ id }) => id === record.id), 'body'), false);
+  const detail = await request(base + '?id=my-skill');
+  assert.equal(detail.headers.get('cache-control'), 'no-store');
+  assert.equal((await detail.json()).body, draft.body);
+  assert.equal((await post({ operation: 'delete', id: record.id, version: record.version })).status, 200);
+  assert.equal((await request(base + '?id=my-skill')).status, 404);
+  assert.equal(changes, 2);
+});

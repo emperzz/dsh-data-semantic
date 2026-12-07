@@ -8,9 +8,10 @@ import { AssistantObjectActions } from './ask-assistant.tsx';
 import { AssetDirectory } from './asset-directory.tsx';
 import { ChangeList } from './changes.tsx';
 import { KnowledgeObjectDirectory } from './knowledge-object-directory.tsx';
+import { ManagedSkillsPane } from './managed-skills.tsx';
 
 const objectTabs = { field: '字段', metric: '指标', domain: '领域知识' };
-const tabs = { assets: '资产', ...objectTabs, changes: '变更' };
+const tabs = { assets: '资产', ...objectTabs, changes: '变更', skills: '技能' };
 type Tab = keyof typeof tabs;
 export const workbenchPanelId = 'semantic-workbench' as MainPanelId;
 
@@ -75,6 +76,7 @@ export function WorkbenchPanel({ openConversation, openSourceSession, askAboutOb
           <ObjectPane kind={kind} selectedTab={active && tab === kind} revision={objectRevision} onOpenChange={openChange}
             onOpenConversation={openConversation} onOpenAsset={openAsset} />
         </div>)}
+      {visited.has('skills') && <div className="sw-pane" hidden={tab !== 'skills'}><ManagedSkillsPane /></div>}
       {visited.has('changes') && <div className="sw-pane" hidden={tab !== 'changes'}>
         <ChangeList active={active && tab === 'changes'} selected={change} onSelect={selectChange}
           type={type} setType={setType} status={status} setStatus={setStatus} onOpenConversation={openConversation}

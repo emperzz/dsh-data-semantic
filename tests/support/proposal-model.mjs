@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 
 // Exchange Messages SSE with the real DSH model adapter using synthetic data.
-export async function proposalModel(t, proposals, toolName = 'submit_asset_creation', matches = (text, key) => text === key) {
+export async function proposalModel(t, proposals, toolName = 'submit_asset_creation', matches = (text, key) => text === key, observe) {
   const turns = [];
   const results = [];
   const errors = [];
@@ -14,6 +14,7 @@ export async function proposalModel(t, proposals, toolName = 'submit_asset_creat
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      observe?.(body);
       const content = body.messages.at(-1)?.content;
       const blocks = Array.isArray(content) ? content : [{ type: 'text', text: content }];
       const key = Object.keys(proposals).find((key) => blocks.some(({ type, text }) => type === 'text' && matches(text, key)));
