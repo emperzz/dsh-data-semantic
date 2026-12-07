@@ -1,0 +1,341 @@
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { AssetUpdateActor } from "../changes/asset-update.ts";
+import { PROPOSAL_KEYS } from "../changes/keys.ts";
+import type {
+  AutoReviewPolicy, AutoReviewPolicyInput, ProposalBatchItem, ProposalBatchResult, ProposalDiagnostic, StoredProposalBatch,
+} from "../changes/proposal-batch.ts";
+import type { ChangeEvidence, ChangeRecord } from "../changes/types.ts";
+import { generateUlid } from "../changes/ulid.ts";
+import { isPlainObject, type JsonObject } from "../document.ts";
+import { publishYaml } from "../fs/atomic-write.ts";
+import { readYamlDirectory, type YamlDirectoryScan } from "../fs/yaml-directory.ts";
+import type { KnowledgeKind } from "../validation/candidate.ts";
+import type { CatalogEntry } from "./scan.ts";
+import type { AssetCreationStore } from "./store-asset-creation.ts";
+import type { AssetUpdateStore } from "./store-asset-update.ts";
+import { CatalogCore } from "./store-core.ts";
+import type { KnowledgeObjectStore } from "./store-knowledge-object.ts";
+import type { MetricProposalStore } from "./store-metric-proposal.ts";
+import {
+  asChange, assistant, invalidMetadata, knowledgeKinds, proposalDiagnostics, requireDirectory, requireText, storageError,
+  KnowledgeStorageError, type ProposalPreview,
+} from "./store-shared.ts";
+
+const batchIdPattern = /^[a-f0-9]{64}$/u;
+const policyDimensions = new Set<string>(PROPOSAL_KEYS.asset);
+const proposalBatchLimit = 50;
+
+function storedJson<T>(path: string): T | undefined {
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return undefined;
+    if (!stat.isFile()) throw new Error("Expected a regular file");
+    return JSON.parse(readFileSync(path, "utf8")) as T;
+  } catch (error) {
+    throw storageError("catalog", path, "STORAGE_WORKBENCH_STATE", "Cannot read workbench state", error);
+  }
+}
+
+function retryableProposal(diagnostics: ProposalDiagnostic[]) {
+  return diagnostics.some(({ code }) => code?.startsWith("STORAGE_") || code?.endsWith("_PENDING") ||
+    code?.endsWith("_TARGET_MISSING") || code?.endsWith("_TARGET_EXISTS") || code?.endsWith("_BASE_CONFLICT") ||
+    ["CATALOG_BUSY", "CATALOG_MISSING_REFERENCE", "CATALOG_MISSING_FIELD", "CATALOG_MISSING_METRIC", "CHANGE_NOT_SETTLED",
+      "CATALOG_LINEAGE_CYCLE", "DOMAIN_UNKNOWN_RELATED_CARD", "FIELD_DUPLICATE_NAME", "KNOWLEDGE_TARGET_CONFLICT", "METRIC_UNKNOWN_FIELD",
+      "METRIC_UNKNOWN_METRIC", "METRIC_DEPENDENCY_INVALID", "METRIC_DEPENDENCY_CYCLE", "METRIC_DUPLICATE_NAME",
+      "METRIC_DUPLICATE_DERIVATION"].includes(code ?? ""));
+}
+
+function normalizeBatchInput(value: unknown): unknown {
+  // The persisted request and the request used for validation must have identical JSON semantics.
+  return JSON.parse(JSON.stringify(value, (_key, item: unknown) => {
+    if (item === undefined || typeof item === "function" || typeof item === "symbol" ||
+        (typeof item === "number" && !Number.isFinite(item))) throw new Error("Expected a JSON value");
+    return item;
+  }));
+}
+
+function isPolicyInput(value: unknown): value is AutoReviewPolicyInput {
+  return isPlainObject(value) && Object.keys(value).length === 1 && typeof value.enabled === "boolean";
+}
+
+function isLegacyPolicyInput(value: unknown): boolean {
+  if (!isPlainObject(value) || Object.keys(value).some((key) => !["enabled", "operation", "assetIds", "dimensions"].includes(key))) return false;
+  const { enabled, operation, assetIds, dimensions } = value;
+  return typeof enabled === "boolean" && operation === "update" &&
+    Array.isArray(assetIds) && assetIds.every((id) => typeof id === "string" && id.length > 0 && id.trim() === id) &&
+    Array.isArray(dimensions) && dimensions.every((key) => policyDimensions.has(key)) &&
+    (!enabled || (assetIds.length > 0 && dimensions.length > 0));
+}
+
+function batchTarget(input: JsonObject): Pick<ProposalBatchItem, "document" | "operation"> {
+  const { kind, operation } = input;
+  if (kind !== "asset" && kind !== "field" && kind !== "domain" && kind !== "metric") return {};
+  if (operation !== "create" && operation !== "update") return {};
+  const doc = input[kind];
+  const id = operation === "create" ? isPlainObject(doc) && doc.id : input[kind + "_id"];
+  return typeof id === "string" && id.trim() ? { document: { type: kind, id }, operation } : {};
+}
+
+export interface BatchDependencies {
+  creations: AssetCreationStore;
+  metrics: MetricProposalStore;
+  knowledge: KnowledgeObjectStore;
+  updates: AssetUpdateStore;
+  tryAutomaticReview: (record: ChangeRecord) => ProposalDiagnostic[];
+}
+
+/** Proposal batches, their receipts, and the auto review policy record. */
+export class ProposalBatchStore {
+  readonly #core: CatalogCore;
+  readonly #deps: BatchDependencies;
+
+  constructor(core: CatalogCore, deps: BatchDependencies) {
+    this.#core = core;
+    this.#deps = deps;
+  }
+
+  getAutoReviewPolicy(): AutoReviewPolicy {
+    const path = join(this.#core.root, ".auto-review.json");
+    const saved = storedJson<AutoReviewPolicy>(path);
+    if (saved === undefined) return { enabled: false, version: null };
+    const { version, configuredBy, configuredAt, ...scope } = saved ?? {};
+    const current = isPolicyInput(scope);
+    if ((!current && !isLegacyPolicyInput(scope)) || typeof version !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/u.test(version) ||
+        typeof configuredBy !== "string" || !configuredBy.trim() || typeof configuredAt !== "string" ||
+        !Number.isFinite(Date.parse(configuredAt))) {
+      throw storageError("catalog", path, "STORAGE_AUTO_REVIEW_POLICY", "自动审批策略记录无效。");
+    }
+    return { enabled: current && scope.enabled, version, configuredBy, configuredAt };
+  }
+
+  saveAutoReviewPolicy(scope: unknown, version: string | null, actor: AssetUpdateActor): AutoReviewPolicy {
+    const path = join(this.#core.root, ".auto-review.json");
+    if (actor?.owner !== true || typeof actor.by !== "string" || !actor.by.trim()) {
+      throw storageError("catalog", path, "AUTO_REVIEW_AUTHORIZATION", "只有所有者可配置自动审批。");
+    }
+    const input = this.#core.copy("change", scope);
+    if (!isPolicyInput(input)) {
+      throw invalidMetadata(path, "/", "自动审批设置需要有效的启用状态。", "AUTO_REVIEW_POLICY_INVALID");
+    }
+    return this.#core.withCatalogWrite(() => {
+      if (this.getAutoReviewPolicy().version !== version) {
+        throw storageError("catalog", path, "AUTO_REVIEW_POLICY_CONFLICT", "策略已变化，请重新读取后保存。");
+      }
+      const now = Date.now();
+      const saved = { enabled: input.enabled, version: generateUlid(now), configuredBy: actor.by, configuredAt: new Date(now).toISOString() };
+      publishYaml(path, JSON.stringify(saved), version === null ? "create" : "replace");
+      return saved;
+    });
+  }
+
+  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[]): ProposalBatchResult {
+    const directory = join(this.#core.root, ".proposal-batches");
+    const invalid = (path: string, message: string) => invalidMetadata(directory, path, message, "BATCH_METADATA");
+    requireText(sessionId, directory, "/session", "BATCH_METADATA");
+    if (typeof requestId !== "string" || !requestId.trim() || requestId.length > 128 ||
+        !Array.isArray(entries) || entries.length < 1 || entries.length > proposalBatchLimit) {
+      throw invalid("/", "需提供批次键和 1 至 50 个条目。");
+    }
+    const input = this.#independentEntries(entries, directory);
+    const id = createHash("sha256").update(JSON.stringify([sessionId, requestId])).digest("hex");
+    return this.#core.withCatalogWrite(() => {
+      mkdirSync(directory, { recursive: true });
+      requireDirectory(directory, "change");
+      const existing = this.#readBatch(id);
+      if (existing) {
+        const original = new Map(existing.entries.map((entry) => [entry.key, entry.input]));
+        if (existing.sessionId !== sessionId || existing.requestId !== requestId || original.size !== input.length ||
+            input.some((entry) => !isDeepStrictEqual(original.get(entry.key), entry.input))) {
+          throw storageError("change", directory, "BATCH_REQUEST_CONFLICT", "此批次键已绑定其他条目内容。");
+        }
+        return this.#processBatch(existing);
+      }
+      const now = this.#core.nextChangeTime();
+      const batch: StoredProposalBatch = { id, sessionId, requestId, createdAt: new Date(now).toISOString(),
+        entries: input.map((entry) => ({ ...entry, changeId: generateUlid(now) })) };
+      this.#writeBatch(batch, "create");
+      return this.#processBatch(batch);
+    });
+  }
+
+  #independentEntries(entries: unknown, source: string) {
+    const invalid = (path: string, message: string) => invalidMetadata(source, path, message, "BATCH_METADATA");
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > proposalBatchLimit) {
+      throw invalid("/entries", "需提供 1 至 50 个条目。");
+    }
+    let normalized: unknown;
+    try {
+      normalized = normalizeBatchInput(entries);
+    } catch {
+      throw invalid("/entries", "批次条目必须使用 JSON 数据。");
+    }
+    if (!Array.isArray(normalized)) throw invalid("/entries", "批次条目必须是数组。");
+    const keys = new Set<string>();
+    return normalized.map((entry, index) => {
+      if (!isPlainObject(entry) || typeof entry.key !== "string" || !entry.key.trim() ||
+          entry.key.length > 128 || keys.has(entry.key)) {
+        throw invalid("/entries/" + index + "/key", "批次内每个条目都需要唯一的条目键。");
+      }
+      keys.add(entry.key);
+      return { key: entry.key, input: entry };
+    });
+  }
+
+  validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false) {
+    const baseline = this.proposalBaseline();
+    return this.#previewIndependentEntry(input, baseline, includeCandidate);
+  }
+
+  validateKnowledgeProposalBatch(entries: unknown, includeCandidate = false) {
+    const items = this.#independentEntries(entries, this.#core.directory("change"));
+    const baseline = this.proposalBaseline();
+    return { items: items.map(({ key, input }) => ({ key, ...this.#previewIndependentEntry(input, baseline, includeCandidate) })) };
+  }
+
+  proposalBaseline() {
+    return new Map(knowledgeKinds.map((kind): [KnowledgeKind, YamlDirectoryScan] => {
+      const directory = this.#core.directory(kind);
+      requireDirectory(directory, kind);
+      return [kind, readYamlDirectory(directory, kind)];
+    }));
+  }
+
+  #previewIndependentEntry(input: JsonObject, baseline: ProposalPreview["baseline"], includeCandidate: boolean) {
+    const target = batchTarget(input);
+    const preview: ProposalPreview = { baseline };
+    try {
+      const record = this.#submitBatchEntry("candidate-preflight", { input }, preview);
+      return { ...target, document: record.document, ok: true, diagnostics: [],
+        ...(includeCandidate && preview.candidate ? { candidate: preview.candidate } : {}) };
+    } catch (error) {
+      if (!(error instanceof KnowledgeStorageError)) throw error;
+      return { ...target, ok: false, diagnostics: error.diagnostics };
+    }
+  }
+
+  listProposalBatches(): ProposalBatchResult[] {
+    const directory = join(this.#core.root, ".proposal-batches");
+    if (!lstatSync(directory, { throwIfNoEntry: false })) return [];
+    requireDirectory(directory, "change");
+    const batches = readdirSync(directory).filter((file) => file.endsWith(".json") && batchIdPattern.test(file.slice(0, -5)))
+      .map((file) => this.#readBatch(file.slice(0, -5))).filter((batch) => batch !== undefined);
+    const records = this.#core.read("change").byId;
+    return batches.map((batch) => this.#batchResult(batch, records))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+  }
+
+  getProposalBatch(id: string): ProposalBatchResult | undefined {
+    const batch = this.#readBatch(id);
+    return batch && this.#batchResult(batch, this.#core.read("change").byId);
+  }
+
+  retryProposalBatchItem(id: string, key: string): ProposalBatchResult {
+    return this.#core.withCatalogWrite(() => {
+      const batch = this.#readBatch(id);
+      if (!batch?.entries.some((entry) => entry.key === key)) {
+        throw storageError("change", this.#core.root, "BATCH_NOT_FOUND", "找不到批次条目。");
+      }
+      return this.#processBatch(batch, key);
+    });
+  }
+
+  #readBatch(id: string): StoredProposalBatch | undefined {
+    if (!batchIdPattern.test(id)) return undefined;
+    const directory = join(this.#core.root, ".proposal-batches");
+    if (!lstatSync(directory, { throwIfNoEntry: false })) return undefined;
+    requireDirectory(directory, "change");
+    const path = join(directory, id + ".json");
+    const batch = storedJson<StoredProposalBatch>(path);
+    if (batch !== undefined && (batch?.id !== id || !Array.isArray(batch.entries))) {
+      throw storageError("change", path, "STORAGE_PROPOSAL_BATCH", "批次记录无效。");
+    }
+    return batch;
+  }
+
+  #writeBatch(batch: StoredProposalBatch, operation: "create" | "replace") {
+    publishYaml(join(this.#core.root, ".proposal-batches", batch.id + ".json"), JSON.stringify(batch), operation);
+  }
+
+  #batchResult(batch: StoredProposalBatch, records: ReadonlyMap<string, CatalogEntry[]>): ProposalBatchResult {
+    const { entries, ...summary } = batch;
+    const counts: ProposalBatchResult["counts"] = {};
+    const items = entries.map((entry): ProposalBatchItem => {
+      const stored = records.get(entry.changeId)?.[0];
+      const record = stored && asChange(stored);
+      if (record?.dsh_session_id === batch.sessionId && record.proposer === assistant && record.operation !== "delete") {
+        return { key: entry.key, status: record.status === "applied" && record.review?.automatic ? "automatic-applied" : record.status,
+          changeId: record.id, document: record.document, operation: record.operation, retryable: false,
+          diagnostics: record.status === "pending" || record.status === "applying" ? entry.reviewDiagnostics ?? [] : [] };
+      }
+      const target = batchTarget(entry.input);
+      if (entry.accepted || stored) return { ...target, key: entry.key, status: "failed", retryable: false,
+        diagnostics: [{ code: "BATCH_CHANGE_MISSING", message: "无法读取已受理的变更记录。" }] };
+      return { ...target, key: entry.key, status: entry.failure ? "failed" : "unsubmitted",
+        retryable: entry.failure?.retryable ?? true, diagnostics: entry.failure?.diagnostics ?? [] };
+    });
+    for (const { status } of items) counts[status] = (counts[status] ?? 0) + 1;
+    return { ...summary, counts, items };
+  }
+
+  #processBatch(batch: StoredProposalBatch, key?: string): ProposalBatchResult {
+    for (const entry of batch.entries) {
+      if ((key !== undefined && key !== entry.key) || entry.accepted || entry.failure?.retryable === false) continue;
+      const existing = this.#core.read("change").byId.get(entry.changeId)?.[0];
+      if (existing) {
+        // The proposal was published before its receipt. Its first decision, if any, is authoritative.
+        entry.accepted = true;
+        delete entry.failure;
+        this.#writeBatch(batch, "replace");
+        continue;
+      }
+      try {
+        const record = this.#submitBatchEntry(batch.sessionId, entry);
+        entry.accepted = true;
+        delete entry.failure;
+        if (record.id === entry.changeId) {
+          const diagnostics = this.#deps.tryAutomaticReview(record);
+          if (diagnostics.length) entry.reviewDiagnostics = diagnostics;
+        }
+      } catch (error) {
+        const diagnostics = proposalDiagnostics(error);
+        entry.failure = { diagnostics, retryable: retryableProposal(diagnostics) };
+      }
+      this.#writeBatch(batch, "replace");
+    }
+    return this.#batchResult(batch, this.#core.read("change").byId);
+  }
+
+  #submitBatchEntry(sessionId: string, { input, changeId }: { input: JsonObject; changeId?: string }, preview?: ProposalPreview): ChangeRecord {
+    const { key, kind, operation, rationale, evidence, ...payload } = input;
+    const source = this.#core.directory("change");
+    const invalid = (path: string, message: string) => invalidMetadata(source, path, message, "BATCH_ITEM_INVALID");
+    if (preview && (rationale !== undefined || evidence !== undefined)) {
+      throw invalid("/", "候选预检只接受文档和补丁参数。");
+    }
+    const reason = preview ? "Candidate preflight" : rationale;
+    requireText(reason, source, "/rationale", "BATCH_ITEM_INVALID");
+    const args = { rationale: reason, evidence: evidence as ChangeEvidence[] | undefined, proposer: assistant, dshSessionId: sessionId };
+    if (kind !== "asset" && kind !== "field" && kind !== "domain" && kind !== "metric") {
+      throw invalid("/kind", "请选择资产、字段、领域卡或指标。");
+    }
+    if (operation === "create" && Object.keys(payload).every((name) => name === kind)) {
+      if (kind === "asset") return this.#deps.creations.submitAssetCreation({ ...args, asset: payload.asset }, changeId, preview);
+      if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation, metric: payload.metric }, changeId, preview);
+      return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation, document: payload[kind] }, changeId, preview);
+    }
+    const idKey = kind + "_id";
+    const target = payload[idKey];
+    if (operation !== "update" || Object.keys(payload).some((name) =>
+      name !== idKey && name !== "proposal" && !(kind === "asset" && name === "column_patch"))) {
+      throw invalid("/", "条目含不适用于此提案的参数。");
+    }
+    requireText(target, source, "/" + idKey, "BATCH_ITEM_INVALID");
+    const { proposal } = payload;
+    if (kind === "asset") return this.#deps.updates.submitAssetUpdate({ ...args, assetId: target, proposal, columnPatch: payload.column_patch }, undefined, changeId, preview);
+    if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation, metricId: target, proposal }, changeId, preview);
+    return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation, documentId: target, proposal }, changeId, preview);
+  }
+}
