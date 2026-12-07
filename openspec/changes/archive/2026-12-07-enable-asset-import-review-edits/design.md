@@ -1,6 +1,6 @@
 ## Context
 
-参考 Myceloom `d0d8346` 的 `single-asset-import-review` 规格、`server/changes/asset-import.ts`、`web/src/components/review/AssetReviewEditor.tsx` 和 `ImportPreview.tsx`。对照列换绑、移除不可达草稿、依赖变化确认和应用后回查。当前 [`asset-import-review.tsx`](../../../packages/semantic-fullpage/src/asset-import-review.tsx) 提供待审预览和依赖确认；[`asset-import.ts`](../../../packages/semantic-core/src/changes/asset-import.ts) 和 `KnowledgeStore` 从原提案计算成员与恢复断言。
+参考 Myceloom `d0d8346` 的 `single-asset-import-review` 规格、`server/changes/asset-import.ts`、`web/src/components/review/AssetReviewEditor.tsx` 和 `ImportPreview.tsx`。对照列换绑、移除不可达草稿、依赖变化确认和应用后回查。当前 [`asset-import-review.tsx`](../../../../packages/semantic-fullpage/src/asset-import-review.tsx) 提供待审预览和依赖确认；[`asset-import.ts`](../../../../packages/semantic-core/src/changes/asset-import.ts) 和 `KnowledgeStore` 从原提案计算成员与恢复断言。
 
 ## Decisions
 
@@ -8,6 +8,8 @@
 2. 预览从修正资产的列出发，复用类型化引用收集遍历指标父级、公式、计算、窗口和筛选。仅可达的包内草稿进入发布计划，失去引用的草稿仍可在批准前重新绑定；最终没有任何新字段或指标时仍按具有原联合包身份的记录结算。预览显示诊断、原始与候选差异、成员增减及复用依赖的当前定义。
 3. 经过认证的预览返回服务端计算的确认依据，绑定原提案、规范化的候选、目标路径和实际复用依赖。编辑候选或复用依赖变化后重新预览；在写锁内重算并核对确认依据和完整投影。保留未编辑批准和自动审批路径，自动审批只处理原提交内容。
 4. 沿用联合包工作流标记和现行契约版本。有效编辑使用 `approved_with_edits`，在 `apply` 保存资产、可达成员、已确认依赖与实际目标。更新契约与目录校验以区分原始成员和实际发布成员。待结算和已应用历史均按批准快照显示成员。继续结算只读取原意图，复用多文件发布和同字节检测。
+
+全页适配沿用 DSH 的变更详情、编辑分区和会话侧栏。Myceloom 在待审页直接编辑并更新导入摘要，DSH 通过「编辑联合包」进入临时候选，再由「预览修正方案」读取服务端计划。包内编辑器覆盖已提交的草稿，引用选择器标明草稿和已发布定义。确认按现有 DSH 审阅控件集中展示，便于在同一处核对差异和依赖变化。结算详情继续展示成员路径和进度，并可展开原始提交与实际快照的差异。[对照与验收](verification.md)
 
 ## Alternatives considered
 

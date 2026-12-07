@@ -21,7 +21,7 @@ export type { CatalogDiagnostic, CatalogReport, CatalogRuleDiagnostic } from "./
 export { CHANGE_DOCUMENT_TYPES } from "./changes/types.ts";
 export type { ChangeDocumentType, ChangeEvidence, ChangeRecord, ImportDependency } from "./changes/types.ts";
 export { isAssetImport } from "./changes/asset-import.ts";
-export type { AssetImportInput, AssetImportPreview, AssetImportRecord } from "./changes/asset-import.ts";
+export type { AssetImportCandidate, AssetImportInput, AssetImportPreview, AssetImportRecord } from "./changes/asset-import.ts";
 export type { LineageCandidates, LineageDetail, LineagePreview, LineageRecord, LineageRequest } from "./changes/lineage-attachment.ts";
 export type { MaintenanceInput, MaintenancePreview, MaintenanceRecord, MaintenanceRequest } from "./changes/document-maintenance.ts";
 export type { AssetCreationInput, AssetCreationRecord, AssetCreationReviewInput } from "./changes/asset-creation.ts";

@@ -18,6 +18,7 @@ const orderCount = {
 const shipmentCount = { ...orderCount, id: '01K00000000000000000000005', name: '发货总数' };
 const manifestId = { ...orderId, id: '01K00000000000000000000006', name: 'manifest_id' };
 const manifestCount = { ...orderCount, id: '01K00000000000000000000007', name: '清单总数' };
+const refundId = { ...orderId, id: '01K00000000000000000000008', name: 'refund_id' };
 
 function table(name, columns) {
   return { schema_version: '4.1', id: `analytics.${name}`, database: 'analytics', table_name: name,
@@ -32,9 +33,10 @@ const shipments = table('shipments', [orderColumn, { name: 'shipment_id', data_t
   { name: 'order_total', data_type: 'bigint', metric_id: orderCount.id }]);
 const manifests = table('manifests', [orderColumn, { name: 'manifest_id', data_type: 'bigint', field_id: manifestId.id },
   { name: 'manifest_total', data_type: 'bigint', metric_id: manifestCount.id }]);
+const refunds = table('refunds', [orderColumn, { name: 'refund_id', data_type: 'bigint', field_id: refundId.id }]);
 
-test('locked DSH previews both asset import shapes, reconfirms changed dependencies and resumes interrupted publication',
-  { timeout: 120_000 }, async (t) => {
+test('locked DSH edits both asset import shapes, reconfirms changed dependencies and resumes edited publication',
+  { timeout: 180_000 }, async (t) => {
     const { home, start } = await hostFixture(t);
     const root = join(home, 'catalog');
     const store = new KnowledgeStore(root);
@@ -45,9 +47,11 @@ test('locked DSH previews both asset import shapes, reconfirms changed dependenc
       'shipments-import': { asset: shipments, fields: [shipmentId], metrics: [shipmentCount],
         rationale: '登记发货表及其统计口径', evidence: [{ source: 'ddl', locator: 'shipments.sql#L1' }] },
       'manifests-import': { asset: manifests, fields: [manifestId], metrics: [manifestCount], rationale: '登记清单及其统计口径' },
+      'refunds-import': { asset: refunds, fields: [refundId], metrics: [], rationale: '登记退款表和退款 ID' },
       'orders-create': { asset: orders, rationale: '单独登记已有字段的订单表' },
     }, (key) => key === 'orders-create' ? 'submit_asset_creation' : 'submit_asset_import');
-    const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'synthetic-import-browser-key' });
+    const environment = { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'synthetic-import-browser-key' };
+    const host = start(0, environment);
     const url = await host.ready;
     const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
     t.after(() => browser.close());
@@ -101,8 +105,8 @@ test('locked DSH previews both asset import shapes, reconfirms changed dependenc
       await changes.getByRole('button', { name: `${action} ${asset.id}`, exact: true }).click();
     }
 
-    async function verifyPublication(id, asset, field, metrics) {
-      await detail.getByText('已批准', { exact: true }).first().waitFor();
+    async function verifyPublication(id, asset, field, metrics, edited = false) {
+      await detail.getByText(edited ? '编辑后批准' : '已批准', { exact: true }).first().waitFor();
       await detail.getByText(id, { exact: true }).first().waitFor();
       assert.deepEqual(store.get('asset', asset.id), asset);
       const record = store.get('change', id);
@@ -119,6 +123,14 @@ test('locked DSH previews both asset import shapes, reconfirms changed dependenc
       return record;
     }
 
+    async function rebind(path, name) {
+      const trigger = detail.locator(`button[data-field-path="${path}"]`);
+      await trigger.locator('xpath=ancestor::details[1]/summary').click();
+      await trigger.press('Enter');
+      await detail.getByRole('list', { name: '可选引用' }).getByRole('button', { name: new RegExp(name) }).click();
+    }
+
+    const confirmation = detail.getByRole('checkbox', { name: '已核对修正方案', exact: true });
     const returnsProposal = await submit('returns-import', returns);
     await openProposal(returns);
     await group('目标资产').getByText(returns.id, { exact: true }).waitFor();
@@ -126,10 +138,26 @@ test('locked DSH previews both asset import shapes, reconfirms changed dependenc
     await group('拟新增指标').getByText('该包没有新增指标。', { exact: true }).waitFor();
     await group('复用的依赖').getByText(orderId.name, { exact: true }).waitFor();
     assert.equal(store.get('field', returnStatus.id), undefined);
-    await capture('field-only');
-    await decision('批准建档').click();
+    await decision('编辑联合包').click();
+    await rebind('/columns/1/field_id', orderId.name);
+    await decision('预览修正方案').click();
+    await group('移出的草稿').getByText(returnStatus.name, { exact: true }).waitFor();
+    await decision('取消编辑').click();
+    await group('拟新增字段').getByText(returnStatus.name, { exact: true }).waitFor();
+    assert.equal(store.get('change', returnsProposal).status, 'pending');
+    await decision('编辑联合包').click();
+    await rebind('/columns/1/field_id', orderId.name);
+    await decision('预览修正方案').click();
+    await group('移出的草稿').getByText(returnStatus.name, { exact: true }).waitFor();
+    await group('移出的草稿').scrollIntoViewIfNeeded();
+    await capture('edited-field-plan');
+    await decision('批准修正方案').click();
+    await confirmation.check();
     await decision('确认批准').click();
-    await verifyPublication(returnsProposal, returns, returnStatus, []);
+    const revisedReturns = { ...returns, columns: [orderColumn, { ...returns.columns[1], field_id: orderId.id }] };
+    const returnsApplied = await verifyPublication(returnsProposal, revisedReturns, undefined, [], true);
+    assert.deepEqual(returnsApplied.apply.fields_after, []);
+    assert.equal(store.get('field', returnStatus.id), undefined);
 
     const shipmentsProposal = await submit('shipments-import', shipments);
     await openProposal(shipments);
@@ -139,14 +167,26 @@ test('locked DSH previews both asset import shapes, reconfirms changed dependenc
     await group('复用的依赖').getByText(orderId.name, { exact: true }).waitFor();
     await group('复用的依赖').getByText(orderCount.name, { exact: true }).waitFor();
     await detail.getByText('shipments.sql#L1', { exact: true }).waitFor();
-    await capture('field-and-metric');
 
+    await decision('编辑联合包').click();
+    await rebind('/columns/2/metric_id', orderCount.name);
+    const reviewedShipmentId = { ...shipmentId, description: '与发货表同步复核的 ID' };
+    const shipmentDraft = detail.locator('summary').filter({ hasText: /包内字段.*shipment_id/u });
+    await shipmentDraft.click();
+    await shipmentDraft.locator('xpath=..').locator('textarea[data-field-path="/description"]').fill(reviewedShipmentId.description);
+    await decision('预览修正方案').click();
+    await group('移出的草稿').getByText(shipmentCount.name, { exact: true }).waitFor();
+    await group('移出的草稿').scrollIntoViewIfNeeded();
+    await capture('edited-metric-plan');
+    await decision('批准修正方案').click();
+    await confirmation.check();
     const updatedCount = { ...orderCount, description: '复核后更新订单总数定义' };
     store.replace('metric', orderCount.id, updatedCount);
-    await decision('批准建档').click();
-    const dependency = detail.getByRole('checkbox', { name: '已核对上述依赖变化', exact: true });
-    await dependency.waitFor();
-    await detail.getByRole('heading', { name: '依赖变化确认', exact: true }).waitFor();
+    await decision('确认批准').click();
+    await detail.getByRole('alert').getByText(/候选、目标或复用依赖与确认依据不一致/u).waitFor();
+    await decision('预览修正方案').click();
+    await decision('批准修正方案').click();
+    await confirmation.waitFor();
     const changed = group('复用的依赖').getByRole('listitem').filter({ hasText: orderCount.name });
     await changed.getByText('定义已变化', { exact: true }).waitFor();
     assert.equal(await decision('确认批准').isDisabled(), true);
@@ -168,56 +208,98 @@ test('locked DSH previews both asset import shapes, reconfirms changed dependenc
       await capture('changed-dependency-confirmation');
     }
     await decision('返回预览').click();
-    await group('拟新增指标').getByText(shipmentCount.name, { exact: true }).waitFor();
-    await decision('批准建档').click();
-    await dependency.check();
+    await group('移出的草稿').getByText(shipmentCount.name, { exact: true }).waitFor();
+    await decision('批准修正方案').click();
+    await confirmation.check();
     await decision('确认批准').click();
-    const applied = await verifyPublication(shipmentsProposal, shipments, shipmentId, [shipmentCount]);
+    const revisedShipments = { ...shipments, columns: shipments.columns.map((column, i) =>
+      i === 2 ? { ...column, metric_id: orderCount.id } : column) };
+    const applied = await verifyPublication(shipmentsProposal, revisedShipments, reviewedShipmentId, [], true);
+    assert.equal(store.get('metric', shipmentCount.id), undefined);
     const previousMetric = applied.import_dependencies.find((entry) => entry.id === orderCount.id);
     const approvedMetric = applied.apply.import_dependencies.find((entry) => entry.id === orderCount.id);
     assert.notEqual(previousMetric.hash, approvedMetric.hash);
     assert.deepEqual(store.get('metric', orderCount.id), updatedCount);
-    await capture('settled');
+    await group('成员结算').scrollIntoViewIfNeeded();
+    await capture('edited-settled');
     await decision('打开来源会话').click();
     await collapse.waitFor();
     assert.equal(await readSession(), session);
     await page.getByText('shipments-import', { exact: true }).filter({ visible: true }).first().waitFor();
 
     const manifestsProposal = await submit('manifests-import', manifests);
-    const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    const expectedCandidate = { asset: { ...manifests, display_name: '复核后的发货清单' },
+      fields: [manifestId], metrics: [{ ...manifestCount, description: '核对后登记清单统计' }] };
+    await openProposal(manifests);
+    await decision('编辑联合包').click();
+    const assetName = detail.locator('input[data-field-path="/display_name"]');
+    await assetName.locator('xpath=ancestor::details[1]/summary').click();
+    await assetName.fill(expectedCandidate.asset.display_name);
+    const metricDraft = detail.locator('summary').filter({ hasText: /包内指标.*清单总数/u });
+    await metricDraft.click();
+    await metricDraft.locator('xpath=..').locator('textarea[data-field-path="/description"]').fill(expectedCandidate.metrics[0].description);
+    const request = page.waitForRequest((request) => request.method() === 'POST' &&
+      new URL(request.url()).pathname.endsWith('semantic-workbench.asset-imports') && request.postDataJSON()?.action === 'preview');
+    await decision('预览修正方案').click();
+    const { candidate } = (await request).postDataJSON();
+    assert.deepEqual(candidate, expectedCandidate);
+    await decision('批准修正方案').waitFor();
+    await host.stop();
+    async function interruptBeforeAsset(id, candidate) {
+      const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
       import fs from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
       import { basename, dirname } from 'node:path';
       import { KnowledgeStore } from 'dsh-semantic-core';
-      const [root, id] = process.argv.slice(1);
+      const [root, id, payload] = process.argv.slice(1);
       const link = fs.linkSync;
       fs.linkSync = (from, to) => {
         if (basename(dirname(to)) === 'assets') process.exit(42);
         return link(from, to);
       };
       syncBuiltinESMExports();
-      new KnowledgeStore(root).reviewAssetImport(id, 'approve', { by: 'original-owner' });
-    `, root, manifestsProposal], { encoding: 'utf8' });
-    assert.equal(interrupted.status, 42, interrupted.stderr);
-    await rmdir(join(root, '.write-lock'));
+      const store = new KnowledgeStore(root);
+      const candidate = JSON.parse(payload);
+      const { confirmation } = store.previewAssetImport(id, candidate);
+      store.reviewAssetImport(id, 'approve', { by: 'original-owner', candidate, confirmation });
+      `, root, id, JSON.stringify(candidate)], { encoding: 'utf8' });
+      assert.equal(interrupted.status, 42, interrupted.stderr);
+      await rmdir(join(root, '.write-lock'));
+    }
+    await interruptBeforeAsset(manifestsProposal, candidate);
     const original = store.get('change', manifestsProposal);
     assert.equal(original.status, 'applying');
     assert.equal(store.get('asset', manifests.id), undefined);
     const fieldPath = join(root, 'fields', manifestId.id + '.yaml');
     const publishedField = Buffer.concat([Buffer.from('# Published before interruption\n'), await readFile(fieldPath)]);
     await writeFile(fieldPath, publishedField);
+    const restarted = start(Number(url.port), environment);
+    await page.goto((await restarted.ready).href);
     await openProposal(manifests, '查看结算');
     await detail.getByText('待恢复', { exact: true }).waitFor();
     const members = group('成员结算');
     await members.getByRole('listitem').filter({ hasText: manifestId.name }).getByText('已发布 · 待结算', { exact: true }).waitFor();
     await members.getByRole('listitem').filter({ hasText: manifestCount.name }).getByText('已发布 · 待结算', { exact: true }).waitFor();
     await members.getByRole('listitem').filter({ hasText: manifests.id }).getByText('待发布', { exact: true }).waitFor();
-    await capture('recovery');
+    await decision('继续结算').scrollIntoViewIfNeeded();
+    await capture('edited-recovery');
     await decision('继续结算').click();
-    const recovered = await verifyPublication(manifestsProposal, manifests, manifestId, [manifestCount]);
+    const recovered = await verifyPublication(manifestsProposal, candidate.asset, manifestId, candidate.metrics, true);
     assert.deepEqual(recovered.review, original.review);
     assert.deepEqual(recovered.apply, original.apply);
     assert.deepEqual(await readFile(fieldPath), publishedField);
+
+    const refundsProposal = await submit('refunds-import', refunds);
+    const refundCandidate = { asset: refunds, fields: [{ ...refundId, description: '复核后登记的退款 ID' }], metrics: [] };
+    await interruptBeforeAsset(refundsProposal, refundCandidate);
+    await openProposal(refunds, '查看结算');
+    await group('成员结算').getByRole('listitem').filter({ hasText: refundId.name })
+      .getByText('已发布 · 待结算', { exact: true }).waitFor();
+    await decision('继续结算').scrollIntoViewIfNeeded();
+    await capture('edited-field-recovery');
+    await decision('继续结算').click();
+    const refundsApplied = await verifyPublication(refundsProposal, refunds, refundCandidate.fields[0], [], true);
+    assert.deepEqual(refundsApplied.review.by, 'original-owner');
 
     const ordersProposal = await submit('orders-create', orders);
     await openProposal(orders);
@@ -237,9 +319,10 @@ test('locked DSH previews both asset import shapes, reconfirms changed dependenc
     await page.setViewportSize({ width: 390, height: 850 });
     await decision('返回变更列表').press('Enter');
     await changes.getByRole('button', { name: `查看 ${shipments.id}`, exact: true }).press('Enter');
-    await group('成员结算').getByText(shipmentCount.name, { exact: true }).waitFor();
+    await group('移出的草稿').getByText(shipmentCount.name, { exact: true }).waitFor();
     await detail.getByText(shipmentsProposal, { exact: true }).first().waitFor();
-    await capture('narrow-settled');
+    await group('移出的草稿').scrollIntoViewIfNeeded();
+    await capture('edited-narrow-settled');
     assert.deepEqual(model.errors, []);
     const validation = validateCatalog(root);
     assert.equal(validation.ok, true, JSON.stringify(validation));

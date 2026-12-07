@@ -314,9 +314,9 @@ function assetFieldForPath(root: HTMLElement | null, path: string): HTMLElement 
   return root.querySelector<HTMLElement>(`[data-model-group="${CSS.escape(match.group.id)}"]`);
 }
 
-export function AssetReviewFields({ value, update, location, disabled }: ReviewEditorProps) {
+export function AssetReviewFields({ value, update, location, disabled, bindings }: ReviewEditorProps & { bindings?: BindingDirectory }) {
   const fields = useRef<HTMLFieldSetElement>(null);
-  const references = useWorkbenchQuery<AssetBindings>(assetBindingsPath, 0);
+  const references = useWorkbenchQuery<AssetBindings>(bindings ? '' : assetBindingsPath, 0);
   useEffect(() => {
     if (!location) return;
     const target = assetFieldForPath(fields.current, location.path);
@@ -326,7 +326,7 @@ export function AssetReviewFields({ value, update, location, disabled }: ReviewE
     target?.focus({ preventScroll: true });
   }, [location]);
   return <fieldset ref={fields} className="sw-form-fields" disabled={disabled}>
-    <AssetFields values={value} update={update} references={references} creating={false} candidateId={value.id} />
+    <AssetFields values={value} update={update} references={bindings ?? references} creating={false} candidateId={value.id} />
   </fieldset>;
 }
 

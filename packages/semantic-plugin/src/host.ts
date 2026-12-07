@@ -5,7 +5,7 @@ import type {} from '@deepseek-ai/dsh-client-connection';
 import {
   assetUpdateCandidate, generateUlid, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, KnowledgeStore,
   KnowledgeStorageError, loadSchemaBundle, metricProposalCandidate, type ChangeRecord, type KnowledgeProposalKind,
-  type AssetUpdateDiagnostic, type MaintenanceRequest,
+  type AssetImportPreview, type AssetUpdateDiagnostic, type MaintenanceRequest,
 } from 'dsh-semantic-core';
 import { assetProposalTool } from './asset-proposal-tool.ts';
 import { assetImportTool } from './asset-import-tool.ts';
@@ -68,7 +68,7 @@ function storageFailure(error: unknown, method: string): Response {
     : code === 'ASSET_UPDATE_AUTHORIZATION' || code === 'AUTO_REVIEW_AUTHORIZATION' ? 403
     : code === 'CATALOG_BUSY' || code === 'STORAGE_PATH_OCCUPIED' ||
         code?.startsWith('ASSET_CREATION_') || code?.startsWith('METRIC_PROPOSAL_') ||
-        code === 'KNOWLEDGE_PROPOSAL_PENDING' || ['ASSET_IMPORT_DEPENDENCY_CHANGED', 'ASSET_IMPORT_DEPENDENCY_UNAVAILABLE',
+        code === 'KNOWLEDGE_PROPOSAL_PENDING' || ['ASSET_IMPORT_DEPENDENCY_CHANGED', 'ASSET_IMPORT_DEPENDENCY_UNAVAILABLE', 'ASSET_IMPORT_CONFIRMATION_CHANGED',
           'ASSET_IMPORT_TARGET_EXISTS', 'MAINTENANCE_STALE', 'MAINTENANCE_TARGET_OCCUPIED',
           'MAINTENANCE_REFERENCE', 'MAINTENANCE_OPEN_CHANGE'].includes(code ?? '') || code?.endsWith('_CONFLICT') ? 409
       : method === 'GET' || code?.startsWith('STORAGE_') ? 500 : 422;
@@ -227,24 +227,34 @@ async function assetEditRequest(request: Request, store: KnowledgeStore): Promis
 }
 
 async function assetImportRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+  const previewResponse = (preview: AssetImportPreview) => json({
+    ...preview, members: preview.members.map((member) => ({ ...member, path: basename(member.path) })),
+    diagnostics: preview.diagnostics.map((item) => ({ ...item, source: basename(item.source) })),
+  });
   try {
     if (request.method === 'GET') {
       const id = new URL(request.url).searchParams.get('id');
       if (!id || !changeId.test(id)) return json({ message: '联合建档请求无效。' }, 400);
       const preview = store.getAssetImport(id);
       if (!preview) return json({ message: '找不到联合建档提案。' }, 404);
-      return json({ ...preview, members: preview.members.map((member) => ({ ...member, path: basename(member.path) })),
-        diagnostics: preview.diagnostics.map((item) => ({ ...item, source: basename(item.source) })) });
+      return previewResponse(preview);
     }
     if (!isJsonRequest(request)) return json({ message: '需要 JSON 审阅请求。' }, 415);
     const body: unknown = await request.json().catch(() => undefined);
     if (!body || typeof body !== 'object') return json({ message: '联合建档审阅请求无效。' }, 400);
-    const { confirmation, ...review } = body as Record<string, unknown>;
-    if (!isReviewRequest(review) || (confirmation !== undefined &&
+    if ('action' in body) {
+      if (body.action !== 'preview' || !('id' in body) || typeof body.id !== 'string' || !changeId.test(body.id) ||
+          !('candidate' in body) || Object.keys(body).some((key) => !['action', 'id', 'candidate'].includes(key))) {
+        return json({ message: '联合建档预览请求无效。' }, 400);
+      }
+      return previewResponse(store.previewAssetImport(body.id, body.candidate));
+    }
+    const { confirmation, candidate, ...review } = body as Record<string, unknown>;
+    if (!isReviewRequest(review) || (candidate !== undefined && review.decision !== 'approve') || (confirmation !== undefined &&
         (review.decision !== 'approve' || typeof confirmation !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(confirmation)))) {
       return json({ message: '联合建档审阅请求无效。' }, 400);
     }
-    return json(store.reviewAssetImport(review.id, review.decision, { by: owner, note: review.note, confirmation }));
+    return json(store.reviewAssetImport(review.id, review.decision, { by: owner, note: review.note, confirmation, candidate }));
   } catch (error) {
     return storageFailure(error, request.method);
   }
@@ -331,10 +341,11 @@ function changeSummary(record: ChangeRecord): WorkbenchChangeSummary {
       : record.workflow === 'asset-edit' ? 'asset-edit'
         : record.import_fields !== undefined ? 'asset-import' : operation === 'create' ? 'asset' : 'asset-update';
   const memberTypes: WorkbenchChangeSummary['memberTypes'] = kind === 'asset-import' ? [
-    ...(record.import_fields?.length ? ['field' as const] : []),
-    ...(record.import_metrics?.length ? ['metric' as const] : []),
+    ...((record.apply?.fields_after ?? record.import_fields)?.length ? ['field' as const] : []),
+    ...((record.apply?.metrics_after ?? record.import_metrics)?.length ? ['metric' as const] : []),
   ] : undefined;
-  return { id, kind, document, operation, status, created_at, proposer, rationale, memberTypes };
+  return { id, kind, document, operation, status, created_at, proposer, rationale, memberTypes,
+    ...(kind === 'asset-import' && record.review && { outcome: record.review.outcome }) };
 }
 
 function changesRequest(request: Request, store: KnowledgeStore): Response {

@@ -349,7 +349,7 @@ function FormulaFields(props: Node & { metrics?: Reference[]; label: string }) {
   </fieldset>;
 }
 
-type MetricDiscoveryContent = { scopePreview?: ReactNode; discovery?: ReactNode };
+type MetricDiscoveryContent = { scopePreview?: ReactNode; discovery?: ReactNode; fixedMetricType?: boolean };
 
 function MetricFields(props: Fields & Catalog & MetricDiscoveryContent) {
   const { values, update, fields, metrics, scopePreview, discovery } = props;
@@ -365,7 +365,9 @@ function MetricFields(props: Fields & Catalog & MetricDiscoveryContent) {
     <Section {...objectGroups.metric[0]}>
       <Identity kind="metric" values={values} />
       {text('name', '指标名', { required: true })}
-      {select('type', '指标类型', METRIC_TYPES, changeType)}
+      {props.fixedMetricType
+        ? <TextField label="指标类型" path="/type" value={METRIC_TYPES[values.type as keyof typeof METRIC_TYPES]} />
+        : select('type', '指标类型', METRIC_TYPES, changeType)}
       {text('description', '描述', { rows: 3 })}
       {strings('aliases', '别名')}
     </Section>

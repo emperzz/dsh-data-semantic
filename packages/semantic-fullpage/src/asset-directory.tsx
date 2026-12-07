@@ -298,7 +298,7 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
         const status = entry.kind === 'asset-edit' || entry.kind === 'document-maintenance'
           ? assetEditStatus(entry.status) : reviewStatus[entry.status];
         return <details key={entry.id} className="sw-history-entry">
-          <summary><strong>{label} · {entry.kind === 'asset-import' ? <AssetImportStatus status={entry.status} />
+          <summary><strong>{label} · {entry.kind === 'asset-import' ? <AssetImportStatus status={entry.status} outcome={entry.review?.outcome} />
             : entry.kind === 'lineage-attachment' ? <LineageStatus status={entry.status === 'applying' ? 'applying' : 'applied'} />
             : <span className="sw-status" data-status={entry.status}>{status}</span>}</strong><span>{entry.proposer}</span>
             <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time></summary>

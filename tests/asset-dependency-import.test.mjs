@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { KnowledgeStore, validateCatalog } from "dsh-semantic-core";
+import { KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { parse, stringify } from "yaml";
 
 const field = (suffix, name) => ({
@@ -16,6 +16,8 @@ const fresh = field("02", "order_id");
 const another = field("03", "shop_id");
 const review = { by: "catalog-owner" };
 const cwd = fileURLToPath(new URL("../", import.meta.url));
+const metricExample = (name) => parse(readFileSync(new URL(
+  `../packages/semantic-core/schema/examples/metric/valid/${name}.yaml`, import.meta.url), "utf8"));
 
 function setup(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "semantic-import-")));
@@ -45,6 +47,166 @@ function setup(t) {
 function diagnostic(code) {
   return (error) => error.diagnostics?.some((item) => item.code === code);
 }
+
+function candidateFor(record) {
+  return structuredClone({ asset: record.proposal, fields: record.import_fields, metrics: record.import_metrics });
+}
+
+test("previews and confirms a field-only edit that removes every draft", (t) => {
+  const { root, store, request } = setup(t);
+  const record = store.submitAssetImport(request());
+  const candidate = candidateFor(record);
+  for (const column of candidate.asset.columns) column.field_id = existing.id;
+  const preview = store.previewAssetImport(record.id, candidate);
+  assert.deepEqual(preview.diagnostics, []);
+  assert.deepEqual(preview.members.map(({ type }) => type), ["asset"]);
+  assert.deepEqual(preview.removed.map(({ id }) => id), [fresh.id, another.id]);
+  assert.deepEqual(preview.dependencies.map(({ current }) => current?.id), [existing.id]);
+  assert.deepEqual(store.getAssetImport(record.id).record, record);
+  assert.deepEqual(store.getAssetImport(record.id).members.map(({ type }) => type), ["field", "field", "asset"]);
+  assert.throws(() => store.reviewAssetImport(record.id, "approve", { ...review, candidate }),
+    diagnostic("ASSET_IMPORT_CONFIRMATION_CHANGED"));
+  assert.throws(() => store.reviewAssetImport(record.id, "approve", {
+    ...review, candidate: { ...candidate, asset: { ...candidate.asset, display_name: "Other" } }, confirmation: preview.confirmation,
+  }), diagnostic("ASSET_IMPORT_CONFIRMATION_CHANGED"));
+  const applied = store.reviewAssetImport(record.id, "approve", { ...review, candidate, confirmation: preview.confirmation });
+  assert.equal(applied.review.outcome, "approved_with_edits");
+  assert.deepEqual(applied.proposal, record.proposal);
+  assert.deepEqual(applied.apply.after, candidate.asset);
+  assert.deepEqual(applied.apply.fields_after, []);
+  assert.equal(validateCandidate("change", applied).ok, true);
+  assert.equal(validateCandidate("change", { ...applied, review: { ...applied.review, outcome: "approved" } }).ok, false);
+  assert.deepEqual(store.listDocumentHistory("field", fresh.id), []);
+  assert.deepEqual(store.listDocumentHistory("asset", record.document.id), [applied]);
+  assert.deepEqual(store.getAssetImport(record.id).removed, preview.removed);
+  assert.equal(validateCatalog(root).ok, true);
+  assert.throws(() => store.reviewAssetImport(record.id, "approve", { ...review, candidate: candidateFor(record) }),
+    diagnostic("ASSET_IMPORT_REVIEW_CONFLICT"));
+  assert.deepEqual(store.reviewAssetImport(record.id, "approve", review), applied);
+});
+
+test("reports candidate identity violations and broken typed references at the member path", (t) => {
+  const { store, metric, request } = setup(t);
+  const record = store.submitAssetImport(request([metric]));
+  const cases = [
+    ["/candidate/asset/id", (candidate) => Object.assign(candidate.asset, { id: "analytics.other", table_name: "other" })],
+    ["/candidate/fields/0/id", (candidate) => candidate.fields[0].id = existing.id],
+    ["/columns/0/field_id", (candidate) => candidate.asset.columns[0].field_id = metric.id],
+    ["/calculation/expression/operands/0/field_id", (candidate) => candidate.metrics[0].calculation.expression.operands[0].field_id = "01K00000000000000000000099"],
+  ];
+  for (const [path, mutate] of cases) {
+    const candidate = candidateFor(record);
+    mutate(candidate);
+    assert.ok(store.previewAssetImport(record.id, candidate).diagnostics.some((issue) => issue.path === path), path);
+  }
+  assert.deepEqual(store.getAssetImport(record.id).record, record);
+});
+
+test("keeps shared calculation, filter and window fields when a result branch switches to reuse", (t) => {
+  const { root, store, metric, request } = setup(t);
+  const branchField = field("20", "branch_only");
+  const filtered = metricExample("derived-order-count");
+  filtered.where.conditions[0].field_id = another.id;
+  const composite = metricExample("composite-order-rate");
+  const window = metricExample("window-ranking");
+  window.calculation.window.partition_by = [another.id];
+  window.calculation.window.order_by.field_id = fresh.id;
+  const branch = { ...metric, id: field("21").id, name: "Branch total",
+    calculation: { type: "aggregate", expression: { function_id: "count", operands: [{ field_id: branchField.id }] } } };
+  const published = { ...metric, id: field("22").id, name: "Published total",
+    calculation: { type: "aggregate", expression: { function_id: "count", operands: [{ field_id: existing.id }] } } };
+  const publishedDerived = { ...filtered, id: field("23").id, name: "Published filtered total",
+    parent_metric_ids: [published.id], where: metricExample("derived-order-count").where };
+  store.create("metric", published);
+  store.create("metric", publishedDerived);
+  const input = request([metric, branch, filtered, window, composite]);
+  input.fields.push(branchField);
+  const record = store.submitAssetImport(input);
+  const candidate = candidateFor(record);
+  candidate.asset.columns.find(({ name }) => name === "measure_1").metric_id = publishedDerived.id;
+  candidate.asset.columns = candidate.asset.columns.filter(({ name }) => !["id", "shop", "measure_0", "measure_2"].includes(name));
+  candidate.fields[0].description = "Edited count input";
+  candidate.metrics[2].description = "Edited derived definition";
+  const preview = store.previewAssetImport(record.id, candidate);
+  assert.deepEqual(preview.diagnostics, []);
+  assert.deepEqual(preview.removed.map(({ id }) => id), [branchField.id, branch.id]);
+  assert.deepEqual(preview.members.map(({ id }) => id),
+    [fresh.id, another.id, metric.id, filtered.id, window.id, composite.id, record.document.id]);
+  assert.deepEqual(preview.dependencies.map(({ current }) => current.id), [existing.id, published.id, publishedDerived.id]);
+
+  const publishedPath = join(root, "metrics", published.id + ".yaml");
+  writeFileSync(publishedPath, stringify({ ...published, description: "Changed after preview" }));
+  assert.throws(() => store.reviewAssetImport(record.id, "approve", { ...review, candidate, confirmation: preview.confirmation }),
+    (error) => error.diagnostics?.some(({ source, path, relatedId }) => source === publishedDerived.id &&
+      path === "/parent_metric_ids/0" && relatedId === published.id));
+  assert.equal(store.getAssetImport(record.id).record.status, "pending");
+  const next = store.previewAssetImport(record.id, candidate);
+  assert.notEqual(next.confirmation, preview.confirmation);
+  const applied = store.reviewAssetImport(record.id, "approve", { ...review, candidate, confirmation: next.confirmation });
+  assert.equal(applied.apply.fields_after[0].description, candidate.fields[0].description);
+  assert.equal(applied.apply.metrics_after.find(({ id }) => id === filtered.id).description, candidate.metrics[2].description);
+  assert.deepEqual(store.listDocumentHistory("metric", branch.id), []);
+  assert.deepEqual(store.listDocumentHistory("metric", filtered.id), [applied]);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+test("rejects a cycle in the edited metric branch", (t) => {
+  const { store, metric, request } = setup(t);
+  const first = metricExample("derived-order-count");
+  const second = { ...first, id: field("24").id, name: "Another tier", parent_metric_ids: [first.id] };
+  second.where = structuredClone(first.where);
+  second.where.conditions[0].field_id = another.id;
+  const record = store.submitAssetImport(request([metric, first, second]));
+  const candidate = candidateFor(record);
+  candidate.metrics[1].parent_metric_ids = [second.id];
+  assert.ok(store.previewAssetImport(record.id, candidate).diagnostics.some(({ code, path }) =>
+    code === "METRIC_DEPENDENCY_CYCLE" && path === "/parent_metric_ids/0"));
+});
+
+test("a published definition cannot reuse a draft through a broken live reference", (t) => {
+  const { root, store, metric, request } = setup(t);
+  const record = store.submitAssetImport(request());
+  const candidate = candidateFor(record);
+  candidate.asset.columns.push({ name: "total", data_type: "bigint", metric_id: metric.id });
+  const path = join(root, "metrics", metric.id + ".yaml");
+  writeFileSync(path, stringify(metric));
+  const preview = store.previewAssetImport(record.id, candidate);
+  assert.equal(preview.confirmation, undefined);
+  assert.ok(preview.diagnostics.some(({ code, source, path, relatedId }) => code === "ASSET_IMPORT_DEPENDENCY_UNAVAILABLE" &&
+    source === metric.id && path === "/calculation/expression/operands/0/field_id" && relatedId === fresh.id));
+  assert.equal(store.getAssetImport(record.id).record.status, "pending");
+});
+
+test("validates recorded import outcomes, member identities and paths", (t) => {
+  const { root, store, request } = setup(t);
+  const record = store.submitAssetImport(request());
+  const candidate = candidateFor(record);
+  candidate.asset.columns[0].field_id = existing.id;
+  const { confirmation } = store.previewAssetImport(record.id, candidate);
+  const applied = store.reviewAssetImport(record.id, "approve", { ...review, candidate, confirmation });
+  assert.equal(validateCandidate("change", applied).ok, true);
+  const invalid = [
+    (record) => record.review.outcome = "approved",
+    (record) => record.apply.fields_after.push(fresh),
+    (record) => record.apply.fields_after[0].id = existing.id,
+    (record) => record.apply.import_targets[0].file = "different.yaml",
+    (record) => record.apply.after.columns[0].field_id = fresh.id,
+    (record) => record.apply.import_dependencies.push({ ...record.apply.import_dependencies[0], id: field("29").id }),
+  ];
+  const path = join(root, "changes", applied.id + ".yaml");
+  for (const mutate of invalid) {
+    const forged = structuredClone(applied);
+    mutate(forged);
+    writeFileSync(path, stringify(forged));
+    assert.ok(validateCatalog(root).diagnostics.some(({ code }) => code === "ASSET_IMPORT_RECOVERY_CONFLICT"));
+  }
+  assert.equal(validateCandidate("change", { ...applied,
+    apply: { ...applied.apply, import_targets: [] } }).ok, false);
+  assert.equal(validateCandidate("change", { ...applied,
+    apply: { ...applied.apply, fields_after: undefined } }).ok, false);
+  writeFileSync(path, stringify(applied));
+  assert.equal(validateCatalog(root).ok, true);
+});
 
 test("auto-approves a verified asset import as one audited change", (t) => {
   const { root, store, metric, request } = setup(t);
@@ -150,6 +312,7 @@ function interrupt(root, submission, stage) {
     const store = new KnowledgeStore(root);
     const submission = JSON.parse(input);
     if (typeof submission === "string") store.reviewAssetImport(submission, "approve", { by: "original-owner" });
+    else if (submission.candidate) store.reviewAssetImport(submission.id, "approve", { ...submission, by: "original-owner" });
     else store.submitAssistantAssetImport(submission);
   `, root, JSON.stringify(submission), stage], { cwd, encoding: "utf8" });
   assert.equal(result.status, 42, result.stderr);
@@ -172,6 +335,41 @@ test("resumes a partially published automatic import after disabling the global 
   assert.deepEqual(store.reviewAssetImport(original.id, "approve", review), applied);
   assert.equal(store.listWorkbenchChanges().length, 1);
   assert.equal(validateCatalog(root).ok, true);
+});
+
+test("recovers only edited members at intent, field, metric and asset publication boundaries", async (t) => {
+  for (const stage of ["1", "2", "3", "audit"]) await t.test(stage, (t) => {
+    const { root, store, metric, request } = setup(t);
+    const record = store.submitAssetImport(request([metric]));
+    const candidate = candidateFor(record);
+    candidate.asset.columns.find(({ name }) => name === "shop").field_id = existing.id;
+    candidate.fields[0].description = "Reviewed definition";
+    const preview = store.previewAssetImport(record.id, candidate);
+    assert.deepEqual(preview.diagnostics, []);
+    interrupt(root, { id: record.id, candidate, confirmation: preview.confirmation }, stage);
+    const restarted = new KnowledgeStore(root);
+    const pending = restarted.getAssetImport(record.id);
+    assert.equal(pending.record.review.outcome, "approved_with_edits");
+    assert.deepEqual(pending.members.map(({ id }) => id), [fresh.id, metric.id, record.document.id]);
+    assert.deepEqual(pending.removed.map(({ id }) => id), [another.id]);
+    assert.equal(pending.members.filter(({ status }) => status === "published").length, stage === "audit" ? 3 : Number(stage) - 1);
+    assert.throws(() => restarted.reviewAssetImport(record.id, "approve", { ...review, candidate: candidateFor(record) }),
+      diagnostic("ASSET_IMPORT_REVIEW_CONFLICT"));
+    const fieldPath = join(root, "fields", fresh.id + ".yaml");
+    const edited = stringify(candidate.fields[0]);
+    if (stage !== "1") {
+      writeFileSync(fieldPath, stringify(fresh));
+      assert.throws(() => restarted.reviewAssetImport(record.id, "approve", review), diagnostic("ASSET_IMPORT_RECOVERY_CONFLICT"));
+      assert.equal(readFileSync(fieldPath, "utf8"), stringify(fresh));
+      writeFileSync(fieldPath, "# recorded bytes\n" + edited);
+    }
+    const applied = restarted.reviewAssetImport(record.id, "approve", review);
+    assert.deepEqual(applied, { ...pending.record, status: "applied" });
+    assert.deepEqual(restarted.reviewAssetImport(record.id, "approve", review), applied);
+    assert.equal(restarted.get("field", another.id), undefined);
+    if (stage !== "1") assert.equal(readFileSync(fieldPath, "utf8"), "# recorded bytes\n" + edited);
+    assert.equal(validateCatalog(root).ok, true);
+  });
 });
 
 test("recovers at each publication boundary and keeps the original decision and published bytes", async (t) => {

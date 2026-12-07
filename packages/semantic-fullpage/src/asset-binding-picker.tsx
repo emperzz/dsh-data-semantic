@@ -33,7 +33,7 @@ export function AssetBindingPicker({ label, description, path, value, options, e
     </button>
     {!!value && <small className="sw-binding-state" data-unavailable={options && !selected?.usable || undefined}>
       {error ? '无法确认引用状态' : !options ? '正在读取引用状态…'
-        : !selected ? '引用未在目录中找到' : selected.usable ? '可用' : '目录中不可用'}
+        : !selected ? '引用未在目录中找到' : selected.draft ? '包内草稿' : selected.usable ? '可用' : '目录中不可用'}
     </small>}
     <small id={id + '-description'} className="sw-field-description">{description}</small>
     {open && <div className="sw-binding-options" id={id + '-options'}>
@@ -48,7 +48,9 @@ export function AssetBindingPicker({ label, description, path, value, options, e
         <li key={option.id}>
           <button type="button" disabled={!option.usable} aria-pressed={option.id === value}
             onClick={() => { onPick(option.id); close(); }}>
-            <strong>{option.name}</strong><code>{option.id}</code><small>{option.usable ? '可用' : '不可用'}</small>
+            <strong>{option.name}</strong><code>{option.id}</code>
+            <small>{option.draft === false && option.usable && '已发布 · '}
+              {option.draft ? '包内草稿' : option.usable ? '可用' : '不可用'}</small>
           </button>
         </li>)}</ul>}
     </div>}

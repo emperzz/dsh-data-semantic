@@ -148,7 +148,7 @@ export function ChangeList({ active, selected, onSelect, type, setType, status, 
                       ? humanAction(kind === 'asset-edit' && operation === 'create') : operation === 'create' ? '新建' : '修改'}
                   </span> <code>{documentTypes[document.type]} · {document.id}</code></td>
                   <td>{proposer}</td>
-                  <td>{kind === 'asset-import' ? <AssetImportStatus status={status} />
+                  <td>{kind === 'asset-import' ? <AssetImportStatus status={status} outcome={record.outcome} />
                     : kind === 'lineage-attachment' ? <LineageStatus status={status === 'applying' ? 'applying' : 'applied'} />
                     : edited ? <span className="sw-status" data-status={status}>{assetEditStatus(status)}</span>
                     : <ReviewStatus status={status} />}</td>

@@ -4,6 +4,7 @@ import type { CatalogDiagnostic } from "../catalog/types.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { assetFileName } from "../fs/file-names.ts";
 import { collectMetricFieldReferences, collectMetricReferences, type MetricDocument } from "../metrics/metric.ts";
+import { changedAssetIdentity } from "./asset-update.ts";
 import type { ChangeApply, ChangeEvidence, ChangeRecord, ImportDependency, ImportTarget } from "./types.ts";
 
 export interface AssetImportInput {
@@ -33,6 +34,14 @@ export interface AssetImportPreview {
   confirmation?: string;
   diagnostics: CatalogDiagnostic[];
   members: { type: ImportTarget["type"]; id: string; path: string; status: "pending" | "published" | "conflict" | "applied" }[];
+  plan?: AssetImportCandidate;
+  removed?: { type: "field" | "metric"; id: string; name: string }[];
+}
+
+export interface AssetImportCandidate {
+  asset: JsonObject;
+  fields: JsonObject[];
+  metrics: MetricDocument[];
 }
 
 export type AssetImportApply = ChangeApply & Required<Pick<ChangeApply,
@@ -55,17 +64,25 @@ export function importDependencyKeys(asset: JsonObject, fields: JsonObject[], me
   const newMetrics = new Map(metrics.map((metric) => [metric.id, metric]));
   const fieldRefs = new Set<string>();
   const metricRefs = new Set<string>();
-  for (const column of Array.isArray(asset.columns) ? asset.columns : []) {
-    if (column.field_id) fieldRefs.add(column.field_id);
-    if (column.metric_id) metricRefs.add(column.metric_id);
+  const references = new Map<string, { kind: "asset" | "metric"; id: string; path: string }[]>();
+  function add(type: "field" | "metric", id: string, kind: "asset" | "metric", from: string, path: string) {
+    (type === "field" ? fieldRefs : metricRefs).add(id);
+    const key = type + ":" + id;
+    const locations = references.get(key) ?? [];
+    locations.push({ kind, id: from, path });
+    references.set(key, locations);
+  }
+  for (const [index, column] of (Array.isArray(asset.columns) ? asset.columns : []).entries()) {
+    if (column.field_id) add("field", column.field_id, "asset", asString(asset.id), `/columns/${index}/field_id`);
+    if (column.metric_id) add("metric", column.metric_id, "asset", asString(asset.id), `/columns/${index}/metric_id`);
   }
   // A Set iterator also visits appended parents. It terminates on cycles, which
   // the full catalog projection rejects.
   for (const id of metricRefs) {
     const metric = newMetrics.get(id) ?? existingMetric?.(id);
     if (!metric) continue;
-    for (const { fieldId } of collectMetricFieldReferences(metric)) fieldRefs.add(fieldId);
-    for (const { metricId } of collectMetricReferences(metric)) metricRefs.add(metricId);
+    for (const { fieldId, path } of collectMetricFieldReferences(metric)) add("field", fieldId, "metric", id, path);
+    for (const { metricId, path } of collectMetricReferences(metric)) add("metric", metricId, "metric", id, path);
   }
   const keys = [
     ...[...fieldRefs].sort().filter((id) => !fieldIds.has(id)).map((id) => ({ type: "field" as const, id })),
@@ -73,6 +90,9 @@ export function importDependencyKeys(asset: JsonObject, fields: JsonObject[], me
   ];
   return {
     keys,
+    references,
+    fields: fields.filter(({ id }) => fieldRefs.has(asString(id))),
+    metrics: metrics.filter(({ id }) => metricRefs.has(id)),
     unusedFields: fields.filter(({ id }) => !fieldRefs.has(asString(id))),
     unusedMetrics: metrics.filter(({ id }) => !metricRefs.has(id)),
   };
@@ -119,10 +139,28 @@ export function matchesImportDependencies(asset: JsonObject, fields: JsonObject[
 
 export function matchesAssetImportApproval(record: AssetImportRecord): record is AssetImportRecord & { apply: AssetImportApply } {
   const { apply, review, proposal, import_fields, import_metrics } = record;
-  return Boolean(apply?.fields_after && apply.metrics_after && apply.import_dependencies && apply.import_targets &&
-    review?.outcome === "approved" && apply.at === review.at && proposal.id === record.document.id &&
-    isDeepStrictEqual(apply.after, proposal) && isDeepStrictEqual(apply.fields_after, import_fields) &&
-    isDeepStrictEqual(apply.metrics_after, import_metrics) &&
-    matchesImportDependencies(proposal, import_fields, import_metrics, apply.import_dependencies) &&
-    isDeepStrictEqual(apply.import_targets, importMembers(proposal, import_fields, import_metrics).map(({ target }) => target)));
+  if (!apply?.fields_after || !apply.metrics_after || !apply.import_dependencies || !apply.import_targets ||
+      !review || apply.at !== review.at || proposal.id !== record.document.id ||
+      changedAssetIdentity(proposal, apply.after)) return false;
+  const { after, fields_after, metrics_after } = apply;
+  const edited = hasAssetImportEdits(record, { asset: after, fields: fields_after, metrics: metrics_after });
+  if (review.outcome !== (edited ? "approved_with_edits" : "approved") || (edited && review.automatic)) return false;
+  if (edited) {
+    const fieldIds = new Set(import_fields.map(({ id }) => id));
+    const metricTypes = new Map(import_metrics.map(({ id, type }) => [id, type]));
+    const { keys, unusedFields, unusedMetrics } = importDependencyKeys(after, fields_after, metrics_after);
+    if (unusedFields.length || unusedMetrics.length ||
+        fields_after.some(({ id }) => !fieldIds.has(id)) ||
+        metrics_after.some(({ id, type }) => metricTypes.get(id) !== type) ||
+        apply.import_dependencies.some(({ type, id }) => type === "field" ? fieldIds.has(id) : metricTypes.has(id)) ||
+        (!keys.some(({ type }) => type === "metric") && keys.length !== apply.import_dependencies.length)) return false;
+  }
+  if (review.automatic && !isDeepStrictEqual(apply.import_dependencies, record.import_dependencies)) return false;
+  return matchesImportDependencies(after, fields_after, metrics_after, apply.import_dependencies) &&
+    isDeepStrictEqual(apply.import_targets, importMembers(after, fields_after, metrics_after).map(({ target }) => target));
+}
+
+export function hasAssetImportEdits(record: AssetImportRecord, { asset, fields, metrics }: AssetImportCandidate): boolean {
+  return !isDeepStrictEqual(asset, record.proposal) || !isDeepStrictEqual(fields, record.import_fields) ||
+    !isDeepStrictEqual(metrics, record.import_metrics);
 }

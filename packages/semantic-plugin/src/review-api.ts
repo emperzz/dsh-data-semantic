@@ -42,6 +42,7 @@ export interface WorkbenchChangeSummary extends Pick<AssetHistoryEntry, 'id' | '
   document: { type: 'asset' | KnowledgeObjectKind; id: string };
   operation: 'create' | 'update' | 'delete';
   memberTypes?: ('field' | 'metric')[];
+  outcome?: NonNullable<AssetHistoryEntry['review']>['outcome'];
 }
 
 export type AssetCreationSummary = Pick<AssetCreationRecord, 'id' | 'document' | 'status' | 'created_at'>;
@@ -100,6 +101,7 @@ export interface AssetBindingOption {
   id: string;
   name: string;
   usable: boolean;
+  draft?: boolean;
 }
 
 export interface AssetBindings {

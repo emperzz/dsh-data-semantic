@@ -226,7 +226,7 @@
         "import_dependencies": { "$ref": "#/$defs/ImportDependencies" },
         "import_targets": {
           "type": "array",
-          "minItems": 2,
+          "minItems": 1,
           "uniqueItems": true,
           "items": {
             "type": "object",
@@ -618,7 +618,7 @@
             "type": "object",
             "properties": {
               "by": { "type": "string", "pattern": "\\S" },
-              "outcome": { "enum": ["approved", "rejected"] }
+              "outcome": { "enum": ["approved", "approved_with_edits", "rejected"] }
             }
           },
           "apply": {
@@ -627,7 +627,13 @@
             "not": { "required": ["before"] },
             "properties": { "after": { "$ref": "https://myceloom.local/schema/data-asset.schema.json" } }
           }
-        }
+        },
+        "if": { "required": ["review"], "properties": {
+          "review": { "type": "object", "required": ["outcome"], "properties": { "outcome": { "const": "approved" } } }
+        } },
+        "then": { "properties": {
+          "apply": { "type": "object", "properties": { "import_targets": { "type": "array", "minItems": 2 } } }
+        } }
       },
       "else": { "properties": { "apply": { "type": "object", "not": { "required": ["import_targets"] } } } }
     },
