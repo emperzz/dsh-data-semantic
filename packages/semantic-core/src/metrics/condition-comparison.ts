@@ -47,6 +47,19 @@ export function metricConditionKeys(
   return [...keys].sort();
 }
 
+/** Remove only whole conjuncts supplied by the new parent. */
+export function removeInheritedConditions(group: MetricFilterGroup, inherited: ReadonlySet<string>): MetricFilterGroup | undefined {
+  if (group.conjunction === "OR" && group.conditions.length > 1) {
+    return inherited.has(predicateKey(group)) ? undefined : group;
+  }
+  const conditions = group.conditions.flatMap((term): Predicate[] => {
+    if (!("conditions" in term)) return inherited.has(predicateKey(term)) ? [] : [term];
+    const remaining = removeInheritedConditions(term, inherited);
+    return remaining ? [remaining] : [];
+  });
+  return conditions.length ? { ...group, conditions } : undefined;
+}
+
 interface ConditionLocation {
   group: number;
   path: string;

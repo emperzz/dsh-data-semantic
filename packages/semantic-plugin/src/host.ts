@@ -12,7 +12,7 @@ import { assetImportTool } from './asset-import-tool.ts';
 import { assetUpdateTool, withdrawAssetUpdateTool } from './asset-update-tool.ts';
 import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
-import { knowledgeDiscoveryTools } from './knowledge-discovery-tools.ts';
+import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discovery-tools.ts';
 import { proposalBatchTool } from './proposal-batch-tool.ts';
 import {
   assetCreationsPath, assetImportsPath, lineageAttachmentsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
@@ -20,7 +20,7 @@ import {
   type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
   changesPath, maintenancePath, proposalBatchesPath, autoReviewPolicyPath, type WorkbenchChangeSummary,
   assetBindingsPath, assetValidationPath,
-  knowledgeObjectsPath, knowledgeObjectValidationPath, knowledgeProposalPaths, type KnowledgeObjectKind,
+  knowledgeObjectsPath, knowledgeObjectValidationPath, knowledgeProposalPaths, metricMatchPath, type KnowledgeObjectKind,
   type KnowledgeObjectDetail, type KnowledgeObjectSummary, type KnowledgeObjectUsage, type KnowledgeProposalDetail, type WorkbenchDiagnostic,
 } from './review-api.ts';
 export const name = 'semantic-workbench';
@@ -52,6 +52,7 @@ function isJsonRequest(request: Request): boolean {
 function workbenchDiagnostics(items: readonly AssetUpdateDiagnostic[], candidateSource?: string): WorkbenchDiagnostic[] {
   return items.map((item) => ({
     code: 'code' in item ? item.code : undefined, message: item.message, path: item.path, source: basename(item.source),
+    relatedId: 'relatedId' in item ? item.relatedId : undefined,
     candidate: item.source === candidateSource || undefined, columnConflict: item.columnConflict,
   }));
 }
@@ -417,18 +418,24 @@ async function knowledgeObjectsRequest(request: Request, store: KnowledgeStore):
       if (!isKnowledgeKind(kind)) return json({ message: '知识对象类型无效。' }, 400);
       const id = query.get('id');
       if (id !== null) {
-        const document = store.get(kind, id);
+        const structure = kind === 'metric' ? store.getMetricStructure(id) : undefined;
+        const document = structure ? { ...structure.document } : store.get(kind, id);
         if (!document) return json({ message: '找不到知识对象。' }, 404);
         const history = store.listKnowledgeObjectChanges(kind, id).map(changeSummary);
         const usage = knowledgeObjectUsage(store, kind).get(id) ?? [];
-        return json({ document, history, editId: generateUlid(Date.now()), usage } satisfies KnowledgeObjectDetail);
+        const metricStructure = structure && {
+          issues: structure.issues, nodes: structure.nodes, edges: structure.edges, used_by: structure.used_by,
+          inferred_parents: structure.inferred_parents, inferred_children: structure.inferred_children,
+        };
+        return json({ document, history, editId: generateUlid(Date.now()), usage, metricStructure } satisfies KnowledgeObjectDetail);
       }
       if (query.get('draft') === '1') {
         const now = Date.now();
         return json({ editId: generateUlid(now), documentId: generateUlid(now) });
       }
       const usage = kind === 'field' ? knowledgeObjectUsage(store, kind) : undefined;
-      return json(store.listDocumentsWithMetadata(kind).map(({ document, updatedAt }): KnowledgeObjectSummary => ({
+      const entries = kind === 'metric' ? store.listMetricDocumentsWithMetadata() : store.listDocumentsWithMetadata(kind);
+      return json(entries.map(({ document, updatedAt }): KnowledgeObjectSummary => ({
         document, updated_at: updatedAt, usage_count: usage ? usage.get(String(document.id))?.length ?? 0 : undefined,
       })));
     }
@@ -447,6 +454,22 @@ async function knowledgeObjectsRequest(request: Request, store: KnowledgeStore):
     }
     return json(store.editKnowledgeObject({ kind: body.kind, id: body.id, documentId: body.documentId,
       before: 'before' in body ? body.before : undefined, after: body.after, by: owner, note }));
+  } catch (error) {
+    return storageFailure(error, request.method);
+  }
+}
+
+async function metricMatchRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+  if (!isJsonRequest(request)) return json({ message: '需要 JSON 口径匹配请求。' }, 415);
+  const body: unknown = await request.json().catch(() => undefined);
+  const editingId = body && typeof body === 'object' && 'editing_id' in body ? body.editing_id : undefined;
+  if (!body || typeof body !== 'object' || !('draft' in body) ||
+      !Object.keys(body).every((key) => key === 'draft' || key === 'editing_id') ||
+      (editingId !== undefined && (typeof editingId !== 'string' || !changeId.test(editingId)))) {
+    return json({ message: '指标口径匹配请求无效。' }, 400);
+  }
+  try {
+    return json(metricMatchReceipt(store, body.draft, editingId));
   } catch (error) {
     return storageFailure(error, request.method);
   }
@@ -590,5 +613,11 @@ export function apply(ctx: Context, config: Config): void {
     methods: ['POST'],
     requestBody: 'buffered',
     fetch: (request) => knowledgeValidationRequest(request, store),
+  });
+  ctx.connection.fetch.register({
+    path: `/${metricMatchPath}`,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: (request) => metricMatchRequest(request, store),
   });
 }

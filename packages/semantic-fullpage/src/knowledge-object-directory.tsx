@@ -17,6 +17,7 @@ import {
 } from './knowledge-object-fields.tsx';
 import { KnowledgeObjectForm } from './knowledge-object-form.tsx';
 import { ObjectUsage } from './knowledge-object-usage.tsx';
+import { MetricStructureView } from './metric-structure.tsx';
 import { MaintenanceActions } from './document-maintenance.tsx';
 import type { MaintenanceRecord } from 'dsh-semantic-core';
 
@@ -97,6 +98,7 @@ export function KnowledgeObjectDirectory({
   const [localRevision, update] = useState(0);
   const [showInspector, setShowInspector] = useState(Boolean(selected));
   const [editor, setEditor] = useState<KnowledgeObjectDetail | 'new'>();
+  const [viewingRelated, setViewingRelated] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const listBase = useRef<HTMLDivElement>(null);
@@ -117,7 +119,7 @@ export function KnowledgeObjectDirectory({
     (!needle || [document.id, document.name, document.title, document.description, document.summary, document.body,
       ...strings(document.aliases)].some((value) => textIncludes(value, needle))));
   const matches = available.find(({ document }) => itemId(document) === selected);
-  const showDetail = Boolean(selected && (matches || !list.data));
+  const showDetail = Boolean(selected && (viewingRelated || matches || !list.data));
   const current = detail.data?.document.id === selected ? detail.data : undefined;
   const refresh = () => update((value) => value + 1);
   useEffect(() => {
@@ -144,22 +146,39 @@ export function KnowledgeObjectDirectory({
 
   function closeEditor() {
     setEditor(undefined);
+    setViewingRelated(false);
     requestAnimationFrame(() => {
       if (editor === 'new') listBase.current?.querySelector<HTMLElement>('input[type="search"]')?.focus();
       else inspectorTitle.current?.focus();
     });
   }
 
+  function openRelated(id: string) {
+    setViewingRelated(true);
+    pick(id);
+  }
+
+  function returnToDraft() {
+    setViewingRelated(false);
+    if (editor && editor !== 'new') onSelect(itemId(editor.document));
+    requestAnimationFrame(() => listBase.current?.parentElement?.querySelector<HTMLElement>('.sw-edit-header h2')?.focus());
+  }
+
   const change = (selection: ChangeSelection) => onOpenChange(selection, kind);
-  return <section className="sw-page sw-catalog sw-knowledge-directory" aria-label={`${label}目录`} data-editing={!!editor || undefined}>
+  const editing = !!editor && !viewingRelated;
+  return <section className="sw-page sw-catalog sw-knowledge-directory" aria-label={`${label}目录`} data-editing={editing || undefined}>
+    {viewingRelated && <div className="sw-actions">
+      <Button type="button" size="sm" variant="outline" onClick={returnToDraft}>返回指标草稿</Button>
+    </div>}
     <div className="sw-catalog-layout" data-populated={!!available.length || undefined} data-inspector={showInspector && showDetail || undefined}>
-      <div className="sw-catalog-list" ref={listBase} hidden={Boolean(editor)}>
+      <div className="sw-catalog-list" ref={listBase} hidden={editing}>
         <header className="sw-page-title">
           <h2>{title}</h2>
           <div className="sw-actions">
             <Button type="button" variant="outline" size="sm" disabled={list.refreshing} onClick={refresh}>刷新</Button>
             {kind !== 'metric' && <Button type="button" variant="outline" size="sm" onClick={onOpenConversation}>发起{label}提案</Button>}
-            <Button type="button" variant="primary" size="sm" onClick={() => { setMessage(''); setEditor('new'); }}>新建{label}</Button>
+            {!viewingRelated && <Button type="button" variant="primary" size="sm"
+              onClick={() => { setMessage(''); setEditor('new'); }}>新建{label}</Button>}
           </div>
         </header>
         <div className="sw-catalog-filters">
@@ -205,12 +224,13 @@ export function KnowledgeObjectDirectory({
           </table>
         </div>}
       </div>
-      {editor ? <section className="sw-asset-editor" aria-label={`${label}编辑`}>
-        <ObjectEditor kind={kind} editor={editor} revision={readRevision} busy={busy} setBusy={setBusy} onCancel={closeEditor}
+      {editor && <section className="sw-asset-editor" aria-label={`${label}编辑`} hidden={!editing}>
+        <ObjectEditor kind={kind} editor={editor} revision={readRevision} active={active && editing} busy={busy} setBusy={setBusy} onCancel={closeEditor}
+          onOpenMetric={openRelated}
           onReload={() => { closeEditor(); refresh(); }} onOpenChange={change} onOpenAsset={onOpenAsset}
           onSaved={(id) => { closeEditor(); pick(id); setMessage(`${label}已保存。`); refresh(); }} />
-      </section>
-        : <section className="sw-sheet sw-review-workbench sw-asset-inspector" aria-label={`${label}详情`} hidden={!available.length && !showDetail}>
+      </section>}
+      {!editing && <section className="sw-sheet sw-review-workbench sw-asset-inspector" aria-label={`${label}详情`} hidden={!available.length && !showDetail}>
           <button ref={backButton} className="sw-inspector-toggle sw-change-link" type="button"
             onClick={closeInspector}>返回{label}列表</button>
           {showDetail ? <>
@@ -219,7 +239,7 @@ export function KnowledgeObjectDirectory({
             {!current && !detail.error && <p role="status">正在读取{label}详情…</p>}
             {current && <ObjectInspector kind={kind} detail={current} updatedAt={matches?.updated_at} titleRef={inspectorTitle}
               names={names} incoming={referencedBy(kind, selected, available).map(({ document }) => itemId(document))} message={message}
-              onEdit={() => setEditor(current)} onOpenChange={change} onOpenAsset={onOpenAsset} onPick={pick} onReload={refresh}
+              onEdit={viewingRelated ? undefined : () => setEditor(current)} onOpenChange={change} onOpenAsset={onOpenAsset} onPick={pick} onReload={refresh}
               onMaintained={(record) => { onSelect(''); refresh(); change(`document-maintenance:${record.id}`); }} />}
           </> : <WorkbenchEmpty title={`选择一项${label}查看详情。`} />}
         </section>}
@@ -239,8 +259,9 @@ function ClassificationFilter({ label, current, values, onChange }: {
   </label>;
 }
 
-function ObjectEditor({ kind, editor, revision, busy, setBusy, onCancel, onReload, onSaved, onOpenChange, onOpenAsset }: {
+function ObjectEditor({ kind, editor, revision, active, busy, setBusy, onCancel, onReload, onSaved, onOpenChange, onOpenAsset, onOpenMetric }: {
   kind: KnowledgeObjectKind; editor: KnowledgeObjectDetail | 'new'; revision: number;
+  active: boolean; onOpenMetric: (id: string) => void;
   busy: boolean; setBusy: (value: boolean) => void; onCancel: () => void; onReload: () => void;
   onSaved: (id: string) => void; onOpenChange: (selection: ChangeSelection) => void; onOpenAsset: (id: string) => void;
 }) {
@@ -266,6 +287,7 @@ function ObjectEditor({ kind, editor, revision, busy, setBusy, onCancel, onReloa
   }
   const incoming = referencedBy(kind, documentId, (kind === 'domain' ? domains.data : metrics.data) ?? []);
   return <KnowledgeObjectForm key={editId} kind={kind} editId={editId} initial={initial} creating={creating}
+    catalogRevision={revision} active={active} onOpenMetric={onOpenMetric}
     references={{ fields: options(fields.data, 'field'), metrics: options(metrics.data, 'metric'),
       domains: options(domains.data, 'domain'), incoming: options(incoming, kind) }}
     busy={busy} setBusy={setBusy} onCancel={onCancel} onSaved={() => onSaved(documentId)} onReload={onReload} onOpenChange={onOpenChange}
@@ -276,7 +298,7 @@ function ObjectEditor({ kind, editor, revision, busy, setBusy, onCancel, onReloa
 function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, message, onEdit, onOpenChange, onOpenAsset, onPick,
   onMaintained, onReload }: {
   kind: KnowledgeObjectKind; detail: KnowledgeObjectDetail; updatedAt?: string; titleRef: RefObject<HTMLHeadingElement>;
-  names: Map<string, string>; incoming: string[]; message: string; onEdit: () => void; onOpenChange: (selection: ChangeSelection) => void;
+  names: Map<string, string>; incoming: string[]; message: string; onEdit?: () => void; onOpenChange: (selection: ChangeSelection) => void;
   onOpenAsset: (id: string) => void; onPick: (id: string) => void;
   onMaintained: (record: MaintenanceRecord) => void;
   onReload: () => void;
@@ -302,7 +324,7 @@ function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, m
       {updatedAt && <div><dt>更新时间</dt><dd><time dateTime={updatedAt}>{new Date(updatedAt).toLocaleString()}</time></dd></div>}
     </dl>
     <div className="sw-actions">
-      <Button type="button" variant="primary" size="sm" disabled={Boolean(blocking)} onClick={onEdit}>编辑{label}</Button>
+      {onEdit && <Button type="button" variant="primary" size="sm" disabled={Boolean(blocking)} onClick={onEdit}>编辑{label}</Button>}
       <AskAssistant kind={kind} id={itemId(document)} onReload={onReload} />
       <Button type="button" variant="outline" size="sm" onClick={() => history.current?.focus()}>查看{label}历史</Button>
       <MaintenanceActions key={itemId(document)} kind={kind} item={document} label={label}
@@ -327,9 +349,10 @@ function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, m
       <ObjectLinks title="被其他卡片引用" ids={incoming} names={names} onPick={onPick} />
     </>}
     {kind === 'metric' && <>
-      <MetricDetails document={document} names={names} onPick={onPick} />
-      <ObjectLinks title="被其他指标引用" ids={incoming} names={names} onPick={onPick} />
+      <MetricDetails document={document} names={names} />
       <ObjectUsage title="结果列" usage={detail.usage} onOpenAsset={onOpenAsset} />
+      {detail.metricStructure && <MetricStructureView id={itemId(document)} structure={detail.metricStructure} onPick={onPick} />}
+      {!detail.metricStructure && <ObjectLinks title="被其他指标引用" ids={incoming} names={names} onPick={onPick} />}
     </>}
     <section className="sw-history" aria-label={`${label}历史`}>
       <h4 ref={history} tabIndex={-1}>{label}历史</h4>
@@ -364,8 +387,8 @@ function ObjectLinks({ title, ids, names, onPick }: {
   </section>;
 }
 
-function MetricDetails({ document, names, onPick }: { document: Values; names: Map<string, string>; onPick: (id: string) => void }) {
-  const { definition, dependencies } = metricSummary(document, names);
+function MetricDetails({ document, names }: { document: Values; names: Map<string, string> }) {
+  const { definition } = metricSummary(document, names);
   const fields = [...new Set(collectMetricFieldReferences(document as unknown as MetricDefinition).map(({ fieldId }) => fieldId))];
   const type = object(document.calculation).type as CalculationType | undefined;
   const source = document.type === 'atomic' ? document.calculation : document.type === 'derived' ? document.where : document.formula;
@@ -378,7 +401,6 @@ function MetricDetails({ document, names, onPick }: { document: Values; names: M
         <pre className="sw-review-code" tabIndex={0}>{JSON.stringify(source, null, 2)}</pre>
       </details>}
     </section>
-    <ObjectLinks title="直接依赖" ids={dependencies} names={names} onPick={onPick} />
     {!!fields.length && <section aria-label="引用字段"><h4>引用字段</h4>
       <ul className="sw-knowledge-references">{fields.map((id) => <li key={id}><code>{id}</code></li>)}</ul>
     </section>}

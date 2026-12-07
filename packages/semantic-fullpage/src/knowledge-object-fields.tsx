@@ -212,7 +212,7 @@ function CalculationFields(props: Fields & { fields?: Reference[] }) {
   return <div className="sw-knowledge-node" data-field-path="/calculation" tabIndex={-1}>
     <div className="sw-sheet sw-knowledge-preview">
       <strong>表达式预览</strong>
-      <code aria-label="表达式预览">{expressionPreview(object(values.expression), type, fields)}</code>
+      <code aria-label="表达式预览">{calculationPreview(values, type, fields)}</code>
     </div>
     {select('type', '计算类型', CALCULATION_TYPES, (type) => {
       const next = { ...values, ...calculation(type as CalculationType) };
@@ -223,6 +223,20 @@ function CalculationFields(props: Fields & { fields?: Reference[] }) {
     {type === 'window' && <WindowFields values={object(values.window)} fields={fields}
       update={(value) => update(put(values, 'window', Object.keys(value).length ? value : undefined))} />}
   </div>;
+}
+
+export function calculationPreview(calculation: Values, type: CalculationType, fields?: Reference[]): string {
+  const expression = expressionPreview(object(calculation.expression), type, fields);
+  if (type !== 'window' || expression === '—') return expression;
+  const window = object(calculation.window);
+  const partitions = array(window.partition_by).map((id) => referenceName(id, fields)).filter(Boolean);
+  const order = object(window.order_by);
+  const orderBy = referenceName(order.field_id, fields);
+  const clauses = [
+    partitions.length ? `PARTITION BY ${partitions.join(', ')}` : '',
+    orderBy ? `ORDER BY ${orderBy} ${order.direction === 'DESC' ? 'DESC' : 'ASC'}` : '',
+  ].filter(Boolean);
+  return `${expression} OVER (${clauses.join(' ')})`;
 }
 
 function expressionPreview(expression: Values, type: CalculationType, fields?: Reference[]): string {
@@ -238,7 +252,7 @@ function expressionPreview(expression: Values, type: CalculationType, fields?: R
   return `${fn.sql}(${fn.distinct ? 'DISTINCT ' : ''}${args.join(', ')})`;
 }
 
-function filterPreview(filter: Values, fields?: Reference[]): string {
+export function filterPreview(filter: Values, fields?: Reference[]): string {
   return array(filter.conditions).map((value) => {
     const node = object(value);
     if (Array.isArray(node.conditions)) return `(${filterPreview(node, fields)})`;
@@ -335,15 +349,12 @@ function FormulaFields(props: Node & { metrics?: Reference[]; label: string }) {
   </fieldset>;
 }
 
-function MetricFields(props: Fields & Catalog) {
-  const { values, update, fields, metrics } = props;
+type MetricDiscoveryContent = { scopePreview?: ReactNode; discovery?: ReactNode };
+
+function MetricFields(props: Fields & Catalog & MetricDiscoveryContent) {
+  const { values, update, fields, metrics, scopePreview, discovery } = props;
   const { text, select, strings } = properties(props);
   const parents = array(values.parent_metric_ids);
-  const parentCalculation = object(metrics?.find(({ id }) => parents.length === 1 && parents[0] === id)?.document?.calculation);
-  const parentPreview = typeof parentCalculation.type === 'string' && Object.hasOwn(CALCULATION_TYPES, parentCalculation.type)
-    ? expressionPreview(object(parentCalculation.expression), parentCalculation.type as CalculationType, fields)
-    : parents.map((id) => referenceName(id, metrics)).filter(Boolean).join('、');
-  const where = filterPreview(object(values.where), fields);
   const formula = formulaPreview(object(values.formula), metrics);
   function changeType(type: string) {
     const { calculation: _calculation, where: _where, parent_metric_ids: _parents, formula: _formula, ...identity } = values;
@@ -363,19 +374,19 @@ function MetricFields(props: Fields & Catalog) {
         update={(value) => update(put(values, 'calculation', value))} />}
       {values.type === 'derived' && <>
         {strings('parent_metric_ids', '父指标', '父指标', metrics, '单一父指标需要筛选条件。')}
-        {(parentPreview || where) && <div className="sw-sheet sw-knowledge-preview">
-          <strong>表达式预览</strong>
-          {parentPreview && <code>{parentPreview}</code>}
-          {where && <code>WHERE {where}</code>}
-        </div>}
-        {values.where === undefined ? <Button type="button" variant="outline" size="sm" data-field-path="/where"
-          onClick={() => update(put(values, 'where', filterGroup()))}>设置筛选条件</Button>
-          : <>
+        {scopePreview}
+        <section className="sw-metric-local-conditions" aria-label="本层条件">
+          <h4>本层条件</h4>
+          {values.where === undefined ? <Button type="button" variant="outline" size="sm" data-field-path="/where"
+            onClick={() => update(put(values, 'where', filterGroup()))}>设置筛选条件</Button>
+            : <>
               <FilterFields values={object(values.where)} path="/where" fields={fields}
                 update={(value) => update(put(values, 'where', value))} />
               <Button type="button" variant="ghost" size="sm"
                 onClick={() => update(put(values, 'where', undefined))}>移除筛选条件</Button>
             </>}
+        </section>
+        {discovery}
       </>}
       {values.type === 'composite' && <>
         {formula && <div className="sw-sheet sw-knowledge-preview"><strong>表达式预览</strong><code>{formula}</code></div>}
@@ -390,7 +401,7 @@ function MetricFields(props: Fields & Catalog) {
   </>;
 }
 
-export function KnowledgeObjectFields({ kind, ...props }: Fields & Catalog & { kind: KnowledgeObjectKind }) {
+export function KnowledgeObjectFields({ kind, ...props }: Fields & Catalog & MetricDiscoveryContent & { kind: KnowledgeObjectKind }) {
   if (kind === 'field') return <FieldFields {...props} />;
   if (kind === 'domain') return <DomainFields {...props} />;
   return <MetricFields {...props} />;

@@ -8,9 +8,10 @@ import {
   changesPath, knowledgeObjectValidationPath, knowledgeObjectsPath, type ChangeSelection, type KnowledgeObjectKind,
 } from '../../semantic-plugin/src/review-api.ts';
 import { sameValue } from '../../semantic-plugin/src/review-diff.ts';
-import { MutationError, TextField } from './asset-form.tsx';
+import { MutationError, put, TextField } from './asset-form.tsx';
 import { AskAssistant } from './ask-assistant.tsx';
 import { KnowledgeObjectFields, objectGroups, objectLabels, objectName, type Reference, type Values } from './knowledge-object-fields.tsx';
+import { MetricDraftDiscovery, MetricIdenticalMatches, MetricScopePreview, useMetricMatch } from './metric-draft-discovery.tsx';
 
 export function postObject<Value>(path: string, body: Record<string, unknown>, signal?: AbortSignal) {
   return requestWorkbench<Value>(new URL(path, document.baseURI), {
@@ -19,12 +20,14 @@ export function postObject<Value>(path: string, body: Record<string, unknown>, s
 }
 
 export function KnowledgeObjectForm({
-  kind, initial, editId, creating, references, onCancel, onSaved, onReload, onOpenChange, busy, setBusy, usage,
+  kind, initial, editId, creating, references, onCancel, onSaved, onReload, onOpenChange, busy, setBusy, usage, onOpenMetric,
+  catalogRevision, active,
 }: {
   kind: KnowledgeObjectKind; initial: Values; editId: string; creating: boolean;
   references: { domains?: Reference[]; fields?: Reference[]; metrics?: Reference[]; incoming?: Reference[] };
   onCancel: () => void; onSaved: () => void; onReload: () => void; onOpenChange: (selection: ChangeSelection) => void;
   busy: boolean; setBusy: (value: boolean) => void;
+  catalogRevision: number; active: boolean; onOpenMetric: (id: string) => void;
   usage?: ReactNode;
 }) {
   const [values, setValues] = useState(initial);
@@ -105,6 +108,23 @@ export function KnowledgeObjectForm({
   }
 
   const diagnostic = error ?? validationError;
+  const duplicateIds = kind === 'metric' && diagnostic instanceof WorkbenchRequestError ?
+    [...new Set(diagnostic.diagnostics.flatMap(({ candidate, code, relatedId }) =>
+      candidate && code === 'METRIC_DUPLICATE_DERIVATION' && relatedId && relatedId !== documentId ? [relatedId] : []))] : [];
+  const scope = kind === 'metric' && values.type === 'derived'
+    ? JSON.stringify({ parent_metric_ids: values.parent_metric_ids, where: values.where }) : undefined;
+  const scopeKey = `${catalogRevision}:${revision}:${scope}`;
+  const editingId = creating ? undefined : documentId;
+  const { match, error: matchError, replace } = useMetricMatch(scope, editingId, scopeKey);
+  const scopePreview = match?.effective && <MetricScopePreview effective={match.effective} editingId={editingId}
+    fields={references.fields} metrics={references.metrics} onOpen={onOpenMetric} />;
+  const discovery = scope !== undefined && <MetricDraftDiscovery key={scopeKey} scope={scope} editingId={editingId}
+    match={match} error={matchError} onRefresh={replace}
+    active={active && !busy && !interrupted} fields={references.fields} metrics={references.metrics}
+    onOpen={onOpenMetric} onBind={({ parent_metric_ids, where }) => {
+      setValues((current) => put({ ...current, parent_metric_ids }, 'where', where));
+      setError(undefined);
+    }} />;
   return <form ref={form} className="sw-form sw-edit-form sw-knowledge-form" onSubmit={(event) => void save(event)}>
     <header className="sw-edit-header">
       <div>
@@ -121,12 +141,13 @@ export function KnowledgeObjectForm({
       <button type="button" className="sw-inspector-toggle sw-change-link" aria-expanded={showFeedback}
         onClick={() => setShowFeedback(!showFeedback)}>{showFeedback ? '返回表单' : '查看校验或 YAML'}</button>
       <div className="sw-edit-main">
+        <MetricIdenticalMatches matches={match?.identical ?? []} disabled={busy} onOpen={onOpenMetric} />
         <nav className="sw-edit-sections" aria-label="编辑分组">
           {objectGroups[kind].map(({ id, label }) => <button key={id} type="button" className="sw-change-link"
             onClick={() => locate(form.current?.querySelector(`[data-model-group="${id}"]`) ?? null)}>{label}</button>)}
         </nav>
         <fieldset disabled={busy || interrupted} className="sw-form-fields">
-          <KnowledgeObjectFields kind={kind} values={values} {...references} update={(next) => {
+          <KnowledgeObjectFields kind={kind} values={values} {...references} scopePreview={scopePreview} discovery={discovery} update={(next) => {
             setValues(next);
             setError(undefined);
           }} />
@@ -147,6 +168,8 @@ export function KnowledgeObjectForm({
                 {validating ? '等待校验…' : '结构和目录校验通过。'}
               </p>}
             <div className="sw-actions">
+              {duplicateIds.map((id) => <Button key={id} type="button" variant="outline" size="sm" disabled={busy}
+                onClick={() => onOpenMetric(id)}>打开同口径指标 {references.metrics?.find((metric) => metric.id === id)?.name ?? id}</Button>)}
               {interrupted
                 ? <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(`knowledge-edit:${editId}`)}>查看待结算变更</Button>
                 : <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => {

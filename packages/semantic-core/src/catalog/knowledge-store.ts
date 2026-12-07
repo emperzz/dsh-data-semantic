@@ -54,6 +54,7 @@ import { assetFileName, isTolerantIdFileName } from "../fs/file-names.ts";
 import { formatCatalogYaml } from "../fs/yaml-format.ts";
 import { readYamlDirectory, type YamlDirectoryScan } from "../fs/yaml-directory.ts";
 import type { MetricDocument } from "../metrics/metric.ts";
+import { matchDerivedMetric, metricStructure, unresolvedMetricDraft } from "../metrics/discovery.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import { readKnowledgeContract } from "../validation/knowledge-contract.ts";
@@ -360,7 +361,19 @@ export class KnowledgeStore {
   }
 
   listDocumentsWithMetadata(kind: "asset" | KnowledgeObjectKind) {
-    return this.#read(kind).entries.map(({ document, source }) => {
+    return this.#documentsWithMetadata(this.#read(kind).entries);
+  }
+
+  listMetricDocumentsWithMetadata() {
+    requireDirectory(this.#directory("metric"), "metric");
+    const scan = scanDocuments(this.#root, "metric", this.#bundle);
+    const unreadable = scan.diagnostics.filter((item) => "code" in item && item.code === "CATALOG_READ_DIRECTORY");
+    if (unreadable.length) throw new KnowledgeStorageError(unreadable);
+    return this.#documentsWithMetadata(scan.entries.filter(({ schemaValid, id }) => schemaValid && scan.byId.get(id)?.length === 1));
+  }
+
+  #documentsWithMetadata(entries: CatalogEntry[]) {
+    return entries.map(({ document, source }) => {
       let updatedAt: string | undefined;
       try {
         const metadata = lstatSync(source);
@@ -385,6 +398,35 @@ export class KnowledgeStore {
     const summarize = ({ byId }: typeof fields, usable: ReadonlySet<string>) =>
       [...byId].map(([id, [entry]]) => ({ id, name: asString(entry.document.name) || id, usable: usable.has(id) }));
     return { fields: summarize(fields, bindings.fieldIds), metrics: summarize(metrics, bindings.metrics.usableIds) };
+  }
+
+  #readMetricCatalog() {
+    for (const kind of ["field", "metric"] as const) requireDirectory(this.#directory(kind), kind);
+    const fields = scanDocuments(this.#root, "field", this.#bundle);
+    const scan = scanDocuments(this.#root, "metric", this.#bundle);
+    const { fieldIds, metrics, diagnostics } = inspectAssetBindings(fields, scan.entries);
+    return { fieldIds, metrics, diagnostics: [...fields.diagnostics, ...scan.diagnostics, ...diagnostics] };
+  }
+
+  matchMetricDraft(scope: unknown, editingId?: string) {
+    const draft = { ...(isPlainObject(scope) ? scope : {}), schema_version: "3.0",
+      id: editingId ?? "00000000000000000000000000", name: "指标草稿", type: "derived" };
+    const extra = isPlainObject(scope) ? Object.keys(scope).find((key) => key !== "parent_metric_ids" && key !== "where") : undefined;
+    if (extra !== undefined) return { ...unresolvedMetricDraft([
+      { code: "METRIC_SCOPE_PROPERTY", path: "/", message: `指标草稿口径包含未知属性「${extra}」。` },
+    ]), diagnostics: [] };
+    const validation = validateCandidate("metric", draft, { bundle: this.#bundle });
+    if (!validation.ok) return { ...unresolvedMetricDraft(validation.diagnostics.map(({ keyword, path, message }) =>
+      ({ code: keyword, path, message }))), diagnostics: [] };
+    const { fieldIds, metrics, diagnostics } = this.#readMetricCatalog();
+    const candidate = { ...draft, id: editingId ?? "" } as Extract<MetricDocument, { type: "derived" }>;
+    const result = matchDerivedMetric(candidate, metrics, fieldIds);
+    return { ...result, diagnostics };
+  }
+
+  getMetricStructure(id: string) {
+    const { metrics } = this.#readMetricCatalog();
+    return metricStructure(id, metrics);
   }
 
   validateAssetDraft(assetId: string | undefined, after: unknown): void {

@@ -13,6 +13,38 @@ import { stringify } from 'yaml';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
+import { atomic, branded, brand, condition, group, id, seedMetrics } from './support/metric-discovery.mjs';
+
+test('metric discovery serves the same read-only receipt to the workbench and a DSH session', async (t) => {
+  const { catalogRoot, connection, shared, tools, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  seedMetrics(store);
+  const session = { agent: { session: { id: 'metric-discovery-session' } }, signal: new AbortController().signal };
+  const run = (body) => tools.get('match_metric').execute(body, session);
+  const request = (body, peer = connection.browserPeer) => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.metric-match', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), peer);
+  const scope = { draft: { parent_metric_ids: [atomic.id], where: branded.where } };
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  assert.equal((await request(scope, guest)).status, 403);
+  const response = await request(scope);
+  assert.equal(response.status, 200);
+  const receipt = await response.json();
+  assert.deepEqual(await run(scope), receipt);
+  assert.deepEqual(receipt.identical, [{ id: branded.id, name: branded.name }]);
+  assert.deepEqual((await run({ ...scope, editing_id: branded.id })).identical, []);
+  assert.deepEqual((await run({ draft: { parent_metric_ids: [atomic.id], where: group(condition(brand, '银河')) } })).identical, []);
+  assert.equal((await (await request({ draft: { parent_metric_ids: [] } })).json()).status, 'unresolved');
+  await writeFile(join(catalogRoot, 'metrics', `${id(40)}.yaml`), '{ broken');
+  const degraded = await (await request(scope)).json();
+  assert.deepEqual(await run(scope), degraded);
+  assert.equal(degraded.diagnostics[0].source, `${id(40)}.yaml`);
+  assert.deepEqual(degraded.identical, receipt.identical);
+  const list = await shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.knowledge-objects?kind=metric'), connection.browserPeer);
+  assert.equal((await list.json()).length, 3);
+  assert.deepEqual(store.listWorkbenchChanges(), []);
+});
 
 test('the owner previews and confirms a lineage attachment with a host-bound actor', async (t) => {
   const { catalogRoot, connection, shared, mount } = await setup(t);

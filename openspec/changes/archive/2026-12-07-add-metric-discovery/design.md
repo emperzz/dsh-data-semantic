@@ -1,6 +1,6 @@
 ## Context
 
-参考 Myceloom `d0d8346` 的 `MetricEditorPage.tsx`、`DerivedMetricForm.tsx`、`MetricStructure.tsx`、`shared/metrics/catalog-validation.ts` 的 `matchMetricDraft` 和 `match_metric`。对照等价口径、可选择上级、父级与本层条件、共享节点、失效引用和结果列导航。当前工作台的 [`knowledge-object-directory.tsx`](../../../packages/semantic-fullpage/src/knowledge-object-directory.tsx) 已显示直接依赖、反向引用和结果列。领域层已有[依赖图](../../../packages/semantic-core/src/metrics/dependency-graph.ts)和[条件比较](../../../packages/semantic-core/src/metrics/condition-comparison.ts)。
+参考 Myceloom `d0d8346` 的 `MetricEditorPage.tsx`、`DerivedMetricForm.tsx`、`MetricStructure.tsx`、`shared/metrics/catalog-validation.ts` 的 `matchMetricDraft` 和 `match_metric`。对照等价口径、可选择上级、父级与本层条件、共享节点、失效引用和结果列导航。当前工作台的 [`knowledge-object-directory.tsx`](../../../../packages/semantic-fullpage/src/knowledge-object-directory.tsx) 已显示直接依赖、反向引用和结果列。领域层已有[依赖图](../../../../packages/semantic-core/src/metrics/dependency-graph.ts)和[条件比较](../../../../packages/semantic-core/src/metrics/condition-comparison.ts)。
 
 ## Decisions
 
@@ -15,3 +15,11 @@
 2. 自动替换父级会改变草稿并决定其未来随哪条口径变化。显式选择加预览可让用户保留手填条件或确认继承。
 3. 只显示扁平依赖会失去公式位置与共享依赖的上下文。把推断归属也作为已保存树边会误报依赖。分别显示实际结构、使用关系和推断结果可保留它们的含义。
 4. 将查到的同口径结果作为保存授权会产生查询与写入的竞态。沿用保存时的目录级校验仍能阻止并发重复。
+
+## 前端适配
+
+同口径提示放在编辑内容顶部。计算口径区域沿用 Myceloom 的来源、表达式、继承和本层条件顺序，后接可选上级。Myceloom 命中时禁用保存按钮。DSH 沿用表单提交后可定位目录诊断的交互，在同一工作台打开已有指标，并提供「返回指标草稿」以保留表单。
+
+上级选择沿用 Myceloom 的共同父级方式，先展示会继承的条件和剩余本层条件。确认时重读当前目录，复核后才增加一个共同父级并删去其已覆盖的本层合取项。若某上级的条件已经全部继承，仍可查看该上级的匹配关系。
+
+详情沿用工作台的右侧检查区及资产跳转，按公式顺序列出真实依赖。边上显示字段路径，推断关系以单独的文字和虚线标识呈现。目录可以打开结构合法且 ID 唯一的误命名文件并显示原有诊断。参与匹配和绑定的指标仍由目录规则判断。

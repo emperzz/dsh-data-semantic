@@ -338,6 +338,19 @@
 .sw-knowledge-directory .sw-asset-inspector h4 { margin: 18px 0 6px; }
 .sw-knowledge-references { list-style: none; padding: 0; margin: 0; overflow-wrap: anywhere; }
 .sw-knowledge-references li + li { margin-top: 5px; }
+.sw-metric-discovery, .sw-metric-scope, .sw-metric-local-conditions, .sw-metric-match-card { display: grid; gap: 8px; }
+.sw-metric-discovery { margin-block-start: 8px; }
+.sw-form-section > :is(.sw-metric-discovery, .sw-metric-scope, .sw-metric-local-conditions) { grid-column: 1 / -1; }
+.sw-metric-match-card { padding: 12px; }
+.sw-metric-identical { margin-block-end: 12px; background: var(--sw-warning-soft); border: 1px solid var(--sw-warning); border-radius: var(--sw-radius-sm); }
+.sw-metric-discovery :is(h4, p), .sw-metric-match-card h4, .sw-metric-local-conditions h4 { margin-block: 0; }
+.sw-metric-discovery section > h4 { margin-block-end: 5px; }
+.sw-metric-relations, .sw-metric-branches { display: grid; gap: 7px; padding-inline-start: 0; margin: 0; list-style: none; }
+.sw-metric-relations > li, .sw-metric-branch-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.sw-metric-branches .sw-metric-branches { margin-block-start: 7px; border-inline-start: 1px solid var(--sw-border); padding-inline-start: 12px; }
+.sw-metric-edge-issue, .sw-metric-branch-row code, .sw-metric-relations code { overflow-wrap: anywhere; }
+.sw-metric-edge-issue { margin-block: 4px; }
+.sw-metric-inferred { border: 1px dashed var(--sw-border); padding-inline: 5px; border-radius: 4px; }
 .sw-knowledge-body { padding: 10px; border-radius: var(--sw-radius-sm); background: var(--sw-module); overflow-wrap: anywhere; }
 .sw-knowledge-body > :first-child, .sw-knowledge-body > :last-child { margin-block: 0; }
 .sw-knowledge-body img { max-width: 100%; }
@@ -369,6 +382,7 @@
 .sw-knowledge-edit-section .sw-form-section > .sw-knowledge-preview { grid-column: 1 / -1; }
 .sw-knowledge-usage { padding: 8px 0; }
 .sw-knowledge-usage table { width: 100%; }
+.sw-asset-inspector .sw-knowledge-usage table { min-width: 0; overflow-wrap: anywhere; }
 
 @container (min-width: 780px) {
   .sw-catalog-layout[data-populated], .sw-edit-layout { grid-template-columns: minmax(0, 1fr) minmax(265px, 30%); }

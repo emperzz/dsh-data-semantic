@@ -1,7 +1,8 @@
 import type {
   AssetCreationRecord, AssetEditRecord, AssetUpdateDiagnostic, AssetUpdatePreflight, AssetUpdateRecord,
-  KnowledgeObjectKind, KnowledgeProposalRecord, MetricProposalRecord, ProposalBatchStatus,
+  KnowledgeObjectKind, KnowledgeProposalRecord, KnowledgeStore, MetricProposalRecord, ProposalBatchStatus,
 } from 'dsh-semantic-core';
+import type { metricMatchReceipt } from './knowledge-discovery-tools.ts';
 export type { KnowledgeObjectKind } from 'dsh-semantic-core';
 
 export const assetCreationsPath = 'api/semantic-workbench.asset-creations';
@@ -23,6 +24,9 @@ export const proposalBatchLabels: Record<ProposalBatchStatus, string> = {
 export const maintenancePath = 'api/semantic-workbench.document-maintenance';
 export const knowledgeObjectsPath = 'api/semantic-workbench.knowledge-objects';
 export const knowledgeObjectValidationPath = 'api/semantic-workbench.knowledge-object-validation';
+export const metricMatchPath = 'api/semantic-workbench.metric-match';
+export type MetricMatch = ReturnType<typeof metricMatchReceipt>;
+export type MetricStructure = Omit<NonNullable<ReturnType<KnowledgeStore['getMetricStructure']>>, 'document'>;
 export const knowledgeProposalPaths = {
   field: 'api/semantic-workbench.field-proposals',
   domain: 'api/semantic-workbench.domain-proposals',
@@ -56,6 +60,7 @@ export interface ReviewRequest {
 
 export interface WorkbenchDiagnostic {
   code?: string;
+  relatedId?: string;
   source?: string;
   path?: string;
   candidate?: boolean;
@@ -127,6 +132,7 @@ export interface KnowledgeObjectUsage {
 
 export interface KnowledgeObjectDetail {
   document: Record<string, unknown>;
+  metricStructure?: MetricStructure;
   editId: string;
   history: WorkbenchChangeSummary[];
   usage: KnowledgeObjectUsage[];

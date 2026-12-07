@@ -55,19 +55,26 @@ function assessCatalog(
       if (published.length > 1) for (const { id } of published) unavailable.add(id);
     }
   }
+  const duplicateDerivations = new Set(unavailable);
   for (const id of unavailable) {
     for (const edge of dependencies.incoming.get(id) ?? []) unavailable.add(edge.from_metric_id);
+  }
+
+  function duplicateDependencyIssue(edge: Parameters<typeof assessment.edgeIssue>[0]): CatalogError | undefined {
+    if (!unavailable.has(edge.to_metric_id)) return undefined;
+    const parent = documents.get(edge.to_metric_id)!;
+    return {
+      code: "METRIC_DEPENDENCY_INVALID", path: edge.paths[0]!, relatedId: parent.id, relatedName: parent.name,
+      message: `被引用指标「${parent.name}」的派生口径或依赖存在重复`,
+    };
   }
 
   function errorsFor(id: string): CatalogError[] {
     const errors = assessment.errorsFor(id);
     for (const edge of dependencies.outgoing.get(id) ?? []) {
-      if (!unavailable.has(edge.to_metric_id) || assessment.edgeIssue(edge)) continue;
-      const parent = documents.get(edge.to_metric_id)!;
-      errors.push(...edge.paths.map((path) => ({
-        code: "METRIC_DEPENDENCY_INVALID", path, relatedId: parent.id, relatedName: parent.name,
-        message: `被引用指标「${parent.name}」的派生口径或依赖存在重复`,
-      })));
+      if (assessment.edgeIssue(edge)) continue;
+      const issue = duplicateDependencyIssue(edge);
+      if (issue) errors.push(...edge.paths.map((path) => ({ ...issue, path })));
     }
     const profile = profiles.get(id);
     if (!profile) return errors;
@@ -88,6 +95,9 @@ function assessCatalog(
   return {
     errorsFor,
     isReady: (id: string) => assessment.status(id) === "ready" && !unavailable.has(id),
+    effective: assessment.effective,
+    duplicateDerivations,
+    edgeIssue: (edge: Parameters<typeof assessment.edgeIssue>[0]) => assessment.edgeIssue(edge) ?? duplicateDependencyIssue(edge),
   };
 }
 
@@ -99,6 +109,7 @@ export function checkMetricCatalog(entries: CatalogEntry[], fieldIds: ReadonlySe
   );
   const diagnostics: CatalogRuleDiagnostic[] = [];
   const documents = new Map<string, MetricDocument>();
+  const readable = new Map<string, { metric: MetricDocument; source: string }>();
   const indexedFiles = new Map<string, string>();
   const schemaValid: { entry: CatalogEntry; metric: MetricDocument }[] = [];
 
@@ -124,6 +135,7 @@ export function checkMetricCatalog(entries: CatalogEntry[], fieldIds: ReadonlySe
     if (!entry.schemaValid) continue;
     const metric = entry.document as unknown as MetricDocument;
     schemaValid.push({ entry, metric });
+    if (!duplicate) readable.set(entry.id, { metric, source: entry.source });
     if (matchingName && !duplicate) {
       documents.set(entry.id, metric);
       indexedFiles.set(entry.id, entry.fileName);
@@ -163,5 +175,6 @@ export function checkMetricCatalog(entries: CatalogEntry[], fieldIds: ReadonlySe
     for (const error of errors) report(entry, error);
     if (indexed && result.isReady(entry.id) && errors.length === 0) usableIds.add(entry.id);
   }
-  return { diagnostics, usableIds, indexedIds: new Set(documents.keys()) };
+  return { diagnostics, usableIds, indexedIds: new Set(documents.keys()), documents, readable, index,
+    effective: assessment.effective, edgeIssue: assessment.edgeIssue, duplicateDerivations: assessment.duplicateDerivations };
 }

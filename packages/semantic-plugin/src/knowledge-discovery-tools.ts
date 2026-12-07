@@ -66,11 +66,23 @@ function preflightReceipt({ diagnostics, ...result }: Preflight) {
   return { ...result, diagnostics: diagnostics.map(diagnostic) };
 }
 
+export function metricMatchReceipt(store: KnowledgeStore, draft: unknown, editingId?: string) {
+  const { diagnostics, ...match } = store.matchMetricDraft(draft, editingId);
+  return { ...match, diagnostics: diagnostics.map(diagnostic) };
+}
+
 const fieldStatus = { exact: '精确匹配', candidates: '需要核对候选', no_match: '无匹配' } as const;
 const matchReason = { id: 'ID', name: '名称', alias: '别名', binding: '字段绑定', summary: '摘要' } as const;
 
 export function knowledgeDiscoveryTools(store: KnowledgeStore) {
   return [
+    readTool('match_metric', '匹配派生指标口径',
+      'Compare a derived metric scope with published metrics. Pass parent_metric_ids and optional where in draft. For an edit, include editing_id so the metric and its dependents are excluded. Returns identical IDs, provable broader scopes and safe optional bindings. This query does not publish or authorize a definition.',
+      { draft: { ...object, required: true }, editing_id: { type: 'string', description: 'ID of the metric being edited.' } },
+      ({ draft, editing_id }) => metricMatchReceipt(store, draft, editing_id),
+      ({ status, identical, parents }) => status === 'unresolved' ? '当前草稿口径无法解析。'
+        : identical.length ? `同口径指标 · ${identical.map(({ id }) => id).join('、')}`
+        : parents.length ? `找到 ${parents.length} 个可证明的上级指标。` : '未找到同口径指标或可证明的上级。', 'search'),
     readTool('search_knowledge', '检索已发布知识',
       'Search published assets, fields, domain cards or metrics. Returns ranked IDs, reasons and available asset-column binding evidence. An empty matches list means no match. Use get_knowledge for the full definition.',
       { kind: requiredKind, query, limit },

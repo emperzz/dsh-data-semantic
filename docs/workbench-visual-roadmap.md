@@ -29,7 +29,7 @@
 | 6 | [add-audited-lineage-attachment（已归档）](../openspec/changes/archive/2026-12-05-add-audited-lineage-attachment/verification.md) | 第 3 批的引用保护与第 5 批的多文件恢复机制 | 对已有下游预览血缘挂载，验证成环、局部发布失败、分歧和续做。 |
 | 7A | [add-assistant-knowledge-discovery（已归档）](../openspec/changes/archive/2026-12-06-add-assistant-knowledge-discovery/verification.md) | 已交付的对象目录与候选校验 | 在原生会话查询已发布知识和契约，预检并修正候选后提交提案。 |
 | 7B | [add-assistant-object-context（已归档）](../openspec/changes/archive/2026-12-06-add-assistant-object-context/verification.md) | 7A 的对象读取与原生会话草稿接口 | 从已保存对象直接带入会话草稿，手动发送并读取对象。 |
-| 8A | [add-metric-discovery](../openspec/changes/add-metric-discovery/proposal.md) | 第 2 批的指标目录及编辑器 | 保存前发现同口径与可选上级，展开并定位指标依赖。 |
+| 8A | [add-metric-discovery（已归档）](../openspec/changes/archive/2026-12-07-add-metric-discovery/verification.md) | 第 2 批的指标目录及编辑器 | 保存前发现同口径与可选上级，展开并定位指标依赖。 |
 | 8B | [enable-asset-import-review-edits](../openspec/changes/enable-asset-import-review-edits/proposal.md) | 第 5 批的联合建档与恢复 | 审阅时纠正绑定并核对修正后的发布计划，按批准快照恢复与回查。 |
 
 先用现有资产和指标提案完成第 1 批验收，再逐个开放新对象目录。引用选择可先完成共享查询。第 3 批和 4A 的业务先决关系独立，两者都会修改领域写入与记录契约。第 5 批与自动审批没有硬依赖。短会话可以交付表中一个 change 或第 2 批中的一个对象，按实际验证更新相应待办。
