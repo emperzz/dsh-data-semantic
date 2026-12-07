@@ -35,6 +35,20 @@ test("discovery and publishing agree on equivalence across names, parent order a
   assert.deepEqual(match(store, branded).identical.map(({ id }) => id), [branded.id]);
 });
 
+test("discovery and publishing compare metric IN values as a typed set", (t) => {
+  const membership = (type, literals) => group({ field_id: city.id, operator: "IN", value: { type, literals } });
+  const selected = derived(15, "Selected orders", [atomic], membership("number", ["1", "2"]));
+  const { store } = fixture(t, [atomic, selected]);
+  const duplicate = derived(20, "Equivalent selection", [atomic], membership("number", ["2.0", "1e0", "+2"]));
+  assert.deepEqual(match(store, duplicate).identical.map(({ id }) => id), [selected.id]);
+  assert.throws(() => store.create("metric", duplicate), (error) =>
+    error.diagnostics.some(({ code, relatedId }) => code === "METRIC_DUPLICATE_DERIVATION" && relatedId === selected.id));
+  assert.deepEqual(store.get("metric", selected.id), selected);
+  for (const where of [membership("number", ["1", "3"]), membership("text", ["1", "2"])]) {
+    assert.deepEqual(match(store, { ...duplicate, where }).identical, []);
+  }
+});
+
 test("a suggested parent can take over an intact OR group while keeping local terms and the same scope", (t) => {
   const cities = { conjunction: "OR", conditions: [condition(city, "上海"), condition(city, "杭州")] };
   const regional = derived(15, "华东成交量", [atomic], cities);

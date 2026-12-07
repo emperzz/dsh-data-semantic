@@ -11,7 +11,7 @@
     },
     "ColumnName": {
       "type": "string",
-      "pattern": "^(?!\\s+$)[A-Za-z0-9_\\- \\u0080-\\uD7FF\\uE000-\\uFFFF]+$"
+      "pattern": "^(?!\\s+$)[A-Za-z0-9_()\\- \\u0080-\\uD7FF\\uE000-\\uFFFF]+$"
     },
     "MetricId": { "type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
     "FieldId": {

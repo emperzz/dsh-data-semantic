@@ -252,6 +252,11 @@ function expressionPreview(expression: Values, type: CalculationType, fields?: R
   return `${fn.sql}(${fn.distinct ? 'DISTINCT ' : ''}${args.join(', ')})`;
 }
 
+function filterLiteral(type: unknown, literal: unknown): string {
+  const text = String(literal ?? '');
+  return type === 'number' ? text : `'${text.replaceAll("'", "''")}'`;
+}
+
 export function filterPreview(filter: Values, fields?: Reference[]): string {
   return array(filter.conditions).map((value) => {
     const node = object(value);
@@ -259,9 +264,12 @@ export function filterPreview(filter: Values, fields?: Reference[]): string {
     const field = referenceName(node.field_id, fields) || '字段';
     const operator = String(node.operator ?? '=');
     if (!conditionNeedsValue(operator as MetricFilterOperator)) return `${field} ${operator}`;
-    const { type, literal } = object(node.value);
-    const operand = type === 'number' ? String(literal ?? '') : `'${String(literal ?? '').replaceAll("'", "''")}'`;
-    return `${field} ${operator} ${operand}`;
+    const { type, literal, literals } = object(node.value);
+    if (operator === 'IN') {
+      const members = array(literals).map((member) => filterLiteral(type, member)).join(', ');
+      return `${field} IN (${members})`;
+    }
+    return `${field} ${operator} ${filterLiteral(type, literal)}`;
   }).join(filter.conjunction === 'OR' ? ' OR ' : ' AND ');
 }
 
@@ -294,17 +302,27 @@ function WindowFields(props: Fields & { fields?: Reference[] }) {
 function ConditionFields(props: Node & { fields?: Reference[] }) {
   const { values, update, path, fields } = props;
   const { text, select } = properties(props, path);
-  const literal = object(values.value);
-  const valueInput = properties({ values: literal, update: (value) => update(put(values, 'value', value)) }, `${path}/value`);
+  const value = object(values.value);
+  const valueInput = properties({ values: value, update: (next) => update(put(values, 'value', next)) }, `${path}/value`);
+  function pickOperator(operator: string) {
+    let nextValue: Values | undefined;
+    if (operator === 'IN') {
+      nextValue = { type: value.type ?? 'text', literals: [value.literal ?? ''] };
+    } else if (conditionNeedsValue(operator as MetricFilterOperator)) {
+      const literals = array(value.literals);
+      nextValue = { type: value.type ?? 'text', literal: value.literal ?? (literals.length === 1 ? literals[0] : '') };
+    }
+    update({ ...put(values, 'value', nextValue), operator });
+  }
   return <>
     {text('field_id', '筛选字段', { suggestions: fields, required: true })}
-    {select('operator', '运算符', METRIC_FILTER_OPERATORS, (operator) => {
-      update({ ...put(values, 'value', conditionNeedsValue(operator as MetricFilterOperator)
-        ? values.value ?? { type: 'text', literal: '' } : undefined), operator });
-    })}
+    {select('operator', '运算符', METRIC_FILTER_OPERATORS, pickOperator)}
     {conditionNeedsValue(values.operator as MetricFilterOperator) && <>
       {valueInput.select('type', '字面量类型', valueTypes)}
-      {valueInput.text('literal', '筛选值', { required: true })}
+      {values.operator === 'IN'
+        ? <Strings label="筛选值列表" itemLabel="筛选值" path={`${path}/value/literals`} values={value.literals}
+            onChange={(literals) => update(put(values, 'value', { ...value, literals }))} />
+        : valueInput.text('literal', '筛选值', { required: true })}
     </>}
   </>;
 }

@@ -129,6 +129,14 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
     assert.equal(store.list('metric').length, 1);
     await newMetric.getByLabel('指标名', { exact: true }).fill('成交单量');
     await newMetric.getByLabel('父指标', { exact: true }).fill(metric.id);
+    const operator = newMetric.getByLabel('运算符', { exact: true });
+    await operator.selectOption('IN');
+    const values = newMetric.getByLabel('筛选值', { exact: true });
+    assert.equal(await values.first().inputValue(), 'P');
+    await newMetric.getByRole('button', { name: '添加筛选值', exact: true }).click();
+    await values.nth(1).fill("O'Brien, Inc.");
+    const preview = /IN \('P', 'O''Brien, Inc\.'\)/u;
+    await newMetric.getByText(preview).first().waitFor();
     await newMetric.getByText('结构和目录校验通过。', { exact: true }).waitFor();
     await newMetric.getByRole('navigation', { name: '编辑分组' }).getByRole('button', { name: '计算口径', exact: true }).click();
     await capture('derived-editor');
@@ -137,7 +145,13 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
     await capture('derived-catalog');
     const derived = store.list('metric').find(({ name }) => name === '成交单量');
     assert.deepEqual(derived?.parent_metric_ids, [metric.id]);
-    assert.deepEqual(derived?.where?.conditions, [{ field_id: field.id, operator: '=', value: { type: 'text', literal: 'P' } }]);
+    assert.deepEqual(derived?.where?.conditions, [
+      { field_id: field.id, operator: 'IN', value: { type: 'text', literals: ['P', "O'Brien, Inc."] } },
+    ]);
+    const reopened = await edit('指标', derived.name, false);
+    assert.deepEqual(await reopened.getByLabel('筛选值', { exact: true }).evaluateAll((inputs) => inputs.map((input) => input.value)),
+      ['P', "O'Brien, Inc."]);
+    await reopened.getByRole('button', { name: '取消编辑', exact: true }).click();
 
     await open('字段');
     await page.getByRole('button', { name: '新建字段', exact: true }).click();

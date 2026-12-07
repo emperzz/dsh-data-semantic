@@ -155,7 +155,7 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 | `columns` | 是 | 至少 1 个物理列 |
 | `columns[].field_id` | 条件必填 | 26 位大写 ULID，指向逻辑字段 |
 | `columns[].metric_id` | 条件必填 | 指标 ULID，指向该列存储的指标结果 |
-| `columns[].name` | 是 | `^(?!\s+$)[A-Za-z0-9_\- \u0080-\uD7FF\uE000-\uFFFF]+$`；同一资产内唯一 |
+| `columns[].name` | 是 | 按 [`ColumnName`](common.schema.json) 保留物理列原名，例如 `Free Meal Count (K-12)`。同一资产内唯一。 |
 | `columns[].data_type` | 是 | 非空字符串，保留 DDL 原样 |
 | `columns[].nullable` | 否 | 布尔；缺省表示未知 |
 | `columns[].is_primary_key` | 否 | 布尔 |
@@ -232,8 +232,10 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 | `where.conjunction` | 是 | `AND \| OR` |
 | `where.conditions` | 是 | 至少 1 项；每项是字段条件或另一个非空条件组 |
 | `condition.field_id` | 是 | 逻辑字段 ID；必须指向有效字段 |
-| `condition.operator` | 是 | `= \| <> \| > \| >= \| < \| <= \| IS NULL \| IS NOT NULL` |
-| `condition.value` | 否 | `{type: text \| number, literal}`；`IS NULL`/`IS NOT NULL` 时省略；比较操作必须提供，`number` 的 `literal` 须为合法有限数值 |
+| `condition.operator` | 是 | `= \| <> \| > \| >= \| < \| <= \| IN \| IS NULL \| IS NOT NULL` |
+| `condition.value` | 按运算符 | 标量比较用 `{type: text \| number, literal}`。`IN` 用 `{type: text \| number, literals}`，其中 `literals` 是非空字符串列表。`IS NULL` 和 `IS NOT NULL` 省略。每个字面量须包含非空白字符，`number` 字面量须表示有限数值。 |
+
+例如，`operator: IN` 搭配 `value: { type: text, literals: ["待审核", "已通过"] }`，匹配列表中的任一状态。
 
 指标所有对象层级同样拒绝未知属性。函数与计算类型的组合、参数数量与去重、窗口分区/排序、WHERE 字面量与字段引用属于目录级语义校验。
 
@@ -297,7 +299,7 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 - `examples/valid/deprecated_without_reason.yaml`：仅声明 deprecated、没有替代资产和原因的废弃资产。
 - `examples/valid/uppercase_table_name.table.yaml`：大写物理名允许。
 - `examples/valid/unknown_status.table.yaml`：状态未知但已知废弃时间。
-- `examples/valid/mixed_column_names.table.yaml`：camelCase、PascalCase、kebab-case、带空格与中文列名。
+- `examples/valid/mixed_column_names.table.yaml` 包含 camelCase、PascalCase、kebab-case、中文以及带空格和半角圆括号的列名。
 - `examples/invalid/*.yaml`：每个只违反一条约束；预期失败关键字见 `expectations.json`。
 - `examples/metric/valid/window-ranking.yaml`：窗口排名，覆盖分区与排序。
 - `examples/metric/valid/nested-where.yaml`：有序嵌套 WHERE。

@@ -84,6 +84,48 @@ test("candidate validation rejects older metric versions at schema_version", asy
   }
 });
 
+test("metric IN requires a nonempty typed list and validates each nested member", async (t) => {
+  const { KnowledgeStore, validateCandidate, validateCatalog } = await import("dsh-semantic-core");
+  const root = mkdtempSync(join(tmpdir(), "semantic-metric-in-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new KnowledgeStore(root);
+  store.create("field", field);
+  store.create("metric", metric);
+
+  const nested = (operator, value) => ({
+    schema_version: "3.0", id: "01K00000000000000000000005", name: "Selected orders", type: "derived",
+    parent_metric_ids: [metric.id],
+    where: { conjunction: "AND", conditions: [{ conjunction: "OR", conditions: [{ field_id: field.id, operator, value }] }] },
+  });
+  const valuePath = "/where/conditions/0/conditions/0/value";
+  for (const [operator, value] of [
+    ["IN", undefined], ["IN", { type: "text", literals: [] }], ["IN", { type: "text", literal: "A" }],
+    ["IN", { type: "number", literals: [1] }], ["=", { type: "text", literals: ["A"] }],
+  ]) {
+    const result = validateCandidate("metric", nested(operator, value));
+    assert.ok(result.diagnostics.some(({ path }) => path.startsWith(valuePath)), JSON.stringify(result));
+  }
+
+  for (const [type, invalid, code] of [
+    ["text", " ", "METRIC_VALUE_REQUIRED"], ["number", "1e309", "METRIC_INVALID_NUMBER"],
+  ]) {
+    assert.throws(() => store.create("metric", nested("IN", { type, literals: ["1", invalid] })), (error) =>
+      error.diagnostics.some((item) => item.code === code && item.path === valuePath + "/literals/1"));
+  }
+  assert.equal(store.list("metric").length, 1);
+
+  for (const [index, value] of [
+    { type: "text", literals: ["Pending, review", "O'Brien"] },
+    { type: "number", literals: ["1", "-2.5e1"] },
+  ].entries()) {
+    const doc = { ...nested("IN", value), id: `01K0000000000000000000000${index + 5}`, name: `Selected orders ${index}` };
+    assert.deepEqual(validateCandidate("metric", doc).diagnostics, []);
+    store.create("metric", doc);
+    assert.deepEqual(store.get("metric", doc.id), doc);
+  }
+  assert.equal(validateCatalog(root).ok, true);
+});
+
 test("a broken cross-file reference names the resource and reference", async (t) => {
   const { loadSchemaBundle, SchemaLoadError } = await import("dsh-semantic-core");
   const copy = mkdtempSync(join(tmpdir(), "semantic-schema-"));

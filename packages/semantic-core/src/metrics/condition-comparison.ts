@@ -12,8 +12,8 @@ function decimalKey(literal: string): string {
   return `${mantissa!.startsWith("-") ? "-" : ""}${coefficient}e${scale}`;
 }
 
-function literalKey(value: NonNullable<MetricFilterCondition["value"]>): string {
-  return value.type === "number" ? decimalKey(value.literal) : value.literal;
+function literalKey(type: NonNullable<MetricFilterCondition["value"]>["type"], literal: string): string {
+  return type === "number" ? decimalKey(literal) : literal;
 }
 
 function predicateValue(predicate: Predicate): unknown[] {
@@ -21,7 +21,11 @@ function predicateValue(predicate: Predicate): unknown[] {
     return [predicate.conjunction, predicate.conditions.map(predicateValue)];
   }
   const { field_id, operator, value } = predicate;
-  return [field_id, operator, value?.type, value && literalKey(value)];
+  if (operator === "IN") {
+    const members = new Set(value.literals.map((literal) => literalKey(value.type, literal)));
+    return [field_id, operator, value.type, [...members].sort()];
+  }
+  return [field_id, operator, value?.type, value && literalKey(value.type, value.literal)];
 }
 
 function predicateKey(predicate: Predicate): string {
@@ -70,12 +74,12 @@ export function metricConditionConflicts(groups: readonly MetricFilterGroup[]): 
   const conflicts: [ConditionLocation, ConditionLocation][] = [];
   groups.forEach((group, index) => {
     visitConjuncts(group, "/where", (term, path) => {
-      if ("conditions" in term) return;
+      if ("conditions" in term || term.operator === "IN") return;
       const { field_id, operator, value } = term;
       const nullCheck = operator === "IS NULL" || operator === "IS NOT NULL";
       if (!nullCheck && (operator !== "=" || !value)) return;
       const key = JSON.stringify([field_id, nullCheck ? "null" : value!.type]);
-      const comparison = nullCheck ? operator : literalKey(value!);
+      const comparison = nullCheck ? operator : literalKey(value!.type, value!.literal);
       const location = { group: index, path };
       const earlier = required.get(key);
       if (!earlier) required.set(key, { value: comparison, location });

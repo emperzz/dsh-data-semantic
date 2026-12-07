@@ -23,7 +23,8 @@ const scalarFields: Partial<Record<ChangeDocumentType, Record<string, string>>> 
     calculation: '计算口径', expression: '表达式', function_id: '计算函数', operands: '参数', window: '窗口',
     order_by: '排序', direction: '方向', partition_by: '分区字段', where: '筛选条件', conjunction: '组合条件',
     conditions: '条件', operator: '运算符', field_id: '逻辑字段', parent_metric_ids: '父指标',
-    formula: '计算公式', kind: '节点类型', metric_id: '引用指标', left: '左操作数', right: '右操作数', value: '值', literal: '筛选值' },
+    formula: '计算公式', kind: '节点类型', metric_id: '引用指标', left: '左操作数', right: '右操作数',
+    value: '值', literal: '筛选值', literals: '筛选值列表' },
 };
 
 function segmentLabel(type: ChangeDocumentType, segment: string) {

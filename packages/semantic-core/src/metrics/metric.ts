@@ -26,6 +26,7 @@ export const METRIC_FILTER_OPERATORS = {
   ">=": "大于等于 (≥)",
   "<": "小于 (<)",
   "<=": "小于等于 (≤)",
+  IN: "属于 (IN)",
   "IS NULL": "为空 (IS NULL)",
   "IS NOT NULL": "不为空 (IS NOT NULL)",
 };
@@ -78,11 +79,12 @@ export interface MetricExpression {
 
 export type MetricExpressionOperand = { field_id: string } | MetricExpression;
 
-export interface MetricFilterCondition {
-  field_id: string;
-  operator: MetricFilterOperator;
-  value?: { type: "text" | "number"; literal: string };
-}
+type MetricFilterValueType = "text" | "number";
+
+export type MetricFilterCondition = { field_id: string } & (
+  | { operator: "IN"; value: { type: MetricFilterValueType; literals: string[] } }
+  | { operator: Exclude<MetricFilterOperator, "IN">; value?: { type: MetricFilterValueType; literal: string } }
+);
 
 export interface MetricFilterGroup {
   conjunction: "AND" | "OR";
@@ -326,15 +328,23 @@ export function validateMetricSemantics(
     });
   }
   if (metric.type === "derived" && metric.where) {
+    function checkLiteral(type: MetricFilterValueType, literal: string, path: string): void {
+      if (!literal.trim()) {
+        report("METRIC_VALUE_REQUIRED", path, "请输入比较值。");
+      } else if (type === "number" && !isNumericLiteral(literal.trim())) {
+        report("METRIC_INVALID_NUMBER", path, "请输入有效数值。");
+      }
+    }
+
     visitFilterConditions(metric.where, "/where", ({ operator, value }, path) => {
-      if (!conditionNeedsValue(operator)) {
+      if (operator === "IN") {
+        value.literals.forEach((literal, index) => checkLiteral(value.type, literal, `${path}/value/literals/${index}`));
+      } else if (!conditionNeedsValue(operator)) {
         if (value) report("METRIC_UNEXPECTED_VALUE", `${path}/value`, "空值操作不需要比较值。");
       } else if (!value) {
         report("METRIC_VALUE_REQUIRED", `${path}/value`, "请输入比较值。");
-      } else if (!value.literal.trim()) {
-        report("METRIC_VALUE_REQUIRED", `${path}/value/literal`, "请输入比较值。");
-      } else if (value.type === "number" && !isNumericLiteral(value.literal.trim())) {
-        report("METRIC_INVALID_NUMBER", `${path}/value/literal`, "请输入有效数值。");
+      } else {
+        checkLiteral(value.type, value.literal, `${path}/value/literal`);
       }
     });
   }

@@ -68,6 +68,31 @@ test("targeted column approval merges into the live asset and audits its actual 
   assert.equal(validateCatalog(root).ok, true);
 });
 
+test("a physical column with parentheses can be referenced and updated by its exact name", (t) => {
+  const { root, store } = catalog(t);
+  const name = "Free Meal Count (K-12)";
+  const column = { ...asset.columns[0], name };
+  const before = { ...asset, columns: [column], grain_columns: [[name]], partitioning: { keys: [name] } };
+  assert.deepEqual(validateCandidate("asset", before).diagnostics, []);
+  store.editAsset({ ...edit, after: before });
+
+  const after = { ...column, notes: "From DDL" };
+  const pending = store.submitAssetUpdate({
+    ...metadata, proposal: { columns: [after] },
+    columnPatch: [{ name, property: "notes", before: null, after: after.notes }],
+  });
+  const check = store.preflightAssetUpdate(pending.id);
+  assert.equal(check.ok, true);
+  const applied = store.approveAssetUpdate(pending.id, { ...reviewer, basis: check.basis });
+  assert.deepEqual(applied.apply.after, { ...before, columns: [after] });
+  assert.equal(validateCatalog(root).ok, true);
+
+  for (const name of ["", "  ", "table.column"]) {
+    const invalid = { ...asset, columns: [{ ...column, name }] };
+    assert.ok(validateCandidate("asset", invalid).diagnostics.some(({ path }) => path === "/columns/0/name"));
+  }
+});
+
 test("a targeted proposal declares the exact property delta and keeps submitted column membership", (t) => {
   const { store } = catalog(t);
   const proposal = { columns: [{ ...asset.columns[0], notes: "DDL note" }] };
