@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,7 +18,8 @@ const asset = (name, extra = {}) => ({
 });
 
 function setup(t) {
-  const root = mkdtempSync(join(tmpdir(), "semantic-lineage-"));
+  // Match the canonical catalog root used by KnowledgeStore, including Windows short paths.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "semantic-lineage-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
   store.create("field", { schema_version: "4.1", id: fieldId, name: "order_id", semantic_type: "identifier" });

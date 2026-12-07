@@ -41,7 +41,9 @@ async function setup(t) {
     if (evidence) await page.screenshot({ path: join(evidence, `dsh-${name}.png`), animations: 'disabled' });
   };
   await page.goto((await host.ready).href);
-  await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
+  const notice = page.getByRole('dialog', { name: 'Preview Notice' });
+  await notice.getByRole('button', { name: 'Continue', exact: true }).click();
+  await notice.waitFor({ state: 'hidden' });
   const nav = page.getByRole('navigation', { name: '语义工作台导航' });
   const collapse = page.getByRole('button', { name: '收起会话', exact: true });
   async function detail(kind) {
@@ -192,6 +194,8 @@ test('the object action creates and focuses a native main session after the last
   await composer.fill('先归档这次会话');
   await composer.press('Enter');
   await page.getByText('Synthetic model turn finished.', { exact: true }).waitFor();
+  // The reply can appear before DSH finishes the turn and allows direct archival.
+  await page.getByRole('button', { name: 'Stop generating', exact: true }).first().waitFor({ state: 'hidden' });
   const archived = await readSession(page);
   const workspace = page.locator('.sw-native-sidebar [data-row-key^="workspace:"]').first();
   if (await workspace.getAttribute('aria-expanded') === 'false') await workspace.click();
