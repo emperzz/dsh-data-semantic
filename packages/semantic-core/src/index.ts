@@ -39,7 +39,8 @@ export { PROPOSAL_KEYS } from "./changes/keys.ts";
 export type {
   AutoReviewPolicy, AutoReviewPolicyInput, ProposalBatchItem, ProposalBatchResult, ProposalBatchStatus, ProposalDiagnostic,
 } from "./changes/proposal-batch.ts";
-export { SQLiteSources, sqliteDiscoveryPath } from './sqlite/sources.ts';
+export { SQLiteSources, sqliteDiscoveryId, sqliteDiscoveryPath } from './sqlite/sources.ts';
+export { snapshotIdentity } from './sqlite/snapshot.ts';
 export { publishText } from './fs/atomic-write.ts';
 export { sqliteLimits, sqliteComparisonLimits, SQLiteSourceError } from './sqlite/types.ts';
 export type {

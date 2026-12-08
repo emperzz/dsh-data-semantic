@@ -68,6 +68,34 @@ node packages/semantic-eval/src/cli.ts regrade --from bird-run --run bird-run-re
 
 每次运行使用新目录。`predictions.json` 保存原始提交，私有的 `run.json` 保存评分版本、数据库映射和参考数据，`results.json` 保存逐题结果。重评读取旧运行保存的输入，并使用原路径上当前的 SQLite 快照。`status` 和 `stage` 标记故障发生在哪里，`ex: null` 表示该题没有可用的 EX。评分每题最多用 30 秒，每侧完整结果最多 100 万行和 32 MiB 的行键数据。超限时给出诊断。
 
+### 用受限 DSH headless 答一道题
+
+从仓库根目录构建答题镜像。需要本机 Docker Linux 容器引擎。Windows 可使用 Docker Desktop 的 Linux 容器模式。
+
+```powershell
+docker build -t dsh-semantic-eval-bird:0.2.2-rc.5 -f packages/semantic-eval/headless/Dockerfile .
+```
+
+以下示例使用本地 BIRD Dev 和已配置的 MiniMax 中国区 API key。按需替换数据路径、题号和模型。`--model-url` 填服务完整的流式消息接口，`--model-protocol` 选择 `anthropic` 或 `openai`（Chat Completions）。凭据通过操作者进程的 `BIRD_MODEL_API_KEY` 环境变量提供，也可由该进程用 `--credentials-file` 和 `--credential-ref` 读取现有 DSH 凭据引用。
+
+```powershell
+$bird = 'D:\GitRepo\bird\dev\dev_20240627'
+$run = Join-Path $env:TEMP ('bird-headless-' + [guid]::NewGuid())
+node packages/semantic-eval/src/cli.ts answer --dataset "$bird\dev.json" --db-root "$bird\dev_databases\dev_databases" --question-id 0 --run $run --model-protocol anthropic --model MiniMax-M3.1-Flash --model-url https://api.minimaxi.com/anthropic/v1/messages --credentials-file "$env:USERPROFILE\.dsh\.credentials.yaml" --credential-ref MINIMAX_CN_API_KEY
+node packages/semantic-eval/src/cli.ts show --run "$run\score" --question-id 0
+node packages/semantic-eval/src/cli.ts regrade --from "$run\score" --run "$run\regraded"
+```
+
+每次使用一个新的私有运行目录，并为全部 11 个 SQLite 快照保留磁盘空间。答题容器仅使用独立工作区、独立 DSH home、只读 SQLite 快照和模型转发通道。`answer.json` 保存会话状态、隔离和工具核验、最终文本、提交及 ID 对照。`score/` 沿用离线评分记录。正常答错和无效提交都提供可查询的评分。宿主或模型故障以退出码 1 报告，故障证据在运行目录内。为了保留重评能力，请保留 `snapshot/`。
+
+运行真实容器与合成模型的确定性回归时，先构建同一镜像，再执行下面的命令。
+
+```powershell
+$env:BIRD_TEST_CONTAINER = '1'
+node --test tests/semantic-eval-headless.test.mjs
+Remove-Item Env:BIRD_TEST_CONTAINER
+```
+
 ## 提案与审阅
 
 默认知识目录为本实例的 `<DSH_HOME>/knowledge`。设置 `SEMANTIC_CATALOG_ROOT` 可以指定其他目录，相对路径以仓库根目录为基准。用其他 DSH profile 装配 bundle 时，将 `semantic-workbench` 的 `config.catalogRoot` 设为知识目录的绝对路径。提案工具和工作台共用该目录。

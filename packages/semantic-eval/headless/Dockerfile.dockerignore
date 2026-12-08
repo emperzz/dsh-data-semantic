@@ -1,0 +1,11 @@
+**
+!package.json
+!package-lock.json
+!packages/
+!packages/*/
+!packages/*/package.json
+!packages/semantic-core/src/**
+!packages/semantic-core/schema/**
+!packages/semantic-plugin/src/sqlite-host.ts
+!packages/semantic-eval/headless/*.mjs
+!packages/semantic-eval/headless/sqlite.ts

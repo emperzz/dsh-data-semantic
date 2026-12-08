@@ -34,6 +34,11 @@ function identify(source: SQLiteSource, paths: string[]): SQLiteDatabase[] {
   return paths.map((path) => ({ id: `${prefix}${path}`, path }));
 }
 
+/** Encode a known relative path for this source. File access still requires discovery and resolution. */
+export function sqliteDiscoveryId(source: SQLiteSource, path: string): string {
+  return `${discoveryPrefix(source)}${path}`;
+}
+
 /** Read the relative path encoded in a discovery ID for this source. File access still requires resolution. */
 export function sqliteDiscoveryPath(source: SQLiteSource, id: string): string | undefined {
   const prefix = discoveryPrefix(source);
