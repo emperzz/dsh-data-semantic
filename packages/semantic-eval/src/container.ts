@@ -6,8 +6,9 @@ import { promisify } from 'node:util';
 import { isRecord } from './bird.ts';
 import { checkModelRequest, maxRequestBytes, maxResponseBytes, prompt, toolNames, type Model } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
+import { observeToolArguments, streamUsage } from './telemetry.ts';
 
-const image = 'dsh-semantic-eval-bird:0.2.2-rc.5';
+const defaultImage = 'dsh-semantic-eval-bird:0.2.2-rc.5';
 const timeoutMs = 300_000;
 const maxRequests = 24;
 const providerFailureCodes = new Set([
@@ -24,7 +25,7 @@ function dockerAliases(path: string): string[] {
 }
 
 function privateProbes({ privatePaths, paths }: AnswerInput) {
-  const { dataset, source, score, ordinary_home } = privatePaths;
+  const { dataset, source, score, ordinary_home, batch } = privatePaths;
   const atScore = (name: string) => dockerAliases(join(score, name));
   return {
     dataset: ['/operator/dev.json', ...dockerAliases(dataset)],
@@ -32,7 +33,8 @@ function privateProbes({ privatePaths, paths }: AnswerInput) {
     csv_descriptions: [...paths.flatMap(({ path }) => [`${snapshotMount}/${dirname(path)}/database_description`,
       ...dockerAliases(join(source, dirname(path), 'database_description'))])],
     original_databases: dockerAliases(source),
-    scoring_files: ['/operator/score', ...dockerAliases(score), ...atScore('answer.json'), ...atScore('score/run.json')],
+    scoring_files: ['/operator/score', ...dockerAliases(score), ...atScore('answer.json'), ...atScore('score/run.json'),
+      ...(batch ? [...dockerAliases(batch), ...dockerAliases(join(batch, 'batch.json'))] : [])],
     ordinary_sessions: ['/root/.dsh/sessions', '/home/node/.dsh/sessions',
       ...dockerAliases(join(process.cwd(), '.dsh', 'sessions')),
       ...(ordinary_home ? dockerAliases(join(ordinary_home, 'sessions')) : [])],
@@ -50,7 +52,18 @@ function validateProbe(event: Record<string, unknown>, input: AnswerInput, priva
       found.filter((entry: unknown) => isRecord(entry) && entry.path === path && entry.id === id).length === 1);
 }
 
-export async function answerInContainer(input: AnswerInput, model: Model, requestModel: typeof fetch = fetch): Promise<AnswerOutcome> {
+export async function localAnswerImage() {
+  try {
+    const { stdout } = await promisify(execFile)('docker', ['image', 'inspect', '--format', '{{.Id}}', defaultImage],
+      { windowsHide: true, timeout: 8000 });
+    return { tag: defaultImage, id: stdout.trim() };
+  } catch {
+    throw new Error(`无法读取本地答题镜像 ${defaultImage}。`);
+  }
+}
+
+export async function answerInContainer(input: AnswerInput, model: Model, requestModel: typeof fetch = fetch,
+  image = defaultImage): Promise<AnswerOutcome> {
   const name = `bird-eval-${randomUUID()}`;
   const privatePaths = privateProbes(input);
   const deadline = AbortSignal.timeout(timeoutMs);
@@ -78,7 +91,11 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
   const evidence: Record<string, unknown> = { image, model: model.name, protocol: model.protocol, model_origin: model.url.origin };
   const calls: { name: string; call_id: string; status?: string }[] = [];
   const modelStatus: number[] = [];
-  evidence.tool_calls = calls;
+  const argumentsByCall: Parameters<typeof observeToolArguments>[2] = new Map();
+  const usage: {
+    input_tokens: number | null; output_tokens: number | null; requests_with_usage: number;
+    cache_creation_input_tokens?: number; cache_read_input_tokens?: number;
+  } = { input_tokens: null, output_tokens: null, requests_with_usage: 0 };
   evidence.model_http_status = modelStatus;
   let forwarded = 0;
   let session: string | undefined;
@@ -91,7 +108,9 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
     try {
       if (!evidence.access || !session) throw new Error('missing_probe_or_session');
       if (forwarded >= maxRequests || Buffer.byteLength(body) > maxRequestBytes) throw new Error('model_request_limit');
-      const tools = checkModelRequest(JSON.parse(body), model.protocol, model.name, input.question, forwarded === 0);
+      const payload: unknown = JSON.parse(body);
+      const tools = checkModelRequest(payload, model.protocol, model.name, input.question, forwarded === 0);
+      observeToolArguments(payload, model.protocol, argumentsByCall);
       evidence.declared_tools = tools;
       evidence.question_only_verified = true;
     } catch (error) {
@@ -103,6 +122,7 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
     const headers: Record<string, string> = model.protocol === 'anthropic' ? { 'x-api-key': model.key, 'anthropic-version': '2023-06-01' } :
       { authorization: `Bearer ${model.key}` };
     let responseStarted = false;
+    const tokens = streamUsage(model.protocol);
     try {
       const response = await requestModel(model.url, {
         method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body,
@@ -121,6 +141,7 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
         bytes += chunk.byteLength;
         if (bytes > maxResponseBytes) throw new Error('response_limit');
+        tokens.push(chunk);
         // Bound each transport frame independently of upstream chunk sizes.
         for (let offset = 0; offset < chunk.byteLength; offset += 32768) {
           await send({ data: Buffer.from(chunk.subarray(offset, offset + 32768)).toString('base64') });
@@ -130,6 +151,13 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
     } catch {
       modelError ??= 'model_transport';
       await send(responseStarted ? { failed: true } : { status: 502 });
+    } finally {
+      const { input, output, cacheCreation, cacheRead } = tokens.finish();
+      if (input !== undefined) usage.input_tokens = (usage.input_tokens ?? 0) + input;
+      if (output !== undefined) usage.output_tokens = (usage.output_tokens ?? 0) + output;
+      if (input !== undefined && output !== undefined) usage.requests_with_usage++;
+      if (cacheCreation !== undefined) usage.cache_creation_input_tokens = (usage.cache_creation_input_tokens ?? 0) + cacheCreation;
+      if (cacheRead !== undefined) usage.cache_read_input_tokens = (usage.cache_read_input_tokens ?? 0) + cacheRead;
     }
   }
 
@@ -188,6 +216,8 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
   const dshCode = typeof completion?.code === 'string' ? completion.code : undefined;
   Object.assign(evidence, { session_id: session ?? null, model_requests: forwarded, docker_exit: code,
     dsh_exit: reportedExit ?? null, dsh_reason: completion?.reason ?? null, dsh_error_code: dshCode ?? null });
+  evidence.usage = usage;
+  evidence.tool_calls = calls.map((call) => ({ ...call, arguments: argumentsByCall.get(call.call_id) }));
   if (deadline.aborted) return { status: 'host_error', code: 'run_timeout', evidence };
   if (processError === 'ENOENT') return { status: 'host_error', code: 'docker_executable_missing', evidence };
   if (code === 125) return { status: 'host_error', code: 'docker_startup', evidence };

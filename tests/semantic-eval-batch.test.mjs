@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { createBatch, readBatch, regradeBatch, runBatch } from '../packages/semantic-eval/src/batch.ts';
+import { showResult } from '../packages/semantic-eval/src/run.ts';
+
+const model = { protocol: 'anthropic', name: 'fixture', endpoint: 'https://model.invalid/v1/messages' };
+const image = { tag: 'fixture-image', id: 'sha256:' + 'a'.repeat(64) };
+
+async function fixture(t, ids = [37, 1]) {
+  const directory = await mkdtemp(join(tmpdir(), 'bird-batch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const dbRoot = join(directory, 'source');
+  for (let index = 0; index < 11; index++) {
+    const id = `db${index}`;
+    await mkdir(join(dbRoot, id), { recursive: true });
+    const db = new DatabaseSync(join(dbRoot, id, `${id}.sqlite`));
+    db.exec(`CREATE TABLE sample(value); INSERT INTO sample VALUES (${index})`);
+    db.close();
+  }
+  const dataset = join(directory, 'dev.json');
+  const rows = Array.from({ length: 7 }, (_, index) => ({
+    question_id: index === 0 ? 37 : index, db_id: `db${index}`, difficulty: index % 2 ? 'moderate' : 'simple',
+    question: `Question ${index} <script>alert(1)</script>?`, SQL: index === 4 ? 'SELECT missing FROM sample' : 'SELECT value FROM sample',
+    evidence: 'private evidence',
+  }));
+  await writeFile(dataset, JSON.stringify(rows));
+  const run = join(directory, 'batch');
+  return { directory, run, dataset, dbRoot, ids, model, image };
+}
+
+function complete(input, index, sql = 'SELECT value FROM sample') {
+  assert.equal(input.paths.length, 11);
+  assert.match(input.question, /^Question \d/u);
+  const database = input.paths.find(({ path }) => path === `db${index}/db${index}.sqlite`);
+  return { status: 'completed', text: JSON.stringify({ database_id: database.id, sql }),
+    evidence: { session_id: `session-${index}`, tool_calls: [{ name: 'list_sqlite_databases', status: 'completed' }] } };
+}
+
+test('a fixed batch stops at a question boundary and resumes without rerunning a published grade', async (t) => {
+  const options = await fixture(t);
+  await createBatch(options);
+  const snapshots = [];
+  await runBatch(options.run, async (input) => {
+    snapshots.push(input.snapshot);
+    assert.match(input.question, /^Question 0/u);
+    return complete(input, 0);
+  }, { limit: 1 });
+  const first = await readFile(join(options.run, 'questions', '37', 'answer.json'), 'utf8');
+  assert.deepEqual(readBatch(options.run).items.map(({ state }) => state), ['graded', 'pending']);
+  await rm(options.dataset);
+  await runBatch(options.run, async (input) => {
+    snapshots.push(input.snapshot);
+    assert.match(input.question, /^Question 1/u);
+    return complete(input, 1);
+  });
+  await runBatch(options.run, () => assert.fail('A published score must never call the answerer'));
+  assert.equal(snapshots[0], snapshots[1]);
+  assert.equal((await readdir(snapshots[0])).length, 11);
+  assert.equal(await readFile(join(options.run, 'questions', '37', 'answer.json'), 'utf8'), first);
+  assert.deepEqual(readBatch(options.run).items.map(({ result, attempts }) => [result.question_id, result.ex, attempts.length]),
+    [[37, 1, 1], [1, 1, 1]]);
+  const regraded = join(options.directory, 'regraded');
+  await regradeBatch(options.run, regraded);
+  assert.equal(showResult(regraded, '1').ex, 1);
+  assert.equal(JSON.parse(await readFile(join(regraded, 'run.json'), 'utf8')).regraded_from, await realpath(options.run));
+});
+
+test('an exited writer leaves its prediction recoverable and a fully generated score is only published once', async (t) => {
+  const options = await fixture(t, [37]);
+  await createBatch(options);
+  const batchModule = new URL('../packages/semantic-eval/src/batch.ts', import.meta.url).href;
+  const scoreModule = new URL('../packages/semantic-eval/src/single.ts', import.meta.url).href;
+  async function exitDuringScore(afterScore) {
+    const script = `
+      import { runBatch } from ${JSON.stringify(batchModule)};
+      import { scoreAnswer } from ${JSON.stringify(scoreModule)};
+      await runBatch(process.argv[1], async ({ paths }) => ({
+        status: 'completed', text: JSON.stringify({ database_id: paths[0].id, sql: 'SELECT value FROM sample' }), evidence: {}
+      }), { score: async (...args) => {
+        if (${afterScore}) await scoreAnswer(...args);
+        process.exit(83);
+      } });
+    `;
+    await assert.rejects(promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, options.run]), { code: 83 });
+  }
+  await exitDuringScore(false);
+  assert.equal(readBatch(options.run).items[0].state, 'awaiting_score');
+  const regraded = join(options.directory, 'prior-to-score');
+  await regradeBatch(options.run, regraded);
+  assert.equal(showResult(regraded, '37').ex, 1);
+  await exitDuringScore(true);
+  await runBatch(options.run, () => assert.fail('The prediction already exists'),
+    { score: () => assert.fail('The finished score already exists') });
+  const item = readBatch(options.run).items[0];
+  assert.equal(item.result.ex, 1);
+  assert.deepEqual(item.attempts.map(({ end }) => end.status), ['interrupted', 'scored']);
+});
+
+test('one writer can run at a time and model failure can be retried in a later invocation', async (t) => {
+  const options = await fixture(t, [37]);
+  await createBatch(options);
+  const { promise: entered, resolve: enter } = Promise.withResolvers();
+  const { promise: finish, resolve } = Promise.withResolvers();
+  const active = runBatch(options.run, async () => {
+    enter();
+    await finish;
+    return { status: 'model_error', code: 'model_http_429', evidence: {} };
+  });
+  await entered;
+  try {
+    await assert.rejects(runBatch(options.run, () => assert.fail('A second writer must not run')), /批次正在执行/u);
+  } finally {
+    resolve();
+    await active;
+  }
+  assert.equal(readBatch(options.run).items[0].state, 'infrastructure_failure');
+  await runBatch(options.run, async (input) => complete(input, 0));
+  assert.deepEqual(readBatch(options.run).items[0].attempts.map(({ end }) => end.code), ['model_http_429', undefined]);
+});
+
+test('batch validation rejects invalid IDs, a modified snapshot and an incompatible runtime', async (t) => {
+  const options = await fixture(t);
+  for (const ids of [[], [37, 37], [300]]) {
+    await assert.rejects(createBatch({ ...options, ids }), /题号/u);
+  }
+  await createBatch(options);
+  const manifestPath = join(options.run, 'batch.json');
+  const manifestText = await readFile(manifestPath, 'utf8');
+  const manifest = JSON.parse(manifestText);
+  assert.equal(manifest.snapshot.length, 11);
+  assert.match(manifest.snapshot[0].sha256, /^[a-f0-9]{64}$/u);
+  assert.deepEqual(manifest.model, model);
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, prompt: { ...manifest.prompt, version: 'old' } }));
+  const unreachable = () => assert.fail('An invalid plan must be rejected before a request');
+  await assert.rejects(runBatch(options.run, unreachable), /版本/u);
+  await writeFile(manifestPath, manifestText);
+  await runBatch(options.run, async (input) => complete(input, 0), { limit: 1 });
+  const file = join(options.run, 'snapshot', 'db0', 'db0.sqlite');
+  await chmod(file, 0o600);
+  await appendFile(file, 'changed');
+  await assert.rejects(runBatch(options.run, unreachable), /快照/u);
+  await assert.rejects(regradeBatch(options.run, join(options.directory, 'fail')), /快照/u);
+});
+
+test('a prediction produced while the host snapshot changes cannot become a recovery checkpoint', async (t) => {
+  const options = await fixture(t, [37]);
+  await createBatch(options);
+  const file = join(options.run, 'snapshot', 'db0', 'db0.sqlite');
+  const original = await readFile(file);
+  await runBatch(options.run, async (input) => {
+    await chmod(file, 0o600);
+    await appendFile(file, 'changed while answering');
+    return complete(input, 0);
+  });
+  const failed = readBatch(options.run).items[0];
+  assert.equal(failed.answer, undefined);
+  assert.equal(failed.attempts[0].end.stage, 'answer');
+  await writeFile(file, original);
+  await runBatch(options.run, async (input) => complete(input, 0));
+  assert.equal(readBatch(options.run).items[0].answer.attempt, 2);
+});
+
+test('the dashboard counts published rows once and exposes filtered diagnostics as escaped text', async (t) => {
+  const { exportDashboard, summarizeBatch } = await import('../packages/semantic-eval/src/dashboard.ts');
+  const options = await fixture(t, [37, 1, 2, 3, 4, 5, 6]);
+  await createBatch(options);
+  const pending = summarizeBatch(readBatch(options.run).items);
+  assert.deepEqual(pending.selection, { numerator: 0, denominator: 0 });
+  await runBatch(options.run, async (input) => {
+    const index = Number(/^Question (\d)/u.exec(input.question)[1]);
+    if (index === 3) return { status: 'model_error', code: 'model_http_429', evidence: {} };
+    if (index === 5) return { status: 'completed', text: '</script><img src=x onerror=alert(1)>', evidence: {} };
+    return complete(input, index === 1 ? 0 : index, index === 2 ? 'SELECT missing FROM sample' : undefined);
+  }, { limit: 6 });
+  assert.deepEqual(summarizeBatch(readBatch(options.run).items), {
+    planned: 7, graded: 4, published: 5, incomplete: 1, infrastructure: 2,
+    selection: { numerator: 3, denominator: 5 },
+    sql: { numerator: 1, denominator: 2 },
+    endToEnd: { numerator: 1, denominator: 4 },
+  });
+  const file = join(options.directory, 'index.html');
+  exportDashboard(options.run, file);
+  const html = await readFile(file, 'utf8');
+  assert.match(html, /60\.0%/u);
+  assert.match(html, /model_http_429/u);
+  assert.match(html, /reference_sql_error/u);
+  assert.match(html, /list_sqlite_databases/u);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/u);
+  assert.doesNotMatch(html, /<img src=x|private evidence/u);
+});

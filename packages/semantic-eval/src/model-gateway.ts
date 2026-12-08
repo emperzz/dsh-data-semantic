@@ -50,13 +50,19 @@ export function checkModelRequest(payload: unknown, protocol: Protocol, model: s
 }
 
 export type Model = { protocol: Protocol; name: string; url: URL; key: string };
+export type ModelDescriptor = { protocol: Protocol; name: string; endpoint: string };
 
-export function modelConfig(protocol: string, name: string, endpoint: string, credentialsFile?: string, credentialRef?: string): Model {
+export function describeModel(protocol: string, name: string, endpoint: string): ModelDescriptor {
   if (protocol !== 'openai' && protocol !== 'anthropic') throw new Error('--model-protocol 必须为 openai 或 anthropic。');
   const url = URL.parse(endpoint);
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
     throw new Error('--model-url 必须是无凭据、查询参数和片段的完整 HTTPS 模型接口地址。');
   }
+  return { protocol, name, endpoint: url.href };
+}
+
+export function modelConfig(protocol: string, name: string, endpoint: string, credentialsFile?: string, credentialRef?: string): Model {
+  const descriptor = describeModel(protocol, name, endpoint);
   let key = process.env.BIRD_MODEL_API_KEY;
   if (!key && credentialsFile) {
     if (!credentialRef || !/^[A-Z0-9_]+$/u.test(credentialRef)) throw new Error('请指定有效的 --credential-ref。');
@@ -70,5 +76,5 @@ export function modelConfig(protocol: string, name: string, endpoint: string, cr
     }
   }
   if (!key?.trim() || /[\r\n]/u.test(key)) throw new Error('未找到模型凭据。请设置 BIRD_MODEL_API_KEY 或指定 DSH 凭据引用。');
-  return { protocol, name, url, key };
+  return { protocol: descriptor.protocol, name, url: new URL(descriptor.endpoint), key };
 }

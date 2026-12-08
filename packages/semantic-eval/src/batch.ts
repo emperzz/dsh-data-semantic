@@ -1,0 +1,271 @@
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { isRecord, loadDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
+import { describeModel, prompt, promptVersion, type ModelDescriptor } from './model-gateway.ts';
+import { scoreRun, scorer, discoverDatabases, writeJson, type ScoreResult } from './run.ts';
+import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
+import { birdDatabases, fingerprintSnapshot, stageSnapshot } from './snapshot.ts';
+
+type Question = ScoringQuestion & { question: string };
+type Image = { tag: string; id: string };
+type Fingerprint = Awaited<ReturnType<typeof fingerprintSnapshot>>['manifest'];
+type Plan = {
+  format_version: 1;
+  created_at: string;
+  model: ModelDescriptor;
+  image: Image;
+  prompt: { version: string; text: string };
+  scorer: typeof scorer;
+  source: { dataset: string; databases: string };
+  snapshot: Fingerprint;
+  questions: Question[];
+};
+type CreateOptions = { dataset: string; dbRoot: string; ids: number[]; run: string; model: ModelDescriptor; image: Image };
+type AttemptStart = { kind: 'answer' | 'score'; at: string };
+type AttemptEnd = {
+  status: 'scored' | 'interrupted' | 'model_error' | 'host_error';
+  stage: 'answer' | 'score';
+  at: string;
+  duration_ms?: number;
+  code?: string;
+  message?: string;
+  evidence?: Record<string, unknown>;
+};
+type Attempt = { number: number; start: AttemptStart; end?: AttemptEnd };
+
+export async function createBatch(options: CreateOptions) {
+  const { ids } = options;
+  if (!ids.length || new Set(ids).size !== ids.length) throw new Error('题号清单须非空且不得重复。');
+  const dataset = realpathSync.native(options.dataset);
+  const { questions, prompts } = loadDataset(dataset);
+  const byId = new Map(questions.map((question, index) => [question.question_id, { ...question, ...prompts[index] }]));
+  const selected = ids.map((id) => {
+    const question = byId.get(id);
+    if (!question) throw new Error(`题集中没有有效的题号 ${id}。`);
+    return question;
+  });
+  const model = describeModel(options.model.protocol, options.model.name, options.model.endpoint);
+  const { tag, id } = options.image;
+  if (!tag || !/^sha256:[a-f0-9]{64}$/u.test(id)) throw new Error('答题镜像标识无效。');
+  const original = await birdDatabases(options.dbRoot, selected.map(({ db_id }) => db_id));
+  const run = resolve(options.run);
+  mkdirSync(run, { mode: 0o700 });
+  const grading = await stageSnapshot(original, join(realpathSync.native(run), 'snapshot'));
+  const { manifest } = await fingerprintSnapshot(grading);
+  const plan: Plan = {
+    format_version: 1, created_at: new Date().toISOString(), model, image: { tag, id },
+    prompt: { version: promptVersion, text: prompt }, scorer,
+    source: { dataset, databases: original.db_root }, questions: selected, snapshot: manifest,
+  };
+  mkdirSync(join(run, 'questions'));
+  for (const { question_id } of selected) {
+    const directory = itemDirectory(run, question_id);
+    mkdirSync(directory);
+    mkdirSync(join(directory, 'attempts'));
+  }
+  writeJson(join(run, 'batch.json'), plan);
+  return { run, questions: selected.length, candidate_databases: manifest.length };
+}
+
+function readPlan(run: string): Plan {
+  const value = parseJson(readText(join(run, 'batch.json')));
+  if (!isRecord(value) || value.format_version !== 1 || typeof value.created_at !== 'string' ||
+      !isRecord(value.model) || !isRecord(value.image) || !isRecord(value.prompt) || !isRecord(value.scorer) ||
+      !isRecord(value.source) || typeof value.source.dataset !== 'string' || typeof value.source.databases !== 'string' ||
+      !Array.isArray(value.snapshot) || value.snapshot.length !== 11 || !Array.isArray(value.questions) ||
+      !value.questions.length || !value.questions.every((q: unknown) => isRecord(q) && typeof q.question === 'string')) {
+    throw new Error('批次计划无效或版本不受支持。');
+  }
+  scoringQuestions(value.questions);
+  return value as unknown as Plan;
+}
+
+export function batchRuntime(run: string) {
+  const { model, image } = readPlan(run);
+  if (typeof image.id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(image.id)) throw new Error('答题镜像标识无效。');
+  return { model: describeModel(model.protocol, model.name, model.endpoint), image };
+}
+
+async function checkedSnapshot(run: string, plan: Plan) {
+  const grading = await discoverDatabases(join(run, 'snapshot'));
+  const { manifest, verifyStable } = await fingerprintSnapshot(grading);
+  if (grading.discovery_warning || JSON.stringify(manifest) !== JSON.stringify(plan.snapshot)) {
+    throw new Error('批次 SQLite 快照内容或数据库映射与计划不符。');
+  }
+  return { grading, verifyStable };
+}
+
+function itemDirectory(run: string, id: number) {
+  return join(run, 'questions', String(id));
+}
+
+function attemptDirectory(directory: string, number: number) {
+  return join(directory, 'attempts', String(number));
+}
+
+function optionalJson<T>(path: string): T | undefined {
+  try {
+    return parseJson(readText(path)) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+function readScore(directory: string, id: number): ScoreResult | undefined {
+  const results = optionalJson<ScoreResult[]>(join(directory, 'results.json'));
+  if (!results) return undefined;
+  if (results.length !== 1 || results[0]?.question_id !== id) throw new Error(`批次题号 ${id} 的评分记录无效。`);
+  return results[0];
+}
+
+function readAnswer(directory: string, id: number) {
+  const answer = optionalJson<PublishedAnswer & { attempt: number; format_version: number; question_id: number }>(join(directory, 'answer.json'));
+  if (answer && (answer.format_version !== 1 || answer.question_id !== id ||
+      (answer.scoring_submission !== null && !submission(answer.scoring_submission)))) {
+    throw new Error(`批次题号 ${id} 的预测记录无效。`);
+  }
+  return answer;
+}
+
+function readItem(run: string, question: Question) {
+  const directory = itemDirectory(run, question.question_id);
+  const numbers = readdirSync(join(directory, 'attempts')).filter((name) => /^[1-9][0-9]*$/u.test(name)).map(Number).sort((a, b) => a - b);
+  const attempts: Attempt[] = [];
+  for (const number of numbers) {
+    const path = attemptDirectory(directory, number);
+    const start = optionalJson<AttemptStart>(join(path, 'start.json'));
+    if (start) attempts.push({ number, start, end: optionalJson<AttemptEnd>(join(path, 'end.json')) });
+  }
+  const result = readScore(join(directory, 'score'), question.question_id);
+  const answer = readAnswer(directory, question.question_id);
+  const last = attempts.at(-1);
+  const failed = last?.end && (last.end.status === 'model_error' || last.end.status === 'host_error');
+  const state = result ? result.ex === null ? 'infrastructure_failure' as const : 'graded' as const :
+    failed ? 'infrastructure_failure' as const : answer ? 'awaiting_score' as const : 'pending' as const;
+  return { question, directory, next: (numbers.at(-1) ?? 0) + 1, result, answer, attempts, state };
+}
+
+export function readBatch(run: string) {
+  const plan = readPlan(run);
+  return { plan, items: plan.questions.map((question) => readItem(run, question)) };
+}
+
+function closeAttempt(directory: string, status: Omit<AttemptEnd, 'at'>) {
+  writeJson(join(directory, 'end.json'), { at: new Date().toISOString(), ...status });
+}
+
+function withWriterLock(run: string) {
+  const lock = new DatabaseSync(join(run, '.writer.sqlite'));
+  try {
+    lock.exec('BEGIN EXCLUSIVE');
+  } catch (error) {
+    lock.close();
+    if (isRecord(error) && (error.errcode === 5 || error.errcode === 6)) throw new Error('此批次正在执行。');
+    throw error;
+  }
+  return lock;
+}
+
+export async function runBatch(run: string, answerer: Answerer,
+  { limit = Infinity, score = scoreAnswer, ordinaryHome }: { limit?: number; score?: typeof scoreAnswer; ordinaryHome?: string } = {}) {
+  if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('处理上限须为正整数。');
+  run = realpathSync.native(run);
+  const plan = readPlan(run);
+  if (plan.prompt.version !== promptVersion || plan.prompt.text !== prompt || JSON.stringify(plan.scorer) !== JSON.stringify(scorer)) {
+    throw new Error('批次指令或评分版本与当前版本不符，请使用创建时的版本续跑。');
+  }
+  const lock = withWriterLock(run);
+  let processed = 0;
+  let failures = 0;
+  try {
+    const { grading, verifyStable } = await checkedSnapshot(run, plan);
+    for (const question of plan.questions) {
+      if (processed === limit) break;
+      const { directory, attempts, answer, result, next } = readItem(run, question);
+      const scoreDirectory = join(directory, 'score');
+      const last = attempts.at(-1);
+      if (last && !last.end) {
+        const path = attemptDirectory(directory, last.number);
+        const staged = join(path, 'score');
+        const recovered = result ?? readScore(staged, question.question_id);
+        if (recovered && !result) {
+          verifyStable();
+          renameSync(staged, scoreDirectory);
+        }
+        const stage = last.start.kind === 'score' || answer?.attempt === last.number ? 'score' : 'answer';
+        closeAttempt(path, recovered ? { status: 'scored', stage: 'score' } :
+          { status: 'interrupted', stage, code: 'process_interrupted' });
+        if (recovered && !result) {
+          processed++;
+          if (recovered.ex === null) failures++;
+          continue;
+        }
+      }
+      if (result) continue;
+      processed++;
+      const path = attemptDirectory(directory, next);
+      mkdirSync(path);
+      let stage: AttemptStart['kind'] = answer ? 'score' : 'answer';
+      const start = performance.now();
+      const elapsed = () => Math.round(performance.now() - start);
+      writeJson(join(path, 'start.json'), { kind: stage, at: new Date().toISOString() });
+      try {
+        verifyStable();
+        let prediction = answer;
+        if (!prediction) {
+          const captured = await captureAnswer(question.question, grading, {
+            dataset: plan.source.dataset, source: plan.source.databases, score: directory, batch: run,
+            ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
+          }, answerer);
+          if (!('scoring_submission' in captured)) {
+            closeAttempt(path, { status: captured.status, stage, code: captured.code, evidence: captured.evidence, duration_ms: elapsed() });
+            failures++;
+            continue;
+          }
+          verifyStable();
+          prediction = { ...captured, attempt: next, format_version: 1, question_id: question.question_id };
+          writeJson(join(directory, 'answer.json'), prediction);
+        }
+        stage = 'score';
+        const staged = join(path, 'score');
+        await score(staged, grading, question, prediction.scoring_submission, verifyStable);
+        const graded = readScore(staged, question.question_id);
+        if (!graded) throw new Error('评分器没有发布结果。');
+        verifyStable();
+        renameSync(staged, scoreDirectory);
+        closeAttempt(path, { status: 'scored', stage, duration_ms: elapsed() });
+        if (graded.ex === null) failures++;
+      } catch (error) {
+        closeAttempt(path, { status: 'host_error', stage, code: stage === 'score' ? 'score_failed' : 'answer_failed',
+          message: error instanceof Error ? error.message : String(error), duration_ms: elapsed() });
+        failures++;
+      }
+    }
+  } finally {
+    lock.close();
+  }
+  return { run, processed, failures };
+}
+
+export function isBatch(run: string): boolean {
+  return existsSync(join(run, 'batch.json'));
+}
+
+export async function regradeBatch(from: string, directory: string) {
+  const run = realpathSync.native(from);
+  const plan = readPlan(run);
+  const questions: ScoringQuestion[] = [];
+  const predictions: Record<string, Submission | null> = {};
+  for (const question of plan.questions) {
+    const answer = readAnswer(itemDirectory(run, question.question_id), question.question_id);
+    if (!answer) continue;
+    const { question_id, db_id, SQL, evidence, difficulty } = question;
+    questions.push({ question_id, db_id, SQL, evidence, difficulty });
+    predictions[question_id] = answer.scoring_submission;
+  }
+  if (!questions.length) throw new Error('批次中没有可离线重评的预测。');
+  const { grading, verifyStable } = await checkedSnapshot(run, plan);
+  return await scoreRun(directory, { ...grading, questions }, JSON.stringify(predictions, null, 2) + '\n', run, verifyStable);
+}

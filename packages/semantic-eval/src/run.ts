@@ -6,7 +6,7 @@ import {
 } from 'dsh-semantic-core';
 import { isRecord, parseJson, parsePredictions, readText, scoringQuestions, submission, type ScoringQuestion } from './bird.ts';
 
-const scorer = {
+export const scorer = {
   version: 'bird-dev-set-ex-v1',
   official_script: 'https://github.com/AlibabaResearch/DAMO-ConvAI/blob/faf754671f5b850e1b4d1ff870db37a6a2480df6/bird/llm/src/evaluation.py',
   sqlite_version: process.versions.sqlite,
@@ -14,7 +14,7 @@ const scorer = {
 };
 
 type Database = { database_id: string; path: string; db_id: string | null };
-type Discovery = { db_root: string; databases: Database[]; discovery_warning?: string };
+export type Discovery = { db_root: string; databases: Database[]; discovery_warning?: string };
 type RunInput = Discovery & { questions: ScoringQuestion[] };
 type Outcome = { status: 'correct'; ex: 1 } |
   { status: 'missing_submission' | 'invalid_submission' | 'abstained' | 'unknown_database' | 'wrong_database' | 'result_mismatch'; ex: 0 } |
@@ -100,11 +100,13 @@ async function executeRun(input: RunInput, predictions: Record<string, unknown>)
   });
 }
 
+export type ScoreResult = Awaited<ReturnType<typeof executeRun>>[number];
+
 export function writeJson(file: string, data: unknown): void {
   publishText(file, JSON.stringify(data, null, 2) + '\n', 'create');
 }
 
-export async function scoreRun(directory: string, input: RunInput, predictionText: string, regradedFrom?: string) {
+export async function scoreRun(directory: string, input: RunInput, predictionText: string, regradedFrom?: string, verifyInputs?: () => void) {
   const predictions = parsePredictions(predictionText, input.questions);
   const run = resolve(directory);
   mkdirSync(run);
@@ -112,6 +114,7 @@ export async function scoreRun(directory: string, input: RunInput, predictionTex
   writeJson(join(run, 'run.json'), { format_version: 1, scorer, ...input, created_at: new Date().toISOString(),
     ...(regradedFrom && { regraded_from: regradedFrom }) });
   const results = await executeRun(input, predictions);
+  verifyInputs?.();
   writeJson(join(run, 'results.json'), results);
   return { run, questions: results.length, results: join(run, 'results.json') };
 }

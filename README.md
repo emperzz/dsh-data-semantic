@@ -96,6 +96,30 @@ node --test tests/semantic-eval-headless.test.mjs
 Remove-Item Env:BIRD_TEST_CONTAINER
 ```
 
+### 运行 BIRD 批次并查看 Dashboard
+
+先按单题说明准备答题镜像和模型凭据。下面的 PowerShell 示例固定使用题号 `0,195`，第一次运行只处理一题，第二次用原批次继续。
+
+```powershell
+$bird = 'D:\GitRepo\bird\dev\dev_20240627'
+$batch = Join-Path $env:TEMP ('bird-batch-' + [guid]::NewGuid())
+$eval = 'packages/semantic-eval/src/cli.ts'
+$credentials = "$env:USERPROFILE\.dsh\.credentials.yaml"
+node $eval batch-create --dataset "$bird\dev.json" --db-root "$bird\dev_databases\dev_databases" --questions 0,195 --run $batch --model-protocol anthropic --model MiniMax-M3.1-Flash --model-url https://api.minimaxi.com/anthropic/v1/messages
+node $eval batch-run --run $batch --limit 1 --credentials-file $credentials --credential-ref MINIMAX_CN_API_KEY
+node $eval batch-run --run $batch --credentials-file $credentials --credential-ref MINIMAX_CN_API_KEY
+node $eval batch-dashboard --run $batch --out "$batch\dashboard.html"
+Invoke-Item "$batch\dashboard.html"
+node $eval show --run "$batch\questions\0\score" --question-id 0
+node $eval regrade --from $batch --run "$batch\regraded"
+```
+
+按逗号顺序处理题号。创建时使用新目录并复制一次 11 库，保留 `batch.json` 和 `snapshot/` 以便续跑及重评。SQLite 发现 ID 绑定快照路径，请在原位置续跑。如果初始化在发布 `batch.json` 前中断，使用一个新的输出目录重新创建。
+
+`batch-run` 跳过已有完整评分的题目，并优先为已保存预测补评分。模型和宿主故障写入逐题尝试，执行继续处理其余题目，并以退出码 1 提醒操作者。再次运行会重试尚未发布评分的失败题。离线重评读取所有已保存预测，包括尚未完成原评分的预测，并生成新的评分目录。
+
+Dashboard 是导出时点的本地只读页面。重新运行 `batch-dashboard` 可更新同一个 HTML 文件。可以按目标库、难度、判定或失败原因筛选，并展开题目查看 SQL、工具调用及尝试记录。报告含参考 SQL 和答题轨迹，请将批次目录和导出文件保存在操作者的私有位置。
+
 ## 提案与审阅
 
 默认知识目录为本实例的 `<DSH_HOME>/knowledge`。设置 `SEMANTIC_CATALOG_ROOT` 可以指定其他目录，相对路径以仓库根目录为基准。用其他 DSH profile 装配 bundle 时，将 `semantic-workbench` 的 `config.catalogRoot` 设为知识目录的绝对路径。提案工具和工作台共用该目录。

@@ -8,6 +8,7 @@ import { answerInContainer } from '../packages/semantic-eval/src/container.ts';
 import { checkModelRequest, prompt } from '../packages/semantic-eval/src/model-gateway.ts';
 import { runSingleQuestion } from '../packages/semantic-eval/src/single.ts';
 import { discoverDatabases, regradeRun, showResult } from '../packages/semantic-eval/src/run.ts';
+import { streamUsage } from '../packages/semantic-eval/src/telemetry.ts';
 
 const question = 'What values are in the sample table?';
 const tools = ['list_sqlite_databases', 'get_sqlite_schema', 'query_sqlite'];
@@ -111,6 +112,15 @@ function streamResponse(delta, reason) {
     { headers: { 'content-type': 'text/event-stream' } });
 }
 
+test('observes cumulative Anthropic token fields across relay chunk boundaries', () => {
+  const stream = streamUsage('anthropic');
+  const text = 'data: {"type":"message_start","message":{"usage":{"input_tokens":3,"cache_creation_input_tokens":10,"cache_read_input_tokens":20,"output_tokens":1}}}\r\n\r\n' +
+    'data: {"type":"message_delta","usage":{"output_tokens":7}}\n\n';
+  const bytes = Buffer.from(text);
+  for (let offset = 0; offset < bytes.length; offset += 11) stream.push(bytes.subarray(offset, offset + 11));
+  assert.deepEqual(stream.finish(), { input: 3, output: 7, cacheCreation: 10, cacheRead: 20 });
+});
+
 test('real restricted DSH routes only SQLite tools to a deterministic model and scores the final answer', {
   skip: process.env.BIRD_TEST_CONTAINER !== '1', timeout: 120_000,
 }, async (t) => {
@@ -150,6 +160,8 @@ test('real restricted DSH routes only SQLite tools to a deterministic model and 
   assert.equal(saved.evidence.access.loopback_only, true);
   assert.equal(saved.evidence.question_only_verified, true);
   assert.deepEqual(saved.evidence.tool_calls.map(({ name, status }) => [name, status]), tools.map((tool) => [tool, 'completed']));
+  assert.deepEqual(saved.evidence.tool_calls.at(-1).arguments, { database_id: observation.id, sql: 'SELECT DISTINCT value FROM sample' });
+  assert.deepEqual(saved.evidence.usage, { input_tokens: null, output_tokens: null, requests_with_usage: 0 });
   assert.ok(!JSON.stringify(saved).includes(model.key));
 
   const failedRun = join(fixtureOptions.directory, 'provider-failure');
@@ -179,4 +191,6 @@ test('real restricted DSH routes only SQLite tools to a deterministic model and 
     }));
   assert.equal(anthropic.status, 'scored', JSON.stringify(await readJson(join(anthropicRun, 'answer.json'))));
   assert.equal(anthropic.result.status, 'abstained');
+  assert.deepEqual((await readJson(join(anthropicRun, 'answer.json'))).evidence.usage,
+    { input_tokens: 1, output_tokens: 1, requests_with_usage: 1 });
 });
