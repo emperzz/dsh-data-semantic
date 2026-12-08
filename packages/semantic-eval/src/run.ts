@@ -48,6 +48,20 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export async function validateAnswerSql(root: string, databaseId: string, sql: string) {
+  try {
+    const result = await withSQLite(async (sources) => {
+      sources.configure({ kind: 'directory', path: root });
+      // The comparison worker steps through the prediction completely within the scoring budget.
+      return await sources.compare(databaseId, sql, 'SELECT 1 WHERE 0');
+    });
+    if ('equal' in result) return { status: 'verified' } as const;
+    return { status: result.stage === 'prediction' ? result.kind : 'infrastructure_error', message: result.message } as const;
+  } catch (error) {
+    return { status: 'infrastructure_error', message: errorMessage(error) } as const;
+  }
+}
+
 function infrastructureError(message: string): Outcome {
   return { status: 'infrastructure_error', ex: null, stage: 'infrastructure', message };
 }

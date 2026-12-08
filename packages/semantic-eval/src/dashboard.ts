@@ -65,14 +65,21 @@ function toolTrail(evidence: Record<string, unknown> | undefined) {
       `<pre>${escape(JSON.stringify(call.arguments, null, 2))}</pre>` : ''}</li>`).join('')}</ol>`;
 }
 
+function validationMessage(evidence: Record<string, unknown> | undefined) {
+  const validation = evidence?.sql_validation;
+  return isRecord(validation) && typeof validation.message === 'string' ? validation.message : undefined;
+}
+
 function attemptDetail(attempt: Attempt) {
   const { start, end } = attempt;
+  const diagnostic = end?.message ?? validationMessage(end?.evidence);
   return `<li>
     <strong>尝试 ${attempt.number} · ${start.kind === 'score' ? '补评分' : '答题'}</strong>
     <span>${end ? escape(labels[end.status]) : '尚无结束记录'}${end?.code ? ` · <code>${escape(end.code)}</code>` : ''}</span>
     <small>${escape(start.at)}${end ? ` → ${escape(end.at)} · ${elapsed(end.duration_ms)}` : ''}</small>
-    ${end?.message ? `<p>${escape(end.message)}</p>` : ''}
+    ${diagnostic ? `<p>${escape(diagnostic)}</p>` : ''}
     ${end?.evidence ? `<p>模型请求 ${count(end.evidence.model_requests)} · Token ${usage(end.evidence)}</p>${toolTrail(end.evidence)}` : ''}
+    ${end?.text ? `<details class="raw"><summary>原始回答</summary><pre>${escape(end.text)}</pre></details>` : ''}
   </li>`;
 }
 
@@ -102,7 +109,7 @@ function questionDetail(item: Item, databases: ReturnType<typeof readBatch>['pla
   const originalId = prediction && 'database_id' in prediction ? prediction.database_id : undefined;
   const selected = picked && 'database_id' in picked ? databases.find(({ database_id }) => database_id === picked.database_id)?.db_id : undefined;
   const sql = prediction && 'sql' in prediction ? prediction.sql : undefined;
-  const diagnostic = result && 'message' in result ? result.message : undefined;
+  const diagnostic = result && 'message' in result ? result.message : validationMessage(answer?.evidence);
   const tone = result?.ex === 1 ? 'good' : state === 'infrastructure_failure' || result?.ex === 0 ? 'issue' : 'waiting';
   return `<details class="question" data-db="${escape(question.db_id)}" data-difficulty="${escape(question.difficulty)}" data-reason="${escape(outcome.key)}">
     <summary>

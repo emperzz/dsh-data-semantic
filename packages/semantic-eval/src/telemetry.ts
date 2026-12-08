@@ -50,6 +50,18 @@ export function streamUsage(protocol: Protocol) {
 
 type ToolArguments = { database_id?: string; sql?: string; max_rows?: number };
 
+export function observedSuccessfulQuery(calls: unknown, databaseId: string, sql: string): boolean {
+  if (!Array.isArray(calls)) return false;
+  const matches = new Map<string, boolean>();
+  for (const call of calls) {
+    if (!isRecord(call) || typeof call.call_id !== 'string' || !call.call_id) continue;
+    const args = call.arguments;
+    matches.set(call.call_id, !matches.has(call.call_id) && call.name === 'query_sqlite' && call.status === 'completed' &&
+      isRecord(args) && args.database_id === databaseId && args.sql === sql);
+  }
+  return [...matches.values()].includes(true);
+}
+
 export function observeToolArguments(payload: unknown, protocol: Protocol, observed: Map<string, ToolArguments>) {
   if (!isRecord(payload) || !Array.isArray(payload.messages)) return;
   for (const turn of payload.messages) {

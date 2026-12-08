@@ -3,8 +3,9 @@ import { join, resolve } from 'node:path';
 import { sqliteDiscoveryId } from 'dsh-semantic-core';
 import { loadDataset, submission, type ScoringQuestion, type Submission } from './bird.ts';
 import { promptVersion } from './model-gateway.ts';
-import { scoreRun, showResult, writeJson, type Discovery } from './run.ts';
+import { scoreRun, showResult, validateAnswerSql, writeJson, type Discovery } from './run.ts';
 import { birdDatabases, stageSnapshot } from './snapshot.ts';
+import { observedSuccessfulQuery } from './telemetry.ts';
 
 export const snapshotMount = '/databases';
 export type Candidate = { id: string; path: string };
@@ -22,20 +23,30 @@ export async function captureAnswer(question: string, grading: Discovery, privat
   const start = performance.now();
   const outcome = await answer({ question, snapshot: grading.db_root, privatePaths,
     paths: mapping.map(({ path, answer_database_id }) => ({ path, id: answer_database_id })) });
-  const record = { started_at, ended_at: new Date().toISOString(), duration_ms: Math.round(performance.now() - start),
-    prompt_version: promptVersion, mapping };
-  if (outcome.status !== 'completed') return { ...record, ...outcome };
+  const record = () => ({ started_at, ended_at: new Date().toISOString(), duration_ms: Math.round(performance.now() - start),
+    prompt_version: promptVersion, mapping });
+  if (outcome.status !== 'completed') return { ...record(), ...outcome };
 
   let final: Submission | undefined;
   try { final = submission(JSON.parse(outcome.text)); } catch { /* No JSON submission. */ }
-  const scoringSubmission = final && 'database_id' in final ? {
-    ...final, database_id: mapping.find(({ answer_database_id }) => answer_database_id === final.database_id)?.scoring_database_id ??
-      // An ID outside the answer catalog must stay unknown, even if it equals a private scoring ID.
-      (mapping.some(({ scoring_database_id }) => scoring_database_id === final.database_id) ? `unmapped:${final.database_id}` : final.database_id),
-  } : final;
-  return { ...record, evidence: outcome.evidence, text: outcome.text,
-    status: final ? 'scored' as const : 'invalid_submission' as const,
-    submission: final ?? null, scoring_submission: scoringSubmission ?? null };
+  let scoringSubmission = final;
+  let evidence = outcome.evidence;
+  if (final && 'database_id' in final) {
+    const { database_id, sql } = final;
+    const selected = mapping.find(({ answer_database_id }) => answer_database_id === database_id);
+    const validation = !selected ? { status: 'unknown_database', message: '提交的数据库 ID 不在本次答题目录中。' } :
+      !observedSuccessfulQuery(evidence.tool_calls, database_id, sql) ?
+        { status: 'not_executed', message: '当前会话没有成功试查相同数据库上的原样 SQL。' } :
+        await validateAnswerSql(grading.db_root, selected.scoring_database_id, sql);
+    evidence = { ...evidence, sql_validation: validation };
+    if (validation.status === 'infrastructure_error') {
+      return { ...record(), text: outcome.text, evidence, status: 'host_error' as const, code: 'sql_validation_failed' };
+    }
+    scoringSubmission = selected && validation.status === 'verified' ? { sql, database_id: selected.scoring_database_id } : undefined;
+  }
+  return { ...record(), evidence, text: outcome.text,
+    status: scoringSubmission ? 'scored' as const : 'invalid_submission' as const,
+    submission: scoringSubmission ? final ?? null : null, scoring_submission: scoringSubmission ?? null };
 }
 
 export type CapturedAnswer = Awaited<ReturnType<typeof captureAnswer>>;

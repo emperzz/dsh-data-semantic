@@ -30,6 +30,7 @@ type AttemptEnd = {
   duration_ms?: number;
   code?: string;
   message?: string;
+  text?: string;
   evidence?: Record<string, unknown>;
 };
 type Attempt = { number: number; start: AttemptStart; end?: AttemptEnd };
@@ -220,7 +221,9 @@ export async function runBatch(run: string, answerer: Answerer,
             ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
           }, answerer);
           if (!('scoring_submission' in captured)) {
-            closeAttempt(path, { status: captured.status, stage, code: captured.code, evidence: captured.evidence, duration_ms: elapsed() });
+            const { status, code, evidence } = captured;
+            const text = 'text' in captured ? captured.text : undefined;
+            closeAttempt(path, { status, stage, code, evidence, text, duration_ms: elapsed() });
             failures++;
             continue;
           }

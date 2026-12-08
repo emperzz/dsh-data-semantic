@@ -39,7 +39,10 @@ function complete(input, index, sql = 'SELECT value FROM sample') {
   assert.match(input.question, /^Question \d/u);
   const database = input.paths.find(({ path }) => path === `db${index}/db${index}.sqlite`);
   return { status: 'completed', text: JSON.stringify({ database_id: database.id, sql }),
-    evidence: { session_id: `session-${index}`, tool_calls: [{ name: 'list_sqlite_databases', status: 'completed' }] } };
+    evidence: { session_id: `session-${index}`, tool_calls: [
+      { name: 'list_sqlite_databases', status: 'completed' },
+      { name: 'query_sqlite', call_id: `query-${index}`, status: 'completed', arguments: { database_id: database.id, sql } },
+    ] } };
 }
 
 test('a fixed batch stops at a question boundary and resumes without rerunning a published grade', async (t) => {
@@ -80,9 +83,12 @@ test('an exited writer leaves its prediction recoverable and a fully generated s
     const script = `
       import { runBatch } from ${JSON.stringify(batchModule)};
       import { scoreAnswer } from ${JSON.stringify(scoreModule)};
-      await runBatch(process.argv[1], async ({ paths }) => ({
-        status: 'completed', text: JSON.stringify({ database_id: paths[0].id, sql: 'SELECT value FROM sample' }), evidence: {}
-      }), { score: async (...args) => {
+      await runBatch(process.argv[1], async ({ paths }) => {
+        const args = { database_id: paths[0].id, sql: 'SELECT value FROM sample' };
+        return { status: 'completed', text: JSON.stringify(args), evidence: { tool_calls: [
+          { name: 'query_sqlite', call_id: 'query-1', status: 'completed', arguments: args },
+        ] } };
+      }, { score: async (...args) => {
         if (${afterScore}) await scoreAnswer(...args);
         process.exit(83);
       } });
@@ -166,6 +172,31 @@ test('a prediction produced while the host snapshot changes cannot become a reco
   assert.equal(readBatch(options.run).items[0].answer.attempt, 2);
 });
 
+test('a verification infrastructure failure preserves the failed attempt and can be retried', async (t) => {
+  const options = await fixture(t, [37]);
+  await createBatch(options);
+  const file = join(options.run, 'snapshot', 'db0', 'db0.sqlite');
+  const original = await readFile(file);
+  let text;
+  await runBatch(options.run, async (input) => {
+    await rm(file);
+    const answer = complete(input, 0);
+    text = answer.text;
+    return answer;
+  });
+  const failed = readBatch(options.run).items[0];
+  assert.equal(failed.state, 'infrastructure_failure');
+  assert.equal(failed.answer, undefined);
+  assert.equal(failed.result, undefined);
+  const { end } = failed.attempts[0];
+  assert.equal(end.code, 'sql_validation_failed');
+  assert.equal(end.evidence.sql_validation.status, 'infrastructure_error');
+  assert.equal(end.text, text);
+  await writeFile(file, original);
+  await runBatch(options.run, async (input) => complete(input, 0));
+  assert.equal(readBatch(options.run).items[0].result.ex, 1);
+});
+
 test('the dashboard counts published rows once and exposes filtered diagnostics as escaped text', async (t) => {
   const { exportDashboard, summarizeBatch } = await import('../packages/semantic-eval/src/dashboard.ts');
   const options = await fixture(t, [37, 1, 2, 3, 4, 5, 6]);
@@ -178,16 +209,21 @@ test('the dashboard counts published rows once and exposes filtered diagnostics 
     if (index === 5) return { status: 'completed', text: '</script><img src=x onerror=alert(1)>', evidence: {} };
     return complete(input, index === 1 ? 0 : index, index === 2 ? 'SELECT missing FROM sample' : undefined);
   }, { limit: 6 });
-  assert.deepEqual(summarizeBatch(readBatch(options.run).items), {
+  const { items } = readBatch(options.run);
+  assert.equal(items[2].answer.scoring_submission, null);
+  assert.equal(items[2].answer.evidence.sql_validation.status, 'sql_error');
+  assert.equal(items[2].result.status, 'invalid_submission');
+  assert.deepEqual(summarizeBatch(items), {
     planned: 7, graded: 4, published: 5, incomplete: 1, infrastructure: 2,
-    selection: { numerator: 3, denominator: 5 },
-    sql: { numerator: 1, denominator: 2 },
+    selection: { numerator: 2, denominator: 5 },
+    sql: { numerator: 1, denominator: 1 },
     endToEnd: { numerator: 1, denominator: 4 },
   });
   const file = join(options.directory, 'index.html');
   exportDashboard(options.run, file);
   const html = await readFile(file, 'utf8');
-  assert.match(html, /60\.0%/u);
+  assert.match(html, /40\.0%/u);
+  assert.match(html, /no such column: missing/u);
   assert.match(html, /model_http_429/u);
   assert.match(html, /reference_sql_error/u);
   assert.match(html, /list_sqlite_databases/u);
