@@ -299,7 +299,7 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 - `examples/valid/deprecated_without_reason.yaml`：仅声明 deprecated、没有替代资产和原因的废弃资产。
 - `examples/valid/uppercase_table_name.table.yaml`：大写物理名允许。
 - `examples/valid/unknown_status.table.yaml`：状态未知但已知废弃时间。
-- `examples/valid/mixed_column_names.table.yaml` 包含 camelCase、PascalCase、kebab-case、中文以及带空格和半角圆括号的列名。
+- `examples/valid/mixed_column_names.table.yaml` 包含 camelCase、PascalCase、kebab-case、中文以及带空格和半角标点的列名。
 - `examples/invalid/*.yaml`：每个只违反一条约束；预期失败关键字见 `expectations.json`。
 - `examples/metric/valid/window-ranking.yaml`：窗口排名，覆盖分区与排序。
 - `examples/metric/valid/nested-where.yaml`：有序嵌套 WHERE。

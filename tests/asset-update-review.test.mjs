@@ -68,27 +68,36 @@ test("targeted column approval merges into the live asset and audits its actual 
   assert.equal(validateCatalog(root).ok, true);
 });
 
-test("a physical column with parentheses can be referenced and updated by its exact name", (t) => {
+test("BIRD physical column names can be referenced and updated by their exact names", (t) => {
   const { root, store } = catalog(t);
-  const name = "Free Meal Count (K-12)";
-  const column = { ...asset.columns[0], name };
-  const before = { ...asset, columns: [column], grain_columns: [[name]], partitioning: { keys: [name] } };
+  const names = [
+    "Free Meal Count (K-12)",
+    "Charter School (Y/N)",
+    "Percent (%) Eligible Free (K-12)",
+    "Percent (%) Eligible FRPM (K-12)",
+    "Percent (%) Eligible Free (Ages 5-17)",
+    "Percent (%) Eligible FRPM (Ages 5-17)",
+  ];
+  const columns = names.map((name) => ({ ...asset.columns[0], name }));
+  const before = { ...asset, columns, grain_columns: [names], partitioning: { keys: names.slice(1, 3) } };
   assert.deepEqual(validateCandidate("asset", before).diagnostics, []);
   store.editAsset({ ...edit, after: before });
 
-  const after = { ...column, notes: "From DDL" };
+  const updated = columns.slice(1).map((column) => ({ ...column, notes: "From DDL" }));
+  const after = { ...before, columns: [columns[0], ...updated] };
   const pending = store.submitAssetUpdate({
-    ...metadata, proposal: { columns: [after] },
-    columnPatch: [{ name, property: "notes", before: null, after: after.notes }],
+    ...metadata, proposal: { columns: after.columns },
+    columnPatch: updated.map(({ name, notes }) => ({ name, property: "notes", before: null, after: notes })),
   });
   const check = store.preflightAssetUpdate(pending.id);
   assert.equal(check.ok, true);
   const applied = store.approveAssetUpdate(pending.id, { ...reviewer, basis: check.basis });
-  assert.deepEqual(applied.apply.after, { ...before, columns: [after] });
+  assert.deepEqual(applied.apply.after, after);
+  assert.deepEqual(store.get("asset", asset.id), after);
   assert.equal(validateCatalog(root).ok, true);
 
   for (const name of ["", "  ", "table.column"]) {
-    const invalid = { ...asset, columns: [{ ...column, name }] };
+    const invalid = { ...asset, columns: [{ ...asset.columns[0], name }] };
     assert.ok(validateCandidate("asset", invalid).diagnostics.some(({ path }) => path === "/columns/0/name"));
   }
 });

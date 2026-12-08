@@ -20,6 +20,12 @@ columns:
   - field_id: 01M5HM6BP2GE3B7PRK6RZ469ZT
     name: 订单号
     data_type: varchar(64)
+  - field_id: 01M5HHCK406EQKQ7DR53NZ14D5
+    name: Charter School (Y/N)
+    data_type: text
+  - field_id: 01M5HHCK406EQKQ7DR53NZ14D6
+    name: Percent (%) Eligible Free (K-12)
+    data_type: real
 grain_columns:
   - [Free Meal Count (K-12)]
 partitioning:
