@@ -1,0 +1,69 @@
+import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
+import { SQLiteSourceError, type SQLiteSources } from 'dsh-semantic-core';
+
+export async function sqliteRequest(request: Request, sources: SQLiteSources): Promise<Response> {
+  const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
+  try {
+    if (request.method === 'GET') {
+      const id = new URL(request.url).searchParams.get('id');
+      return json(id === null ? await sources.list(request.signal) : await sources.metadata(id, request.signal));
+    }
+    if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+      return json({ message: '需要 JSON 请求。' }, 415);
+    }
+    const body: unknown = await request.json().catch(() => undefined);
+    if (body && typeof body === 'object' && 'operation' in body) {
+      if (body.operation === 'configure' && 'source' in body && Object.keys(body).length === 2) {
+        return json(sources.configure(body.source));
+      }
+      if (body.operation === 'query' && 'id' in body && typeof body.id === 'string' && 'sql' in body &&
+          typeof body.sql === 'string' && Object.keys(body).every((key) => ['operation', 'id', 'sql', 'maxRows'].includes(key))) {
+        const maxRows = 'maxRows' in body ? body.maxRows : undefined;
+        if (maxRows !== undefined && typeof maxRows !== 'number') return json({ message: 'SQLite 行数上限无效。' }, 400);
+        return json(await sources.query(body.id, body.sql, { maxRows, signal: request.signal }));
+      }
+    }
+    return json({ message: 'SQLite 请求无效。' }, 400);
+  } catch (error) {
+    if (error instanceof SQLiteSourceError) return json({ message: error.message }, error.status);
+    return json({ message: 'SQLite 服务无法完成请求。' }, 500);
+  }
+}
+
+const resultSchema = { type: 'object', additionalProperties: true } as const;
+const database_id = { type: 'string', required: true, description: 'Database ID returned by list_sqlite_databases.' } as const;
+
+function sqliteTool<const S extends ParameterSchemaSpec>(name: string, title: string, description: string,
+  parameters: S, read: (args: InferArgs<S>, signal: AbortSignal) => Promise<object>) {
+  return defineTool({
+    name, description, parameters,
+    presentCall: () => ({ card: 'generic', kind: 'read', title }),
+    output: { schema: resultSchema, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
+    async execute(args, exec) {
+      if (!exec.agent?.session.id) throw new Error(`${name} requires a DSH agent session`);
+      exec.signal.throwIfAborted();
+      const unexpected = Object.keys(args).filter((key) => !Object.hasOwn(parameters, key));
+      if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
+      return await read(args, exec.signal) as InferValue<typeof resultSchema>;
+    },
+  });
+}
+
+export function sqliteTools(sources: SQLiteSources) {
+  return [
+    sqliteTool('list_sqlite_databases', '发现 SQLite 数据库',
+      'List discovered SQLite databases from the SQLite source configured by the operator. Use a returned ID to read or query one database.',
+      {}, async (_args, signal) => {
+        const { source, databases, warning } = await sources.list(signal);
+        return { configured: source !== null, databases, ...(warning && { warning }) };
+      }),
+    sqliteTool('get_sqlite_schema', '读取 SQLite 结构',
+      'Read ordinary tables and views, declared column names and types, primary key positions, and foreign key mappings for one configured SQLite database.',
+      { database_id }, ({ database_id }, signal) => sources.metadata(database_id, signal)),
+    sqliteTool('query_sqlite', '查询 SQLite',
+      'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. Returns ordered columns and rows, with a truncated flag when a result limit is reached.',
+      { database_id, sql: { type: 'string', required: true, description: 'One read-only SQLite query.' },
+        max_rows: { type: 'integer', description: 'Maximum number of rows, from 1 to 500. Defaults to 100.' } },
+      ({ database_id, sql, max_rows }, signal) => sources.query(database_id, sql, { maxRows: max_rows, signal })),
+  ];
+}

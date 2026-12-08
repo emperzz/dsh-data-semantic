@@ -3,7 +3,7 @@ import { closeSync, fsyncSync, linkSync, openSync, renameSync, rmSync, writeFile
 import { dirname, join } from "node:path";
 
 /** Publish a complete sibling file. A create never replaces an occupied path. */
-export function publishYaml(target: string, text: string, operation: "create" | "replace"): void {
+export function publishText(target: string, text: string, operation: "create" | "replace"): void {
   const temporary = join(dirname(target), ".tmp-" + randomUUID());
   const descriptor = openSync(temporary, "wx");
   try {
@@ -26,3 +26,5 @@ export function publishYaml(target: string, text: string, operation: "create" | 
     }
   }
 }
+
+export { publishText as publishYaml };

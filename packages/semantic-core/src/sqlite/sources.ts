@@ -1,0 +1,226 @@
+import { fork } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { open, opendir } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, normalize, parse, relative, sep } from 'node:path';
+import { publishText } from '../fs/atomic-write.ts';
+import { snapshotIdentity } from './snapshot.ts';
+import {
+  sqliteLimits, SQLiteSourceError, type SQLiteDatabase, type SQLiteDiscovery, type SQLiteMetadata, type SQLiteRead,
+  type SQLiteResult, type SQLiteSource, type SQLiteWorkerRequest, type SQLiteWorkerResult,
+} from './types.ts';
+
+const signature = Buffer.from('SQLite format 3\0');
+const requestTimeoutMs = 10_000;
+const concurrentReads = 4;
+
+function checkedSource(value: unknown): SQLiteSource {
+  if (!value || typeof value !== 'object' || !('kind' in value) || !('path' in value) || Object.keys(value).length !== 2 ||
+      (value.kind !== 'file' && value.kind !== 'directory') || typeof value.path !== 'string' || !isAbsolute(value.path) ||
+      value.path.includes('\0') || (process.platform === 'win32' && !/^[A-Za-z]:[\\/]$/u.test(parse(value.path).root))) {
+    throw new SQLiteSourceError(400, '请选择 SQLite 文件或目录，并输入 DSH 宿主的本地绝对路径。');
+  }
+  return { kind: value.kind, path: value.path };
+}
+
+function sourceKey(source: SQLiteSource): string {
+  return createHash('sha256').update(source.kind).update('\0').update(source.path).digest('hex').slice(0, 32);
+}
+
+function identify(source: SQLiteSource, paths: string[]): SQLiteDatabase[] {
+  const key = sourceKey(source);
+  return paths.map((path) => ({ id: `${key}:${path}`, path }));
+}
+
+function checkPath(path: string, kind: SQLiteSource['kind'], configured = true): string {
+  let actual: string;
+  try {
+    const info = lstatSync(path);
+    actual = realpathSync.native(path);
+    const linked = new SQLiteSourceError(422, '数据源路径不得经过符号链接或目录联接。');
+    if (info.isSymbolicLink() || (configured && relative(path, actual) !== '')) {
+      throw linked;
+    }
+    if (!configured) {
+      for (let parent = dirname(path); parent !== dirname(parent); parent = dirname(parent)) {
+        if (lstatSync(parent).isSymbolicLink()) throw linked;
+      }
+    }
+    if (kind === 'file' ? info.isFile() : info.isDirectory()) return actual;
+  } catch (error) {
+    if (error instanceof SQLiteSourceError) throw error;
+  }
+  throw new SQLiteSourceError(422, '数据源路径不可用，或与所选文件类型不符。');
+}
+
+function isSQLiteFile(path: string): boolean {
+  const fd = openSync(path, 'r');
+  try {
+    const header = Buffer.alloc(signature.length);
+    return readSync(fd, header) === header.length && header.equals(signature);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function scan(root: string, signal?: AbortSignal): Promise<{ paths: string[]; skipped: number }> {
+  const paths: string[] = [];
+  const directories = [root];
+  let skipped = 0;
+  while (directories.length) {
+    signal?.throwIfAborted();
+    const directory = directories.pop()!;
+    try {
+      checkPath(directory, 'directory');
+      for await (const entry of await opendir(directory)) {
+        signal?.throwIfAborted();
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) directories.push(path);
+        if (!entry.isFile()) continue;
+        try {
+          checkPath(path, 'file');
+          const fd = await open(path, 'r');
+          try {
+            const header = Buffer.alloc(signature.length);
+            if ((await fd.read(header)).bytesRead === header.length && header.equals(signature)) {
+              paths.push(relative(root, path).split(sep).join('/'));
+            }
+          } finally {
+            await fd.close();
+          }
+        } catch {
+          skipped++;
+        }
+      }
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (directory === root) throw error;
+      skipped++;
+    }
+  }
+  return { paths: paths.sort(), skipped };
+}
+
+/** One SQLite source per instance. Only discovery IDs from that source can reach the reader. */
+export class SQLiteSources {
+  private activeReads = 0;
+  private readonly configFile: string;
+  private readonly worker: URL;
+
+  constructor(configFile: string, worker = new URL('./worker.ts', import.meta.url)) {
+    this.configFile = configFile;
+    this.worker = worker;
+  }
+
+  private configuration(): SQLiteSource | null {
+    try {
+      if (!lstatSync(this.configFile).isFile()) throw new Error();
+      return checkedSource(JSON.parse(readFileSync(this.configFile, 'utf8')));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw new SQLiteSourceError(500, '无法读取已保存的 SQLite 数据源配置。');
+    }
+  }
+
+  configure(input: unknown): SQLiteSource {
+    const requested = checkedSource(input);
+    const path = checkPath(normalize(requested.path), requested.kind, false);
+    if (requested.kind === 'file' && !isSQLiteFile(path)) {
+      throw new SQLiteSourceError(422, '所选文件没有有效的 SQLite 文件头。');
+    }
+    const source = { kind: requested.kind, path };
+    const existing = this.configuration();
+    mkdirSync(dirname(this.configFile), { recursive: true });
+    publishText(this.configFile, JSON.stringify(source, null, 2) + '\n', existing ? 'replace' : 'create');
+    return source;
+  }
+
+  async list(signal?: AbortSignal): Promise<SQLiteDiscovery> {
+    signal?.throwIfAborted();
+    const source = this.configuration();
+    if (!source) return { source, databases: [] };
+    try {
+      checkPath(source.path, source.kind);
+      if (source.kind === 'file') {
+        if (!isSQLiteFile(source.path)) throw new Error();
+        return { source, databases: identify(source, [basename(source.path)]) };
+      }
+      const { paths, skipped } = await scan(source.path, signal);
+      signal?.throwIfAborted();
+      return { source, databases: identify(source, paths),
+        ...(skipped && { warning: `有 ${skipped} 个项目无法读取，已跳过。` }) };
+    } catch {
+      signal?.throwIfAborted();
+      return { source, databases: [], warning: '已配置的 SQLite 数据源不可用。请检查路径或重新配置。' };
+    }
+  }
+
+  private resolveDatabase(id: string): string {
+    const source = this.configuration();
+    const invalid = new SQLiteSourceError(404, '数据库不在当前配置的 SQLite 发现范围内。');
+    if (!source) throw invalid;
+    const prefix = `${sourceKey(source)}:`;
+    if (!id.startsWith(prefix)) throw invalid;
+    const path = id.slice(prefix.length);
+    const parts = path.split('/');
+    if (parts.some((part) => !part || part === '.' || part === '..' || basename(part) !== part ||
+      part.includes('\0') || (process.platform === 'win32' && part.includes(':')))) throw invalid;
+    try {
+      checkPath(source.path, source.kind);
+      if (source.kind === 'file') {
+        if (path !== basename(source.path) || !isSQLiteFile(source.path)) throw invalid;
+        return source.path;
+      }
+      const target = join(source.path, ...parts);
+      const actual = checkPath(target, 'file');
+      if (relative(source.path, actual).split(sep).join('/') !== path || !isSQLiteFile(actual)) throw invalid;
+      return actual;
+    } catch {
+      throw invalid;
+    }
+  }
+
+  async metadata(id: string, signal?: AbortSignal): Promise<SQLiteMetadata> {
+    return await this.read(id, { kind: 'metadata' }, signal) as SQLiteMetadata;
+  }
+
+  async query(id: string, sql: string, { maxRows = sqliteLimits.defaultRows, signal }: { maxRows?: number; signal?: AbortSignal } = {}): Promise<SQLiteResult> {
+    if (typeof sql !== 'string' || !sql.trim() || sql.length > sqliteLimits.sqlLength || sql.includes('\0') ||
+        !Number.isInteger(maxRows) || maxRows < 1 || maxRows > sqliteLimits.maxRows) {
+      throw new SQLiteSourceError(400, 'SQL 或行数上限无效。请提交单条 SQL，行数上限可设为 1 至 500。');
+    }
+    return await this.read(id, { kind: 'query', sql, maxRows }, signal) as SQLiteResult;
+  }
+
+  private async read(id: string, read: SQLiteRead, signal?: AbortSignal): Promise<SQLiteMetadata | SQLiteResult> {
+    signal?.throwIfAborted();
+    const path = this.resolveDatabase(id);
+    if (this.activeReads >= concurrentReads) throw new SQLiteSourceError(429, 'SQLite 读取繁忙，请稍后重试。');
+    const request: SQLiteWorkerRequest = { path, snapshot: snapshotIdentity(path), read };
+    const worker = fork(this.worker, [], { execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    this.activeReads++;
+    return new Promise((resolve, reject) => {
+      const failed = new SQLiteSourceError(500, 'SQLite 读取进程未能完成。');
+      const timer = setTimeout(() => stop(new SQLiteSourceError(408, 'SQLite 读取超时。')), requestTimeoutMs);
+      const abort = () => stop(signal?.reason);
+      let response: SQLiteWorkerResult | undefined;
+      let failure: unknown;
+      function stop(error: unknown) {
+        failure ??= error;
+        worker.kill('SIGKILL');
+      }
+      signal?.addEventListener('abort', abort, { once: true });
+      worker.once('message', (message: SQLiteWorkerResult) => { response = message; });
+      worker.on('error', () => stop(failed));
+      worker.once('close', (code) => {
+        this.activeReads--;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        if (failure || code !== 0 || !response) reject(failure ?? failed);
+        else if ('error' in response) reject(new SQLiteSourceError(response.error.status, response.error.message));
+        else resolve(response.data);
+      });
+      worker.send(request, (error) => { if (error) stop(failed); });
+    });
+  }
+}

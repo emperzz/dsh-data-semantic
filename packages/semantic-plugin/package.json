@@ -4,7 +4,7 @@
   "description": "Semantic workbench domain services and review components for DeepSeek Harness",
   "type": "module",
   "engines": {
-    "node": ">=24.9.0"
+    "node": ">=24.10.0"
   },
   "main": "./lib/host.js",
   "exports": {

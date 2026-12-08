@@ -4,7 +4,7 @@
 
 ## 本地开发
 
-使用 Node.js 24.9 或更高版本及 npm。在仓库根目录运行以下命令。
+使用 Node.js 24.10 或更高版本及 npm。在仓库根目录运行以下命令。
 
 ```sh
 npm ci
@@ -33,6 +33,14 @@ npx --no-install dsh --profile semantic-workbench-fullpage --patch ./scripts/dev
 ```
 
 部署环境若已安装 DSH `0.2.2-rc.5`，可直接用 `dsh --profile semantic-workbench-fullpage --patch ./scripts/dev.patch.yml`。手动装配时，在 profile 的 `dsh.profile.bundles` 中依次列出 `@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app` 和 `dsh-semantic-fullpage`，并在该 profile 的 `cordis.patch.yml` 中配置 `semantic-workbench` 的绝对 `catalogRoot`。这样可直接运行 `dsh --profile semantic-workbench-fullpage`。
+
+## SQLite 数据源
+
+在「语义工作台 → 数据源」选择「单个文件」或「目录（递归发现）」，输入 DSH 所在机器上的本地绝对路径并保存。实例将配置保存在 `<DSH_HOME>/semantic-sqlite-source.json`。目录中的 SQLite 文件以相对路径显示，包括没有扩展名的数据库。新增文件后点击「重新扫描」。
+
+选择目标数据库和表或视图，查看真实列名、声明类型、主键顺序及外键映射。在「只读 SQL」中运行一条 `SELECT`、`WITH` 或 `VALUES`，例如 `SELECT "Order #" FROM "Sales Data" LIMIT 10`。页面默认最多显示 100 行。服务还会限制结果体积（约 1 MiB）和执行时间（10 秒）。请使用读取期间保持稳定的数据库快照。若有非空 WAL 或回滚日志，先在工作台外准备一份已完成检查点和恢复的稳定快照。
+
+原生 DSH 会话可用 `list_sqlite_databases` 发现库，再把返回的 `id` 作为 `database_id` 传给 `get_sqlite_schema` 或 `query_sqlite`。查询还需提供 `sql`，可用 `max_rows` 指定 1 至 500 行。
 
 ## 提案与审阅
 

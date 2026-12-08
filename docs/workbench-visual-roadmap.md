@@ -32,6 +32,7 @@
 | 8A | [add-metric-discovery（已归档）](../openspec/changes/archive/2026-12-07-add-metric-discovery/verification.md) | 第 2 批的指标目录及编辑器 | 保存前发现同口径与可选上级，展开并定位指标依赖。 |
 | 8B | [enable-asset-import-review-edits（已归档）](../openspec/changes/archive/2026-12-07-enable-asset-import-review-edits/verification.md) | 第 5 批的联合建档与恢复 | 审阅时纠正绑定并核对修正后的发布计划，按批准快照恢复与回查。 |
 | 9 | [add-managed-assistant-skills（已归档）](../openspec/changes/archive/2026-12-07-add-managed-assistant-skills/verification.md) | 第 7A 批的助手知识工具与 DSH 原生会话 | 在工作台新建、编辑和启停技能，并在同一会话通过斜杠菜单或模型工具读取当前正文。 |
+| 10 | [add-sqlite-data-source（已归档）](../openspec/changes/archive/2026-12-08-add-sqlite-data-source/verification.md) | 全页工作台与 DSH 宿主接口 | 保存 SQLite 文件或目录配置，从工作台和原生会话发现数据源、查看结构并执行只读查询。 |
 
 先用现有资产和指标提案完成第 1 批验收，再逐个开放新对象目录。引用选择可先完成共享查询。第 3 批和 4A 的业务先决关系独立，两者都会修改领域写入与记录契约。第 5 批与自动审批没有硬依赖。短会话可以交付表中一个 change 或第 2 批中的一个对象，按实际验证更新相应待办。
 

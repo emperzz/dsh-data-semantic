@@ -98,7 +98,8 @@
 }
 @container (max-width: 480px) {
   .sw-business-label { display: none; }
-  .sw-business-nav button { flex: 0 0 auto; min-width: 0; white-space: nowrap; }
+  .sw-business-nav { padding-inline: 8px; }
+  .sw-business-nav button { flex: 0 0 auto; min-width: 0; padding-inline: 8px; white-space: nowrap; }
 }
 .sw-pane { overflow: auto; }
 .sw-native-panel { display: flex; flex-direction: column; }
@@ -154,6 +155,32 @@
 .sw-page h3 { font-size: var(--sw-text-lg); margin: 0 0 4px; }
 .sw-page h4 { font-size: var(--sw-text-md); font-weight: 600; margin: 18px 0 7px; }
 .sw-page p { overflow-wrap: anywhere; }
+
+.sw-sqlite-source { display: grid; gap: 10px; }
+.sw-sqlite-source p { margin-block: 0; }
+.sw-sqlite-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.sw-sqlite-form > .sw-field { flex: 0 1 auto; min-width: 0; }
+.sw-sqlite-form > .sw-field:last-of-type { flex: 1 1 15rem; }
+.sw-sqlite-databases { padding-top: 10px; border-top: 1px solid var(--sw-border); }
+.sw-sqlite-database {
+  display: grid; align-items: start; gap: 14px; margin-top: 14px;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+}
+.sw-sqlite-database h3 { margin-bottom: 12px; }
+.sw-sqlite-console textarea { font-family: var(--ds-font-family-code); min-height: 7rem; }
+.sw-sqlite-table { margin-top: 10px; }
+.sw-sqlite-table table { table-layout: auto; }
+.sw-sqlite-table.sw-column-table th { text-transform: none; letter-spacing: normal; }
+.sw-sqlite-table td { white-space: pre-wrap; }
+.sw-sqlite-table td[data-null] { color: var(--sw-muted); }
+.sw-sqlite-results th, .sw-sqlite-results td { min-width: 6ch; max-width: 48ch; }
+.sw-sqlite-results p { color: var(--sw-muted); margin: 12px 0 0; }
+.sw-index .sw-sqlite-keys { padding-inline: 0; margin-bottom: 0; }
+.sw-sqlite-keys li { padding-block: 5px; overflow-wrap: anywhere; }
+.sw-sqlite-keys small { display: block; color: var(--sw-muted); }
+@container (max-width: 800px) {
+  .sw-sqlite-database { grid-template-columns: minmax(0, 1fr); }
+}
 
 .sw-changes-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .sw-change-views, .sw-batch-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

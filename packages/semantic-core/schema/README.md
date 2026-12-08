@@ -36,7 +36,7 @@ catalog/domain/*.yaml         # 一张领域卡一文件，文件名 <id>.yaml �
 
 ## 快速使用
 
-需要 **Node.js 24.9 或更高版本**（脚本直接运行 TypeScript，依赖原生 type stripping）。
+运行环境见[项目 README](../../../README.md#本地开发)。脚本直接运行 TypeScript，依赖原生类型擦除。
 
 ```bash
 npm ci

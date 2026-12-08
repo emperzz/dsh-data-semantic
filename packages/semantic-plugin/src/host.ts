@@ -8,7 +8,7 @@ import type {} from '@deepseek-ai/dsh-plugin-manager/types';
 import type {} from '@deepseek-ai/dsh-session';
 import {
   assetUpdateCandidate, generateUlid, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, KnowledgeStore,
-  KnowledgeStorageError, loadSchemaBundle, metricProposalCandidate, type ChangeRecord, type KnowledgeProposalKind,
+  KnowledgeStorageError, loadSchemaBundle, metricProposalCandidate, SQLiteSources, type ChangeRecord, type KnowledgeProposalKind,
   type AssetImportPreview, type AssetUpdateDiagnostic, type MaintenanceRequest,
 } from 'dsh-semantic-core';
 import { assetProposalTool } from './asset-proposal-tool.ts';
@@ -20,6 +20,8 @@ import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discove
 import { proposalBatchTool } from './proposal-batch-tool.ts';
 import { ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
 import { managedSkillsPath } from './skill-api.ts';
+import { sqlitePath } from './sqlite-api.ts';
+import { sqliteRequest, sqliteTools } from './sqlite-host.ts';
 import {
   assetCreationsPath, assetImportsPath, lineageAttachmentsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
   type AssetUpdateCheck, type AssetUpdateDetail, type AssetUpdateRequest, type AssetUpdateSummary, type AssetEditorDetail,
@@ -552,6 +554,12 @@ export function apply(ctx: Context, config: Config): void {
   }
   const schemaDir = fileURLToPath(new URL('./schema/', import.meta.url));
   const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
+  const sqlite = new SQLiteSources(join(resolveDshHome(), 'semantic-sqlite-source.json'), new URL('./sqlite-worker.js', import.meta.url));
+  ctx.connection.fetch.register({
+    path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
+    fetch: (request) => sqliteRequest(request, sqlite),
+  });
+  for (const tool of sqliteTools(sqlite)) ctx.tools.register(tool);
 
   ctx.inject(['skills'], (scope) => {
     const defaults = new Map(['asset-maintenance', 'domain-knowledge', 'source-library', 'proposal-tools']
