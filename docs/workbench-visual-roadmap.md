@@ -40,6 +40,8 @@
 
 ## 共用的技术边界
 
+BIRD 原位批次浏览和后台任务控制的开发顺序、依赖及验收见 [BIRD Web 评测工作台开发交接](bird-web-evaluation-roadmap.md)。
+
 - **宿主与 UI。** 锁版为 DSH `0.2.2-rc.5`。全页 bundle 自建根布局，在当前 [装配方式](../packages/semantic-fullpage/cordis.patch.yml) 下继续使用宿主原生会话、侧栏、设置及主题 presenter。业务入口在 [全页客户端](../packages/semantic-fullpage/src/client.tsx)，共享审阅组件和宿主接口分别位于 [审阅组件](../packages/semantic-plugin/src/proposal-reviews.tsx) 与 [宿主入口](../packages/semantic-plugin/src/host.ts)。
 - **元数据与路径。** 资产采用 [model.json](../packages/semantic-core/schema/model.json)，字段采用 [field-model.json](../packages/semantic-core/schema/field-model.json)。共享路径匹配负责契约模板 `columns[].field_id` 与实例 Pointer `/columns/0/field_id`。表单形态仍由对象契约和业务交互决定。
 - **读与写。** 资产目录、人工编辑和提案接口已提供基本数据，检查 [API 类型](../packages/semantic-plugin/src/review-api.ts)。只读比较复用现有候选及快照。需要实时目录确认、策略、审计或恢复的新动作由相应业务 change 增加认证入口和领域规则。助手通过工具提交，工作台的人工作业由宿主注入操作者。
