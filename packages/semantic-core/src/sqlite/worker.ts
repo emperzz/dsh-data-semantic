@@ -1,5 +1,6 @@
-import { DatabaseSync, constants, type SQLOutputValue } from 'node:sqlite';
+import { DatabaseSync, constants, type SQLOutputValue, type StatementSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { compareQueries } from './comparison.ts';
 import { snapshotIdentity } from './snapshot.ts';
 import {
   sqliteLimits, SQLiteSourceError, type SQLiteForeignKey, type SQLiteMetadata, type SQLiteRelation, type SQLiteResult,
@@ -75,10 +76,7 @@ function resultValue(value: SQLOutputValue): SQLiteValue {
   return value;
 }
 
-function readQuery(db: DatabaseSync, relations: ListedRelation[], sql: string, maxRows: number): SQLiteResult {
-  const singleQuery = new SQLiteSourceError(422, '只允许单条只读 SELECT、WITH 或 VALUES 查询。');
-  if (!/^(?:SELECT|WITH|VALUES)\b/iu.test(skipTrivia(sql))) throw singleQuery;
-
+function authorizeQueries(db: DatabaseSync, relations: ListedRelation[]): void {
   const readable = new Set(['sqlite_master', 'sqlite_schema', ...relations.filter(ordinaryRelation).map(({ name }) => name)]);
   const otherRelations = new Set(relations.filter(({ name }) => !readable.has(name)).map(({ name }) => name.toLowerCase()));
   for (const { name } of db.prepare('PRAGMA module_list').all()) otherRelations.add(String(name).toLowerCase());
@@ -98,14 +96,23 @@ function readQuery(db: DatabaseSync, relations: ListedRelation[], sql: string, m
     if (action === constants.SQLITE_FUNCTION && second !== null && functions.has(second.toLowerCase())) return constants.SQLITE_OK;
     return constants.SQLITE_DENY;
   });
+}
 
+function prepareQuery(db: DatabaseSync, sql: string): StatementSync {
+  const singleQuery = new SQLiteSourceError(422, '只允许单条只读 SELECT、WITH 或 VALUES 查询。');
+  if (typeof sql !== 'string' || sql.length > sqliteLimits.sqlLength || sql.includes('\0') ||
+      !/^(?:SELECT|WITH|VALUES)\b/iu.test(skipTrivia(sql))) throw singleQuery;
   const statement = db.prepare(sql);
   // Node prepares the first statement only. SQLite's own statement boundary handles quoted SQL correctly.
   if (!sql.startsWith(statement.sourceSQL) || skipTrivia(sql.slice(statement.sourceSQL.length))) throw singleQuery;
-  const columns = statement.columns().map(({ name }) => name);
-  if (!columns.length) throw singleQuery;
+  if (!statement.columns().length) throw singleQuery;
   statement.setReadBigInts(true);
   statement.setReturnArrays(true);
+  return statement;
+}
+
+function readQuery(statement: StatementSync, maxRows: number): SQLiteResult {
+  const columns = statement.columns().map(({ name }) => name);
   const rows: SQLiteValue[][] = [];
   let bytes = Buffer.byteLength(JSON.stringify(columns));
   if (bytes > sqliteLimits.resultBytes) throw new SQLiteSourceError(422, 'SQLite 查询的结果列超过体积上限。');
@@ -127,13 +134,22 @@ function run({ path, snapshot, read }: SQLiteWorkerRequest): SQLiteWorkerResult 
     checkSnapshot();
     const uri = pathToFileURL(path);
     uri.search = 'mode=ro&immutable=1';
-    const db = new DatabaseSync(uri.href, { readOnly: true, allowExtension: false });
+    const db = new DatabaseSync(uri.href, {
+      readOnly: true, allowExtension: false, enableDoubleQuotedStringLiterals: read.kind === 'compare',
+    });
     let data;
     try {
       checkSnapshot();
       db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=67108864;');
       const relations = relationList(db);
-      data = read.kind === 'metadata' ? readMetadata(db, relations.filter(ordinaryRelation)) : readQuery(db, relations, read.sql, read.maxRows);
+      if (read.kind === 'metadata') {
+        data = readMetadata(db, relations.filter(ordinaryRelation));
+      } else {
+        const encoding = read.kind === 'compare' ? String(db.prepare('PRAGMA encoding').get()?.encoding) : '';
+        authorizeQueries(db, relations);
+        data = read.kind === 'query' ? readQuery(prepareQuery(db, read.sql), read.maxRows) :
+          compareQueries(db, encoding, (sql) => prepareQuery(db, sql), read, (stage) => process.send?.({ stage }));
+      }
     } finally {
       db.close();
     }

@@ -28,6 +28,12 @@ export type SQLiteValue = null | number | string |
 export type SQLiteResult = { columns: string[]; rows: SQLiteValue[][]; truncated: boolean };
 
 export const sqliteLimits = { sqlLength: 20_000, defaultRows: 100, maxRows: 500, resultBytes: 1024 * 1024 };
+export const sqliteComparisonLimits = { timeoutMs: 30_000, maxRows: 1_000_000, resultBytes: 32 * 1024 * 1024 };
+
+export type SQLiteComparisonStage = 'prediction' | 'reference' | 'infrastructure';
+export type SQLiteComparison = { equal: boolean } | {
+  kind: 'sql_error' | 'timeout' | 'resource_limit'; stage: SQLiteComparisonStage; message: string;
+};
 
 export class SQLiteSourceError extends Error {
   readonly status: number;
@@ -38,6 +44,9 @@ export class SQLiteSourceError extends Error {
   }
 }
 
-export type SQLiteRead = { kind: 'metadata' } | { kind: 'query'; sql: string; maxRows: number };
+export type SQLiteRead = { kind: 'metadata' } | { kind: 'query'; sql: string; maxRows: number } |
+  { kind: 'compare'; prediction: string; reference: string };
 export type SQLiteWorkerRequest = { path: string; snapshot: string; read: SQLiteRead };
-export type SQLiteWorkerResult = { data: SQLiteMetadata | SQLiteResult } | { error: { status: number; message: string } };
+export type SQLiteWorkerResult = { data: SQLiteMetadata | SQLiteResult | SQLiteComparison } |
+  { error: { status: number; message: string } };
+export type SQLiteWorkerMessage = SQLiteWorkerResult | { stage: SQLiteComparisonStage };

@@ -1,0 +1,12 @@
+{
+  "name": "dsh-semantic-eval",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.10.0"
+  },
+  "dependencies": {
+    "dsh-semantic-core": "0.1.0"
+  }
+}

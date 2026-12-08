@@ -42,6 +42,32 @@ npx --no-install dsh --profile semantic-workbench-fullpage --patch ./scripts/dev
 
 原生 DSH 会话可用 `list_sqlite_databases` 发现库，再把返回的 `id` 作为 `database_id` 传给 `get_sqlite_schema` 或 `query_sqlite`。查询还需提供 `sql`，可用 `max_rows` 指定 1 至 500 行。
 
+## BIRD Dev 离线评分
+
+从仓库根目录运行。`--db-root` 指向直接包含 `<db_id>/<db_id>.sqlite` 的目录。数据库请使用稳定的只读快照。
+
+```sh
+node packages/semantic-eval/src/cli.ts prepare --dataset path/to/dev.json --out questions.json
+node packages/semantic-eval/src/cli.ts databases --db-root path/to/dev_databases
+```
+
+`questions.json` 按原数据顺序逐项提供 `{ "question": "…" }`。答题输入只用对应的题干。操作者在答题之外从 `dev.json` 关联 `question_id`，从 `databases` 输出取得实际的 `database_id`。以下 `predictions.json` 示例中，题目 `0` 提交了最终 SQL，题目 `1` 弃答。省略题目会记录为缺失提交，输入中的题号必须来自本次数据集。
+
+```json
+{
+  "0": { "database_id": "<databases 输出的 database_id>", "sql": "SELECT COUNT(*) FROM schools" },
+  "1": { "abstain": true }
+}
+```
+
+```sh
+node packages/semantic-eval/src/cli.ts score --dataset path/to/dev.json --db-root path/to/dev_databases --predictions predictions.json --run bird-run
+node packages/semantic-eval/src/cli.ts show --run bird-run --question-id 0
+node packages/semantic-eval/src/cli.ts regrade --from bird-run --run bird-run-regraded
+```
+
+每次运行使用新目录。`predictions.json` 保存原始提交，私有的 `run.json` 保存评分版本、数据库映射和参考数据，`results.json` 保存逐题结果。重评读取旧运行保存的输入，并使用原路径上当前的 SQLite 快照。`status` 和 `stage` 标记故障发生在哪里，`ex: null` 表示该题没有可用的 EX。评分每题最多用 30 秒，每侧完整结果最多 100 万行和 32 MiB 的行键数据。超限时给出诊断。
+
 ## 提案与审阅
 
 默认知识目录为本实例的 `<DSH_HOME>/knowledge`。设置 `SEMANTIC_CATALOG_ROOT` 可以指定其他目录，相对路径以仓库根目录为基准。用其他 DSH profile 装配 bundle 时，将 `semantic-workbench` 的 `config.catalogRoot` 设为知识目录的绝对路径。提案工具和工作台共用该目录。

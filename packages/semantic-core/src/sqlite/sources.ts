@@ -6,8 +6,9 @@ import { basename, dirname, isAbsolute, join, normalize, parse, relative, sep } 
 import { publishText } from '../fs/atomic-write.ts';
 import { snapshotIdentity } from './snapshot.ts';
 import {
-  sqliteLimits, SQLiteSourceError, type SQLiteDatabase, type SQLiteDiscovery, type SQLiteMetadata, type SQLiteRead,
-  type SQLiteResult, type SQLiteSource, type SQLiteWorkerRequest, type SQLiteWorkerResult,
+  sqliteLimits, sqliteComparisonLimits, SQLiteSourceError, type SQLiteComparison, type SQLiteComparisonStage,
+  type SQLiteDatabase, type SQLiteDiscovery, type SQLiteMetadata, type SQLiteRead, type SQLiteResult, type SQLiteSource,
+  type SQLiteWorkerMessage, type SQLiteWorkerRequest, type SQLiteWorkerResult,
 } from './types.ts';
 
 const signature = Buffer.from('SQLite format 3\0');
@@ -23,13 +24,20 @@ function checkedSource(value: unknown): SQLiteSource {
   return { kind: value.kind, path: value.path };
 }
 
-function sourceKey(source: SQLiteSource): string {
-  return createHash('sha256').update(source.kind).update('\0').update(source.path).digest('hex').slice(0, 32);
+function discoveryPrefix(source: SQLiteSource): string {
+  const key = createHash('sha256').update(source.kind).update('\0').update(source.path).digest('hex').slice(0, 32);
+  return `${key}:`;
 }
 
 function identify(source: SQLiteSource, paths: string[]): SQLiteDatabase[] {
-  const key = sourceKey(source);
-  return paths.map((path) => ({ id: `${key}:${path}`, path }));
+  const prefix = discoveryPrefix(source);
+  return paths.map((path) => ({ id: `${prefix}${path}`, path }));
+}
+
+/** Read the relative path encoded in a discovery ID for this source. File access still requires resolution. */
+export function sqliteDiscoveryPath(source: SQLiteSource, id: string): string | undefined {
+  const prefix = discoveryPrefix(source);
+  return id.startsWith(prefix) ? id.slice(prefix.length) : undefined;
 }
 
 function checkPath(path: string, kind: SQLiteSource['kind'], configured = true): string {
@@ -159,9 +167,8 @@ export class SQLiteSources {
     const source = this.configuration();
     const invalid = new SQLiteSourceError(404, '数据库不在当前配置的 SQLite 发现范围内。');
     if (!source) throw invalid;
-    const prefix = `${sourceKey(source)}:`;
-    if (!id.startsWith(prefix)) throw invalid;
-    const path = id.slice(prefix.length);
+    const path = sqliteDiscoveryPath(source, id);
+    if (path === undefined) throw invalid;
     const parts = path.split('/');
     if (parts.some((part) => !part || part === '.' || part === '..' || basename(part) !== part ||
       part.includes('\0') || (process.platform === 'win32' && part.includes(':')))) throw invalid;
@@ -192,7 +199,16 @@ export class SQLiteSources {
     return await this.read(id, { kind: 'query', sql, maxRows }, signal) as SQLiteResult;
   }
 
-  private async read(id: string, read: SQLiteRead, signal?: AbortSignal): Promise<SQLiteMetadata | SQLiteResult> {
+  async compare(id: string, prediction: string, reference: string,
+      { timeoutMs = sqliteComparisonLimits.timeoutMs }: { timeoutMs?: number } = {}): Promise<SQLiteComparison> {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
+      throw new RangeError('SQLite 比较的超时设置无效。');
+    }
+    return await this.read(id, { kind: 'compare', prediction, reference }, undefined, timeoutMs) as SQLiteComparison;
+  }
+
+  private async read(id: string, read: SQLiteRead, signal?: AbortSignal,
+      timeoutMs = requestTimeoutMs): Promise<SQLiteMetadata | SQLiteResult | SQLiteComparison> {
     signal?.throwIfAborted();
     const path = this.resolveDatabase(id);
     if (this.activeReads >= concurrentReads) throw new SQLiteSourceError(429, 'SQLite 读取繁忙，请稍后重试。');
@@ -201,22 +217,36 @@ export class SQLiteSources {
     this.activeReads++;
     return new Promise((resolve, reject) => {
       const failed = new SQLiteSourceError(500, 'SQLite 读取进程未能完成。');
-      const timer = setTimeout(() => stop(new SQLiteSourceError(408, 'SQLite 读取超时。')), requestTimeoutMs);
+      const timedOut = new SQLiteSourceError(408, 'SQLite 读取超时。');
+      const timer = setTimeout(() => stop(timedOut), timeoutMs);
       const abort = () => stop(signal?.reason);
       let response: SQLiteWorkerResult | undefined;
       let failure: unknown;
+      let stage: SQLiteComparisonStage = 'infrastructure';
       function stop(error: unknown) {
         failure ??= error;
         worker.kill('SIGKILL');
       }
       signal?.addEventListener('abort', abort, { once: true });
-      worker.once('message', (message: SQLiteWorkerResult) => { response = message; });
+      worker.on('message', (message: SQLiteWorkerMessage) => {
+        if ('stage' in message) stage = message.stage;
+        else response = message;
+      });
       worker.on('error', () => stop(failed));
       worker.once('close', (code) => {
         this.activeReads--;
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);
-        if (failure || code !== 0 || !response) reject(failure ?? failed);
+        if (failure === timedOut && read.kind === 'compare') {
+          try {
+            if (request.snapshot !== snapshotIdentity(path)) {
+              throw new SQLiteSourceError(409, 'SQLite 数据库在读取期间发生变化，请使用稳定快照。');
+            }
+            resolve({ kind: 'timeout', stage, message: timedOut.message });
+          } catch (error) {
+            reject(error);
+          }
+        } else if (failure || code !== 0 || !response) reject(failure ?? failed);
         else if ('error' in response) reject(new SQLiteSourceError(response.error.status, response.error.message));
         else resolve(response.data);
       });
