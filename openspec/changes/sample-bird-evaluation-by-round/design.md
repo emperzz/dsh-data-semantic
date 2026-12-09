@@ -1,6 +1,6 @@
 ## Context
 
-[运行模型表单](../../../packages/semantic-fullpage/src/evaluation-controls.tsx)接收逗号或换行分隔的题号。[宿主作业](../../../packages/semantic-plugin/src/evaluation-jobs.ts)已经持久保存预检、幂等回执和批次状态，控制库的写入使用事务。现有执行器接收固定题号清单，预测与评分通过已发布的逐题记录恢复。按轮次抽样先交付[共享数据库快照](../reuse-bird-database-snapshots/proposal.md)，使用该变更提供的快照版本标识和解析能力。
+[运行模型表单](../../../packages/semantic-fullpage/src/evaluation-controls.tsx)接收逗号或换行分隔的题号。[宿主作业](../../../packages/semantic-plugin/src/evaluation-jobs.ts)已经持久保存预检、幂等回执和批次状态，控制库的写入使用事务。现有执行器接收固定题号清单，预测与评分通过已发布的逐题记录恢复。按轮次抽样先交付[共享数据库快照](../archive/2026-12-09-reuse-bird-database-snapshots/proposal.md)，使用该变更提供的快照版本标识和解析能力。
 
 ## Goals / Non-Goals
 

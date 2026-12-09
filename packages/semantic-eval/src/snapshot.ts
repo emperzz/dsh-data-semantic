@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, constants, copyFileSync, createReadStream, mkdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, constants, copyFileSync, createReadStream, lstatSync, mkdirSync, mkdtempSync, readdirSync,
+  realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout } from 'node:timers/promises';
 import { snapshotIdentity } from 'dsh-semantic-core';
+import { isRecord, parseJson, readText } from './bird.ts';
 import { discoverDatabases, type Discovery } from './run.ts';
 
 export async function birdDatabases(root: string, targets: string[]): Promise<Discovery> {
@@ -56,4 +60,116 @@ export async function fingerprintSnapshot(grading: Discovery) {
   };
   verifyStable();
   return { manifest, verifyStable };
+}
+
+export type SnapshotFingerprint = Awaited<ReturnType<typeof fingerprintSnapshot>>['manifest'];
+
+function contentManifest(fingerprints: SnapshotFingerprint) {
+  return { format_version: 1, files: fingerprints.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 }))
+    .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0) };
+}
+
+export function snapshotVersion(fingerprints: SnapshotFingerprint) {
+  return createHash('sha256').update(JSON.stringify(contentManifest(fingerprints))).digest('hex');
+}
+
+export function validSnapshotVersion(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 64 && /^[a-f0-9]+$/u.test(value);
+}
+
+function checkPath(path: string, kind: 'directory' | 'file', optional = false) {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info && optional) return false;
+  if (!info || !(kind === 'directory' ? info.isDirectory() : info.isFile() && info.nlink === 1) ||
+      realpathSync.native(path) !== path) throw new Error('共享快照位置或文件类型无效。');
+  return true;
+}
+
+function checkDatabases(root: string, fingerprints: SnapshotFingerprint) {
+  const directories = fingerprints.map(({ path }) => dirname(path));
+  if (JSON.stringify(readdirSync(root).sort()) !== JSON.stringify(directories.sort())) {
+    throw new Error('共享快照候选库目录不完整。');
+  }
+  for (const { path } of fingerprints) {
+    const [directory, filename] = path.split('/');
+    const parent = join(root, directory);
+    checkPath(parent, 'directory');
+    checkPath(join(parent, filename), 'file');
+    if (readdirSync(parent).some((entry) => entry !== filename)) throw new Error('共享快照候选库目录包含额外文件。');
+  }
+}
+
+export async function readSharedSnapshot(root: string, expected: SnapshotFingerprint) {
+  const version = dirname(root);
+  const id = snapshotVersion(expected);
+  if (version !== join(dirname(version), id)) throw new Error('共享快照版本与候选库指纹不符。');
+  const file = join(version, 'manifest.json');
+  const checkPaths = () => {
+    checkPath(dirname(version), 'directory');
+    checkPath(version, 'directory');
+    checkPath(root, 'directory');
+    checkPath(file, 'file');
+    checkDatabases(root, expected);
+  };
+  checkPaths();
+  const raw = readText(file);
+  const manifest = parseJson(raw);
+  if (!isRecord(manifest) || manifest.snapshot_id !== id || manifest.format_version !== 1 ||
+      JSON.stringify(manifest.files) !== JSON.stringify(contentManifest(expected).files)) {
+    throw new Error('共享快照清单与候选库指纹不符。');
+  }
+  const grading = await discoverDatabases(root);
+  const checked = await fingerprintSnapshot(grading);
+  if (grading.discovery_warning || snapshotVersion(checked.manifest) !== id) throw new Error('共享快照数据库内容与清单不符。');
+  const verifyStable = () => {
+    checkPaths();
+    if (readText(file) !== raw) throw new Error('共享快照清单在执行期间发生了变化。');
+    checked.verifyStable();
+  };
+  verifyStable();
+  return { grading, manifest: checked.manifest, verifyStable };
+}
+
+export async function publishSharedSnapshot(runRoot: string, original: Discovery, expected: SnapshotFingerprint,
+  verifySource: () => Promise<void>) {
+  const id = snapshotVersion(expected);
+  const store = join(runRoot, 'snapshots');
+  checkPath(runRoot, 'directory');
+  mkdirSync(store, { mode: 0o700, recursive: true });
+  checkPath(store, 'directory');
+  const version = join(store, id);
+  const lockFile = join(store, `.lock-${id}`);
+  checkPath(lockFile, 'file', true);
+  // SQLite releases the per-version lock when the publishing process exits.
+  const lock = new DatabaseSync(lockFile, { timeout: 0 });
+  const deadline = performance.now() + 300_000;
+  try {
+    for (;;) {
+      try { lock.exec('BEGIN EXCLUSIVE'); break; }
+      catch (error) {
+        if (!isRecord(error) || (error.errcode !== 5 && error.errcode !== 6) || performance.now() >= deadline) throw error;
+        await setTimeout(100);
+      }
+    }
+    checkPath(store, 'directory');
+    if (!checkPath(version, 'directory', true)) {
+      const temporary = mkdtempSync(join(store, '.prepare-'));
+      try {
+        const staged = await stageSnapshot(original, join(temporary, 'databases'));
+        const checked = await fingerprintSnapshot(staged);
+        if (snapshotVersion(checked.manifest) !== id) throw new Error('SQLite 源文件内容与预检快照不符。');
+        const manifest = { ...contentManifest(expected), snapshot_id: id };
+        writeFileSync(join(temporary, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx', flush: true });
+        await verifySource();
+        checked.verifyStable();
+        renameSync(temporary, version);
+      } finally {
+        rmSync(temporary, { recursive: true, force: true });
+      }
+    }
+    const snapshot = await readSharedSnapshot(join(version, 'databases'), expected);
+    return { id, ...snapshot };
+  } finally {
+    lock.close();
+  }
 }

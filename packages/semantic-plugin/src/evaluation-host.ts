@@ -1,7 +1,7 @@
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, type Stats } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, parse, relative, sep } from 'node:path';
-import { sqliteDiscoveryId } from 'dsh-semantic-core';
-import { readItem, readPlan, savedPredictionIds, type BatchFiles } from '../../semantic-eval/src/batch.ts';
+import { batchSnapshotDirectory, matchesSnapshotMapping, readItem, readPlan, savedPredictionIds,
+  type BatchFiles } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
 import { outcomeLabels, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason } from '../../semantic-eval/src/report.ts';
 import type { EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport } from './evaluation-api.ts';
@@ -10,7 +10,6 @@ import type { EvaluationJobs } from './evaluation-jobs.ts';
 
 const batchIdPattern = /^legacy-[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const stamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/u;
-const logicalPath = /^[^/\\:\0]+\/[^/\\:\0]+\.sqlite$/u;
 const discoveryId = /^[0-9a-f]{32}:[^/\\:\0]+\/[^/\\:\0]+\.sqlite$/u;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const unavailable = '批次缺失、尚未发布，或记录格式不受支持。';
@@ -142,15 +141,12 @@ export function registeredFiles(entry: Entry): BatchFiles {
 function checkedPlan(entry: Entry, files: BatchFiles): Plan {
   const plan = readPlan(entry.path, files);
   if (!stamp.test(plan.created_at)) throw new Error('Invalid plan timestamp');
-  const snapshot = join(realpathSync.native(entry.path), 'snapshot');
-  try { pathType(snapshot, true); } catch (error) { if (!missing(error)) throw error; }
-  for (const row of plan.snapshot) {
-    if (!isRecord(row) || typeof row.path !== 'string' || !logicalPath.test(row.path) ||
-        typeof row.db_id !== 'string' || row.path !== row.db_id + '/' + row.db_id + '.sqlite' ||
-        typeof row.database_id !== 'string' || !discoveryId.test(row.database_id)) throw new Error('Invalid snapshot manifest');
-    // The ID binds the native path even when the snapshot is offline.
-    if (row.database_id !== sqliteDiscoveryId({ kind: 'directory', path: snapshot }, row.path)) throw new LocationMismatch();
+  const snapshot = batchSnapshotDirectory(realpathSync.native(entry.path), plan);
+  if (plan.format_version === 1) {
+    try { pathType(snapshot, true); } catch (error) { if (!missing(error)) throw error; }
   }
+  // The frozen mapping binds the original location even when the databases are offline.
+  if (!matchesSnapshotMapping(snapshot, plan)) throw new LocationMismatch();
   return plan;
 }
 

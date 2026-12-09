@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { once } from 'node:events';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
-import { createBatch, runBatch } from '../packages/semantic-eval/src/batch.ts';
+import { createBatch, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { localAnswerImage } from '../packages/semantic-eval/src/container.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
 import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
@@ -267,7 +268,7 @@ test('locked DSH continues and pauses managed batches across page and host lifet
           '\n' + JSON.stringify(checkpoint) + '\n' + await view.innerText());
       })]);
     };
-    async function create(checkBadInput = false) {
+    async function create(checkBadInput = false, ids = [37, 1]) {
       await view.getByRole('button', { name: '运行模型', exact: true }).click();
       await view.getByLabel('数据集', { exact: true }).selectOption('dev').catch(async (error) => {
         throw new Error(await view.innerText(), { cause: error });
@@ -278,9 +279,9 @@ test('locked DSH continues and pauses managed batches across page and host lifet
         await view.getByRole('button', { name: '预检', exact: true }).click();
         await view.getByRole('alert').filter({ hasText: '非负整数题号' }).waitFor();
       }
-      await view.getByLabel('题号', { exact: true }).fill('37,1');
+      await view.getByLabel('题号', { exact: true }).fill(ids.join(','));
       await view.getByRole('button', { name: '预检', exact: true }).click();
-      await view.getByText('2 题 · 11 个候选库', { exact: true }).waitFor();
+      await view.getByText(`${ids.length} 题 · 11 个候选库`, { exact: true }).waitFor();
       const createButton = view.getByRole('button', { name: '创建批次', exact: true });
       const accepted = () => page.waitForResponse((res) => res.request().method() === 'POST' && res.status() === 202);
       let receipt;
@@ -344,6 +345,26 @@ test('locked DSH continues and pauses managed batches across page and host lifet
     }
     const closed = await create(true);
     assert.equal(model.counts.size, 0);
+    const store = join(runRoot, 'snapshots');
+    const batchPath = (id) => join(runRoot, 'batches', id);
+    const firstPlan = readPlan(batchPath(closed));
+    assert.equal(firstPlan.format_version, 2);
+    const sharedRoot = join(store, firstPlan.snapshot_id, 'databases');
+    const sharedFiles = firstPlan.snapshot.map(({ path }) => join(sharedRoot, path));
+    const footprint = async () => Promise.all(sharedFiles.map(async (file) => {
+      const { size, ino } = await stat(file);
+      return [size, ino];
+    }));
+    const originalFootprint = await footprint();
+    const subset = await create(false, [1]);
+    assert.equal(readPlan(batchPath(subset)).snapshot_id, firstPlan.snapshot_id);
+    assert.deepEqual(readPlan(batchPath(subset)).questions.map(({ question_id }) => question_id), [1]);
+    assert.deepEqual(await footprint(), originalFootprint);
+    assert.deepEqual((await readdir(store, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map(({ name }) => name),
+      [firstPlan.snapshot_id]);
+    await assert.rejects(access(join(batchPath(subset), 'snapshot')), { code: 'ENOENT' });
+    assert.equal(model.counts.size, 0);
+    await view.getByLabel('评测批次').selectOption(closed);
     const first = gate();
     await launchModel();
     await arrive(first);
@@ -393,6 +414,14 @@ test('locked DSH continues and pauses managed batches across page and host lifet
     await verify(interrupted);
     assert.deepEqual(model.errors, []);
     assert.deepEqual([...model.counts], [[37, 10], [1, 9]]);
+    const source = new DatabaseSync(join(fixture.dbRoot, 'db1', 'db1.sqlite'));
+    source.exec('DROP TABLE sample');
+    source.close();
+    const updated = await create(false, [1]);
+    const newVersion = readPlan(batchPath(updated)).snapshot_id;
+    assert.notEqual(newVersion, firstPlan.snapshot_id);
+    assert.deepEqual(await footprint(), originalFootprint);
+    await view.getByLabel('评测批次').selectOption(interrupted);
     const beforeOffline = [...model.counts];
     await model.stop();
     await view.getByRole('button', { name: '离线重评', exact: true }).click();
@@ -405,7 +434,9 @@ test('locked DSH continues and pauses managed batches across page and host lifet
     assert.equal(JSON.parse(await readFile(join(output, 'run.json'), 'utf8')).regraded_from, join(runRoot, 'batches', interrupted));
     assert.equal((await cli('show', '--run', output, '--question-id', '37')).ex, 1);
     assert.equal((await cli('show', '--run', output, '--question-id', '1')).ex, 1);
-    t.diagnostic(JSON.stringify({ image, closed, paused, interrupted, upstreamRequests: [...model.counts], preservedScore: firstScore }));
+    t.diagnostic(JSON.stringify({ image, closed, paused, interrupted, upstreamRequests: [...model.counts], preservedScore: firstScore,
+      sharedVersion: firstPlan.snapshot_id, newVersion, databaseFiles: originalFootprint.length,
+      databaseBytes: originalFootprint.reduce((bytes, [size]) => bytes + size, 0) }));
     const collapse = page.getByRole('button', { name: '收起会话' });
     if (await collapse.isVisible()) await collapse.click();
     await page.setViewportSize({ width: 390, height: 850 });

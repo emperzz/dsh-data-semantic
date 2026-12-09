@@ -64,7 +64,7 @@ export function serveEvaluationWorker({
     mkdirSync(parent, { mode: 0o700, recursive: true });
     if (relative(parent, realpathSync.native(parent)) !== '') throw new EvaluationError('prepare_failed');
     await createBatch({ run: join(parent, job.batch_id), dataset: dataset.datasetFile, dbRoot: dataset.dbRoot,
-      ids: data.questionIds, model: model.descriptor, image: localImage, expectedSource: data.source,
+      ids: data.questionIds, model: model.descriptor, image: localImage, expectedSource: data.source, sharedRunRoot: root,
       beforePublish: () => { verifyPreview(config(), data); },
     });
   }
@@ -203,6 +203,7 @@ export function serveEvaluationWorker({
           const runtime = batchRuntime(run);
           if (JSON.stringify(runtime.model) !== JSON.stringify(data.model) || plan.source.dataset !== data.source.dataset ||
               plan.source.databases !== data.source.dbRoot ||
+              (data.source.snapshotId && (plan.format_version !== 2 || plan.snapshot_id !== data.source.snapshotId)) ||
               JSON.stringify(plan.questions.map(({ question_id }) => question_id)) !== JSON.stringify(data.questionIds)) throw new Error();
           await verifyBatchSnapshot(run);
           finishPreparation(job, null);

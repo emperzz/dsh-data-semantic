@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -83,6 +83,9 @@ test('preflight rejects invalid questions, changed datasets, library files and m
   expectStale(initial.previewId);
   const second = await preview();
   const db = new DatabaseSync(join(dbRoot, 'db1', 'db1.sqlite'));
+  db.exec('BEGIN IMMEDIATE; UPDATE sample SET value = 7');
+  try { await assert.rejects(preview(), { code: 'invalid_source' }); }
+  finally { db.exec('ROLLBACK'); }
   db.exec('UPDATE sample SET value = 8');
   db.close();
   expectStale(second.previewId);
@@ -163,6 +166,60 @@ test('background creation publishes a fixed plan without model credentials', asy
   assert.deepEqual(plan.image, image);
   assert.equal(plan.snapshot.length, 11);
   assert.equal(jobs.create(previewId, requestId).jobId, receipt.jobId);
+});
+
+test('managed batches share identical databases across sources and keep using the original version after an update', async (t) => {
+  const f = await fixture(t, true);
+  const { jobs, runRoot } = f;
+  const alternate = join(f.directory, 'alternate');
+  await cp(f.dbRoot, alternate, { recursive: true });
+  f.config.datasets.push({ ...f.config.datasets[0], id: 'alternate', dbRoot: alternate });
+  await f.save();
+  const first = await prepared(f);
+  const run = jobs.batchPath(first.id);
+  const plan = readPlan(run);
+  assert.equal(plan.format_version, 2);
+  const versions = join(runRoot, 'snapshots');
+  const databases = join(versions, plan.snapshot_id, 'databases');
+  const file = join(databases, 'db0', 'db0.sqlite');
+  const before = await stat(file);
+  const preview = await jobs.preview({ datasetId: 'alternate', modelId: 'fixture', questionIds: [1] });
+  const second = jobs.create(preview.previewId, randomUUID());
+  assert.equal((await settled(jobs, second.jobId)).state, 'completed');
+  const secondRun = jobs.batchPath(second.batchId);
+  const secondPlan = readPlan(secondRun);
+  assert.equal(secondPlan.snapshot_id, plan.snapshot_id);
+  assert.deepEqual(secondPlan.questions.map(({ question_id }) => question_id), [1]);
+  assert.equal((await stat(file)).ino, before.ino);
+  assert.deepEqual((await readdir(versions, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map(({ name }) => name),
+    [plan.snapshot_id]);
+  assert.equal((await readdir(databases)).length, 11);
+  for (const path of [run, secondRun]) await assert.rejects(access(join(path, 'snapshot')), { code: 'ENOENT' });
+  await assert.rejects(access(join(runRoot, 'entered-37')), { code: 'ENOENT' });
+  await assert.rejects(access(join(runRoot, 'entered-1')), { code: 'ENOENT' });
+
+  const db = new DatabaseSync(join(f.dbRoot, 'db1', 'db1.sqlite'));
+  db.exec('DROP TABLE sample');
+  db.close();
+  const third = await prepared(f, [1]);
+  assert.notEqual(readPlan(jobs.batchPath(third.id)).snapshot_id, plan.snapshot_id);
+  await rm(f.dbRoot, { recursive: true });
+  const start = jobs.change('start', first.id, first.revision, randomUUID());
+  assert.equal((await settled(jobs, start.jobId)).state, 'completed');
+  const subset = jobs.batches().find(({ id }) => id === second.batchId);
+  const subsetStart = jobs.change('start', subset.id, subset.revision, randomUUID());
+  assert.equal((await settled(jobs, subsetStart.jobId)).state, 'completed');
+  const reader = new EvaluationReader(f.file, jobs);
+  const report = (id = first.id) => reader.fetch(new Request(`http://localhost/api?view=report&batchId=${id}`));
+  assert.deepEqual((await report().json()).rows.map(({ questionId, ex }) => [questionId, ex]), [[37, 1], [1, 1]]);
+  assert.deepEqual((await report(subset.id).json()).rows.map(({ questionId, ex }) => [questionId, ex]), [[1, 1]]);
+  const regrade = jobs.regrade(first.id, randomUUID(), () => ({ source: run, ids: [37, 1] }));
+  assert.equal((await settled(jobs, regrade.jobId)).state, 'completed');
+  assert.deepEqual(jobs.regradeResult(regrade.jobId).rows.map(({ questionId, ex }) => [questionId, ex]), [[37, 1], [1, 1]]);
+  await rm(file);
+  const failed = jobs.regrade(first.id, randomUUID(), () => ({ source: run, ids: [37, 1] }));
+  assert.equal((await settled(jobs, failed.jobId)).code, 'snapshot_mismatch');
+  assert.equal(report().status, 200);
 });
 
 test('one active model job shares the CLI write lock and pause admits no second question', async (t) => {
@@ -294,7 +351,7 @@ test('regrading uses exactly the published predictions at acceptance and retains
   const reopened = await f.restart();
   assert.equal(reopened.job(selected.jobId).state, 'completed');
   assert.deepEqual(reopened.regradeResult(selected.jobId), output);
-  const modified = join(run, 'snapshot', 'db1', 'db1.sqlite');
+  const modified = join(runRoot, 'snapshots', readPlan(run).snapshot_id, 'databases', 'db1', 'db1.sqlite');
   await chmod(modified, 0o600);
   const sqlite = new DatabaseSync(modified);
   sqlite.exec('UPDATE sample SET value = 99');

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { createBatch, readBatch, regradeBatch, runBatch } from '../packages/semantic-eval/src/batch.ts';
+import { createBatch, readBatch, regradeBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
 import { showResult } from '../packages/semantic-eval/src/run.ts';
 
 const model = { protocol: 'anthropic', name: 'fixture', endpoint: 'https://model.invalid/v1/messages' };
@@ -152,6 +152,159 @@ test('batch validation rejects invalid IDs, a modified snapshot and an incompati
   await appendFile(file, 'changed');
   await assert.rejects(runBatch(options.run, unreachable), /快照/u);
   await assert.rejects(regradeBatch(options.run, join(options.directory, 'fail')), /快照/u);
+});
+
+test('shared publication survives process exits and concurrent creators only copy one version', async (t) => {
+  const options = await fixture(t, [37]);
+  const sharedRunRoot = await realpath(options.directory);
+  const batches = join(sharedRunRoot, 'batches');
+  await mkdir(batches);
+  const copies = join(sharedRunRoot, 'copies');
+  const store = join(sharedRunRoot, 'snapshots');
+  const batchModule = new URL('../packages/semantic-eval/src/batch.ts', import.meta.url).href;
+  const script = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { basename, dirname } from 'node:path';
+    const [options, copies, stop] = process.argv.slice(1);
+    const copy = fs.copyFileSync;
+    fs.copyFileSync = (...args) => {
+      fs.appendFileSync(copies, '1');
+      if (stop === 'source-drift' && basename(args[0]) === 'db9.sqlite') {
+        const extra = dirname(dirname(args[0])) + '/dbExtra';
+        fs.mkdirSync(extra);
+        copy(args[0], extra + '/dbExtra.sqlite');
+      }
+      return copy(...args);
+    };
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (!basename(from).startsWith('.prepare-')) return rename(from, to);
+      if (stop === 'before') process.exit(81);
+      rename(from, to);
+      if (stop === 'after') process.exit(82);
+    };
+    const rm = fs.rmSync;
+    fs.rmSync = (path, ...args) => {
+      if (stop === 'manifest-cleanup' && basename(dirname(path)).startsWith('.prepare-') && basename(path).startsWith('.tmp-')) {
+        throw Object.assign(new Error('Injected transient denial while unlinking manifest temporary file'), { code: 'EPERM' });
+      }
+      return rm(path, ...args);
+    };
+    syncBuiltinESMExports();
+    const { createBatch } = await import(${JSON.stringify(batchModule)});
+    await createBatch(JSON.parse(options));
+  `;
+  const create = (name, stop = '') => promisify(execFile)(process.execPath, ['--input-type=module', '-e', script,
+    JSON.stringify({ ...options, sharedRunRoot, run: join(batches, name) }), copies, stop]);
+  const published = async () => (await readdir(store)).filter((name) => /^[a-f0-9]{64}$/u.test(name));
+  await assert.rejects(create('before', 'before'), { code: 81 });
+  assert.deepEqual(await published(), []);
+  assert.deepEqual(await readdir(batches), []);
+  await assert.rejects(create('after', 'after'), { code: 82 });
+  const [id] = await published();
+  assert.match(id, /^[a-f0-9]{64}$/u);
+  assert.deepEqual(await readdir(batches), []);
+  await create('retry');
+  assert.equal(readBatch(join(batches, 'retry')).plan.snapshot_id, id);
+  assert.equal((await readFile(copies, 'utf8')).length, 22);
+
+  const changed = new DatabaseSync(join(options.dbRoot, 'db0', 'db0.sqlite'));
+  changed.exec('UPDATE sample SET value = 9');
+  changed.close();
+  await Promise.all([create('concurrent-a'), create('concurrent-b')]);
+  const a = readBatch(join(batches, 'concurrent-a')).plan.snapshot_id;
+  const b = readBatch(join(batches, 'concurrent-b')).plan.snapshot_id;
+  assert.equal(a, b);
+  assert.notEqual(a, id);
+  assert.deepEqual(new Set(await published()), new Set([a, id]));
+  assert.equal((await readFile(copies, 'utf8')).length, 33);
+  await verifyBatchSnapshot(join(batches, 'retry'));
+  await verifyBatchSnapshot(join(batches, 'concurrent-a'));
+
+  const updated = new DatabaseSync(join(options.dbRoot, 'db0', 'db0.sqlite'));
+  updated.exec('UPDATE sample SET value = 10');
+  updated.close();
+  await create('manifest', 'manifest-cleanup');
+  await verifyBatchSnapshot(join(batches, 'manifest'));
+
+  const drifting = new DatabaseSync(join(options.dbRoot, 'db0', 'db0.sqlite'));
+  drifting.exec('UPDATE sample SET value = 11');
+  drifting.close();
+  const beforeDrift = await published();
+  await assert.rejects(create('source-drift', 'source-drift'), /候选库/u);
+  assert.deepEqual(await published(), beforeDrift);
+  assert.ok(!(await readdir(batches)).includes('source-drift'));
+});
+
+test('shared batches reject forged references, external links and changed manifests while preserving reports', async (t) => {
+  const options = await fixture(t, [37]);
+  const sharedRunRoot = await realpath(options.directory);
+  const run = join(sharedRunRoot, 'batches', 'managed');
+  await mkdir(join(sharedRunRoot, 'batches'));
+  await createBatch({ ...options, run, sharedRunRoot });
+  await runBatch(run, async (input) => complete(input, 0));
+  const batch = join(run, 'batch.json');
+  const original = await readFile(batch, 'utf8');
+  const plan = JSON.parse(original);
+  const unreachable = () => assert.fail('Unsafe snapshots must fail before the model runs');
+  for (const snapshot_id of ['../outside', 'a'.repeat(64), `${plan.snapshot_id}\n`]) {
+    await writeFile(batch, JSON.stringify({ ...plan, snapshot_id }));
+    await assert.rejects(runBatch(run, unreachable), { code: 'snapshot_mismatch' });
+  }
+  await writeFile(batch, original);
+  const version = join(sharedRunRoot, 'snapshots', plan.snapshot_id);
+  await rename(version, join(sharedRunRoot, 'offline-version'));
+  await assert.rejects(verifyBatchSnapshot(run), { code: 'snapshot_mismatch' });
+  assert.equal(readBatch(run).items[0].result.ex, 1);
+  await rename(join(sharedRunRoot, 'offline-version'), version);
+  const manifest = join(version, 'manifest.json');
+  const content = await readFile(manifest, 'utf8');
+  await writeFile(manifest, '{}');
+  await assert.rejects(runBatch(run, unreachable), { code: 'snapshot_mismatch' });
+  await writeFile(manifest, content);
+  const file = join(version, 'databases', 'db0', 'db0.sqlite');
+  await rm(file);
+  await link(join(options.dbRoot, 'db0', 'db0.sqlite'), file);
+  await assert.rejects(regradeBatch(run, join(options.directory, 'broken-regrade')), { code: 'snapshot_mismatch' });
+  assert.equal(readBatch(run).items[0].result.ex, 1);
+});
+
+test('shared preparation refuses noncanonical managed directory spellings on Windows', { skip: process.platform !== 'win32' }, async (t) => {
+  const options = await fixture(t, [37]);
+  const sharedRunRoot = await realpath(options.directory);
+  const run = join(sharedRunRoot, 'batches', 'managed');
+  const uppercaseBatches = join(sharedRunRoot, 'BATCHES');
+  await mkdir(uppercaseBatches);
+  await assert.rejects(createBatch({ ...options, run, sharedRunRoot }));
+  assert.deepEqual(await readdir(uppercaseBatches), []);
+  await rm(uppercaseBatches, { recursive: true });
+  await mkdir(join(sharedRunRoot, 'batches'));
+  const uppercaseSnapshots = join(sharedRunRoot, 'SNAPSHOTS');
+  await mkdir(uppercaseSnapshots);
+  await assert.rejects(createBatch({ ...options, run, sharedRunRoot }));
+  assert.deepEqual(await readdir(uppercaseSnapshots), []);
+  assert.deepEqual(await readdir(join(sharedRunRoot, 'batches')), []);
+});
+
+test('CLI reads, continues and regrades a shared plan with a saved prediction and no model credentials', async (t) => {
+  const options = await fixture(t, [37]);
+  const sharedRunRoot = await realpath(options.directory);
+  const run = join(sharedRunRoot, 'batches', 'managed');
+  await mkdir(join(sharedRunRoot, 'batches'));
+  await createBatch({ ...options, run, sharedRunRoot });
+  await runBatch(run, async (input) => complete(input, 0), { score: async () => { throw new Error('score interrupted'); } });
+  await rm(options.dbRoot, { recursive: true });
+  const invoke = async (...args) => JSON.parse((await promisify(execFile)(process.execPath,
+    ['packages/semantic-eval/src/cli.ts', ...args])).stdout);
+  const dashboard = join(options.directory, 'dashboard.html');
+  await invoke('batch-dashboard', '--run', run, '--out', dashboard);
+  assert.match(await readFile(dashboard, 'utf8'), /Question 0/u);
+  assert.equal((await invoke('batch-run', '--run', run)).processed, 1);
+  assert.equal((await invoke('show', '--run', run, '--question-id', '37')).ex, 1);
+  const output = join(options.directory, 'cli-regrade');
+  await invoke('regrade', '--from', run, '--run', output);
+  assert.equal((await invoke('show', '--run', output, '--question-id', '37')).ex, 1);
 });
 
 test('a prediction produced while the host snapshot changes cannot become a recovery checkpoint', async (t) => {

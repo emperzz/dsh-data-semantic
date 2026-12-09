@@ -1,33 +1,35 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { snapshotIdentity } from 'dsh-semantic-core';
+import { snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
 import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
 import { describeModel, prompt, promptVersion, type ModelDescriptor } from './model-gateway.ts';
 import { scoreRun, scorer, discoverDatabases, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
-import { birdDatabases, fingerprintSnapshot, stageSnapshot } from './snapshot.ts';
+import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion, stageSnapshot,
+  validSnapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
 
 type Question = ScoringQuestion & { question: string };
 type Image = { tag: string; id: string };
-type Fingerprint = Awaited<ReturnType<typeof fingerprintSnapshot>>['manifest'];
-type Plan = {
-  format_version: 1;
+type SnapshotLocation = { format_version: 1 } | { format_version: 2; snapshot_id: string };
+type Plan = SnapshotLocation & {
   created_at: string;
   model: ModelDescriptor;
   image: Image;
   prompt: { version: string; text: string };
   scorer: typeof scorer;
   source: { dataset: string; databases: string };
-  snapshot: Fingerprint;
+  snapshot: SnapshotFingerprint;
   questions: Question[];
 };
 type SourceOptions = { dataset: string; dbRoot: string; ids: number[] };
 type CreateOptions = SourceOptions & {
   run: string; model: ModelDescriptor; image: Image; expectedSource?: BatchSource; beforePublish?: () => void;
+  sharedRunRoot?: string;
 };
-export type BatchSource = { dataset: string; digest: string; dbRoot: string; files: { path: string; identity: string }[] };
+export type BatchSource = { dataset: string; digest: string; dbRoot: string; files: { path: string; identity: string }[];
+  snapshotId?: string };
 type AttemptStart = { kind: 'answer' | 'score'; at: string };
 type AttemptEnd = {
   status: 'scored' | 'interrupted' | 'model_error' | 'host_error';
@@ -71,9 +73,11 @@ function sourceBinding(source: Awaited<ReturnType<typeof inspectSource>>): Batch
 }
 
 export async function inspectBatchSource(options: SourceOptions) {
-  const binding = sourceBinding(await inspectSource(options));
-  verifyBatchSource(options, binding);
-  return binding;
+  const source = await inspectSource(options);
+  const binding = sourceBinding(source);
+  const { manifest } = await fingerprintSnapshot(source.original);
+  await verifySourceInventory(options, binding);
+  return { ...binding, snapshotId: snapshotVersion(manifest) };
 }
 
 export function verifyBatchSource(options: Pick<SourceOptions, 'dataset' | 'dbRoot'>, binding: BatchSource) {
@@ -84,6 +88,14 @@ export function verifyBatchSource(options: Pick<SourceOptions, 'dataset' | 'dbRo
   }
 }
 
+async function verifySourceInventory(options: SourceOptions, binding: BatchSource) {
+  const current = await birdDatabases(options.dbRoot, []);
+  if (current.databases.some(({ path }, index) => path !== binding.files[index]?.path)) {
+    throw new Error('候选库清单已发生变化。请重新预检。');
+  }
+  verifyBatchSource(options, binding);
+}
+
 export async function createBatch(options: CreateOptions) {
   const source = await inspectSource(options);
   const { dataset, selected, original } = source;
@@ -91,13 +103,33 @@ export async function createBatch(options: CreateOptions) {
   const model = describeModel(options.model.protocol, options.model.name, options.model.endpoint);
   const { tag, id } = options.image;
   if (!tag || !/^sha256:[a-f0-9]{64}$/u.test(id)) throw new Error('答题镜像标识无效。');
-  if (expected && JSON.stringify(sourceBinding(source)) !== JSON.stringify(expected)) throw new Error('预检源数据已发生变化。');
   const run = resolve(options.run);
-  mkdirSync(run, { mode: 0o700 });
-  const grading = await stageSnapshot(original, join(realpathSync.native(run), 'snapshot'));
-  const { manifest, verifyStable } = await fingerprintSnapshot(grading);
+  const root = options.sharedRunRoot;
+  const binding = root || expected ? sourceBinding(source) : undefined;
+  if (expected && JSON.stringify(binding) !== JSON.stringify({ ...expected, snapshotId: undefined })) {
+    throw new Error('预检源数据已发生变化。');
+  }
+  let location: SnapshotLocation = { format_version: 1 };
+  let snapshot: Awaited<ReturnType<typeof fingerprintSnapshot>>;
+  if (root && binding) {
+    const parent = dirname(run);
+    if (parent !== join(root, 'batches') || realpathSync.native(parent) !== parent) {
+      throw new Error('管理批次须位于评测运行目录的 batches 下。');
+    }
+    const { manifest } = await fingerprintSnapshot(original);
+    if (expected?.snapshotId && snapshotVersion(manifest) !== expected.snapshotId) throw new Error('预检源数据已发生变化。');
+    const published = await publishSharedSnapshot(root, original, manifest, () => verifySourceInventory(options, binding));
+    snapshot = published;
+    location = { format_version: 2, snapshot_id: published.id };
+    mkdirSync(run, { mode: 0o700 });
+  } else {
+    mkdirSync(run, { mode: 0o700 });
+    const grading = await stageSnapshot(original, join(realpathSync.native(run), 'snapshot'));
+    snapshot = await fingerprintSnapshot(grading);
+  }
+  const { manifest, verifyStable } = snapshot;
   const plan: Plan = {
-    format_version: 1, created_at: new Date().toISOString(), model, image: { tag, id },
+    ...location, created_at: new Date().toISOString(), model, image: { tag, id },
     prompt: { version: promptVersion, text: prompt }, scorer,
     source: { dataset, databases: original.db_root }, questions: selected, snapshot: manifest,
   };
@@ -107,7 +139,8 @@ export async function createBatch(options: CreateOptions) {
     mkdirSync(directory);
     mkdirSync(join(directory, 'attempts'));
   }
-  if (expected) verifyBatchSource(options, expected);
+  if (root && binding) await verifySourceInventory(options, binding);
+  else if (binding) verifyBatchSource(options, binding);
   verifyStable();
   options.beforePublish?.();
   writeJson(join(run, 'batch.json'), plan);
@@ -116,12 +149,19 @@ export async function createBatch(options: CreateOptions) {
 
 export function readPlan(run: string, files = batchFiles): Plan {
   const value = files.json(join(run, 'batch.json'));
-  if (!isRecord(value) || value.format_version !== 1 || typeof value.created_at !== 'string' ||
+  if (!isRecord(value) || (value.format_version !== 1 && value.format_version !== 2) || typeof value.created_at !== 'string' ||
       !isRecord(value.model) || !isRecord(value.image) || !isRecord(value.prompt) || !isRecord(value.scorer) ||
       !isRecord(value.source) || typeof value.source.dataset !== 'string' || typeof value.source.databases !== 'string' ||
       !Array.isArray(value.snapshot) || value.snapshot.length !== 11 || !Array.isArray(value.questions) ||
       !value.questions.length || !value.questions.every((q: unknown) => isRecord(q) && typeof q.question === 'string')) {
     throw new Error('批次计划无效或版本不受支持。');
+  }
+  if (value.format_version === 2 && (!validSnapshotVersion(value.snapshot_id) ||
+      !value.snapshot.every((row: unknown) => isRecord(row) && validDatabaseMapping(row) &&
+        typeof row.sha256 === 'string' && validSnapshotVersion(row.sha256) &&
+        typeof row.bytes === 'number' && Number.isSafeInteger(row.bytes) && row.bytes > 0) ||
+      new Set(value.snapshot.map(({ path }) => path)).size !== value.snapshot.length)) {
+    throw new BatchExecutionError('snapshot_mismatch', '批次 SQLite 共享快照引用或指纹无效。');
   }
   scoringQuestions(value.questions);
   return value as unknown as Plan;
@@ -141,9 +181,32 @@ export class BatchExecutionError extends Error {
   }
 }
 
+function validDatabaseMapping(row: Record<string, unknown>) {
+  return typeof row.db_id === 'string' && /^[^/\\:\0]+$/u.test(row.db_id) && row.db_id !== '.' && row.db_id !== '..' &&
+    row.path === `${row.db_id}/${row.db_id}.sqlite` && typeof row.database_id === 'string';
+}
+
+export function batchSnapshotDirectory(run: string, plan: Plan) {
+  if (plan.format_version === 1) return join(run, 'snapshot');
+  // CLI callers infer the store from the canonical managed batch layout. The plan supplies only the content ID.
+  const batches = dirname(run);
+  if (basename(batches) !== 'batches') throw new Error('共享快照批次须位于原评测运行目录的 batches 下。');
+  return join(dirname(batches), 'snapshots', plan.snapshot_id, 'databases');
+}
+
+export function matchesSnapshotMapping(directory: string, plan: Plan) {
+  return plan.snapshot.every((row) => isRecord(row) && validDatabaseMapping(row) &&
+    row.database_id === sqliteDiscoveryId({ kind: 'directory', path: directory }, row.path));
+}
+
 async function checkedSnapshot(run: string, plan: Plan) {
   try {
-    const grading = await discoverDatabases(join(run, 'snapshot'));
+    const directory = batchSnapshotDirectory(realpathSync.native(run), plan);
+    if (plan.format_version === 2) {
+      if (!matchesSnapshotMapping(directory, plan)) throw new Error('共享快照数据库映射与批次位置不符。');
+      return await readSharedSnapshot(directory, plan.snapshot);
+    }
+    const grading = await discoverDatabases(directory);
     const { manifest, verifyStable } = await fingerprintSnapshot(grading);
     if (grading.discovery_warning || JSON.stringify(manifest) !== JSON.stringify(plan.snapshot)) throw new Error();
     return { grading, verifyStable };

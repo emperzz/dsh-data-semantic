@@ -110,7 +110,7 @@ node $eval batch-run --run $batch --limit 1 --credentials-file $credentials --cr
 node $eval batch-run --run $batch --credentials-file $credentials --credential-ref MINIMAX_CN_API_KEY
 node $eval batch-dashboard --run $batch --out "$batch\dashboard.html"
 Invoke-Item "$batch\dashboard.html"
-node $eval show --run "$batch\questions\0\score" --question-id 0
+node $eval show --run $batch --question-id 0
 node $eval regrade --from $batch --run "$batch\regraded"
 ```
 
@@ -146,7 +146,7 @@ npm run dev
 
 用实例所有者身份打开「语义工作台 → 评测 → 评测设置」。填写题集文件与候选数据库目录的宿主绝对路径，选择模型并保存。内置 MiniMax 中国区模型使用 `MINIMAX_CN_API_KEY` 凭据引用，优先读取实例的 `.credentials.yaml`，也可使用用户默认 DSH 目录下的凭据文件。保存显示题数与库数后，点击「去运行模型」。默认登记文件位于实例的 `<DSH_HOME>/semantic-evaluation.json`，运行目录默认为 `<DSH_HOME>/semantic-eval`。
 
-先按[单题评测](#用受限-dsh-headless-答一道题)在宿主准备锁版答题镜像。为控制库和 11 个 SQLite 快照准备操作者私有的本地磁盘，宿主重启后继续使用原目录。
+先按[单题评测](#用受限-dsh-headless-答一道题)在宿主准备锁版答题镜像。评测运行目录使用操作者私有的本地磁盘，宿主重启后继续使用原目录。每个已发布的候选库内容版本占用一套 11 个 SQLite 文件，位于 `snapshots/<版本 ID>/databases/`。同一版本的管理批次共用这套文件，更新源库后创建的批次会引用新版本。
 
 需要登记其他模型或 CLI 批次时，可使用显式宿主登记文件。评测设置会保留该文件里的已有登记及运行目录。以下是宿主登记示例。
 
@@ -175,9 +175,11 @@ npm run dev
 
 在宿主启动环境中设置示例所选的凭据变量。也可以将 `credential` 写为 `{"kind":"dsh-ref","file":"C:/path/to/.credentials.yaml","ref":"MINIMAX_CN_API_KEY"}`，使用现有 DSH 凭据文件中的指定引用。`endpoint` 填写完整 HTTPS 流式接口。按[浏览 BIRD 批次](#在工作台浏览-bird-批次)一节的方式启动 DSH。
 
-进入「运行模型」，选择数据集与模型，输入用逗号或换行分隔的有序题号。预检显示题数和候选库数，有效期 10 分钟。创建在宿主后台复制快照。批次显示「待启动」后，通过「启动模型答题」确认真正的模型调用。暂停在当前题结束后生效。宿主重启后可找回原批次并显式继续，有已保存预测的题会优先补评，未保存预测的题可能再次请求模型。
+进入「运行模型」，选择数据集与模型，输入用逗号或换行分隔的有序题号。预检显示题数和候选库数，有效期 10 分钟。创建在宿主后台校验候选库，按内容发布或复用快照。批次显示「待启动」后，通过「启动模型答题」确认真正的模型调用。暂停在当前题结束后生效。宿主重启后可找回原批次并显式继续，有已保存预测的题会优先补评，未保存预测的题可能再次请求模型。
 
-进入「离线重评」可使用当次受理时已保存的预测与原位快照，查看独立结果。该操作可用于管理批次及已登记的 CLI 批次。重评记录存储在 `runRoot` 的 `regrades` 目录下，管理批次存储在 `batches` 目录下，任务和回执存储在 `control.sqlite`。为保留可恢复记录，请保留这些目录及数据库文件。
+进入「离线重评」可使用当次受理时已保存的预测及批次绑定的快照，查看独立结果。该操作可用于管理批次及已登记的 CLI 批次。[批次 CLI 命令](#运行-bird-批次并查看-dashboard)也能读取工作台管理批次，`--run` 或 `--from` 指向 `runRoot/batches/<批次 ID>`。
+
+备份评测时，先停止宿主和对这些批次进行写入的 CLI，再备份登记文件及整个 `runRoot`。其中 `batches/` 保存批次与逐题记录，`snapshots/` 保存共享清单及数据库，`regrades/` 保存独立重评，`control.sqlite` 保存任务和回执。SQLite 发现 ID 绑定规范路径，恢复时使用原来的绝对路径。单独登记的历史 CLI 批次需备份各自的原始目录，包括自带的 `snapshot/`。
 
 ## 提案与审阅
 

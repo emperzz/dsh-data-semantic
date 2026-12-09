@@ -92,9 +92,13 @@ async function main(command: string | undefined, args: string[]) {
     case 'batch-dashboard':
       result = exportDashboard(required('run'), required('out'));
       break;
-    case 'show':
-      result = showResult(required('run'), required('question-id'));
+    case 'show': {
+      const run = required('run');
+      const id = required('question-id');
+      result = showResult(isBatch(run) && /^(?:0|[1-9][0-9]*)$/u.test(id) && Number.isSafeInteger(Number(id))
+        ? join(run, 'questions', id, 'score') : run, id);
       break;
+    }
     case 'regrade': {
       const from = required('from');
       result = await (isBatch(from) ? regradeBatch : regradeRun)(from, required('run'));

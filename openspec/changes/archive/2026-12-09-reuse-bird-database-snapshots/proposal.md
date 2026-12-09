@@ -6,7 +6,7 @@
 
 - 工作台管理批次按数据库内容版本共享宿主的一套只读 SQLite 快照。每个批次保存所选题及绑定的快照版本。
 - 创建、答题、SQL 验证、评分、续跑和离线重评统一解析批次绑定的快照。候选库内容更新后可发布新版本，历史批次仍能解析其原版本。
-- 继续读取已发布的自带快照批次及已登记的 CLI 批次。跨批次抽样在[后续变更](../sample-bird-evaluation-by-round/proposal.md)中交付。
+- 继续读取已发布的自带快照批次及已登记的 CLI 批次。跨批次抽样在[后续变更](../../sample-bird-evaluation-by-round/proposal.md)中交付。
 
 ## Capabilities
 
