@@ -1,18 +1,28 @@
 import { join, relative } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { managedEvaluationConfig } from './evaluation-config.ts';
-import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verifyPreview, type JobRecord, type PreviewInput } from './evaluation-control.ts';
+import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verifyPreview, type EvaluationPair, type JobRecord,
+  type PreviewInput } from './evaluation-control.ts';
 import { readPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
+import { EvaluationRounds, type EvaluationSampling } from './evaluation-rounds.ts';
 
 type WorkerOptions = { worker?: URL; sqliteWorker?: URL };
-type PreviewResult = ReturnType<EvaluationControl['issuePreview']>;
-type Reply = { kind: 'ready' } | { kind: 'preview'; id: number; data?: PreviewResult; code?: keyof typeof messages };
+type Reads = {
+  preview: { input: PreviewInput; output: ReturnType<EvaluationControl['issuePreview']> };
+  'sample-preview': { input: EvaluationPair; output: ReturnType<EvaluationRounds['preview']> };
+  sampling: { input: EvaluationPair; output: EvaluationSampling };
+};
+export type EvaluationReadRequest = { [Kind in keyof Reads]: { kind: Kind; id: number; input: Reads[Kind]['input'] } }[keyof Reads];
+type ReadResult = Reads[keyof Reads]['output'];
+type Reply = { kind: 'ready' } | { kind: 'read'; id: number; data?: ReadResult; code?: keyof typeof messages; status?: number };
 
 export class EvaluationJobs {
   private control?: EvaluationControl;
+  private readonly rounds!: EvaluationRounds;
   private worker?: Worker;
-  private nextPreview = 0;
-  private pending = new Map<number, PromiseWithResolvers<PreviewResult>>();
+  private nextRead = 0;
+  private pending = new Map<number, PromiseWithResolvers<ReadResult>>();
   private online = false;
   readonly ready: Promise<void>;
   private readonly file: string;
@@ -28,6 +38,7 @@ export class EvaluationJobs {
     try {
       const root = openEvaluationRoot(managedEvaluationConfig(file, home).runRoot);
       this.control = new EvaluationControl(root);
+      this.rounds = new EvaluationRounds(this.control);
       const worker = new Worker(options.worker ?? new URL('./evaluation-worker.ts', import.meta.url), {
         workerData: { file, home, root, sqliteWorker: options.sqliteWorker?.href },
       });
@@ -51,7 +62,7 @@ export class EvaluationJobs {
           if (reply.data) request?.resolve(reply.data);
           else {
             const code = reply.code ?? 'evaluation_unavailable';
-            request?.reject(new EvaluationError(code, code === 'unknown_option' ? 404 : code === 'evaluation_unavailable' ? 503 : 422));
+            request?.reject(new EvaluationError(code, reply.status ?? 503));
           }
         }
         if (!this.pending.size && this.worker === worker) worker.unref();
@@ -81,34 +92,66 @@ export class EvaluationJobs {
     }
   }
 
-  async preview(input: PreviewInput) {
+  private async read<Kind extends keyof Reads>(kind: Kind, input: Reads[Kind]['input']) {
     await this.ready;
     const worker = this.consumer();
-    const id = ++this.nextPreview;
-    const result = Promise.withResolvers<PreviewResult>();
+    const id = ++this.nextRead;
+    const result = Promise.withResolvers<ReadResult>();
     this.pending.set(id, result);
     worker.ref();
-    worker.postMessage({ kind: 'preview', id, input });
-    return result.promise;
+    worker.postMessage({ kind, id, input });
+    return result.promise as Promise<Reads[Kind]['output']>;
   }
 
-  create(previewId: string, requestId: string) {
+  preview(input: PreviewInput) { return this.read('preview', input); }
+  samplePreview(pair: EvaluationPair) { return this.read('sample-preview', pair); }
+  sampling(pair: EvaluationPair) { return this.read('sampling', pair); }
+  round(id: string) { this.store(); return this.rounds.round(id); }
+  roundId(batchId: string) { this.store(); return this.rounds.roundId(batchId); }
+
+  setBatchSize(pair: EvaluationPair, batchSize: number) {
+    const config = this.config();
+    if (!config.datasets.has(pair.datasetId) || !config.models.has(pair.modelId)) throw new EvaluationError('unknown_option', 404);
+    return this.rounds.setBatchSize(pair, batchSize);
+  }
+
+  create(previewId: string, requestId: string) { return this.accept('create', previewId, requestId); }
+
+  async sampleConfirm(previewId: string, requestId: string) {
     const control = this.store();
-    const input = JSON.stringify(['create', previewId]);
+    const existing = control.replay(requestId, JSON.stringify(['sample-confirm', previewId]));
+    if (existing) return this.receipt(existing);
+    this.consumer();
+    const preview = control.preview(previewId);
+    if (!preview.sampling) throw new EvaluationError('invalid_request', 400);
+    const { dataset } = verifyPreview(this.config(), preview);
+    try { await verifySourceInventory({ dataset: dataset.datasetFile, dbRoot: dataset.dbRoot }, preview.source); }
+    catch {
+      const replay = control.replay(requestId, JSON.stringify(['sample-confirm', previewId]));
+      if (replay) return this.receipt(replay);
+      throw new EvaluationError('preview_stale', 409);
+    }
+    return this.accept('sample-confirm', previewId, requestId);
+  }
+
+  private accept(action: 'create' | 'sample-confirm', previewId: string, requestId: string) {
+    const control = this.store();
+    const input = JSON.stringify([action, previewId]);
     const existing = control.replay(requestId, input);
     if (existing) return this.receipt(existing);
     const worker = this.consumer();
-    const preview = control.preview(previewId);
-    const { dataset, model } = verifyPreview(this.config(), preview);
     const job = control.transaction(() => {
       const existing = control.replay(requestId, input);
       if (existing) return existing;
-      control.preview(previewId);
+      const preview = control.preview(previewId);
+      if (!!preview.sampling !== (action === 'sample-confirm')) throw new EvaluationError('invalid_request', 400);
+      const { dataset, model } = verifyPreview(this.config(), preview);
       const batchId = 'batch-' + crypto.randomUUID();
-      const job = control.insertJob(batchId, 'create', preview, requestId, input);
+      const job = control.insertJob(batchId, action, preview, requestId, input);
       control.db.prepare(
         "INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job) VALUES (?, ?, ?, ?, ?, ?, 'preparing', 1, ?)",
       ).run(batchId, dataset.label + ' · ' + model.label, preview.questionIds.length, model.id, model.label, JSON.stringify(model.descriptor), job.id);
+      if (preview.sampling) this.rounds.allocate(preview, batchId);
       return job;
     });
     worker.postMessage({ kind: 'wake' });
@@ -135,9 +178,12 @@ export class EvaluationJobs {
         return pause;
       }
       const allowed = action === 'start' ? ['ready'] : ['paused', 'interrupted', 'blocked', 'completed_with_failures'];
-      if (active || !allowed.includes(batch.state) || !batch.retryable) throw new EvaluationError('conflict', 409);
-      const started = control.insertJob(batchId, action, {}, requestId, input);
-      control.updateBatch(batchId, 'queued', null, started.id);
+      const retryPreparation = action === 'resume' && batch.state === 'prepare_failed' && this.rounds.roundId(batchId);
+      if (active || (!retryPreparation && !allowed.includes(batch.state)) || !batch.retryable) throw new EvaluationError('conflict', 409);
+      const preparation = retryPreparation && control.db.prepare("SELECT input FROM jobs WHERE batch_id = ? AND action = 'sample-confirm'")
+        .get(batchId) as { input: string } | undefined;
+      const started = control.insertJob(batchId, action, preparation ? JSON.parse(preparation.input) : {}, requestId, input);
+      control.updateBatch(batchId, preparation ? 'preparing' : 'queued', null, started.id);
       return started;
     });
     if (job.state === 'queued' && this.online) this.consumer().postMessage({ kind: 'wake' });

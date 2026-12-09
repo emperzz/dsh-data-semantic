@@ -24,6 +24,12 @@ serveEvaluationWorker({
       process.exit(83);
     }
     const result = await scoreAnswer(...args);
+    if (await exists('null-score')) {
+      const file = join(args[0], 'results.json');
+      const [scored] = JSON.parse(await readFile(file, 'utf8'));
+      await writeFile(file, JSON.stringify([{ ...scored, ex: null, status: 'infrastructure_error',
+        stage: 'infrastructure', message: 'Synthetic scoring failure' }]));
+    }
     if (await exists('exit-after-score') && !await readFile(join(root, 'exit-after-score'), 'utf8')) process.exit(82);
     return result;
   },
@@ -42,7 +48,9 @@ serveEvaluationWorker({
       for (let i = 0; i < 250 && !await exists('release-' + id); i++) await setTimeout(25);
     }
     if (await exists('failure-' + id)) return { status: 'model_error', code: 'model_http_429', evidence: {} };
-    const database = paths.find(({ path }) => path.startsWith(id === 37 ? 'db0/' : 'db1/'));
+    if (await exists('invalid-submission-' + id)) return { status: 'completed', text: 'Invalid final submission', evidence: {} };
+    const wrong = await exists('wrong-database-' + id);
+    const database = paths.find(({ path }) => path.startsWith(id === 37 && !wrong ? 'db0/' : 'db1/'));
     const args = { database_id: database.id, sql: 'SELECT value FROM sample' };
     return { status: 'completed', text: JSON.stringify(args), evidence: {
       tool_calls: [{ name: 'query_sqlite', call_id: 'synthetic', status: 'completed', arguments: args }],

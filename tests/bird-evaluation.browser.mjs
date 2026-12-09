@@ -22,7 +22,7 @@ const cli = async (...args) => JSON.parse((await promisify(execFile)(process.exe
 const api = 'api/semantic-workbench.evaluation';
 const launch = () => chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
 
-async function controlledBirdModel(directory) {
+async function controlledBirdModel(directory, questions) {
   const cert = join(directory, 'test-cert.pem');
   const key = join(directory, 'test-key.pem');
   const config = join(directory, 'test-cert.cnf');
@@ -31,6 +31,7 @@ async function controlledBirdModel(directory) {
   await promisify(execFile)('openssl', ['req', '-config', config, '-x509', '-newkey', 'rsa:2048', '-nodes',
     '-days', '1', '-keyout', key, '-out', cert]);
   const counts = new Map();
+  const databases = new Map(questions.map(({ question_id, db_id }) => [question_id, db_id]));
   const errors = [];
   let gate;
   const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (request, response) => {
@@ -46,15 +47,16 @@ async function controlledBirdModel(directory) {
       const questionId = Number(messages[1].content.split(' ').at(-1));
       counts.set(questionId, (counts.get(questionId) ?? 0) + 1);
       const step = (messages.length - 2) / 2;
-      if (step === 0 && gate?.questionId === questionId) {
+      if (step === 0 && gate && (gate.questionId === undefined || gate.questionId === questionId)) {
         const waiting = gate;
         gate = undefined;
-        waiting.enter();
+        waiting.enter(questionId);
         await waiting.wait;
       }
       const tool = (name, args) => ({ tool_calls: [{ index: 0, id: 'synthetic-' + step, type: 'function',
         function: { name, arguments: JSON.stringify(args) } }] });
-      const db = questionId === 37 ? 'db0' : 'db1';
+      const db = databases.get(questionId);
+      assert.ok(db);
       const sql = 'SELECT DISTINCT value FROM sample';
       let delta;
       let finish = 'tool_calls';
@@ -66,7 +68,7 @@ async function controlledBirdModel(directory) {
         delta = tool('query_sqlite', { database_id: database.id, sql });
       }
       if (step === 2) {
-        assert.deepEqual(JSON.parse(messages.at(-1).content).rows, [[questionId === 37 ? 0 : 1]]);
+        assert.deepEqual(JSON.parse(messages.at(-1).content).rows, [[Number(db.slice(2))]]);
         const args = JSON.parse(messages.at(-2).tool_calls[0].function.arguments);
         delta = { content: JSON.stringify(args) };
         finish = 'stop';
@@ -128,6 +130,27 @@ async function theme(page, scheme) {
   await page.locator('html[data-ds-theme-source="' + scheme.toLowerCase() + '"]').waitFor();
   await page.keyboard.press('Escape');
   await settings.waitFor({ state: 'hidden' });
+}
+
+async function managedBirdHost(t, fixture, questions) {
+  await writeFile(fixture.dataset, JSON.stringify(questions));
+  const model = await controlledBirdModel(fixture.directory, questions).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!model) return;
+  t.after(() => model.stop());
+  const { home, start } = await hostFixture(t);
+  const config = join(await realpath(home), 'managed-evaluation.json');
+  const runRoot = join(fixture.directory, 'managed');
+  await writeFile(config, JSON.stringify({ version: 1, runRoot, legacyBatches: [],
+    datasets: [{ id: 'dev', label: 'BIRD Dev 合成夹具', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
+    models: [{ id: 'synthetic', label: '合成模型', protocol: 'openai', name: 'synthetic', endpoint: model.endpoint,
+      credential: { kind: 'env', variable: 'BIRD_BROWSER_FIXTURE_KEY' } }],
+  }));
+  const chatModel = await proposalModel(t, {});
+  const environment = { SEMANTIC_EVAL_CONFIG: config, NODE_EXTRA_CA_CERTS: model.cert,
+    BIRD_BROWSER_FIXTURE_KEY: 'locked-bird-test-key', DEEPSEEK_BASE_URL: chatModel.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' };
+  return { model, runRoot, start: (port) => start(port, environment) };
 }
 
 test('locked DSH saves BIRD settings from a fresh browser and loads them after restart', { timeout: 300_000 }, async (t) => {
@@ -219,24 +242,10 @@ test('locked DSH continues and pauses managed batches across page and host lifet
   const fixture = await birdFixture(t);
   const dataset = JSON.parse(await readFile(fixture.dataset, 'utf8'));
   dataset[1].db_id = 'db1';
-  await writeFile(fixture.dataset, JSON.stringify(dataset));
-  const model = await controlledBirdModel(fixture.directory).catch((error) => {
-    if (error.code !== 'ENOENT') throw error;
-  });
-  if (!model) return t.skip('OpenSSL unavailable for the local test certificate');
-  t.after(() => model.stop());
-  const { home, start } = await hostFixture(t);
-  const config = join(await realpath(home), 'managed-evaluation.json');
-  const runRoot = join(fixture.directory, 'managed');
-  await writeFile(config, JSON.stringify({ version: 1, runRoot, legacyBatches: [],
-    datasets: [{ id: 'dev', label: 'BIRD Dev 合成夹具', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
-    models: [{ id: 'synthetic', label: '合成模型', protocol: 'openai', name: 'synthetic', endpoint: model.endpoint,
-      credential: { kind: 'env', variable: 'BIRD_BROWSER_FIXTURE_KEY' } }],
-  }));
-  const chatModel = await proposalModel(t, {});
-  const environment = { SEMANTIC_EVAL_CONFIG: config, NODE_EXTRA_CA_CERTS: model.cert,
-    BIRD_BROWSER_FIXTURE_KEY: 'locked-bird-test-key', DEEPSEEK_BASE_URL: chatModel.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' };
-  let host = start(0, environment);
+  const managed = await managedBirdHost(t, fixture, dataset);
+  if (!managed) return t.skip('OpenSSL unavailable for the local test certificate');
+  const { model, runRoot, start } = managed;
+  let host = start(0);
   let url = await host.ready;
   const browser = await launch();
   const releases = [];
@@ -252,7 +261,15 @@ test('locked DSH continues and pauses managed batches across page and host lifet
     await guest.close();
     assert.equal((await post({ action: 'preview', datasetId: 'dev', modelId: 'synthetic', questionIds: [37], image: 'forged' })).status(), 400);
 
-    const state = (status) => view.getByText(status, { exact: true }).waitFor({ timeout: 60_000 });
+    const state = (status) => view.getByText(status, { exact: true }).waitFor({ timeout: 60_000 })
+      .catch(async (error) => {
+        const batchId = await selected();
+        const address = new URL(api + '?view=batches', url);
+        const { batches } = await (await page.request.get(address.href)).json();
+        const batch = batches?.find((entry) => entry.batchId === batchId);
+        throw new Error(JSON.stringify({ expected: status, batch, requests: [...model.counts], errors: model.errors.map(String) }) +
+          '\n' + await view.innerText(), { cause: error });
+      });
     const selected = () => view.getByLabel('评测批次').inputValue();
     const gate = () => {
       const pending = model.hold(37);
@@ -403,7 +420,7 @@ test('locked DSH continues and pauses managed batches across page and host lifet
     await host.interrupt();
     restartGate.release();
     const beforeRestart = [...model.counts];
-    host = start(Number(url.port), environment);
+    host = start(Number(url.port));
     url = await host.ready;
     view = await openEvaluation(page, url, false);
     await view.getByLabel('评测批次').selectOption(interrupted);
@@ -450,6 +467,159 @@ test('locked DSH continues and pauses managed batches across page and host lifet
     }
   } finally {
     releases.forEach((release) => release());
+    await browser.close();
+    await host.stop();
+  }
+});
+
+test('locked DSH runs sampled batches on confirmation and restores round progress', { timeout: 300_000 }, async (t) => {
+  const image = await localAnswerImage().catch(() => undefined);
+  if (!image) return t.skip('Local locked BIRD image unavailable');
+  const fixture = await birdFixture(t);
+  const dataset = JSON.parse(await readFile(fixture.dataset, 'utf8'));
+  dataset[1].db_id = 'db1';
+  dataset.push({ ...dataset[1], question_id: 91, db_id: 'db2', question: 'Compare fixture for 91' });
+  const managed = await managedBirdHost(t, fixture, dataset);
+  if (!managed) return t.skip('OpenSSL unavailable for the local test certificate');
+  const { model, runRoot, start } = managed;
+  let host = start(0);
+  let url = await host.ready;
+  const browser = await launch();
+  const gates = [];
+  try {
+    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+    let view;
+    async function openSampling(firstStart) {
+      view = await openEvaluation(page, url, firstStart);
+      await view.getByRole('button', { name: '运行模型', exact: true }).click();
+      await view.getByLabel('数据集', { exact: true }).selectOption('dev');
+      await view.getByLabel('模型', { exact: true }).selectOption('synthetic');
+    }
+    const button = (name) => view.getByRole('button', { name, exact: true });
+    const batchSize = () => view.getByLabel('每批题数', { exact: true });
+    const progress = (name, graded, total) => view.getByRole('region', { name, exact: true })
+      .getByText(`已评测 ${graded} / ${total} 题`, { exact: true }).waitFor({ timeout: 60_000 });
+    const waitForRound = (graded) => progress('本轮进度', graded, 3);
+    async function setSize(size) {
+      await batchSize().fill(String(size));
+      const response = page.waitForResponse((reply) => reply.url() === new URL(api, url).href &&
+        reply.request().method() === 'POST' && reply.request().postDataJSON().action === 'set-batch-size');
+      await button('保存每批题数').click();
+      assert.equal((await response).ok(), true);
+    }
+    async function sampling() {
+      const address = new URL(api + '?view=sampling&datasetId=dev&modelId=synthetic', url);
+      const response = await page.request.get(address.href);
+      assert.equal(response.ok(), true);
+      return response.json();
+    }
+    async function preview(expected, available) {
+      await button('预检下一批').click();
+      await view.getByText(`预计抽样 ${expected} 题 · 本轮可分配 ${available} 题`, { exact: true }).waitFor();
+    }
+    function holdNext() {
+      const pending = model.hold();
+      gates.push(pending);
+      return pending;
+    }
+    const arrive = (pending) => Promise.race([pending.arrived, setTimeout(60_000, undefined, { ref: false }).then(async () => {
+      assert.fail('Upstream requests ' + JSON.stringify([...model.counts]) + ' · ' + model.errors.map(String).join(' · ') +
+        '\n' + await view.innerText());
+    })]);
+    const batchPath = (id) => join(runRoot, 'batches', id);
+    const ids = (id) => readPlan(batchPath(id)).questions.map(({ question_id }) => question_id);
+    const score = (id, questionId) => persisted(join(batchPath(id), 'questions', String(questionId), 'score', 'results.json'));
+
+    await openSampling(true);
+    await setSize(2);
+    await preview(2, 3);
+    assert.equal(model.counts.size, 0);
+    assert.equal((await sampling()).current, undefined);
+    const first = holdNext();
+    await button('确认抽样运行').click();
+    const firstQuestion = await arrive(first);
+    await waitForRound(0);
+    await progress('本批进度', 0, 2);
+    const initial = (await sampling()).current;
+    const firstBatch = initial.latestBatch.batchId;
+    const assigned = ids(firstBatch);
+    assert.equal(assigned.length, 2);
+    assert.equal(assigned[0], firstQuestion);
+
+    await setSize(1);
+    const second = holdNext();
+    first.release();
+    const secondQuestion = await arrive(second);
+    assert.equal(assigned[1], secondQuestion);
+    await waitForRound(1);
+    await progress('本批进度', 1, 2);
+    const firstScore = await score(firstBatch, firstQuestion);
+    assert.equal(JSON.parse(firstScore)[0].ex, 1);
+    await host.interrupt();
+    second.release();
+    const previousRequests = [...model.counts];
+    host = start(Number(url.port));
+    url = await host.ready;
+    await openSampling(false);
+    await waitForRound(1);
+    await progress('本批进度', 1, 2);
+    assert.equal(await batchSize().inputValue(), '1');
+    const recovered = (await sampling()).current;
+    assert.equal(recovered.roundId, initial.roundId);
+    assert.equal(recovered.latestBatch.batchId, firstBatch);
+    assert.deepEqual(ids(firstBatch), assigned);
+    assert.deepEqual([...model.counts], previousRequests);
+    const batchSelector = view.getByLabel('评测批次', { exact: true });
+    await batchSelector.selectOption('');
+    await button('返回原批次').click();
+    await view.getByRole('status').getByText('宿主已中断', { exact: true }).waitFor({ timeout: 60_000 });
+    assert.equal(await batchSelector.inputValue(), firstBatch);
+    await button('继续运行').click();
+    const resumed = page.waitForResponse((reply) => reply.url() === new URL(api, url).href &&
+      reply.request().method() === 'POST' && reply.request().postDataJSON().action === 'resume');
+    await button('确认继续').click();
+    const receipt = await resumed;
+    assert.equal(receipt.status(), 202, await receipt.text());
+    await waitForRound(2).catch(async (error) => {
+      const question = join(batchPath(firstBatch), 'questions', String(secondQuestion), 'attempts');
+      const attempts = await readdir(question).catch(() => []);
+      const checkpoints = await Promise.all(attempts.map((attempt) => readFile(join(question, attempt, 'end.json'), 'utf8')
+        .then((data) => { const { status, code } = JSON.parse(data); return { attempt, status, code }; }, () => ({ attempt }))));
+      throw new Error(JSON.stringify({ sampling: await sampling(), requests: [...model.counts], checkpoints,
+        errors: model.errors.map(String) }) + '\n' + await view.innerText(), { cause: error });
+    });
+    await progress('本批进度', 2, 2);
+    assert.equal(model.counts.get(firstQuestion), 3);
+    assert.deepEqual(await score(firstBatch, firstQuestion), firstScore);
+    assert.equal(JSON.parse(await score(firstBatch, secondQuestion))[0].ex, 1);
+
+    const beforePreview = [...model.counts];
+    await preview(1, 1);
+    assert.equal((await sampling()).current.latestBatch.batchId, firstBatch);
+    assert.deepEqual([...model.counts], beforePreview);
+    await button('确认抽样运行').click();
+    await waitForRound(3);
+    await progress('本批进度', 1, 1);
+    await view.getByRole('region', { name: '本轮进度', exact: true })
+      .getByText('本轮已完成', { exact: true }).waitFor();
+    const finished = (await sampling()).current;
+    assert.equal(finished.roundId, initial.roundId);
+    assert.equal(finished.remaining, 0);
+    const tailBatch = finished.latestBatch.batchId;
+    assert.notEqual(tailBatch, firstBatch);
+    const tailIds = ids(tailBatch);
+    assert.deepEqual([...assigned, ...tailIds].sort((a, b) => a - b), [1, 37, 91]);
+    assert.equal(JSON.parse(await score(tailBatch, tailIds[0]))[0].ex, 1);
+    assert.equal(model.counts.get(tailIds[0]), 3);
+    assert.deepEqual(model.errors, []);
+    const finalRequests = [...model.counts];
+    await preview(1, 3);
+    await view.getByText('确认后将开启新一轮并运行本批。', { exact: true }).waitFor();
+    assert.equal((await sampling()).current.roundId, initial.roundId);
+    assert.deepEqual([...model.counts], finalRequests);
+    t.diagnostic(JSON.stringify({ image, roundId: initial.roundId, firstBatch, tailBatch, assigned, tailIds }));
+  } finally {
+    gates.forEach(({ release }) => release());
     await browser.close();
     await host.stop();
   }

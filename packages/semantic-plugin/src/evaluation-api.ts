@@ -1,5 +1,6 @@
 import type { projectAttempts, projectEvidence, projectReport } from '../../semantic-eval/src/report.ts';
 import type { BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
+export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts';
 
 export const evaluationPath = 'api/semantic-workbench.evaluation';
 export const evaluationSettingsPath = 'api/semantic-workbench.evaluation-settings';
@@ -25,6 +26,7 @@ export type EvaluationBatch = {
   activeQuestionId?: number;
   latestJobId?: string;
   modelLabel?: string;
+  roundId?: string;
   regrades?: Pick<EvaluationJob, 'jobId' | 'state'>[];
 };
 export type EvaluationOptions = {
@@ -33,6 +35,7 @@ export type EvaluationOptions = {
   models: { id: string; label: string; protocol: string }[];
 };
 export type EvaluationPreview = { previewId: string; planned: number; candidateDatabases: number; expiresAt: string };
+export type EvaluationSamplePreview = EvaluationPreview & { available: number; startsRound: boolean };
 export type EvaluationJob = {
   jobId: string; batchId: string; action: EvaluationAction; state: JobState; revision: number | null;
   code?: EvaluationCode; message?: string; result?: { regradeId: string; counts: EvaluationRegrade['counts'] };

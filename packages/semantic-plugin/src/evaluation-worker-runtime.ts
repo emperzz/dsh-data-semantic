@@ -2,8 +2,8 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
-import { BatchExecutionError, batchRuntime, createBatch, inspectBatchSource, readBatch, reconcilePublishedAttempts,
-  regradeBatch, runBatch, verifyBatchSnapshot } from '../../semantic-eval/src/batch.ts';
+import { BatchExecutionError, batchRuntime, createBatch, inspectBatchSource, inspectRoundSource, publishedGrades, readPlan, reconcilePublishedAttempts,
+  readBatch, regradeBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { answerInContainer, identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
 import { modelFromCredential } from '../../semantic-eval/src/model-gateway.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
@@ -12,13 +12,15 @@ import { managedEvaluationConfig } from './evaluation-config.ts';
 import { evaluationRegistry, registeredFiles } from './evaluation-host.ts';
 import { readPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationControl, EvaluationError, verifyPreview, type BatchState, type EvaluationCode, type JobRecord, type JobState,
-  type PreviewData, type PreviewInput } from './evaluation-control.ts';
+  type PreviewData } from './evaluation-control.ts';
+import type { EvaluationReadRequest } from './evaluation-jobs.ts';
+import { EvaluationRounds, roundScope } from './evaluation-rounds.ts';
 
 export function serveEvaluationWorker({
   image = localAnswerImage, answer = answerInContainer, score = scoreAnswer, recoverContainer = retireAnswerContainer, regrade = regradeBatch,
   identifyContainer = identifyAnswerContainer,
 } = {}) {
-  type Request = { kind: 'wake' | 'stop' } | { kind: 'preview'; id: number; input: PreviewInput };
+  type Request = { kind: 'wake' | 'stop' } | EvaluationReadRequest;
   const port = parentPort!;
   const { file, home, root, sqliteWorker } = workerData as { file: string; home: string; root: string; sqliteWorker?: string };
   if (sqliteWorker) configureEvaluationSQLiteWorker(new URL(sqliteWorker));
@@ -27,6 +29,8 @@ export function serveEvaluationWorker({
   const lock = new DatabaseSync(join(root, '.consumer.sqlite'));
   lock.exec('BEGIN EXCLUSIVE');
   const control = new EvaluationControl(root);
+  const rounds = new EvaluationRounds(control);
+  const sources = new Map<string, PreviewData>();
   let pumping = false;
   let stopping = false;
   let initializing = true;
@@ -41,30 +45,82 @@ export function serveEvaluationWorker({
     return current;
   }
 
-  async function preview({ id, input }: Extract<Request, { kind: 'preview' }>) {
+  function reconcileGrades(batchId: string) {
+    let grades: number[];
+    try { grades = publishedGrades(managedRun(batchId)); }
+    catch { return false; }
+    return control.transaction(() => {
+      let changed = false;
+      for (const id of grades) if (rounds.grade(batchId, id)) changed = true;
+      return changed;
+    });
+  }
+
+  async function read({ id, input, kind }: EvaluationReadRequest) {
     try {
       const current = config();
       const dataset = current.datasets.get(input.datasetId);
       const model = current.models.get(input.modelId);
       if (!dataset || !model) throw new EvaluationError('unknown_option', 404);
-      const source = await inspectBatchSource({ dataset: dataset.datasetFile, dbRoot: dataset.dbRoot, ids: input.questionIds })
-        .catch(() => { throw new EvaluationError('invalid_source'); });
-      const data = control.issuePreview({ ...input, source, model: model.descriptor });
-      port.postMessage({ kind: 'preview', id, data });
+      const locations = { dataset: dataset.datasetFile, dbRoot: dataset.dbRoot };
+      if (kind === 'preview' && 'questionIds' in input) {
+        const source = await inspectBatchSource({ ...locations, ids: input.questionIds })
+          .catch(() => { throw new EvaluationError('invalid_source'); });
+        return port.postMessage({ kind: 'read', id, data: control.issuePreview({ ...input, source, model: model.descriptor }) });
+      }
+      const key = JSON.stringify([input.datasetId, input.modelId]);
+      let binding = sources.get(key);
+      if (binding) {
+        try {
+          verifyPreview(current, binding);
+          if (kind === 'sample-preview') await verifySourceInventory(locations, binding.source);
+        }
+        catch { sources.delete(key); binding = undefined; }
+      }
+      if (!binding) {
+        try {
+          binding = { ...input, ...await inspectRoundSource(locations), model: model.descriptor };
+          sources.set(key, binding);
+        } catch {
+          if (kind !== 'sampling') throw new EvaluationError('invalid_source');
+        }
+      }
+      const scope = binding && roundScope(binding);
+      const sampling = rounds.sampling(input, scope);
+      const latest = sampling.current?.latestBatch;
+      const reconciled = latest && latest.graded < latest.planned &&
+        ['paused', 'interrupted', 'completed_with_failures', 'blocked'].includes(latest.state) && reconcileGrades(latest.batchId);
+      const data = kind === 'sampling' ? (reconciled ? rounds.sampling(input, scope) : sampling) : rounds.preview(binding!);
+      port.postMessage({ kind: 'read', id, data });
     } catch (error) {
-      port.postMessage({ kind: 'preview', id, code: error instanceof EvaluationError ? error.code : 'evaluation_unavailable' });
+      const failure = error instanceof EvaluationError ? error : new EvaluationError('evaluation_unavailable', 503);
+      port.postMessage({ kind: 'read', id, code: failure.code, status: failure.status });
     }
   }
 
   async function prepare(job: JobRecord) {
-    const data = JSON.parse(job.input) as PreviewData;
+    let data = JSON.parse(job.input) as PreviewData;
     const localImage = await image().catch(() => { throw new EvaluationError('image_unavailable'); });
-    const { dataset, model } = verifyPreview(config(), data);
+    const current = config();
+    if (data.sampling) {
+      const dataset = current.datasets.get(data.datasetId);
+      const model = current.models.get(data.modelId);
+      if (!dataset || !model || JSON.stringify(model.descriptor) !== JSON.stringify(data.model)) throw new EvaluationError('preview_stale');
+      try { verifyPreview(current, data); }
+      catch {
+        const { source } = await inspectRoundSource({ dataset: dataset.datasetFile, dbRoot: dataset.dbRoot })
+          .catch(() => { throw new EvaluationError('preview_stale'); });
+        if (roundScope({ ...data, source }) !== data.sampling.scope) throw new EvaluationError('preview_stale');
+        data = { ...data, source };
+      }
+    }
+    const { dataset, model } = verifyPreview(current, data);
     const parent = join(root, 'batches');
     mkdirSync(parent, { mode: 0o700, recursive: true });
     if (relative(parent, realpathSync.native(parent)) !== '') throw new EvaluationError('prepare_failed');
     await createBatch({ run: join(parent, job.batch_id), dataset: dataset.datasetFile, dbRoot: dataset.dbRoot,
       ids: data.questionIds, model: model.descriptor, image: localImage, expectedSource: data.source, sharedRunRoot: root,
+      sampled: data.sampling && true,
       beforePublish: () => { verifyPreview(config(), data); },
     });
   }
@@ -102,6 +158,7 @@ export function serveEvaluationWorker({
 
   async function runModel(job: JobRecord) {
     const batch = control.batch(job.batch_id)!;
+    const sampled = !!rounds.roundId(batch.id);
     let blocked: EvaluationCode | undefined;
     try {
       const run = managedRun(batch.id);
@@ -146,8 +203,10 @@ export function serveEvaluationWorker({
         ordinaryHome: home,
         score,
         beforeQuestion: (questionId) => !stopping && !blocked && control.admitQuestion(batch.id, questionId),
+        onGrade: sampled ? (questionId) => rounds.grade(batch.id, questionId) : undefined,
       });
       const items = readBatch(run).items;
+      if (sampled) reconcileGrades(batch.id);
       const pending = items.some(({ result }) => result === undefined);
       const failures = outcome.failures > 0 || items.some(({ result }) => result?.ex === null);
       if (blocked) return finishModel(job, 'blocked', 'failed', blocked);
@@ -160,10 +219,10 @@ export function serveEvaluationWorker({
     }
   }
 
-  function finishPreparation(job: JobRecord, reason: EvaluationCode | null) {
+  function finishPreparation(job: JobRecord, reason: EvaluationCode | null, batchState: BatchState = reason ? 'prepare_failed' : 'ready') {
     control.transaction(() => {
       control.updateJob(job.id, reason ? 'failed' : 'completed', reason);
-      control.updateBatch(job.batch_id, reason ? 'prepare_failed' : 'ready', reason);
+      control.updateBatch(job.batch_id, batchState, reason);
     });
   }
 
@@ -191,24 +250,27 @@ export function serveEvaluationWorker({
   }
 
   async function recover() {
+    for (const { batch_id } of rounds.unfinishedBatches()) reconcileGrades(batch_id);
     for (const job of control.unsettled()) {
       if (job.action === 'regrade') {
         try { finishRegrade(job); }
         catch { control.updateJob(job.id, 'failed', 'regrade_failed'); }
-      } else if (job.action === 'create') {
+      } else if (control.batch(job.batch_id)?.state === 'preparing') {
+        const sampled = !!rounds.roundId(job.batch_id);
         try {
           const run = managedRun(job.batch_id);
           const data = JSON.parse(job.input) as PreviewData;
-          const { plan } = readBatch(run);
+          const plan = readPlan(run);
           const runtime = batchRuntime(run);
-          if (JSON.stringify(runtime.model) !== JSON.stringify(data.model) || plan.source.dataset !== data.source.dataset ||
-              plan.source.databases !== data.source.dbRoot ||
+          if (JSON.stringify(runtime.model) !== JSON.stringify(data.model) || !!plan.sampled !== sampled ||
+              (!sampled && (plan.source.dataset !== data.source.dataset || plan.source.databases !== data.source.dbRoot)) ||
               (data.source.snapshotId && (plan.format_version !== 2 || plan.snapshot_id !== data.source.snapshotId)) ||
               JSON.stringify(plan.questions.map(({ question_id }) => question_id)) !== JSON.stringify(data.questionIds)) throw new Error();
           await verifyBatchSnapshot(run);
-          finishPreparation(job, null);
+          if (sampled) finishModel(job, 'interrupted', 'interrupted', 'process_interrupted');
+          else finishPreparation(job, null);
         } catch {
-          finishPreparation(job, 'prepare_failed');
+          finishPreparation(job, sampled ? 'sampling_prepare_failed' : 'prepare_failed');
         }
       } else {
         let scored: ReturnType<typeof reconcilePublishedAttempts>;
@@ -232,16 +294,23 @@ export function serveEvaluationWorker({
           await runRegrade(job);
           continue;
         }
-        if (job.action !== 'create') {
+        if (control.batch(job.batch_id)?.state !== 'preparing') {
           await runModel(job);
           continue;
         }
+        const sampled = !!rounds.roundId(job.batch_id);
         try {
           await prepare(job);
-          finishPreparation(job, null);
         } catch (error) {
-          const reason = error instanceof EvaluationError ? error.code : 'prepare_failed';
+          const reason = error instanceof EvaluationError ? error.code : sampled ? 'sampling_prepare_failed' : 'prepare_failed';
           finishPreparation(job, reason);
+          continue;
+        }
+        if (!sampled) finishPreparation(job, null);
+        else if (stopping) finishModel(job, 'interrupted', 'interrupted', 'process_interrupted');
+        else {
+          control.updateBatch(job.batch_id, 'queued');
+          await runModel(job);
         }
       }
     } finally {
@@ -263,8 +332,8 @@ export function serveEvaluationWorker({
     if (request.kind === 'stop') {
       stopping = true;
       finish();
-    } else if (request.kind === 'preview' && !stopping) {
-      const task = preview(request);
+    } else if ('id' in request && !stopping) {
+      const task = read(request);
       previews.add(task);
       void task.finally(() => { previews.delete(task); finish(); });
     } else if (request.kind === 'wake') {

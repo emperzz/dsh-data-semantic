@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { evaluationPath, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
-  type EvaluationRegrade, type EvaluationReport } from '../../semantic-plugin/src/evaluation-api.ts';
+  type EvaluationRegrade, type EvaluationReport, type EvaluationRound, type EvaluationSamplePreview,
+  type EvaluationSampling } from '../../semantic-plugin/src/evaluation-api.ts';
+import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
 
 export class EvaluationError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -40,7 +42,7 @@ const activeJob = (state: EvaluationJob['state']) => state === 'queued' || state
 const savedCommand = 'semantic-workbench.evaluation-pending';
 
 type Command =
-  { action: 'create'; previewId: string } |
+  { action: 'create' | 'sample-confirm'; previewId: string } |
   { action: 'start' | 'pause' | 'resume'; batchId: string; expectedRevision: number } |
   { action: 'regrade'; batchId: string };
 type PendingCommand = Command & { requestId: string };
@@ -87,6 +89,67 @@ function useJob(id?: string) {
   return { job: job?.jobId === id ? job : undefined, error };
 }
 
+function useEvaluationProgress<Value>(params: Record<string, string> | undefined, revision: number) {
+  const [result, setResult] = useState<{ params: typeof params; revision: number; value?: Value; error?: string }>();
+  useEffect(() => {
+    if (!params) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    let fetching = false;
+    async function read() {
+      clearTimeout(timer);
+      if (!params || fetching || document.hidden || signal.aborted) return;
+      fetching = true;
+      let again = true;
+      try {
+        const value = await evaluationRequest<Value>(params, signal);
+        if (!signal.aborted) setResult({ params, revision, value });
+      } catch (failure) {
+        if (!signal.aborted) setResult({ params, revision, error: errorText(failure) });
+        if (failure instanceof EvaluationError && failure.status === 401) again = false;
+      } finally {
+        fetching = false;
+        if (again && !document.hidden && !signal.aborted) timer = setTimeout(read, 2500);
+      }
+    }
+    void read();
+    document.addEventListener('visibilitychange', read);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', read);
+    };
+  }, [params, revision]);
+  return result?.params === params && result?.revision === revision ? result : undefined;
+}
+
+function RoundProgress({ round, historical = false, selectedBatch, onSelect, disabled }: {
+  round: EvaluationRound; historical?: boolean; selectedBatch?: string;
+  onSelect: (id: string) => void; disabled: boolean;
+}) {
+  const { total, graded, remaining, latestBatch } = round;
+  const incomplete = latestBatch && latestBatch.graded < latestBatch.planned;
+  return <div className="sw-eval-round-progress">
+    <section aria-label={historical ? '历史轮次进度' : '本轮进度'}>
+      <h4>{historical ? '历史轮次进度' : '本轮进度'}</h4>
+      <p>已评测 <strong>{graded} / {total}</strong> 题</p>
+      <progress value={graded} max={total || 1} aria-label="轮次已评测题数" />
+      <small>{graded === total ? '本轮已完成' : `可分配 ${remaining} 题`}</small>
+    </section>
+    {latestBatch && <section aria-label={historical ? '历史批次进度' : '本批进度'}>
+      <h4>{historical ? '最近批次进度' : '本批进度'}</h4>
+      <p>已评测 <strong>{latestBatch.graded} / {latestBatch.planned}</strong> 题</p>
+      <progress value={latestBatch.graded} max={latestBatch.planned || 1} aria-label="本批已评测题数" />
+      <small>{states[latestBatch.state]} · {incomplete ? '本批仍有题目待判分' : '本批已判分'}</small>
+      {latestBatch.batchId !== selectedBatch && <div>
+        <Button size="sm" type="button" variant="outline" disabled={disabled}
+          onClick={() => onSelect(latestBatch.batchId)}>{incomplete ? '返回原批次' : '查看最近批次'}</Button>
+      </div>}
+    </section>}
+  </div>;
+}
+
 export function EvaluationControls({ batch, report, disabled, screen, onScreenChange, settingsRevision, onAccepted }: {
   batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean;
   screen: EvaluationScreen; onScreenChange: (screen: EvaluationScreen) => void; settingsRevision: number;
@@ -94,10 +157,14 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
 }) {
   const [options, setOptions] = useState<EvaluationOptions>();
   const [optionsError, setOptionsError] = useState<string>();
-  const [datasetId, setDataset] = useState('');
-  const [modelId, setModel] = useState('');
+  const [datasetId, setDataset] = useSelection('evaluation-dataset');
+  const [modelId, setModel] = useSelection('evaluation-model');
   const [ids, setIds] = useState('');
   const [preview, setPreview] = useState<EvaluationPreview>();
+  const [samplePreview, setSamplePreview] = useState<EvaluationSamplePreview>();
+  const [samplingRevision, setSamplingRevision] = useState(0);
+  const [batchSizeDraft, setBatchSizeDraft] = useState<string>();
+  const [historyRoundId, setHistoryRoundId] = useState('');
   const [confirm, setConfirm] = useState<'start' | 'resume'>();
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(pendingCommand);
@@ -110,6 +177,28 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
   const regradeId = (regradeSelection?.batchId === batch?.batchId && regradeSelection?.jobId) || regrades[0]?.jobId;
   const offline = useJob(screen === 'regrade' ? regradeId : undefined);
   const predictions = report?.rows.filter(({ predictionSaved }) => predictionSaved).length ?? 0;
+  const datasetSelected = options?.datasets.some(({ id }) => id === datasetId);
+  const modelSelected = options?.models.some(({ id }) => id === modelId);
+  const configuredPair = datasetSelected && modelSelected;
+  const samplingAvailable = screen === 'model' && !disabled && !!options?.available && configuredPair;
+  const samplingParams = useMemo(() => samplingAvailable ? { view: 'sampling', datasetId, modelId } : undefined,
+    [samplingAvailable, datasetId, modelId]);
+  const samplingQuery = useEvaluationProgress<EvaluationSampling>(samplingParams, samplingRevision + settingsRevision);
+  const sampling = samplingQuery?.value;
+  const currentRound = sampling?.current;
+  const historyRound = sampling?.rounds.find(({ roundId }) => roundId === historyRoundId && roundId !== currentRound?.roundId);
+  const selectedRoundId = batch?.roundId;
+  const showSelectedRound = screen === 'model' && !disabled && selectedRoundId &&
+    selectedRoundId !== currentRound?.roundId && selectedRoundId !== historyRound?.roundId;
+  const selectedRoundFromPair = showSelectedRound ? sampling?.rounds.find(({ roundId }) => roundId === selectedRoundId) : undefined;
+  const roundIdToRead = showSelectedRound && !selectedRoundFromPair ? selectedRoundId : undefined;
+  const roundParams = useMemo(() => roundIdToRead ? { view: 'round', roundId: roundIdToRead } : undefined, [roundIdToRead]);
+  const roundQuery = useEvaluationProgress<EvaluationRound>(roundParams, samplingRevision + settingsRevision);
+  const selectedRound = selectedRoundFromPair ?? roundQuery?.value;
+  const batchSizeInput = batchSizeDraft ?? String(sampling?.batchSize ?? '');
+  const batchSize = Number(batchSizeInput);
+  const batchSizeChanged = batchSize !== sampling?.batchSize;
+  const incomplete = currentRound?.latestBatch && currentRound.latestBatch.graded < currentRound.latestBatch.planned;
 
   useEffect(() => {
     if (screen !== 'model') return;
@@ -129,7 +218,12 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
     return () => { controller.abort(); clearTimeout(timer); };
   }, [screen, settingsRevision]);
 
-  useEffect(() => { setPreview(undefined); }, [settingsRevision]);
+  useEffect(() => {
+    setPreview(undefined);
+    setSamplePreview(undefined);
+    setBatchSizeDraft(undefined);
+    setHistoryRoundId('');
+  }, [settingsRevision, datasetId, modelId]);
 
   useEffect(() => {
     setConfirm(undefined);
@@ -182,12 +276,20 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
         clear();
         setConfirm(undefined);
         if (receipt.action === 'create') setPreview(undefined);
+        if (receipt.action === 'sample-confirm') {
+          setSamplePreview(undefined);
+          setSamplingRevision((value) => value + 1);
+        }
         if (receipt.action === 'regrade') setRegradeSelection({ batchId: receipt.batchId, jobId: receipt.jobId });
         onAccepted(receipt.batchId);
       } catch (failure) {
         if (failure instanceof EvaluationError && failure.status !== 401 && failure.status < 500) {
           clear();
           if (submission.action === 'create') setPreview(undefined);
+          if (submission.action === 'sample-confirm') {
+            setSamplePreview(undefined);
+            setSamplingRevision((value) => value + 1);
+          }
           if ('batchId' in submission && failure.status === 409) onAccepted(submission.batchId);
         }
         throw failure;
@@ -199,8 +301,34 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
     if (batch?.revision !== undefined) submit({ action, batchId: batch.batchId, expectedRevision: batch.revision });
   }
 
+  function saveBatchSize(event: FormEvent) {
+    event.preventDefault();
+    void run(async () => {
+      if (!Number.isSafeInteger(batchSize) || batchSize <= 0) throw new EvaluationError(400, '每批题数应为正整数。');
+      await evaluationRequest<{ batchSize: number }>({}, undefined, { action: 'set-batch-size', datasetId, modelId, batchSize });
+      setBatchSizeDraft(undefined);
+      setSamplePreview(undefined);
+      setSamplingRevision((value) => value + 1);
+    });
+  }
+
+  function sample() {
+    void run(async () => {
+      setSamplePreview(undefined);
+      try {
+        setSamplePreview(await evaluationRequest<EvaluationSamplePreview>({}, undefined, { action: 'sample-preview', datasetId, modelId }));
+      } catch (failure) {
+        if (failure instanceof EvaluationError && failure.status === 409) setSamplingRevision((value) => value + 1);
+        throw failure;
+      }
+    });
+  }
+
   const locked = disabled || busy || !!pending;
   const actions = batch?.availability === 'available' ? batch.actions ?? [] : [];
+  const pairLocked = locked || !options?.available || !configuredPair;
+  const sampleLocked = pairLocked || !sampling || batchSizeChanged || !!incomplete;
+  const historicalRounds = sampling?.rounds.filter(({ roundId }) => roundId !== currentRound?.roundId) ?? [];
   return <section className="sw-index sw-eval-controls" aria-label="评测操作">
     <div className="sw-eval-action-bar">
       <div className="sw-eval-actions" role="group" aria-label="评测操作入口">
@@ -224,6 +352,9 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
     {screen === 'model' && <>
       {batch?.origin === 'web' && <div className="sw-eval-run-panel">
         <p><strong>{batch.modelLabel}</strong> · {batch.planned} 题</p>
+        {roundQuery?.error && <p className="sw-error" role="alert">{roundQuery.error}</p>}
+        {selectedRound && <RoundProgress round={selectedRound} historical selectedBatch={batch.batchId}
+          onSelect={onAccepted} disabled={locked} />}
         <div className="sw-eval-actions">
           {actions.includes('start') && <Button size="sm" disabled={locked} onClick={() => setConfirm('start')}>启动模型答题</Button>}
           {actions.includes('pause') && <Button size="sm" disabled={locked} onClick={() => issue('pause')}>暂停</Button>}
@@ -242,28 +373,75 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
       {!options && !optionsError && <p role="status">正在读取评测配置…</p>}
       {options && (!options.datasets.length || !options.models.length) && <p>请在「评测设置」中登记数据集和模型。</p>}
       {options && !options.available && <p role="status">评测后台暂不可用。</p>}
-      {options && !!options.datasets.length && !!options.models.length && <form className="sw-eval-create" onSubmit={preflight}>
-        <h3>新建固定批次</h3>
+      {options && !!options.datasets.length && !!options.models.length && <>
         <div className="sw-eval-options">
-          <label className="sw-field">数据集<select aria-label="数据集" value={datasetId} disabled={busy} required onChange={(event) => {
-            setDataset(event.target.value); setPreview(undefined);
-          }}><option value="">选择数据集</option>{options.datasets.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
-          <label className="sw-field">模型<select aria-label="模型" value={modelId} disabled={busy} required onChange={(event) => {
-            setModel(event.target.value); setPreview(undefined);
-          }}><option value="">选择模型</option>{options.models.map(({ id, label, protocol }) =>
-            <option key={id} value={id}>{label} · {protocol}</option>)}</select></label>
-          <label className="sw-field sw-eval-ids">题号<textarea aria-label="题号" value={ids} disabled={busy} required rows={2}
-            placeholder="37, 1" onChange={(event) => { setIds(event.target.value); setPreview(undefined); }} /></label>
+          <label className="sw-field">数据集<select aria-label="数据集"
+            value={datasetSelected ? datasetId : ''}
+            disabled={busy} onChange={(event) => setDataset(event.target.value)}>
+            <option value="">选择数据集</option>
+            {options.datasets.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select></label>
+          <label className="sw-field">模型<select aria-label="模型"
+            value={modelSelected ? modelId : ''}
+            disabled={busy} onChange={(event) => setModel(event.target.value)}>
+            <option value="">选择模型</option>
+            {options.models.map(({ id, label, protocol }) => <option key={id} value={id}>{label} · {protocol}</option>)}
+          </select></label>
         </div>
-        <div className="sw-eval-actions">
-          <Button size="sm" type="submit" variant="outline" disabled={locked || !options.available}>预检</Button>
-          {preview && <>
-            <p role="status">{preview.planned} 题 · {preview.candidateDatabases} 个候选库</p>
-            <Button size="sm" type="button" disabled={locked || !options.available}
-              onClick={() => submit({ action: 'create', previewId: preview.previewId })}>创建批次</Button>
+        <section className="sw-eval-create" aria-label="按轮次抽样">
+          <h3>按轮次抽样</h3>
+          {!configuredPair && <p>选择数据集和模型以查看轮次并抽样运行。</p>}
+          {samplingAvailable && !samplingQuery && <p role="status">正在读取抽样设置和轮次…</p>}
+          {samplingQuery?.error && <p className="sw-error" role="alert">{samplingQuery.error}</p>}
+          {sampling && <>
+            <form className="sw-eval-batch-size" onSubmit={saveBatchSize}>
+              <label className="sw-field">每批题数
+                <input type="number" min={1} step={1} required value={batchSizeInput} disabled={locked}
+                  onChange={(event) => { setBatchSizeDraft(event.target.value); setSamplePreview(undefined); }} />
+              </label>
+              <Button size="sm" type="submit" variant="outline" disabled={pairLocked || !batchSizeChanged}>保存每批题数</Button>
+              <small className="sw-field-description">设置在下一批创建时生效。</small>
+            </form>
+            {currentRound ? <RoundProgress round={currentRound} selectedBatch={batch?.batchId}
+              onSelect={onAccepted} disabled={locked} /> : <p>当前输入尚未开始抽样轮次。</p>}
+            <div className="sw-eval-actions">
+              <Button size="sm" type="button" variant="outline" disabled={sampleLocked} onClick={sample}>预检下一批</Button>
+              {incomplete && <small className="sw-field-description">本批判分完成后可预检下一批。</small>}
+            </div>
+            {samplePreview && <div className="sw-eval-confirm">
+              <p role="status">预计抽样 {samplePreview.planned} 题 · 本轮可分配 {samplePreview.available} 题</p>
+              <p>{samplePreview.startsRound ? '确认后将开启新一轮并运行本批。' : '确认后将运行当前轮次的下一批。'}</p>
+              <div className="sw-eval-actions">
+                <Button size="sm" type="button" disabled={sampleLocked}
+                  onClick={() => submit({ action: 'sample-confirm', previewId: samplePreview.previewId })}>确认抽样运行</Button>
+                <Button size="sm" type="button" variant="outline" onClick={() => setSamplePreview(undefined)}>取消</Button>
+              </div>
+            </div>}
+            {!!historicalRounds.length && <label className="sw-field">轮次记录
+              <select value={historyRound?.roundId ?? ''} onChange={(event) => setHistoryRoundId(event.target.value)}>
+                <option value="">选择历史轮次</option>
+                {historicalRounds.map(({ roundId, graded, total }) =>
+                  <option key={roundId} value={roundId}>{graded} / {total} 题 · {roundId.slice(0, 8)}</option>)}
+              </select>
+            </label>}
+            {historyRound && <RoundProgress round={historyRound} historical selectedBatch={batch?.batchId}
+              onSelect={onAccepted} disabled={locked} />}
           </>}
-        </div>
-      </form>}
+        </section>
+        <form className="sw-eval-create" onSubmit={preflight}>
+          <h3>新建固定批次</h3>
+          <label className="sw-field">题号<textarea aria-label="题号" value={ids} disabled={busy} required rows={2}
+            placeholder="37, 1" onChange={(event) => { setIds(event.target.value); setPreview(undefined); }} /></label>
+          <div className="sw-eval-actions">
+            <Button size="sm" type="submit" variant="outline" disabled={pairLocked}>预检</Button>
+            {preview && <>
+              <p role="status">{preview.planned} 题 · {preview.candidateDatabases} 个候选库</p>
+              <Button size="sm" type="button" disabled={pairLocked}
+                onClick={() => submit({ action: 'create', previewId: preview.previewId })}>创建批次</Button>
+            </>}
+          </div>
+        </form>
+      </>}
     </>}
     {screen === 'regrade' && <div className="sw-eval-regrade">
       <p>{batch ? '已保存预测 ' + predictions + ' / ' + (report?.rows.length ?? batch.planned ?? 0) + ' 题。重评使用原批次快照。' : '请选择包含已保存预测的批次。'}</p>

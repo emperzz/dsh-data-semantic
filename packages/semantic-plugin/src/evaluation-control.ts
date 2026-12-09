@@ -9,9 +9,12 @@ import type { managedEvaluationConfig } from './evaluation-config.ts';
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 export const managedBatchPattern = new RegExp('^batch-' + uuidPattern.source.slice(1), 'u');
-export type PreviewInput = { datasetId: string; modelId: string; questionIds: number[] };
-export type PreviewData = PreviewInput & { source: BatchSource; model: ModelDescriptor };
-export type EvaluationAction = 'create' | 'start' | 'pause' | 'resume' | 'regrade';
+export type EvaluationPair = { datasetId: string; modelId: string };
+export type PreviewInput = EvaluationPair & { questionIds: number[] };
+export type SamplingAllocation = { scope: string; settingsRevision: number; previous: string | null;
+  assigned: number; order?: number[] };
+export type PreviewData = PreviewInput & { source: BatchSource; model: ModelDescriptor; sampling?: SamplingAllocation };
+export type EvaluationAction = 'create' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
 export type JobState = 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'interrupted';
 export type BatchState = 'preparing' | 'ready' | 'prepare_failed' | 'queued' | 'running' | 'pause_requested' |
   'paused' | 'completed' | 'completed_with_failures' | 'interrupted' | 'blocked';
@@ -22,6 +25,9 @@ export const messages = {
   unknown_option: '未找到所选数据集或模型配置。',
   preview_expired: '预检已过期，请重新预检。',
   preview_stale: '题集、候选库或模型配置已发生变化，请重新预检。',
+  sampling_stale: '抽样设置或轮次进度已发生变化，请重新预检。',
+  sampling_pending: '本轮仍有题目未判分，请继续原批次。',
+  sampling_prepare_failed: '抽样批次尚未完整发布。请检查原配置和磁盘，再继续原批次。',
   evaluation_unavailable: '评测后台不可用，请检查宿主配置和运行目录。',
   not_found: '未找到该评测批次或作业。',
   conflict: '该操作已提交，或批次状态已变化。请刷新后重试。',
@@ -98,6 +104,7 @@ export class EvaluationControl {
       'CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, input TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id));' +
       'CREATE TABLE IF NOT EXISTS containers (batch_id TEXT PRIMARY KEY REFERENCES batches(id), data TEXT NOT NULL);' +
       "CREATE UNIQUE INDEX IF NOT EXISTS active_model_job ON jobs(batch_id) WHERE action IN ('start', 'resume') AND state IN ('queued', 'running');" +
+      "CREATE UNIQUE INDEX IF NOT EXISTS active_sample_job ON jobs(batch_id) WHERE action IN ('sample-confirm', 'start', 'resume') AND state IN ('queued', 'running');" +
       "CREATE UNIQUE INDEX IF NOT EXISTS active_regrade_job ON jobs(batch_id) WHERE action = 'regrade' AND state IN ('queued', 'running');",
     );
   }
@@ -183,7 +190,7 @@ export class EvaluationControl {
   }
 
   activeModel(batchId: string) {
-    return this.db.prepare("SELECT * FROM jobs WHERE batch_id = ? AND action IN ('start', 'resume') AND state IN ('queued', 'running')")
+    return this.db.prepare("SELECT * FROM jobs WHERE batch_id = ? AND action IN ('sample-confirm', 'start', 'resume') AND state IN ('queued', 'running')")
       .get(batchId) as JobRecord | undefined;
   }
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
@@ -22,11 +22,12 @@ type Plan = SnapshotLocation & {
   source: { dataset: string; databases: string };
   snapshot: SnapshotFingerprint;
   questions: Question[];
+  sampled?: true;
 };
-type SourceOptions = { dataset: string; dbRoot: string; ids: number[] };
-type CreateOptions = SourceOptions & {
+type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
+type CreateOptions = SourceOptions & { ids: number[];
   run: string; model: ModelDescriptor; image: Image; expectedSource?: BatchSource; beforePublish?: () => void;
-  sharedRunRoot?: string;
+  sharedRunRoot?: string; sampled?: true;
 };
 export type BatchSource = { dataset: string; digest: string; dbRoot: string; files: { path: string; identity: string }[];
   snapshotId?: string };
@@ -48,14 +49,14 @@ function datasetDigest(text: string) {
 }
 
 async function inspectSource(options: SourceOptions) {
-  const { ids } = options;
-  if (!ids.length || new Set(ids).size !== ids.length || !ids.every((id) => Number.isSafeInteger(id) && id >= 0)) {
-    throw new Error('题号清单须由互不重复的非负整数组成。');
-  }
   const dataset = realpathSync.native(options.dataset);
   const text = readText(dataset);
   const { questions, prompts } = parseDataset(text);
   const byId = new Map(questions.map((question, index) => [question.question_id, { ...question, ...prompts[index] }]));
+  const ids = options.ids ?? [...byId.keys()];
+  if (!ids.length || new Set(ids).size !== ids.length || !ids.every((id) => Number.isSafeInteger(id) && id >= 0)) {
+    throw new Error('题号清单须由互不重复的非负整数组成。');
+  }
   const selected = ids.map((id) => {
     const question = byId.get(id);
     if (!question) throw new Error(`题集中没有有效的题号 ${id}。`);
@@ -72,12 +73,21 @@ function sourceBinding(source: Awaited<ReturnType<typeof inspectSource>>): Batch
   })) };
 }
 
-export async function inspectBatchSource(options: SourceOptions) {
+async function inspectBoundSource(options: SourceOptions) {
   const source = await inspectSource(options);
   const binding = sourceBinding(source);
   const { manifest } = await fingerprintSnapshot(source.original);
   await verifySourceInventory(options, binding);
-  return { ...binding, snapshotId: snapshotVersion(manifest) };
+  return { source: { ...binding, snapshotId: snapshotVersion(manifest) }, selected: source.selected };
+}
+
+export async function inspectBatchSource(options: SourceOptions & { ids: number[] }) {
+  return (await inspectBoundSource(options)).source;
+}
+
+export async function inspectRoundSource(options: Omit<SourceOptions, 'ids'>) {
+  const { source, selected } = await inspectBoundSource(options);
+  return { source, questionIds: selected.map(({ question_id }) => question_id) };
 }
 
 export function verifyBatchSource(options: Pick<SourceOptions, 'dataset' | 'dbRoot'>, binding: BatchSource) {
@@ -88,7 +98,7 @@ export function verifyBatchSource(options: Pick<SourceOptions, 'dataset' | 'dbRo
   }
 }
 
-async function verifySourceInventory(options: SourceOptions, binding: BatchSource) {
+export async function verifySourceInventory(options: Pick<SourceOptions, 'dataset' | 'dbRoot'>, binding: BatchSource) {
   const current = await birdDatabases(options.dbRoot, []);
   if (current.databases.some(({ path }, index) => path !== binding.files[index]?.path)) {
     throw new Error('候选库清单已发生变化。请重新预检。');
@@ -121,7 +131,6 @@ export async function createBatch(options: CreateOptions) {
     const published = await publishSharedSnapshot(root, original, manifest, () => verifySourceInventory(options, binding));
     snapshot = published;
     location = { format_version: 2, snapshot_id: published.id };
-    mkdirSync(run, { mode: 0o700 });
   } else {
     mkdirSync(run, { mode: 0o700 });
     const grading = await stageSnapshot(original, join(realpathSync.native(run), 'snapshot'));
@@ -132,18 +141,28 @@ export async function createBatch(options: CreateOptions) {
     ...location, created_at: new Date().toISOString(), model, image: { tag, id },
     prompt: { version: promptVersion, text: prompt }, scorer,
     source: { dataset, databases: original.db_root }, questions: selected, snapshot: manifest,
+    ...(options.sampled && { sampled: true }),
   };
-  mkdirSync(join(run, 'questions'));
-  for (const { question_id } of selected) {
-    const directory = itemDirectory(run, question_id);
-    mkdirSync(directory);
-    mkdirSync(join(directory, 'attempts'));
+  const staging = root ? mkdtempSync(join(dirname(run), '.prepare-')) : run;
+  try {
+    mkdirSync(join(staging, 'questions'));
+    for (const { question_id } of selected) {
+      const directory = itemDirectory(staging, question_id);
+      mkdirSync(directory);
+      mkdirSync(join(directory, 'attempts'));
+    }
+    if (root && binding) await verifySourceInventory(options, binding);
+    else if (binding) verifyBatchSource(options, binding);
+    verifyStable();
+    options.beforePublish?.();
+    writeJson(join(staging, 'batch.json'), plan);
+    if (root) {
+      if (existsSync(run)) throw new Error('管理批次目录已存在。');
+      renameSync(staging, run);
+    }
+  } finally {
+    if (root) rmSync(staging, { recursive: true, force: true });
   }
-  if (root && binding) await verifySourceInventory(options, binding);
-  else if (binding) verifyBatchSource(options, binding);
-  verifyStable();
-  options.beforePublish?.();
-  writeJson(join(run, 'batch.json'), plan);
   return { run, questions: selected.length, candidate_databases: manifest.length };
 }
 
@@ -281,6 +300,13 @@ export function readBatch(run: string, files = batchFiles) {
   return { plan, items: plan.questions.map((question) => readItem(run, question, files)) };
 }
 
+export function publishedGrades(run: string) {
+  return readPlan(run).questions.filter(({ question_id }) => {
+    const result = readScore(join(itemDirectory(run, question_id), 'score'), question_id);
+    return result?.ex === 0 || result?.ex === 1;
+  }).map(({ question_id }) => question_id);
+}
+
 function closeAttempt(directory: string, status: Omit<AttemptEnd, 'at'>) {
   writeJson(join(directory, 'end.json'), { at: new Date().toISOString(), ...status });
 }
@@ -315,9 +341,10 @@ export function reconcilePublishedAttempts(run: string) {
 }
 
 export async function runBatch(run: string, answerer: Answerer,
-  { limit = Infinity, score = scoreAnswer, ordinaryHome, beforeQuestion }: {
+  { limit = Infinity, score = scoreAnswer, ordinaryHome, beforeQuestion, onGrade }: {
     limit?: number; score?: typeof scoreAnswer; ordinaryHome?: string;
     beforeQuestion?: (questionId: number) => boolean;
+    onGrade?: (questionId: number) => void;
   } = {}) {
   if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('处理上限须为正整数。');
   run = realpathSync.native(run);
@@ -333,6 +360,7 @@ export async function runBatch(run: string, answerer: Answerer,
     for (const question of plan.questions) {
       if (processed === limit) break;
       const { directory, attempts, answer, result, next } = readItem(run, question);
+      if (result && result.ex !== null) onGrade?.(question.question_id);
       const scoreDirectory = join(directory, 'score');
       const last = attempts.at(-1);
       if (result && (!last || last.end)) continue;
@@ -340,7 +368,8 @@ export async function runBatch(run: string, answerer: Answerer,
       if (last && !last.end) {
         const path = attemptDirectory(directory, last.number);
         const staged = join(path, 'score');
-        const recovered = result ?? readScore(staged, question.question_id);
+        const stagedResult = result ?? readScore(staged, question.question_id);
+        const recovered = !plan.sampled || stagedResult?.ex !== null ? stagedResult : undefined;
         if (recovered && !result) {
           verifyStable();
           renameSync(staged, scoreDirectory);
@@ -351,6 +380,7 @@ export async function runBatch(run: string, answerer: Answerer,
         if (recovered && !result) {
           processed++;
           if (recovered.ex === null) failures++;
+          else onGrade?.(question.question_id);
           continue;
         }
       }
@@ -362,6 +392,7 @@ export async function runBatch(run: string, answerer: Answerer,
       const start = performance.now();
       const elapsed = () => Math.round(performance.now() - start);
       writeJson(join(path, 'start.json'), { kind: stage, at: new Date().toISOString() });
+      let published = false;
       try {
         verifyStable();
         let prediction = answer;
@@ -386,8 +417,15 @@ export async function runBatch(run: string, answerer: Answerer,
         await score(staged, grading, question, prediction.scoring_submission, verifyStable);
         const graded = readScore(staged, question.question_id);
         if (!graded) throw new Error('评分器没有发布结果。');
+        if (plan.sampled && graded.ex === null) {
+          closeAttempt(path, { status: 'host_error', stage, code: graded.status,
+            message: 'message' in graded ? graded.message : undefined, duration_ms: elapsed() });
+          failures++;
+          continue;
+        }
         verifyStable();
         renameSync(staged, scoreDirectory);
+        published = graded.ex !== null;
         closeAttempt(path, { status: 'scored', stage, duration_ms: elapsed() });
         if (graded.ex === null) failures++;
       } catch (error) {
@@ -395,6 +433,7 @@ export async function runBatch(run: string, answerer: Answerer,
           message: error instanceof Error ? error.message : String(error), duration_ms: elapsed() });
         failures++;
       }
+      if (published) onGrade?.(question.question_id);
     }
   } finally {
     lock.close();

@@ -128,6 +128,12 @@ export function EvaluationPane({ active }: { active: boolean }) {
   const reportError = data.reportError?.batchId === batchId ? data.reportError.message : undefined;
   const detail = data.detail?.batchId === batchId && data.detail.question.questionId === expanded ? data.detail : undefined;
   const detailError = data.detailError?.batchId === batchId && data.detailError.questionId === expanded ? data.detailError.message : undefined;
+  function chooseBatch(id: string) {
+    if (id === batchId) return;
+    selectBatch(id);
+    setExpanded(undefined);
+    setCriteria(emptyFilters);
+  }
 
   return <section className="sw-page sw-evaluation" aria-label="BIRD 评测">
     <header className="sw-page-title sw-eval-action-bar">
@@ -143,11 +149,8 @@ export function EvaluationPane({ active }: { active: boolean }) {
     <div hidden={settingsOpen}>
     <div className="sw-index sw-eval-selector">
       <label className="sw-field">评测批次
-        <select aria-label="评测批次" value={selected?.batchId ?? ''} disabled={!data.batches?.batches.length} onChange={(event) => {
-          selectBatch(event.target.value);
-          setExpanded(undefined);
-          setCriteria(emptyFilters);
-        }}>
+        <select aria-label="评测批次" value={selected?.batchId ?? ''} disabled={!data.batches?.batches.length}
+          onChange={(event) => chooseBatch(event.target.value)}>
           <option value="">选择批次</option>
           {data.batches?.batches.map((batch) => <option value={batch.batchId} key={batch.batchId}>
             {batch.label}{batch.availability === 'unavailable' ? '（不可用）' : ''}
@@ -159,7 +162,7 @@ export function EvaluationPane({ active }: { active: boolean }) {
     </div>
     {active && data.batches?.configured && <EvaluationControls batch={selected} report={report} disabled={!!data.listError}
       screen={screen} onScreenChange={setScreen} settingsRevision={settingsRevision}
-      onAccepted={(id) => { selectBatch(id); data.retry(); }} />}
+      onAccepted={(id) => { chooseBatch(id); data.retry(); }} />}
     {!data.batches && !data.listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
     {data.listError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{data.listError}</p>}
     {data.batches && !data.batches.configured && <div className="sw-index sw-eval-empty">

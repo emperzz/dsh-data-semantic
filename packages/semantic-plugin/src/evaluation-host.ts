@@ -20,7 +20,7 @@ const secretKey = /(?:authorization|credential|api[_-]?key|password|secret|acces
 
 type Plan = ReturnType<typeof readPlan>;
 type Item = ReturnType<typeof readItem>;
-type Entry = { id: string; label: string; path: string; identity?: Stats; managed?: BatchRecord };
+type Entry = { id: string; label: string; path: string; identity?: Stats; managed?: BatchRecord; roundId?: string };
 type View = { kind: 'batches' } | { kind: 'report'; id: string } | { kind: 'question'; id: string; questionId: number };
 class LocationMismatch extends Error {}
 
@@ -259,16 +259,21 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
   };
 }
 
+function preparing(entry: Entry) {
+  return entry.managed?.state === 'preparing' || (!!entry.roundId && entry.managed?.state === 'prepare_failed');
+}
+
 function metadata(entry: Entry, plan?: Plan): EvaluationBatch {
   const batch = entry.managed;
   const value: EvaluationBatch = { batchId: entry.id, label: entry.label, origin: batch ? 'web' : 'cli',
-    availability: plan || batch?.state === 'preparing' ? 'available' : 'unavailable',
-    createdAt: plan?.created_at, planned: plan?.questions.length ?? batch?.planned };
+    availability: plan || preparing(entry) ? 'available' : 'unavailable',
+    createdAt: plan?.created_at, planned: plan?.questions.length ?? batch?.planned, roundId: entry.roundId };
   if (batch) {
     const actions: NonNullable<EvaluationBatch['actions']> = [];
     if (batch.state === 'ready') actions.push('start');
     if (batch.state === 'queued' || batch.state === 'running') actions.push('pause');
     if (batch.retryable && ['paused', 'interrupted', 'blocked', 'completed_with_failures'].includes(batch.state)) actions.push('resume');
+    if (entry.roundId && batch.state === 'prepare_failed' && batch.retryable) actions.push('resume');
     Object.assign(value, { controlState: batch.state, revision: batch.revision, actions, modelLabel: batch.model_label,
       activeQuestionId: batch.active_question ?? undefined, latestJobId: batch.latest_job });
   }
@@ -295,7 +300,7 @@ export class EvaluationReader {
   private managedEntries() {
     try {
       return (this.jobs?.batches() ?? []).map((managed): Entry => ({
-        id: managed.id, label: managed.label, managed, path: this.jobs!.batchPath(managed.id),
+        id: managed.id, label: managed.label, managed, path: this.jobs!.batchPath(managed.id), roundId: this.jobs!.roundId(managed.id),
       }));
     } catch { return []; }
   }
@@ -313,16 +318,26 @@ export class EvaluationReader {
       const body: unknown = await request.json().catch(() => undefined);
       if (!isRecord(body)) throw new EvaluationError('invalid_request', 400);
       const fields = (...names: string[]) => Object.keys(body).length === names.length && names.every((name) => Object.hasOwn(body, name));
-      const { action, requestId, batchId, expectedRevision, questionIds, datasetId, modelId, previewId } = body;
+      const { action, requestId, batchId, expectedRevision, questionIds, datasetId, modelId, previewId, batchSize } = body;
       if (action === 'preview' && fields('action', 'datasetId', 'modelId', 'questionIds') &&
           typeof datasetId === 'string' && typeof modelId === 'string' && Array.isArray(questionIds)) {
         return response(await this.backend().preview({ datasetId, modelId, questionIds }));
       }
+      if (typeof datasetId === 'string' && typeof modelId === 'string') {
+        if (action === 'sample-preview' && fields('action', 'datasetId', 'modelId')) {
+          return response(await this.backend().samplePreview({ datasetId, modelId }));
+        }
+        if (action === 'set-batch-size' && fields('action', 'datasetId', 'modelId', 'batchSize') && typeof batchSize === 'number') {
+          return response(this.backend().setBatchSize({ datasetId, modelId }, batchSize));
+        }
+      }
       if (typeof requestId !== 'string' || !uuidPattern.test(requestId)) throw new EvaluationError('invalid_request', 400);
-      if (action === 'create' && fields('action', 'previewId', 'requestId') && typeof previewId === 'string' && uuidPattern.test(previewId)) {
+      if ((action === 'create' || action === 'sample-confirm') && fields('action', 'previewId', 'requestId') &&
+          typeof previewId === 'string' && uuidPattern.test(previewId)) {
         const jobs = this.backend();
         await jobs.ready.catch(() => {});
-        return response(jobs.create(previewId, requestId), 202);
+        const receipt = action === 'create' ? jobs.create(previewId, requestId) : await jobs.sampleConfirm(previewId, requestId);
+        return response(receipt, 202);
       }
       if (typeof batchId === 'string' && validBatchId(batchId)) {
         if ((action === 'start' || action === 'pause' || action === 'resume') &&
@@ -364,6 +379,17 @@ export class EvaluationReader {
           models: [...(config?.models.values() ?? [])].map(({ id, label, descriptor }) => ({ id, label, protocol: descriptor.protocol })),
         } satisfies EvaluationOptions);
       }
+      if (kind === 'sampling') {
+        const datasetId = params.get('datasetId');
+        const modelId = params.get('modelId');
+        if (params.size !== 3 || !datasetId || !modelId) throw new EvaluationError('invalid_request', 400);
+        return this.backend().sampling({ datasetId, modelId }).then((data) => response(data), operationError);
+      }
+      if (kind === 'round') {
+        const id = params.get('roundId');
+        if (params.size !== 2 || !id || !uuidPattern.test(id)) throw new EvaluationError('invalid_request', 400);
+        return response(this.backend().round(id));
+      }
       if (kind === 'job' || kind === 'regrade') {
         const id = params.get('jobId');
         const questionId = params.get('questionId');
@@ -395,7 +421,7 @@ export class EvaluationReader {
     const managed = this.managedEntries();
     if (view.kind === 'batches') {
       const batches: EvaluationBatch[] = [...managed, ...entries.values()].map((entry) => {
-        if (entry.managed?.state === 'preparing') return metadata(entry);
+        if (preparing(entry)) return metadata(entry);
         try { return metadata(entry, checkedPlan(entry, registeredFiles(entry))); }
         catch (error) {
           return { ...metadata(entry), availability: 'unavailable',
@@ -407,7 +433,7 @@ export class EvaluationReader {
     const entry = entries.get(view.id) ?? managed.find(({ id }) => id === view.id);
     const notFound = () => response({ code: 'not_found', message: '未找到该评测批次或题目。' }, 404);
     if (!entry) return notFound();
-    if (view.kind === 'report' && entry.managed?.state === 'preparing') {
+    if (view.kind === 'report' && preparing(entry)) {
       return response({ batch: metadata(entry), ...projectReport([], []), observedAt: new Date().toISOString() } satisfies EvaluationReport);
     }
     try {

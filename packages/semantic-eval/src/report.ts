@@ -36,6 +36,7 @@ const knownCodes = new Set([
   'container_failed', 'host_model_unavailable', 'model_tool_limit', 'model_turn_limit', 'invalid_model_json',
   'model_transport', 'runner_relay', 'runner_startup', 'isolation_probe', 'container_protocol',
   'run_timeout', 'docker_executable_missing', 'docker_startup', 'dsh_incomplete',
+  'reference_sql_error', 'resource_limit', 'timeout', 'infrastructure_error',
   'AUTH', 'ACCOUNT_QUOTA', 'CONTENT_REFUSED', 'CONTEXT_WINDOW_EXCEEDED', 'EMPTY_RESPONSE', 'INVALID_RESPONSE',
   'MALFORMED_RESPONSE', 'PI_AI_ERROR', 'QUOTA', 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT',
 ]);
@@ -58,7 +59,7 @@ export function reportReason(item: Item, publicOnly = false) {
   if (item.state === 'infrastructure_failure' && last) {
     const code = publicOnly ? publicAttemptCode(last.code) : last.code;
     return { status: last.status, key: code ?? last.status,
-      label: code ? outcomeLabels[last.status] + ' · ' + code : outcomeLabels[last.status] };
+      label: code ? outcomeLabels[last.status] + ' · ' + (outcomeLabels[code as keyof typeof outcomeLabels] ?? code) : outcomeLabels[last.status] };
   }
   return { status: item.state, key: item.state, label: outcomeLabels[item.state] };
 }

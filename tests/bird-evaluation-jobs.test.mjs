@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, chmod, cp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -12,6 +12,8 @@ import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from
 import { modelConfig, modelFromCredential } from '../packages/semantic-eval/src/model-gateway.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { EvaluationReader } from '../packages/semantic-plugin/src/evaluation-host.ts';
+import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
+import { EvaluationRounds, roundScope } from '../packages/semantic-plugin/src/evaluation-rounds.ts';
 import { birdFixture } from './support/bird-evaluation-fixture.mjs';
 
 async function fixture(t, synthetic = false) {
@@ -67,6 +69,244 @@ async function settled(jobs, jobId) {
   }
   assert.fail('Background evaluation did not settle');
 }
+
+test('sampled confirmation reserves once, auto-starts, persists counts and requires a manual next round', async (t) => {
+  const { jobs, runRoot, restart } = await fixture(t, true);
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  jobs.setBatchSize(pair, 1);
+  const [first, conflict] = await Promise.all([jobs.samplePreview(pair), jobs.samplePreview(pair)]);
+  assert.deepEqual({ planned: first.planned, available: first.available, startsRound: first.startsRound },
+    { planned: 1, available: 2, startsRound: true });
+  assert.equal((await readdir(runRoot)).some((name) => name.startsWith('entered-')), false);
+  const commands = [first, conflict].map(({ previewId }) => [previewId, randomUUID()]);
+  const competitors = await Promise.allSettled(commands.map((command) => jobs.sampleConfirm(...command)));
+  const winner = competitors.findIndex(({ status }) => status === 'fulfilled');
+  assert.notEqual(winner, -1);
+  assert.equal(competitors[1 - winner].status, 'rejected');
+  assert.equal(competitors[1 - winner].reason.code, 'sampling_stale');
+  const receipt = competitors[winner].value;
+  jobs.setBatchSize(pair, 3);
+  assert.equal((await jobs.sampleConfirm(...commands[winner])).jobId, receipt.jobId);
+  assert.equal((await settled(jobs, receipt.jobId)).state, 'completed');
+  const { current } = await jobs.sampling(pair);
+  assert.equal(current.graded, 1);
+  assert.equal(current.latestBatch.planned, 1);
+  assert.equal(current.latestBatch.graded, 1);
+  const reopened = await restart();
+  assert.equal((await reopened.sampling(pair)).batchSize, 3);
+  const next = await reopened.samplePreview(pair);
+  assert.equal(next.planned, 1);
+  assert.equal(next.available, 1);
+  assert.equal(next.startsRound, false);
+  const last = await reopened.sampleConfirm(next.previewId, randomUUID());
+  assert.equal((await settled(reopened, last.jobId)).state, 'completed');
+  const ids = [receipt, last].flatMap(({ batchId }) => readPlan(reopened.batchPath(batchId)).questions.map(({ question_id }) => question_id));
+  assert.deepEqual(ids.sort((a, b) => a - b), [1, 37]);
+  assert.equal(reopened.round(current.roundId).graded, 2);
+  const newRound = await reopened.samplePreview(pair);
+  assert.equal(newRound.startsRound, true);
+  assert.equal(reopened.batches().length, 2);
+  const renewed = await reopened.sampleConfirm(newRound.previewId, randomUUID());
+  assert.equal((await settled(reopened, renewed.jobId)).state, 'completed');
+  assert.notEqual((await reopened.sampling(pair)).current.roundId, current.roundId);
+  assert.equal(reopened.round(current.roundId).graded, 2);
+});
+
+test('sampling opens an existing control database and allocates 1534 question IDs without overlap', async (t) => {
+  let control;
+  t.after(() => control?.close());
+  const { directory, model } = await birdFixture(t);
+  const previous = new EvaluationControl(directory);
+  previous.db.prepare(`INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job)
+    VALUES ('existing', 'Fixed batch', 1, 'fixture', 'Fixture', '{}', 'completed', 1, 'old-job')`).run();
+  previous.close();
+  control = new EvaluationControl(directory);
+  const rounds = new EvaluationRounds(control);
+  const questionIds = Array.from({ length: 1534 }, (_, index) => index * 2 + 5);
+  const source = { datasetId: 'dev', modelId: 'fixture', questionIds, model,
+    source: { digest: 'synthetic-dataset', snapshotId: 'synthetic-snapshot', files: Array(11).fill({}) } };
+  rounds.setBatchSize(source, 200);
+  const seen = new Set();
+  const sizes = [200, 200, 200, 200, 200, 200, 200, 134];
+  const scope = roundScope(source);
+  for (const [index, size] of sizes.entries()) {
+    const preview = rounds.preview(source);
+    assert.equal(preview.planned, size);
+    assert.equal(preview.available, questionIds.length - seen.size);
+    assert.equal(preview.startsRound, index === 0);
+    const data = control.preview(preview.previewId);
+    const batchId = randomUUID();
+    control.transaction(() => {
+      control.db.prepare(`INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job)
+        VALUES (?, 'Synthetic batch', ?, 'fixture', 'Fixture', '{}', 'completed', 1, 'synthetic')`).run(batchId, size);
+      rounds.allocate(data, batchId);
+      for (const id of data.questionIds) {
+        assert.equal(seen.has(id), false);
+        seen.add(id);
+        rounds.grade(batchId, id);
+        rounds.grade(batchId, id);
+      }
+    });
+  }
+  assert.deepEqual([...seen].sort((a, b) => a - b), questionIds);
+  const { current, rounds: history } = rounds.sampling(source, scope);
+  assert.equal(history.length, 1);
+  assert.equal(current.graded, 1534);
+  assert.equal(current.remaining, 0);
+  assert.equal(rounds.preview(source).startsRound, true);
+  assert.equal(control.batches().length, 9);
+  assert.equal(control.batch('existing').label, 'Fixed batch');
+});
+
+test('sampled scope tracks data contents and model descriptor across registration changes', async (t) => {
+  const f = await fixture(t, true);
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  const { jobs, config } = f;
+  jobs.setBatchSize(pair, 1);
+  const countPreview = await jobs.samplePreview(pair);
+  jobs.setBatchSize(pair, 2);
+  await assert.rejects(jobs.sampleConfirm(countPreview.previewId, randomUUID()), { code: 'sampling_stale' });
+  jobs.setBatchSize(pair, 1);
+  const dataPreview = await jobs.samplePreview(pair);
+  const original = await readFile(f.dataset, 'utf8');
+  await writeFile(f.dataset, original + '\n');
+  await assert.rejects(jobs.sampleConfirm(dataPreview.previewId, randomUUID()), { code: 'preview_stale' });
+  await writeFile(f.dataset, original);
+  const beforeInventoryChange = await jobs.samplePreview(pair);
+  const extra = join(f.dbRoot, 'extra');
+  await mkdir(extra);
+  await cp(join(f.dbRoot, 'db5', 'db5.sqlite'), join(extra, 'extra.sqlite'));
+  await assert.rejects(jobs.sampleConfirm(beforeInventoryChange.previewId, randomUUID()), { code: 'preview_stale' });
+  await assert.rejects(jobs.samplePreview(pair), { code: 'invalid_source' });
+  assert.equal(jobs.batches().length, 0);
+  await rm(extra, { recursive: true });
+  const first = await jobs.samplePreview(pair);
+  const firstJob = await jobs.sampleConfirm(first.previewId, randomUUID());
+  assert.equal((await settled(jobs, firstJob.jobId)).state, 'completed');
+  const originalRound = (await jobs.sampling(pair)).current;
+  const { snapshot_id: originalSnapshot } = readPlan(jobs.batchPath(firstJob.batchId));
+  const originalModel = config.models[0].name;
+  config.models[0].label = 'Renamed model';
+  config.datasets[0].label = 'Renamed data';
+  await f.save();
+  assert.equal((await jobs.sampling(pair)).current.roundId, originalRound.roundId);
+  config.models[0].name = originalModel + '-revision';
+  await f.save();
+  assert.equal((await jobs.sampling(pair)).current, undefined);
+  const alternate = await jobs.samplePreview(pair);
+  const otherJob = await jobs.sampleConfirm(alternate.previewId, randomUUID());
+  assert.equal((await settled(jobs, otherJob.jobId)).state, 'completed');
+  assert.equal(readPlan(jobs.batchPath(otherJob.batchId)).snapshot_id, originalSnapshot);
+  config.models[0].name = originalModel;
+  await f.save();
+  assert.equal((await jobs.sampling(pair)).current.roundId, originalRound.roundId);
+  await writeFile(f.dataset, original + '\n');
+  assert.equal((await jobs.sampling(pair)).current, undefined);
+  assert.equal((await jobs.samplePreview(pair)).startsRound, true);
+  await writeFile(f.dataset, original);
+  const beforeSnapshot = await jobs.samplePreview(pair);
+  const db = new DatabaseSync(join(f.dbRoot, 'db5', 'db5.sqlite'));
+  db.exec('UPDATE sample SET value = 123');
+  db.close();
+  await assert.rejects(jobs.sampleConfirm(beforeSnapshot.previewId, randomUUID()), { code: 'preview_stale' });
+  assert.equal((await jobs.sampling(pair)).current, undefined);
+  const changedSnapshot = await jobs.samplePreview(pair);
+  const newJob = await jobs.sampleConfirm(changedSnapshot.previewId, randomUUID());
+  assert.equal((await settled(jobs, newJob.jobId)).state, 'completed');
+  assert.notEqual(readPlan(jobs.batchPath(newJob.batchId)).snapshot_id, originalSnapshot);
+  assert.equal(jobs.round(originalRound.roundId).graded, 1);
+});
+
+test('sampled preparation and scoring failures keep the same reservation and published grades reconcile on restart', async (t) => {
+  const f = await fixture(t, true);
+  let { jobs } = f;
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  const preview = await jobs.samplePreview(pair);
+  await writeFile(join(f.runRoot, 'exit-before-prepare'), '');
+  const receipt = await jobs.sampleConfirm(preview.previewId, randomUUID());
+  await waitForFile(join(f.runRoot, 'prep-exited'));
+  await rm(join(f.runRoot, 'exit-before-prepare'));
+  jobs = await f.restart();
+  assert.equal(jobs.job(receipt.jobId).code, 'sampling_prepare_failed');
+  const roundId = jobs.roundId(receipt.batchId);
+  await assert.rejects(jobs.samplePreview(pair), { code: 'sampling_pending' });
+  assert.equal(jobs.round(roundId).remaining, 0);
+  assert.equal(jobs.round(roundId).graded, 0);
+  await utimes(join(f.dbRoot, 'db5', 'db5.sqlite'), new Date(), new Date());
+  const resume = () => jobs.change('resume', receipt.batchId, jobs.batches()[0].revision, randomUUID());
+  await writeFile(join(f.runRoot, 'null-score'), '');
+  await writeFile(join(f.runRoot, 'invalid-submission-1'), '');
+  await writeFile(join(f.runRoot, 'wrong-database-37'), '');
+  const attempted = resume();
+  assert.equal((await settled(jobs, attempted.jobId)).code, 'run_failed');
+  assert.equal(jobs.round(roundId).graded, 0);
+  assert.deepEqual(savedPredictionIds(jobs.batchPath(receipt.batchId)).sort((a, b) => a - b), [1, 37]);
+  const regraded = jobs.regrade(receipt.batchId, randomUUID(), () => ({ source: jobs.batchPath(receipt.batchId), ids: [37] }));
+  assert.equal((await settled(jobs, regraded.jobId)).state, 'completed');
+  assert.equal(jobs.round(roundId).graded, 0);
+  await rm(join(f.runRoot, 'null-score'));
+  await writeFile(join(f.runRoot, 'exit-after-score'), '');
+  resume();
+  const run = jobs.batchPath(receipt.batchId);
+  const [first] = readPlan(run).questions;
+  await waitForFile(join(run, 'questions', String(first.question_id), 'attempts', '2', 'score', 'results.json'));
+  jobs = await f.restart();
+  assert.equal(jobs.round(roundId).graded, 0);
+  await rm(join(f.runRoot, 'exit-after-score'));
+  const completed = resume();
+  assert.equal((await settled(jobs, completed.jobId)).state, 'completed');
+  assert.equal(jobs.round(roundId).graded, 2);
+  for (const [id, status] of [[1, 'invalid_submission'], [37, 'wrong_database']]) {
+    const [score] = JSON.parse(await readFile(join(run, 'questions', String(id), 'score', 'results.json'), 'utf8'));
+    assert.equal(score.status, status);
+    assert.equal(score.ex, 0);
+  }
+  const db = new DatabaseSync(join(f.runRoot, 'control.sqlite'));
+  db.prepare('UPDATE sample_questions SET graded = 0 WHERE batch_id = ? AND question_id = 1').run(receipt.batchId);
+  db.prepare("UPDATE jobs SET state = 'running' WHERE id = ?").run(completed.jobId);
+  db.prepare("UPDATE batches SET state = 'running' WHERE id = ?").run(receipt.batchId);
+  db.close();
+  jobs = await f.restart();
+  assert.equal(jobs.round(roundId).graded, 2);
+  assert.equal(jobs.job(completed.jobId).state, 'completed');
+  assert.equal(await readFile(join(f.runRoot, 'entered-1'), 'utf8'), '1');
+  assert.equal(await readFile(join(f.runRoot, 'entered-37'), 'utf8'), '1');
+  assert.equal(jobs.batches().length, 1);
+});
+
+test('sampled batches pause between questions and retry a model failure in the original batch', async (t) => {
+  const { jobs, runRoot } = await fixture(t, true);
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  const preview = await jobs.samplePreview(pair);
+  await writeFile(join(runRoot, 'hold-1'), '');
+  await writeFile(join(runRoot, 'hold-37'), '');
+  const receipt = await jobs.sampleConfirm(preview.previewId, randomUUID());
+  const run = jobs.batchPath(receipt.batchId);
+  await waitForFile(join(run, 'batch.json'));
+  const [first, second] = readPlan(run).questions.map(({ question_id }) => question_id);
+  await waitForFile(join(runRoot, 'entered-' + first));
+  const change = (action) => jobs.change(action, receipt.batchId, jobs.batches()[0].revision, randomUUID());
+  const pause = change('pause');
+  await writeFile(join(runRoot, 'release-' + first), '');
+  assert.equal((await settled(jobs, pause.jobId)).state, 'completed');
+  assert.equal(jobs.job(receipt.jobId).state, 'paused');
+  await assert.rejects(access(join(runRoot, 'entered-' + second)), { code: 'ENOENT' });
+  const roundId = jobs.roundId(receipt.batchId);
+  assert.equal(jobs.round(roundId).graded, 1);
+  await writeFile(join(runRoot, 'release-' + second), '');
+  await writeFile(join(runRoot, 'failure-' + second), '');
+  const failed = change('resume');
+  assert.equal((await settled(jobs, failed.jobId)).code, 'run_failed');
+  assert.equal(jobs.round(roundId).graded, 1);
+  await assert.rejects(jobs.samplePreview(pair), { code: 'sampling_pending' });
+  await rm(join(runRoot, 'failure-' + second));
+  const resumed = change('resume');
+  assert.equal((await settled(jobs, resumed.jobId)).state, 'completed');
+  assert.equal(jobs.round(roundId).graded, 2);
+  assert.deepEqual(jobs.batches().map(({ id }) => id), [receipt.batchId]);
+  assert.equal(await readFile(join(runRoot, 'entered-' + first), 'utf8'), '1');
+  assert.equal(await readFile(join(runRoot, 'entered-' + second), 'utf8'), '11');
+});
 
 test('preflight rejects invalid questions, changed datasets, library files and model destinations', async (t) => {
   const { dataset, dbRoot, jobs, preview, config, save, runRoot } = await fixture(t);
