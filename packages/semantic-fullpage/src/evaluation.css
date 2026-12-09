@@ -38,6 +38,9 @@
 .sw-eval-control-state { color: var(--sw-accent); }
 .sw-eval-create, .sw-eval-run-panel, .sw-eval-regrade { display: grid; gap: 12px; padding-top: 12px; border-top: 1px solid var(--sw-border); }
 .sw-eval-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.sw-eval-settings { display: grid; gap: 14px; }
+.sw-eval-settings-form { display: grid; gap: 12px; max-width: 44rem; }
+.sw-eval-settings-form input { min-width: 0; }
 .sw-eval-ids { grid-column: 1 / -1; }
 .sw-eval-ids textarea { min-width: 0; resize: vertical; }
 .sw-eval-confirm { display: grid; gap: 8px; background: var(--sw-bg); border-inline-start: 2px solid var(--sw-accent); padding: 10px 12px; }

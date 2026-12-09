@@ -1,6 +1,6 @@
 # BIRD Web 评测工作台开发交接
 
-这里是两次独立实现的入口。每次先读 [AGENTS.md](../AGENTS.md)，在仓库根目录运行 `openspec list --json`，再进入该阶段的文档。两阶段都在已有 DSH「语义工作台」的同一「评测」页交付。
+这里记录 DSH「语义工作台 → 评测」的分阶段交付。续做时先读 [AGENTS.md](../AGENTS.md)，在仓库根目录运行 `openspec list --json`，再进入该阶段的文档。
 
 ## 开发顺序
 
@@ -8,8 +8,9 @@
 | --- | --- | --- |
 | 1 | [browse-bird-evaluation-in-workbench（已归档）](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/proposal.md) · [设计](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/design.md) · [增量规格](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/specs/bird-web-evaluation/spec.md) · [任务](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/tasks.md) · [验收](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/acceptance.md) | 锁版 DSH 从工作台打开原位 CLI 批次，实时查看已发布进度和逐题诊断。[验收记录](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/verification.md) · [主规格](../openspec/specs/bird-web-evaluation/spec.md) |
 | 2 | [control-bird-evaluation-from-workbench（已归档）](../openspec/changes/archive/2026-12-09-control-bird-evaluation-from-workbench/proposal.md) · [设计](../openspec/changes/archive/2026-12-09-control-bird-evaluation-from-workbench/design.md) · [增量规格](../openspec/changes/archive/2026-12-09-control-bird-evaluation-from-workbench/specs/bird-web-evaluation/spec.md) · [任务](../openspec/changes/archive/2026-12-09-control-bird-evaluation-from-workbench/tasks.md) · [验收](../openspec/changes/archive/2026-12-09-control-bird-evaluation-from-workbench/acceptance.md) | 同页预检和创建，宿主启动、题间暂停、继续和重启恢复，离线重评和回查。[验收记录](../openspec/changes/archive/2026-12-09-control-bird-evaluation-from-workbench/verification.md) |
+| 3 | [configure-bird-evaluation-in-workbench（已归档）](../openspec/changes/archive/2026-12-09-configure-bird-evaluation-in-workbench/proposal.md) · [设计](../openspec/changes/archive/2026-12-09-configure-bird-evaluation-in-workbench/design.md) · [增量规格](../openspec/changes/archive/2026-12-09-configure-bird-evaluation-in-workbench/specs/bird-web-evaluation/spec.md) · [任务](../openspec/changes/archive/2026-12-09-configure-bird-evaluation-in-workbench/tasks.md) | 实例所有者从 Web 登记 BIRD 题集、候选数据库目录和模型，保存后可直接运行，宿主重启后继续加载。[验收记录](../openspec/changes/archive/2026-12-09-configure-bird-evaluation-in-workbench/verification.md) |
 
-第一阶段的浏览 API、稳定批次 ID 和共享报告投影是第二阶段的输入。第二阶段属于同一能力的增量，实施前确认第一阶段代码、验收记录和已同步到主规格的 `bird-web-evaluation` 已可用。归档各阶段时更新本表链接及移动后受影响的仓库内链接。每个阶段完成后按实际执行记录验收与勾选任务，发布状态、口径和运行规则最终由主规格维护。
+第一阶段的浏览 API、稳定批次 ID 和共享报告投影是第二阶段的输入。第三阶段复用第二阶段的宿主登记和批次执行器。归档各阶段时更新本表链接及移动后受影响的仓库内链接。每个阶段完成后按实际执行记录验收与勾选任务，发布状态、口径和运行规则最终由主规格维护。
 
 ## 当前基线
 

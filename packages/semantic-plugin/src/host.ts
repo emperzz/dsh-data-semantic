@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-client-connection';
-import { resolveDshHome } from '@deepseek-ai/dsh-home-paths';
+import { defaultDshHome, resolveDshHome } from '@deepseek-ai/dsh-home-paths';
 import type {} from '@deepseek-ai/dsh-plugin-manager/types';
 import type {} from '@deepseek-ai/dsh-session';
 import {
@@ -20,9 +20,11 @@ import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discove
 import { proposalBatchTool } from './proposal-batch-tool.ts';
 import { ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
 import { managedSkillsPath } from './skill-api.ts';
-import { evaluationPath } from './evaluation-api.ts';
+import { evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
 import { EvaluationReader } from './evaluation-host.ts';
 import { EvaluationJobs } from './evaluation-jobs.ts';
+import { BirdEvaluationSettings } from './evaluation-settings.ts';
+import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { sqlitePath } from './sqlite-api.ts';
 import { sqliteRequest, sqliteTools } from './sqlite-host.ts';
 import {
@@ -558,16 +560,45 @@ export function apply(ctx: Context, config: Config): void {
   }
   const schemaDir = fileURLToPath(new URL('./schema/', import.meta.url));
   const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
-  const evaluationJobs = config.evaluationConfigFile ? new EvaluationJobs(config.evaluationConfigFile, resolveDshHome(), {
-    worker: new URL('./evaluation-worker.js', import.meta.url), sqliteWorker: new URL('./sqlite-worker.js', import.meta.url),
-  }) : undefined;
-  if (evaluationJobs) ctx.effect(() => () => evaluationJobs.close());
-  const evaluation = new EvaluationReader(config.evaluationConfigFile, evaluationJobs);
+  const home = resolveDshHome();
+  const sqliteWorker = new URL('./sqlite-worker.js', import.meta.url);
+  configureEvaluationSQLiteWorker(sqliteWorker);
+  // The DSH home may use Windows short-path aliases or may not exist in an embedding.
+  const registry = config.evaluationConfigFile || join(existsSync(home) ? realpathSync.native(home) : home, 'semantic-evaluation.json');
+  let evaluationJobs: EvaluationJobs | undefined;
+  let startup: Promise<void> | undefined;
+  let stopping = false;
+  let evaluation = new EvaluationReader(config.evaluationConfigFile || undefined);
+  const activateEvaluation = async () => {
+    if (startup) return startup;
+    if (evaluationJobs?.available) return;
+    startup = (async () => {
+      if (evaluationJobs) await evaluationJobs.close();
+      if (stopping) return;
+      evaluationJobs = new EvaluationJobs(registry, home, {
+        worker: new URL('./evaluation-worker.js', import.meta.url), sqliteWorker,
+      });
+      evaluation = new EvaluationReader(registry, evaluationJobs);
+      await evaluationJobs.ready;
+    })().finally(() => { startup = undefined; });
+    return startup;
+  };
+  if (existsSync(registry)) void activateEvaluation().catch(() => {});
+  ctx.effect(() => async () => {
+    stopping = true;
+    await startup?.catch(() => {});
+    await evaluationJobs?.close();
+  });
+  const settings = new BirdEvaluationSettings(registry, home, defaultDshHome(), activateEvaluation);
+  ctx.connection.fetch.register({
+    path: '/' + evaluationSettingsPath, methods: ['GET', 'POST'], requestBody: 'buffered',
+    fetch: (request) => settings.request(request),
+  });
   ctx.connection.fetch.register({
     path: '/' + evaluationPath, methods: ['GET', 'POST'], requestBody: 'buffered',
     fetch: async (request) => request.method === 'POST' ? evaluation.operate(request) : evaluation.fetch(request),
   });
-  const sqlite = new SQLiteSources(join(resolveDshHome(), 'semantic-sqlite-source.json'), new URL('./sqlite-worker.js', import.meta.url));
+  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), sqliteWorker);
   ctx.connection.fetch.register({
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
     fetch: (request) => sqliteRequest(request, sqlite),

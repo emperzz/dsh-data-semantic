@@ -53,7 +53,8 @@ export function checkModelRequest(payload: unknown, protocol: Protocol, model: s
 
 export type Model = { protocol: Protocol; name: string; url: URL; key: string };
 export type ModelDescriptor = { protocol: Protocol; name: string; endpoint: string };
-export type ModelCredential = { kind: 'env'; variable: string } | { kind: 'dsh-ref'; file: string; ref: string };
+export type ModelCredential = { kind: 'env'; variable: string } |
+  { kind: 'dsh-ref'; file: string; ref: string; fallbackFile?: string };
 
 export function describeModel(protocol: string, name: string, endpoint: string): ModelDescriptor {
   if (protocol !== 'openai' && protocol !== 'anthropic') throw new Error('--model-protocol 必须为 openai 或 anthropic。');
@@ -82,8 +83,13 @@ function authenticatedModel({ protocol, name, endpoint }: ModelDescriptor, key: 
 }
 
 export function modelFromCredential(model: ModelDescriptor, credential: ModelCredential): Model {
-  const key = credential.kind === 'env' ? process.env[credential.variable] : referencedKey(credential.file, credential.ref);
-  return authenticatedModel(model, key);
+  if (credential.kind === 'env') return authenticatedModel(model, process.env[credential.variable]);
+  try {
+    return authenticatedModel(model, referencedKey(credential.file, credential.ref));
+  } catch (error) {
+    if (!credential.fallbackFile) throw error;
+    return authenticatedModel(model, referencedKey(credential.fallbackFile, credential.ref));
+  }
 }
 
 export function modelConfig(protocol: string, name: string, endpoint: string, credentialsFile?: string, credentialRef?: string): Model {

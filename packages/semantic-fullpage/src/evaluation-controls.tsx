@@ -7,8 +7,9 @@ export class EvaluationError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-export async function evaluationRequest<Value>(params: Record<string, string>, signal?: AbortSignal, body?: object): Promise<Value> {
-  const url = new URL(evaluationPath, document.baseURI);
+export async function evaluationRequest<Value>(params: Record<string, string>, signal?: AbortSignal, body?: object,
+  path = evaluationPath): Promise<Value> {
+  const url = new URL(path, document.baseURI);
   url.search = new URLSearchParams(params).toString();
   const response = await fetch(url, { signal, redirect: 'manual', cache: 'no-store',
     ...(body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
@@ -33,6 +34,7 @@ const states = {
 };
 const jobStates = { queued: '已排队', running: '运行中', completed: '已完成', failed: '失败', paused: '已暂停', interrupted: '已中断' };
 const screens = { report: '查看结果', regrade: '离线重评', model: '运行模型' };
+export type EvaluationScreen = keyof typeof screens;
 const errorText = (error: unknown) => error instanceof EvaluationError ? error.message : '与宿主的连接中断，请重试。';
 const activeJob = (state: EvaluationJob['state']) => state === 'queued' || state === 'running';
 const savedCommand = 'semantic-workbench.evaluation-pending';
@@ -85,10 +87,11 @@ function useJob(id?: string) {
   return { job: job?.jobId === id ? job : undefined, error };
 }
 
-export function EvaluationControls({ batch, report, disabled, onAccepted }: {
-  batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean; onAccepted: (id: string) => void;
+export function EvaluationControls({ batch, report, disabled, screen, onScreenChange, settingsRevision, onAccepted }: {
+  batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean;
+  screen: EvaluationScreen; onScreenChange: (screen: EvaluationScreen) => void; settingsRevision: number;
+  onAccepted: (id: string) => void;
 }) {
-  const [screen, setScreen] = useState<keyof typeof screens>('report');
   const [options, setOptions] = useState<EvaluationOptions>();
   const [optionsError, setOptionsError] = useState<string>();
   const [datasetId, setDataset] = useState('');
@@ -124,7 +127,9 @@ export function EvaluationControls({ batch, report, disabled, onAccepted }: {
     }
     void readOptions();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [screen]);
+  }, [screen, settingsRevision]);
+
+  useEffect(() => { setPreview(undefined); }, [settingsRevision]);
 
   useEffect(() => {
     setConfirm(undefined);
@@ -199,8 +204,8 @@ export function EvaluationControls({ batch, report, disabled, onAccepted }: {
   return <section className="sw-index sw-eval-controls" aria-label="评测操作">
     <div className="sw-eval-action-bar">
       <div className="sw-eval-actions" role="group" aria-label="评测操作入口">
-        {(Object.keys(screens) as (keyof typeof screens)[]).map((mode) => <Button key={mode} size="sm" type="button"
-          aria-pressed={screen === mode} variant={screen === mode ? undefined : 'outline'} onClick={() => setScreen(mode)}>
+        {(Object.keys(screens) as EvaluationScreen[]).map((mode) => <Button key={mode} size="sm" type="button"
+          aria-pressed={screen === mode} variant={screen === mode ? undefined : 'outline'} onClick={() => onScreenChange(mode)}>
           {screens[mode]}
         </Button>)}
       </div>
@@ -235,7 +240,7 @@ export function EvaluationControls({ batch, report, disabled, onAccepted }: {
       </div>}
       {optionsError && <p className="sw-error" role="alert">{optionsError}</p>}
       {!options && !optionsError && <p role="status">正在读取评测配置…</p>}
-      {options && (!options.datasets.length || !options.models.length) && <p>请在宿主配置中登记评测数据集与模型。</p>}
+      {options && (!options.datasets.length || !options.models.length) && <p>请在「评测设置」中登记数据集和模型。</p>}
       {options && !options.available && <p role="status">评测后台暂不可用。</p>}
       {options && !!options.datasets.length && !!options.models.length && <form className="sw-eval-create" onSubmit={preflight}>
         <h3>新建固定批次</h3>

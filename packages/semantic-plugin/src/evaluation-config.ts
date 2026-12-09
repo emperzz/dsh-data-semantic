@@ -41,14 +41,18 @@ function modelCredential(value: unknown): ModelCredential {
       return { kind: 'env', variable: value.variable };
     }
     if (value.kind === 'dsh-ref' && typeof value.ref === 'string' && /^[A-Z0-9_]+$/u.test(value.ref)) {
-      return { kind: 'dsh-ref', file: evaluationLocalPath(value.file), ref: value.ref };
+      return { kind: 'dsh-ref', file: evaluationLocalPath(value.file), ref: value.ref,
+        ...(value.fallbackFile !== undefined && { fallbackFile: evaluationLocalPath(value.fallbackFile) }) };
     }
   }
   throw new Error('Invalid model credential source');
 }
 
 export function managedEvaluationConfig(file: string, home: string) {
-  const raw = readEvaluationConfig(file);
+  return parseManagedEvaluationConfig(readEvaluationConfig(file), home);
+}
+
+export function parseManagedEvaluationConfig(raw: ReturnType<typeof readEvaluationConfig>, home: string) {
   const runRoot = raw.runRoot === undefined ? join(realpathSync.native(home), 'semantic-eval') : evaluationLocalPath(raw.runRoot);
   const datasets = options(raw.datasets, (entry, id, label): Dataset => ({
     id, label, datasetFile: evaluationLocalPath(entry.datasetFile), dbRoot: evaluationLocalPath(entry.dbRoot),

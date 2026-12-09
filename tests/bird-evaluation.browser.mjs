@@ -129,6 +129,89 @@ async function theme(page, scheme) {
   await settings.waitFor({ state: 'hidden' });
 }
 
+test('locked DSH saves BIRD settings from a fresh browser and loads them after restart', { timeout: 300_000 }, async (t) => {
+  const fixture = await birdFixture(t);
+  const { home, start } = await hostFixture(t);
+  const key = 'browser-evaluation-reference-sentinel';
+  const registry = join(home, 'semantic-evaluation.json');
+  await writeFile(join(home, '.credentials.yaml'), 'version: 1\nrefs:\n  MINIMAX_CN_API_KEY: ' + key + '\n');
+  const model = await proposalModel(t, {});
+  const environment = { DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key' };
+  let host = start(0, environment);
+  let url = await host.ready;
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ locale: 'en-US' });
+    const page = await context.newPage();
+    let view = await openEvaluation(page, url);
+    const settingsUrl = () => new URL(api + '-settings', url).href;
+    const readSettings = async () => (await page.request.get(settingsUrl())).json();
+    const post = (body) => page.request.post(settingsUrl(), { data: body, maxRedirects: 0 });
+    await view.getByRole('button', { name: '评测设置', exact: true }).click();
+    const settings = view.getByRole('region', { name: '评测设置' });
+    const initial = await readSettings();
+    assert.doesNotMatch(JSON.stringify(initial), new RegExp(key, 'u'));
+    const draft = { revision: initial.revision, datasetFile: fixture.dataset, dbRoot: fixture.dbRoot, modelId: 'minimax-cn' };
+    const guest = await browser.newContext();
+    try {
+      const result = await guest.request.post(settingsUrl(), { data: draft, maxRedirects: 0 });
+      assert.ok([302, 401, 403].includes(result.status()));
+    } finally { await guest.close(); }
+    assert.equal((await post({ ...draft, endpoint: 'https://other.invalid' })).status(), 400);
+    assert.equal((await post({ ...draft, datasetFile: 'relative.json' })).status(), 422);
+    await assert.rejects(readFile(registry), { code: 'ENOENT' });
+
+    await settings.getByLabel('题集文件', { exact: true }).fill(fixture.dataset);
+    await settings.getByLabel('候选数据库目录', { exact: true }).fill(fixture.dbRoot);
+    await settings.getByLabel('评测模型', { exact: true }).selectOption('minimax-cn');
+    await settings.getByRole('button', { name: '保存设置' }).click();
+    await settings.getByText('2 题 · 11 个候选库', { exact: true }).waitFor();
+    const saved = await readFile(registry, 'utf8');
+    assert.doesNotMatch(saved, new RegExp(key, 'u'));
+    assert.equal((await post(draft)).status(), 409);
+    assert.equal(await readFile(registry, 'utf8'), saved);
+
+    await settings.getByRole('button', { name: '去运行模型' }).click();
+    await view.getByLabel('数据集', { exact: true }).selectOption('bird-dev-web');
+    await view.getByLabel('模型', { exact: true }).selectOption('minimax-cn');
+    await view.getByLabel('题号', { exact: true }).fill('37,1');
+    await view.getByRole('button', { name: '预检', exact: true }).click();
+    await view.getByText('2 题 · 11 个候选库', { exact: true }).waitFor();
+    const image = await localAnswerImage().catch(() => undefined);
+    if (image) {
+      const received = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      await page.route('**/' + api, async (route) => {
+        if (route.request().method() !== 'POST' || route.request().postDataJSON().action !== 'create') return route.continue();
+        const response = await route.fetch();
+        received.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      });
+      try {
+        await view.getByRole('button', { name: '创建批次', exact: true }).click();
+        await received.promise;
+        await view.getByRole('button', { name: '评测设置', exact: true }).click();
+        await view.getByRole('button', { name: '返回评测', exact: true }).click();
+      } finally { release.resolve(); }
+      await view.getByRole('button', { name: '启动模型答题', exact: true }).waitFor({ timeout: 30_000 });
+      assert.equal(await view.getByText('宿主回执待确认。', { exact: true }).count(), 0);
+    }
+    await host.stop();
+    host = start(0, environment);
+    url = await host.ready;
+    const reopened = await browser.newContext({ locale: 'en-US' });
+    const restartedPage = await reopened.newPage();
+    view = await openEvaluation(restartedPage, url, false);
+    await view.getByRole('button', { name: '评测设置', exact: true }).click();
+    assert.equal(await view.getByLabel('题集文件', { exact: true }).inputValue(), fixture.dataset);
+    if (image) assert.equal((await (await restartedPage.request.get(new URL(api + '?view=batches', url).href)).json()).batches[0].controlState, 'ready');
+  } finally {
+    await browser.close();
+    await host.stop();
+  }
+});
+
 test('locked DSH continues and pauses managed batches across page and host lifetimes', { timeout: 420_000 }, async (t) => {
   const image = await localAnswerImage().catch(() => undefined);
   if (!image) return t.skip('Local locked BIRD image unavailable');
@@ -358,7 +441,7 @@ test('locked DSH shows setup guidance for missing and empty evaluation registrie
     const view = await openEvaluation(page, await empty.ready, false);
     await view.getByText('没有登记批次', { exact: true }).waitFor();
     await view.getByRole('button', { name: '运行模型', exact: true }).click();
-    await view.getByText('请在宿主配置中登记评测数据集与模型。', { exact: true }).waitFor();
+    await view.getByText('请在「评测设置」中登记数据集和模型。', { exact: true }).waitFor();
   } finally { await browser.close(); }
 });
 

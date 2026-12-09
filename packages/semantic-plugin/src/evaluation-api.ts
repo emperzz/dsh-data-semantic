@@ -2,6 +2,15 @@ import type { projectAttempts, projectEvidence, projectReport } from '../../sema
 import type { BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
 
 export const evaluationPath = 'api/semantic-workbench.evaluation';
+export const evaluationSettingsPath = 'api/semantic-workbench.evaluation-settings';
+export type EvaluationSettings = {
+  revision: string;
+  datasetFile: string;
+  dbRoot: string;
+  modelId: string;
+  models: { id: string; label: string; credentialReady: boolean }[];
+  counts?: { questions: number; databases: number };
+};
 export type EvaluationBatch = {
   batchId: string;
   label: string;

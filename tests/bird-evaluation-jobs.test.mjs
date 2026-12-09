@@ -113,6 +113,18 @@ test('an explicit credential reference wins over the CLI default only for the se
   assert.equal(modelConfig(model.protocol, model.name, model.endpoint, file, 'SELECTED_KEY').key, 'cli-fixture-key');
 });
 
+test('a model credential uses the instance reference as soon as it is available', async (t) => {
+  const { directory, model } = await birdFixture(t);
+  const file = join(directory, 'instance.yaml');
+  const fallbackFile = join(directory, 'default.yaml');
+  const ref = 'SELECTED_KEY';
+  const reference = { kind: 'dsh-ref', file, fallbackFile, ref };
+  await writeFile(fallbackFile, 'version: 1\nrefs:\n  SELECTED_KEY: default-fixture-key\n');
+  assert.equal(modelFromCredential(model, reference).key, 'default-fixture-key');
+  await writeFile(file, 'version: 1\nrefs:\n  SELECTED_KEY: instance-fixture-key\n');
+  assert.equal(modelFromCredential(model, reference).key, 'instance-fixture-key');
+});
+
 test('legacy-only configuration uses the canonical DSH home for the default run root', async (t) => {
   let jobs;
   t.after(() => jobs?.close());

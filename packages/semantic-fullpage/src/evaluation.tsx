@@ -3,7 +3,8 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
 import { type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
   type EvaluationReport, type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
-import { EvaluationControls, EvaluationError, evaluationRequest as request } from './evaluation-controls.tsx';
+import { EvaluationControls, EvaluationError, evaluationRequest as request, type EvaluationScreen } from './evaluation-controls.tsx';
+import { EvaluationSettingsPane } from './evaluation-settings.tsx';
 
 const pollMs = 5_000;
 const missing = '未取得';
@@ -115,6 +116,9 @@ const filterKeys = Object.keys(filters) as Filter[];
 const emptyFilters = { target: '', difficulty: '', verdict: '', reason: '' };
 
 export function EvaluationPane({ active }: { active: boolean }) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsRevision, setSettingsRevision] = useState(0);
+  const [screen, setScreen] = useState<EvaluationScreen>('report');
   const [batchId, selectBatch] = useSelection('evaluation-batch');
   const [criteria, setCriteria] = useState(emptyFilters);
   const [expanded, setExpanded] = useState<number>();
@@ -126,7 +130,17 @@ export function EvaluationPane({ active }: { active: boolean }) {
   const detailError = data.detailError?.batchId === batchId && data.detailError.questionId === expanded ? data.detailError.message : undefined;
 
   return <section className="sw-page sw-evaluation" aria-label="BIRD 评测">
-    <header className="sw-page-title"><h2>BIRD 评测</h2></header>
+    <header className="sw-page-title sw-eval-action-bar">
+      <h2>BIRD 评测</h2>
+      <Button size="sm" type="button" variant="outline" onClick={() => setSettingsOpen((open) => !open)}>
+        {settingsOpen ? '返回评测' : '评测设置'}
+      </Button>
+    </header>
+    {settingsOpen && active && <EvaluationSettingsPane onSaved={() => {
+      setSettingsRevision((value) => value + 1);
+      data.retry();
+    }} onRun={() => { setScreen('model'); setSettingsOpen(false); }} />}
+    <div hidden={settingsOpen}>
     <div className="sw-index sw-eval-selector">
       <label className="sw-field">评测批次
         <select aria-label="评测批次" value={selected?.batchId ?? ''} disabled={!data.batches?.batches.length} onChange={(event) => {
@@ -144,20 +158,22 @@ export function EvaluationPane({ active }: { active: boolean }) {
       {selected && <small className="sw-field-description">{selected.origin === 'cli' ? 'CLI 批次' : '工作台批次'} · {selected.createdAt ? date(selected.createdAt) : selected.batchId}</small>}
     </div>
     {active && data.batches?.configured && <EvaluationControls batch={selected} report={report} disabled={!!data.listError}
+      screen={screen} onScreenChange={setScreen} settingsRevision={settingsRevision}
       onAccepted={(id) => { selectBatch(id); data.retry(); }} />}
     {!data.batches && !data.listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
     {data.listError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{data.listError}</p>}
     {data.batches && !data.batches.configured && <div className="sw-index sw-eval-empty">
-      <h3>尚未配置评测</h3><p>在宿主设置中指定评测登记文件并重载实例。开发环境可以设置 <code>SEMANTIC_EVAL_CONFIG</code>。</p>
+      <h3>尚未配置评测</h3><p>打开「评测设置」登记 BIRD 数据集和模型。</p>
     </div>}
     {data.batches?.configured && !data.batches.batches.length && <div className="sw-index sw-eval-empty">
-      <h3>没有登记批次</h3><p>将 CLI 批次的原位置添加到评测登记文件并重载实例。</p>
+      <h3>没有登记批次</h3><p>选择「运行模型」创建批次。也可以在宿主登记已有 CLI 批次。</p>
     </div>}
     {Boolean(data.batches?.batches.length) && !selected && <p className="sw-loading">选择一个批次以查看进度和逐题记录。</p>}
     {selected && !report && !(reportError || data.listError) && <p className="sw-loading" role="status">正在读取批次报告…</p>}
     {reportError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{reportError}</p>}
     {selected && report && selected.controlState !== 'preparing' && <Report report={report} criteria={criteria} onFilter={setCriteria} expanded={expanded}
       onExpand={setExpanded} detail={detail} detailError={detailError} retry={data.retry} />}
+    </div>
   </section>;
 }
 

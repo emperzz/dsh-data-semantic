@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -14,6 +14,68 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
 import { atomic, branded, brand, condition, group, id, seedMetrics } from './support/metric-discovery.mjs';
+import { birdFixture } from './support/bird-evaluation-fixture.mjs';
+import { createBatch } from '../packages/semantic-eval/src/batch.ts';
+
+test('only the owner can add BIRD settings while preserving an existing registry', async (t) => {
+  const { connection, shared, mount } = await setup(t);
+  const fixture = await birdFixture(t);
+  await createBatch(fixture);
+  const file = join(await realpath(fixture.directory), 'evaluation.json');
+  const registry = { version: 1, runRoot: join(fixture.directory, 'managed'),
+    legacyBatches: [{ id: 'legacy-original', label: 'Original', path: fixture.run }],
+    datasets: [{ id: 'bird-dev-web', label: 'Existing', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
+    models: [{ id: 'registered', label: 'Registered', ...fixture.model,
+      credential: { kind: 'dsh-ref', file: join(fixture.directory, '.credentials.yaml'), ref: 'REGISTERED' } }],
+  };
+  await writeFile(file, JSON.stringify(registry));
+  await writeFile(registry.runRoot, 'blocked run directory');
+  const fixtureCred = 'saved-secret-sentinel';
+  await writeFile(registry.models[0].credential.file, 'version: 1\nrefs:\n  REGISTERED: ' + fixtureCred + '\n');
+  await mount({ evaluationConfigFile: file }).await();
+  const path = 'http://127.0.0.1/api/semantic-workbench.evaluation-settings';
+  const request = (body, peer = connection.browserPeer) => shared.fetch(new Request(path, body && {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), peer);
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  const readLegacy = async () => {
+    const report = await shared.fetch(new Request(
+      'http://127.0.0.1/api/semantic-workbench.evaluation?view=report&batchId=legacy-original'), connection.browserPeer);
+    assert.equal(report.status, 200);
+    return (await report.json()).rows.map(({ questionId }) => questionId);
+  };
+  const get = await request();
+  assert.equal(get.status, 200);
+  const original = await get.json();
+  assert.equal((await request(undefined, guest)).status, 403);
+  assert.equal(original.models.find(({ id }) => id === 'registered').credentialReady, true);
+  const input = { revision: original.revision, datasetFile: fixture.dataset, dbRoot: fixture.dbRoot, modelId: 'registered' };
+  assert.equal((await request(input, guest)).status, 403);
+  assert.equal((await request({ ...input, modelId: 'unregistered' })).status, 422);
+  assert.equal((await request({ ...input, dbRoot: fixture.directory + '/missing' })).status, 422);
+  const invalidDb = join(fixture.dbRoot, 'db10', 'db10.sqlite');
+  const originalDb = await readFile(invalidDb);
+  await writeFile(invalidDb, Buffer.concat([originalDb.subarray(0, 16), Buffer.alloc(112)]));
+  assert.equal((await request(input)).status, 422);
+  await writeFile(invalidDb, originalDb);
+  assert.equal((await request(input)).status, 503);
+  assert.equal(await readFile(file, 'utf8'), JSON.stringify(registry));
+  await unlink(registry.runRoot);
+  const attempts = await Promise.all([request(input), request(input)]);
+  assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 409]);
+  const result = attempts.find(({ status }) => status === 200);
+  const saved = await result.text();
+  assert.doesNotMatch(saved, new RegExp(fixtureCred, 'u'));
+  assert.deepEqual(JSON.parse(saved).counts, { questions: 2, databases: 11 });
+  const updated = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(updated.runRoot, registry.runRoot);
+  assert.deepEqual(updated.legacyBatches, registry.legacyBatches);
+  assert.deepEqual(updated.models, registry.models);
+  assert.deepEqual(updated.datasets[0], registry.datasets[0]);
+  assert.equal(updated.datasets.length, 2);
+  assert.deepEqual(await readLegacy(), [37, 1]);
+  assert.equal((await request(input)).status, 409);
+});
 
 test('metric discovery serves the same read-only receipt to the workbench and a DSH session', async (t) => {
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
@@ -130,7 +192,7 @@ async function setup(t) {
   const shared = connection.createSharedFetchHandler('/api');
   return {
     catalogRoot, connection, shared, tools: root.get('tools'),
-    mount: () => root.plugin(workbench, { catalogRoot }),
+    mount: (options = {}) => root.plugin(workbench, { catalogRoot, ...options }),
   };
 }
 
