@@ -40,7 +40,11 @@ export function scoringQuestions(data: unknown): ScoringQuestion[] {
 }
 
 export function loadDataset(file: string): { prompts: { question: string }[]; questions: ScoringQuestion[] } {
-  const data = parseJson(readText(file));
+  return parseDataset(readText(file));
+}
+
+export function parseDataset(text: string): { prompts: { question: string }[]; questions: ScoringQuestion[] } {
+  const data = parseJson(text);
   if (!Array.isArray(data)) throw new Error('BIRD Dev 必须是 JSON 数组。');
   const prompts = data.map((value: unknown, index) => {
     if (!isRecord(value) || typeof value.question !== 'string' || !value.question.trim()) {

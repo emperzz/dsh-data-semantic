@@ -140,7 +140,40 @@ $env:SEMANTIC_EVAL_CONFIG = 'D:\BirdRuns\evaluation.json'
 npm run dev
 ```
 
-用实例所有者身份打开「语义工作台 → 评测」，选择批次，通过「刷新评测」读取最新结果，也可以保持该页打开等待自动刷新。将登记文件、批次和 DSH 启动地址保存在操作者的私有位置。浏览接口与下一阶段的交接见 [BIRD Web 评测路线图](docs/bird-web-evaluation-roadmap.md#开发顺序)。
+用实例所有者身份打开「语义工作台 → 评测」，选择批次，通过「刷新评测」读取最新结果，也可以保持该页打开等待自动刷新。将登记文件、批次和 DSH 启动地址保存在操作者的私有位置。规格和验收入口见 [BIRD Web 评测路线图](docs/bird-web-evaluation-roadmap.md#开发顺序)。
+
+### 从工作台运行和重评 BIRD 批次
+
+在同一个 JSON 登记文件中加入宿主允许使用的数据集和模型。路径均为宿主绝对路径。可以保留现有的 CLI 登记。省略 `runRoot` 时使用实例的 `<DSH_HOME>/semantic-eval`。为控制库和 11 个 SQLite 快照准备操作者私有的本地磁盘，宿主重启后继续使用原目录。先按[单题评测](#用受限-dsh-headless-答一道题)准备锁版答题镜像。
+
+~~~json
+{
+  "version": 1,
+  "legacyBatches": [],
+  "runRoot": "D:/BirdRuns/workbench",
+  "datasets": [
+    {
+      "id": "bird-dev", "label": "BIRD Dev",
+      "datasetFile": "D:/GitRepo/bird/dev/dev_20240627/dev.json",
+      "dbRoot": "D:/GitRepo/bird/dev/dev_20240627/dev_databases/dev_databases"
+    }
+  ],
+  "models": [
+    {
+      "id": "minimax", "label": "MiniMax M3.1 Flash",
+      "protocol": "anthropic", "name": "MiniMax-M3.1-Flash",
+      "endpoint": "https://api.minimaxi.com/anthropic/v1/messages",
+      "credential": { "kind": "env", "variable": "BIRD_MODEL_API_KEY" }
+    }
+  ]
+}
+~~~
+
+在宿主启动环境中设置示例所选的凭据变量。也可以将 `credential` 写为 `{"kind":"dsh-ref","file":"C:/path/to/.credentials.yaml","ref":"MINIMAX_CN_API_KEY"}`，使用现有 DSH 凭据文件中的指定引用。`endpoint` 填写完整 HTTPS 流式接口。按[浏览 BIRD 批次](#在工作台浏览-bird-批次)一节的方式启动 DSH。
+
+进入「运行模型」，选择数据集与模型，输入用逗号或换行分隔的有序题号。预检显示题数和候选库数，有效期 10 分钟。创建在宿主后台复制快照。批次显示「待启动」后，通过「启动模型答题」确认真正的模型调用。暂停在当前题结束后生效。宿主重启后可找回原批次并显式继续，有已保存预测的题会优先补评，未保存预测的题可能再次请求模型。
+
+进入「离线重评」可使用当次受理时已保存的预测与原位快照，查看独立结果。该操作可用于管理批次及已登记的 CLI 批次。重评记录存储在 `runRoot` 的 `regrades` 目录下，管理批次存储在 `batches` 目录下，任务和回执存储在 `control.sqlite`。为保留可恢复记录，请保留这些目录及数据库文件。
 
 ## 提案与审阅
 

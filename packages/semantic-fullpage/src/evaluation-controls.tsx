@@ -1,0 +1,287 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
+import { evaluationPath, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
+  type EvaluationRegrade, type EvaluationReport } from '../../semantic-plugin/src/evaluation-api.ts';
+
+export class EvaluationError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+export async function evaluationRequest<Value>(params: Record<string, string>, signal?: AbortSignal, body?: object): Promise<Value> {
+  const url = new URL(evaluationPath, document.baseURI);
+  url.search = new URLSearchParams(params).toString();
+  const response = await fetch(url, { signal, redirect: 'manual', cache: 'no-store',
+    ...(body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  if (response.type === 'opaqueredirect' || [302, 401, 403].includes(response.status)) {
+    throw new EvaluationError(401, '评测访问已失效，请重新进入 DSH。');
+  }
+  if (!response.ok) {
+    const error: { message?: unknown } | undefined = await response.json().catch(() => undefined);
+    throw new EvaluationError(response.status, typeof error?.message === 'string' ? error.message : '评测宿主暂时不可用。');
+  }
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    throw new EvaluationError(401, '评测访问已失效，请重新进入 DSH。');
+  }
+  return response.json();
+}
+
+const states = {
+  preparing: '正在准备批次', ready: '待启动', prepare_failed: '批次准备失败',
+  queued: '已排队', running: '正在运行', pause_requested: '当前题收尾后暂停', paused: '已暂停',
+  completed: '已完成', completed_with_failures: '已结束，有基础设施失败', interrupted: '宿主已中断', blocked: '运行受阻',
+};
+const jobStates = { queued: '已排队', running: '运行中', completed: '已完成', failed: '失败', paused: '已暂停', interrupted: '已中断' };
+const screens = { report: '查看结果', regrade: '离线重评', model: '运行模型' };
+const errorText = (error: unknown) => error instanceof EvaluationError ? error.message : '与宿主的连接中断，请重试。';
+const activeJob = (state: EvaluationJob['state']) => state === 'queued' || state === 'running';
+const savedCommand = 'semantic-workbench.evaluation-pending';
+
+type Command =
+  { action: 'create'; previewId: string } |
+  { action: 'start' | 'pause' | 'resume'; batchId: string; expectedRevision: number } |
+  { action: 'regrade'; batchId: string };
+type PendingCommand = Command & { requestId: string };
+
+function pendingCommand(): PendingCommand | undefined {
+  try { return JSON.parse(sessionStorage.getItem(savedCommand) ?? 'null') ?? undefined; }
+  catch { return undefined; }
+}
+
+function useJob(id?: string) {
+  const [job, setJob] = useState<EvaluationJob>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (!id) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let fetching = false;
+    async function read() {
+      clearTimeout(timer);
+      if (!id || fetching || document.hidden || controller.signal.aborted) return;
+      fetching = true;
+      let again = true;
+      try {
+        const next = await evaluationRequest<EvaluationJob>({ view: 'job', jobId: id }, controller.signal);
+        again = activeJob(next.state);
+        setJob(next);
+        setError(undefined);
+      } catch (failure) {
+        if (!controller.signal.aborted) setError(errorText(failure));
+        if (failure instanceof EvaluationError && [401, 404].includes(failure.status)) again = false;
+      } finally {
+        fetching = false;
+        if (again && !document.hidden && !controller.signal.aborted) timer = setTimeout(read, 2000);
+      }
+    }
+    void read();
+    document.addEventListener('visibilitychange', read);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', read);
+    };
+  }, [id]);
+  return { job: job?.jobId === id ? job : undefined, error };
+}
+
+export function EvaluationControls({ batch, report, disabled, onAccepted }: {
+  batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean; onAccepted: (id: string) => void;
+}) {
+  const [screen, setScreen] = useState<keyof typeof screens>('report');
+  const [options, setOptions] = useState<EvaluationOptions>();
+  const [optionsError, setOptionsError] = useState<string>();
+  const [datasetId, setDataset] = useState('');
+  const [modelId, setModel] = useState('');
+  const [ids, setIds] = useState('');
+  const [preview, setPreview] = useState<EvaluationPreview>();
+  const [confirm, setConfirm] = useState<'start' | 'resume'>();
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(pendingCommand);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const [regradeSelection, setRegradeSelection] = useState<{ batchId: string; jobId: string }>();
+  const [regraded, setRegraded] = useState<EvaluationRegrade>();
+  const control = useJob(batch?.latestJobId);
+  const regrades = report?.batch.regrades ?? [];
+  const regradeId = (regradeSelection?.batchId === batch?.batchId && regradeSelection?.jobId) || regrades[0]?.jobId;
+  const offline = useJob(screen === 'regrade' ? regradeId : undefined);
+  const predictions = report?.rows.filter(({ predictionSaved }) => predictionSaved).length ?? 0;
+
+  useEffect(() => {
+    if (screen !== 'model') return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function readOptions() {
+      try {
+        const value = await evaluationRequest<EvaluationOptions>({ view: 'options' }, controller.signal);
+        setOptions(value);
+        setOptionsError(undefined);
+        if (!value.available && !controller.signal.aborted) timer = setTimeout(readOptions, 2000);
+      } catch (failure) {
+        if (!controller.signal.aborted) setOptionsError(errorText(failure));
+      }
+    }
+    void readOptions();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [screen]);
+
+  useEffect(() => {
+    setConfirm(undefined);
+  }, [batch?.batchId]);
+
+  useEffect(() => {
+    if (screen !== 'regrade' || !offline.job?.result) return;
+    const controller = new AbortController();
+    void evaluationRequest<EvaluationRegrade>({ view: 'regrade', jobId: offline.job.jobId }, controller.signal)
+      .then(setRegraded, (failure) => { if (!controller.signal.aborted) setError(errorText(failure)); });
+    return () => controller.abort();
+  }, [offline.job, screen]);
+
+  async function run(action: () => Promise<void>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError(undefined);
+    try { await action(); }
+    catch (failure) { setError(errorText(failure)); }
+    finally { setBusy(false); inFlight.current = false; }
+  }
+
+  function preflight(event: FormEvent) {
+    event.preventDefault();
+    void run(async () => {
+      setPreview(undefined);
+      const fields = ids.trim().split(/\s*[,\n，]\s*/u);
+      if (fields.some((value) => !/^[0-9]+$/u.test(value) || !Number.isSafeInteger(Number(value)))) {
+        throw new EvaluationError(400, '请输入非负整数题号，以逗号或换行分隔。');
+      }
+      const data = await evaluationRequest<EvaluationPreview>({}, undefined, {
+        action: 'preview', datasetId, modelId, questionIds: fields.map(Number),
+      });
+      setPreview(data);
+    });
+  }
+
+  function submit(command: Command | PendingCommand) {
+    void run(async () => {
+      const submission = 'requestId' in command ? command : { ...command, requestId: crypto.randomUUID() };
+      function clear() {
+        setPending(undefined);
+        try { sessionStorage.removeItem(savedCommand); } catch { /* The in-memory request ID still works. */ }
+      }
+      setPending(submission);
+      try { sessionStorage.setItem(savedCommand, JSON.stringify(submission)); } catch { /* Storage can be disabled. */ }
+      try {
+        const receipt = await evaluationRequest<EvaluationJob>({}, undefined, submission);
+        clear();
+        setConfirm(undefined);
+        if (receipt.action === 'create') setPreview(undefined);
+        if (receipt.action === 'regrade') setRegradeSelection({ batchId: receipt.batchId, jobId: receipt.jobId });
+        onAccepted(receipt.batchId);
+      } catch (failure) {
+        if (failure instanceof EvaluationError && failure.status !== 401 && failure.status < 500) {
+          clear();
+          if (submission.action === 'create') setPreview(undefined);
+          if ('batchId' in submission && failure.status === 409) onAccepted(submission.batchId);
+        }
+        throw failure;
+      }
+    });
+  }
+
+  function issue(action: 'start' | 'pause' | 'resume') {
+    if (batch?.revision !== undefined) submit({ action, batchId: batch.batchId, expectedRevision: batch.revision });
+  }
+
+  const locked = disabled || busy || !!pending;
+  const actions = batch?.availability === 'available' ? batch.actions ?? [] : [];
+  return <section className="sw-index sw-eval-controls" aria-label="评测操作">
+    <div className="sw-eval-action-bar">
+      <div className="sw-eval-actions" role="group" aria-label="评测操作入口">
+        {(Object.keys(screens) as (keyof typeof screens)[]).map((mode) => <Button key={mode} size="sm" type="button"
+          aria-pressed={screen === mode} variant={screen === mode ? undefined : 'outline'} onClick={() => setScreen(mode)}>
+          {screens[mode]}
+        </Button>)}
+      </div>
+      {batch?.controlState && <p className="sw-eval-control-state" role="status">
+        <strong>{states[batch.controlState]}</strong>
+        {batch.activeQuestionId !== undefined && <> · 题目 #{batch.activeQuestionId}</>}
+        {batch.controlState === 'preparing' && <> · {batch.planned} 题</>}
+      </p>}
+    </div>
+    {control.job?.message && <p className="sw-error" role="alert">{control.job.message}</p>}
+    {(error || control.error) && <p className="sw-error" role="alert">{error ?? control.error}</p>}
+    {pending && <div className="sw-eval-actions">
+      <Button type="button" variant="outline" size="sm" disabled={busy || disabled} onClick={() => submit(pending)}>重试上次提交</Button>
+      <small>宿主回执待确认。</small>
+    </div>}
+    {screen === 'model' && <>
+      {batch?.origin === 'web' && <div className="sw-eval-run-panel">
+        <p><strong>{batch.modelLabel}</strong> · {batch.planned} 题</p>
+        <div className="sw-eval-actions">
+          {actions.includes('start') && <Button size="sm" disabled={locked} onClick={() => setConfirm('start')}>启动模型答题</Button>}
+          {actions.includes('pause') && <Button size="sm" disabled={locked} onClick={() => issue('pause')}>暂停</Button>}
+          {actions.includes('resume') && <Button size="sm" disabled={locked} onClick={() => setConfirm('resume')}>继续运行</Button>}
+        </div>
+        {confirm && actions.includes(confirm) && <div className="sw-eval-confirm">
+          <p>{confirm === 'start' ? '启动后，宿主将使用所选模型答题，页面关闭后仍会继续。' :
+            '继续会处理尚未完成的题目。中断前已发送请求且未保存预测的题目，可能再次请求模型。'}</p>
+          <div className="sw-eval-actions">
+            <Button size="sm" disabled={locked} onClick={() => issue(confirm)}>确认{confirm === 'start' ? '启动' : '继续'}</Button>
+            <Button size="sm" variant="outline" onClick={() => setConfirm(undefined)}>取消</Button>
+          </div>
+        </div>}
+      </div>}
+      {optionsError && <p className="sw-error" role="alert">{optionsError}</p>}
+      {!options && !optionsError && <p role="status">正在读取评测配置…</p>}
+      {options && (!options.datasets.length || !options.models.length) && <p>请在宿主配置中登记评测数据集与模型。</p>}
+      {options && !options.available && <p role="status">评测后台暂不可用。</p>}
+      {options && !!options.datasets.length && !!options.models.length && <form className="sw-eval-create" onSubmit={preflight}>
+        <h3>新建固定批次</h3>
+        <div className="sw-eval-options">
+          <label className="sw-field">数据集<select aria-label="数据集" value={datasetId} disabled={busy} required onChange={(event) => {
+            setDataset(event.target.value); setPreview(undefined);
+          }}><option value="">选择数据集</option>{options.datasets.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}</select></label>
+          <label className="sw-field">模型<select aria-label="模型" value={modelId} disabled={busy} required onChange={(event) => {
+            setModel(event.target.value); setPreview(undefined);
+          }}><option value="">选择模型</option>{options.models.map(({ id, label, protocol }) =>
+            <option key={id} value={id}>{label} · {protocol}</option>)}</select></label>
+          <label className="sw-field sw-eval-ids">题号<textarea aria-label="题号" value={ids} disabled={busy} required rows={2}
+            placeholder="37, 1" onChange={(event) => { setIds(event.target.value); setPreview(undefined); }} /></label>
+        </div>
+        <div className="sw-eval-actions">
+          <Button size="sm" type="submit" variant="outline" disabled={locked || !options.available}>预检</Button>
+          {preview && <>
+            <p role="status">{preview.planned} 题 · {preview.candidateDatabases} 个候选库</p>
+            <Button size="sm" type="button" disabled={locked || !options.available}
+              onClick={() => submit({ action: 'create', previewId: preview.previewId })}>创建批次</Button>
+          </>}
+        </div>
+      </form>}
+    </>}
+    {screen === 'regrade' && <div className="sw-eval-regrade">
+      <p>{batch ? '已保存预测 ' + predictions + ' / ' + (report?.rows.length ?? batch.planned ?? 0) + ' 题。重评使用原批次快照。' : '请选择包含已保存预测的批次。'}</p>
+      <div className="sw-eval-actions">
+        <Button size="sm" disabled={locked || !batch || !report?.batch.actions?.includes('regrade') ||
+          regrades.some(({ state }) => activeJob(state)) || !!(offline.job && activeJob(offline.job.state))}
+          onClick={() => batch && submit({ action: 'regrade', batchId: batch.batchId })}>发起离线重评</Button>
+        {!!regrades.length && <label className="sw-field">重评记录<select value={regradeId}
+          onChange={(event) => batch && setRegradeSelection({ batchId: batch.batchId, jobId: event.target.value })}>
+          {regrades.map(({ jobId, state }) => <option key={jobId} value={jobId}>{jobStates[state]} · {jobId.slice(0, 8)}</option>)}
+        </select></label>}
+      </div>
+      {offline.job && <p role="status">重评{jobStates[offline.job.state]}{offline.job.message && ' · ' + offline.job.message}</p>}
+      {offline.error && <p role="alert" className="sw-error">{offline.error}</p>}
+      {regraded && regraded.jobId === regradeId && <section aria-label="独立重评结果">
+        <h3>独立重评结果</h3>
+        <p>{regraded.counts.planned} 题 · 有 EX {regraded.counts.scorable} · 正确 {regraded.counts.correct}</p>
+        <p>来源批次 <code>{regraded.batchId}</code></p>
+        <table className="sw-eval-table"><thead><tr><th scope="col">题号</th><th scope="col">评分结果</th><th scope="col">EX</th></tr></thead>
+          <tbody>{regraded.rows.map((row) => <tr key={row.questionId}><th scope="row">#{row.questionId}</th>
+            <td>{row.label}</td><td>{row.ex ?? '—'}</td></tr>)}</tbody>
+        </table>
+      </section>}
+    </div>}
+  </section>;
+}

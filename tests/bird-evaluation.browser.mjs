@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import { once } from 'node:events';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
@@ -16,6 +20,93 @@ import { proposalModel } from './support/proposal-model.mjs';
 const cli = async (...args) => JSON.parse((await promisify(execFile)(process.execPath, ['packages/semantic-eval/src/cli.ts', ...args])).stdout);
 const api = 'api/semantic-workbench.evaluation';
 const launch = () => chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+
+async function controlledBirdModel(directory) {
+  const cert = join(directory, 'test-cert.pem');
+  const key = join(directory, 'test-key.pem');
+  const config = join(directory, 'test-cert.cnf');
+  await writeFile(config, '[req]\nprompt = no\ndistinguished_name = dn\nx509_extensions = test_tls\n' +
+    '[dn]\nCN = 127.0.0.1\n[test_tls]\nsubjectAltName = IP:127.0.0.1\nbasicConstraints = critical,CA:TRUE\n');
+  await promisify(execFile)('openssl', ['req', '-config', config, '-x509', '-newkey', 'rsa:2048', '-nodes',
+    '-days', '1', '-keyout', key, '-out', cert]);
+  const counts = new Map();
+  const errors = [];
+  let gate;
+  const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (request, response) => {
+    try {
+      assert.equal(request.url, '/chat/completions');
+      assert.equal(request.headers.authorization, 'Bearer locked-bird-test-key');
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const raw = Buffer.concat(chunks).toString();
+      assert.doesNotMatch(raw, /private evidence|reference SQL|SELECT value FROM sample/u);
+      const { messages, tools } = JSON.parse(raw);
+      assert.deepEqual(tools.map(({ function: tool }) => tool.name).sort(), ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite']);
+      const questionId = Number(messages[1].content.split(' ').at(-1));
+      counts.set(questionId, (counts.get(questionId) ?? 0) + 1);
+      const step = (messages.length - 2) / 2;
+      if (step === 0 && gate?.questionId === questionId) {
+        const waiting = gate;
+        gate = undefined;
+        waiting.enter();
+        await waiting.wait;
+      }
+      const tool = (name, args) => ({ tool_calls: [{ index: 0, id: 'synthetic-' + step, type: 'function',
+        function: { name, arguments: JSON.stringify(args) } }] });
+      const db = questionId === 37 ? 'db0' : 'db1';
+      const sql = 'SELECT DISTINCT value FROM sample';
+      let delta;
+      let finish = 'tool_calls';
+      if (step === 0) delta = tool('list_sqlite_databases', {});
+      if (step === 1) {
+        const latest = JSON.parse(messages.at(-1).content);
+        assert.equal(latest.databases.length, 11);
+        const database = latest.databases.find(({ path }) => path === db + '/' + db + '.sqlite');
+        delta = tool('query_sqlite', { database_id: database.id, sql });
+      }
+      if (step === 2) {
+        assert.deepEqual(JSON.parse(messages.at(-1).content).rows, [[questionId === 37 ? 0 : 1]]);
+        const args = JSON.parse(messages.at(-2).tool_calls[0].function.arguments);
+        delta = { content: JSON.stringify(args) };
+        finish = 'stop';
+      }
+      assert.ok(delta);
+      const event = (data, finish_reason) => JSON.stringify({ id: 'synthetic-turn', model: 'synthetic',
+        object: 'chat.completion.chunk', created: 1, choices: [{ index: 0, delta: data, finish_reason }] });
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end('data: ' + event(delta, null) + '\n\ndata: ' + event({}, finish) + '\n\ndata: [DONE]\n\n');
+    } catch (error) {
+      errors.push(error);
+      response.writeHead(500).end();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { cert, endpoint: 'https://127.0.0.1:' + server.address().port + '/chat/completions', counts, errors,
+    hold(questionId) {
+      const arrived = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      gate = { questionId, enter: arrived.resolve, wait: release.promise };
+      return { arrived: arrived.promise, release: release.resolve };
+    },
+    async stop() {
+      if (!server.listening) return;
+      const done = once(server, 'close');
+      server.close();
+      server.closeAllConnections();
+      await done;
+    },
+  };
+}
+
+async function persisted(path) {
+  for (let i = 0; i < 150; i++) {
+    try { return await readFile(path); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    await setTimeout(200);
+  }
+  assert.fail('Timed out waiting for a published artifact: ' + path);
+}
 
 async function openEvaluation(page, url, firstStart = true) {
   page.setDefaultTimeout(12_000);
@@ -38,6 +129,218 @@ async function theme(page, scheme) {
   await settings.waitFor({ state: 'hidden' });
 }
 
+test('locked DSH continues and pauses managed batches across page and host lifetimes', { timeout: 420_000 }, async (t) => {
+  const image = await localAnswerImage().catch(() => undefined);
+  if (!image) return t.skip('Local locked BIRD image unavailable');
+  const fixture = await birdFixture(t);
+  const dataset = JSON.parse(await readFile(fixture.dataset, 'utf8'));
+  dataset[1].db_id = 'db1';
+  await writeFile(fixture.dataset, JSON.stringify(dataset));
+  const model = await controlledBirdModel(fixture.directory).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!model) return t.skip('OpenSSL unavailable for the local test certificate');
+  t.after(() => model.stop());
+  const { home, start } = await hostFixture(t);
+  const config = join(await realpath(home), 'managed-evaluation.json');
+  const runRoot = join(fixture.directory, 'managed');
+  await writeFile(config, JSON.stringify({ version: 1, runRoot, legacyBatches: [],
+    datasets: [{ id: 'dev', label: 'BIRD Dev 合成夹具', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
+    models: [{ id: 'synthetic', label: '合成模型', protocol: 'openai', name: 'synthetic', endpoint: model.endpoint,
+      credential: { kind: 'env', variable: 'BIRD_BROWSER_FIXTURE_KEY' } }],
+  }));
+  const chatModel = await proposalModel(t, {});
+  const environment = { SEMANTIC_EVAL_CONFIG: config, NODE_EXTRA_CA_CERTS: model.cert,
+    BIRD_BROWSER_FIXTURE_KEY: 'locked-bird-test-key', DEEPSEEK_BASE_URL: chatModel.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' };
+  let host = start(0, environment);
+  let url = await host.ready;
+  const browser = await launch();
+  const releases = [];
+  try {
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+    let page = await context.newPage();
+    let view = await openEvaluation(page, url);
+    const post = (body) => page.request.post(new URL(api, url).href, { data: body, maxRedirects: 0 });
+    const guest = await browser.newContext();
+    assert.ok([302, 401, 403].includes((await guest.request.post(new URL(api, url).href, {
+      data: { action: 'preview', datasetId: 'dev', modelId: 'synthetic', questionIds: [37, 1] }, maxRedirects: 0,
+    })).status()));
+    await guest.close();
+    assert.equal((await post({ action: 'preview', datasetId: 'dev', modelId: 'synthetic', questionIds: [37], image: 'forged' })).status(), 400);
+
+    const state = (status) => view.getByText(status, { exact: true }).waitFor({ timeout: 60_000 });
+    const selected = () => view.getByLabel('评测批次').inputValue();
+    const gate = () => {
+      const pending = model.hold(37);
+      releases.push(pending.release);
+      return pending;
+    };
+    const arrive = async (pending) => {
+      await Promise.race([pending.arrived, setTimeout(60_000, undefined, { ref: false }).then(async () => {
+        const batchId = await selected();
+        const checkpoint = await readFile(join(runRoot, 'batches', batchId, 'questions', '37', 'attempts', '1', 'end.json'), 'utf8')
+          .then((text) => { const { status, code, evidence } = JSON.parse(text); return { status, code, evidence }; }, () => undefined);
+        assert.fail('Upstream requests ' + JSON.stringify([...model.counts]) + ' · ' + model.errors.map(String).join(' · ') +
+          '\n' + JSON.stringify(checkpoint) + '\n' + await view.innerText());
+      })]);
+    };
+    async function create(checkBadInput = false) {
+      await view.getByRole('button', { name: '运行模型', exact: true }).click();
+      await view.getByLabel('数据集', { exact: true }).selectOption('dev').catch(async (error) => {
+        throw new Error(await view.innerText(), { cause: error });
+      });
+      await view.getByLabel('模型', { exact: true }).selectOption('synthetic');
+      if (checkBadInput) {
+        await view.getByLabel('题号', { exact: true }).fill('37,INVALID');
+        await view.getByRole('button', { name: '预检', exact: true }).click();
+        await view.getByRole('alert').filter({ hasText: '非负整数题号' }).waitFor();
+      }
+      await view.getByLabel('题号', { exact: true }).fill('37,1');
+      await view.getByRole('button', { name: '预检', exact: true }).click();
+      await view.getByText('2 题 · 11 个候选库', { exact: true }).waitFor();
+      const createButton = view.getByRole('button', { name: '创建批次', exact: true });
+      const accepted = () => page.waitForResponse((res) => res.request().method() === 'POST' && res.status() === 202);
+      let receipt;
+      if (checkBadInput) {
+        let original;
+        const requestIds = [];
+        const route = async (route) => {
+          if (route.request().method() !== 'POST') return route.continue();
+          const { action, requestId } = route.request().postDataJSON();
+          if (action !== 'create') return route.continue();
+          requestIds.push(requestId);
+          if (requestIds.length === 1) {
+            const reply = await route.fetch();
+            assert.equal(reply.status(), 202);
+            original = await reply.json();
+            return route.abort();
+          }
+          if (requestIds.length === 2) return route.fulfill({ status: 401, body: 'expired session' });
+          return route.continue();
+        };
+        await page.route('**/' + api, route);
+        await createButton.click();
+        await view.getByRole('alert').filter({ hasText: '宿主的连接中断' }).waitFor();
+        const retry = view.getByRole('button', { name: '重试上次提交', exact: true });
+        await retry.click();
+        await view.getByRole('alert').filter({ hasText: '评测访问已失效' }).waitFor();
+        const reply = accepted();
+        await retry.click();
+        receipt = await (await reply).json();
+        await page.unroute('**/' + api, route);
+        assert.equal(requestIds.length, 3);
+        assert.equal(new Set(requestIds).size, 1);
+        assert.equal(receipt.jobId, original.jobId);
+      } else {
+        const reply = accepted();
+        await createButton.click();
+        receipt = await (await reply).json();
+      }
+      await state('待启动');
+      assert.equal(await selected(), receipt.batchId);
+      return receipt.batchId;
+    }
+    async function launchModel(resume = false) {
+      await view.getByRole('button', { name: '运行模型', exact: true }).click();
+      await view.getByRole('button', { name: resume ? '继续运行' : '启动模型答题', exact: true }).click();
+      await view.getByRole('button', { name: resume ? '确认继续' : '确认启动', exact: true }).click();
+    }
+    const answerPath = (id, question) => join(runRoot, 'batches', id, 'questions', String(question), 'answer.json');
+    const scorePath = (id, question) => join(runRoot, 'batches', id, 'questions', String(question), 'score', 'results.json');
+    async function verify(id) {
+      const answers = await Promise.all([37, 1].map(async (question) => JSON.parse(await persisted(answerPath(id, question)))));
+      for (const { evidence } of answers) {
+        assert.equal(evidence.question_only_verified, true);
+        assert.equal(evidence.access.databases.length, 11);
+        assert.equal(evidence.access.snapshot_read_only, true);
+        assert.equal(evidence.access.loopback_only, true);
+        assert.equal(evidence.model_requests, 3);
+      }
+      assert.equal(new Set(answers.map(({ evidence }) => evidence.session_id)).size, 2);
+      for (const question of [37, 1]) assert.equal(JSON.parse(await persisted(scorePath(id, question)))[0].ex, 1);
+    }
+    const closed = await create(true);
+    assert.equal(model.counts.size, 0);
+    const first = gate();
+    await launchModel();
+    await arrive(first);
+    await page.close();
+    first.release();
+    await persisted(scorePath(closed, 37));
+    page = await context.newPage();
+    view = await openEvaluation(page, url, false);
+    await view.getByLabel('评测批次').selectOption(closed);
+    await state('已完成');
+    await verify(closed);
+
+    const paused = await create();
+    const pausedGate = gate();
+    await launchModel();
+    await arrive(pausedGate);
+    await state('正在运行');
+    const countSecond = model.counts.get(1);
+    await view.getByRole('button', { name: '暂停', exact: true }).click();
+    await state('当前题收尾后暂停');
+    pausedGate.release();
+    await state('已暂停');
+    assert.equal(model.counts.get(1), countSecond);
+    const firstScore = createHash('sha256').update(await persisted(scorePath(paused, 37))).digest('hex');
+    const countFirst = model.counts.get(37);
+    await launchModel(true);
+    await state('已完成');
+    assert.equal(model.counts.get(37), countFirst);
+    assert.equal(createHash('sha256').update(await persisted(scorePath(paused, 37))).digest('hex'), firstScore);
+    await verify(paused);
+
+    const interrupted = await create();
+    const restartGate = gate();
+    await launchModel();
+    await arrive(restartGate);
+    await host.interrupt();
+    restartGate.release();
+    const beforeRestart = [...model.counts];
+    host = start(Number(url.port), environment);
+    url = await host.ready;
+    view = await openEvaluation(page, url, false);
+    await view.getByLabel('评测批次').selectOption(interrupted);
+    await state('宿主已中断');
+    assert.deepEqual([...model.counts], beforeRestart);
+    await launchModel(true);
+    await state('已完成');
+    await verify(interrupted);
+    assert.deepEqual(model.errors, []);
+    assert.deepEqual([...model.counts], [[37, 10], [1, 9]]);
+    const beforeOffline = [...model.counts];
+    await model.stop();
+    await view.getByRole('button', { name: '离线重评', exact: true }).click();
+    await view.getByRole('button', { name: '发起离线重评', exact: true }).click();
+    const regrade = view.getByRole('region', { name: '独立重评结果' });
+    await regrade.getByText('2 题 · 有 EX 2 · 正确 2', { exact: true }).waitFor({ timeout: 40_000 });
+    assert.deepEqual([...model.counts], beforeOffline);
+    const regradeId = await view.getByLabel('重评记录').inputValue();
+    const output = join(runRoot, 'regrades', regradeId);
+    assert.equal(JSON.parse(await readFile(join(output, 'run.json'), 'utf8')).regraded_from, join(runRoot, 'batches', interrupted));
+    assert.equal((await cli('show', '--run', output, '--question-id', '37')).ex, 1);
+    assert.equal((await cli('show', '--run', output, '--question-id', '1')).ex, 1);
+    t.diagnostic(JSON.stringify({ image, closed, paused, interrupted, upstreamRequests: [...model.counts], preservedScore: firstScore }));
+    const collapse = page.getByRole('button', { name: '收起会话' });
+    if (await collapse.isVisible()) await collapse.click();
+    await page.setViewportSize({ width: 390, height: 850 });
+    await page.waitForFunction(() => document.documentElement.scrollWidth <= innerWidth &&
+      document.querySelector('.sw-evaluation').closest('.sw-pane').scrollWidth <=
+        document.querySelector('.sw-evaluation').closest('.sw-pane').clientWidth);
+    if (process.env.SEMANTIC_EVAL_EVIDENCE_DIR) {
+      await mkdir(process.env.SEMANTIC_EVAL_EVIDENCE_DIR, { recursive: true });
+      await regrade.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.SEMANTIC_EVAL_EVIDENCE_DIR, 'dsh-evaluation-regrade-narrow.png'), animations: 'disabled' });
+    }
+  } finally {
+    releases.forEach((release) => release());
+    await browser.close();
+    await host.stop();
+  }
+});
+
 test('locked DSH shows setup guidance for missing and empty evaluation registries', { timeout: 210_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const config = join(await realpath(home), 'empty-evaluation.json');
@@ -52,7 +355,10 @@ test('locked DSH shows setup guidance for missing and empty evaluation registrie
     await (await openEvaluation(page, url)).getByText('尚未配置评测', { exact: true }).waitFor();
     await absent.stop();
     const empty = start(Number(url.port), { ...environment, SEMANTIC_EVAL_CONFIG: config });
-    await (await openEvaluation(page, await empty.ready, false)).getByText('没有登记批次', { exact: true }).waitFor();
+    const view = await openEvaluation(page, await empty.ready, false);
+    await view.getByText('没有登记批次', { exact: true }).waitFor();
+    await view.getByRole('button', { name: '运行模型', exact: true }).click();
+    await view.getByText('请在宿主配置中登记评测数据集与模型。', { exact: true }).waitFor();
   } finally { await browser.close(); }
 });
 

@@ -1,14 +1,36 @@
 import type { projectAttempts, projectEvidence, projectReport } from '../../semantic-eval/src/report.ts';
+import type { BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
 
 export const evaluationPath = 'api/semantic-workbench.evaluation';
 export type EvaluationBatch = {
   batchId: string;
   label: string;
-  origin: 'cli';
+  origin: 'cli' | 'web';
   availability: 'available' | 'unavailable';
   message?: string;
   createdAt?: string;
   planned?: number;
+  controlState?: BatchState;
+  revision?: number;
+  actions?: EvaluationAction[];
+  activeQuestionId?: number;
+  latestJobId?: string;
+  modelLabel?: string;
+  regrades?: Pick<EvaluationJob, 'jobId' | 'state'>[];
+};
+export type EvaluationOptions = {
+  configured: boolean; available: boolean;
+  datasets: { id: string; label: string }[];
+  models: { id: string; label: string; protocol: string }[];
+};
+export type EvaluationPreview = { previewId: string; planned: number; candidateDatabases: number; expiresAt: string };
+export type EvaluationJob = {
+  jobId: string; batchId: string; action: EvaluationAction; state: JobState; revision: number | null;
+  code?: EvaluationCode; message?: string; result?: { regradeId: string; counts: EvaluationRegrade['counts'] };
+};
+export type EvaluationRegrade = {
+  jobId: string; batchId: string; rows: { questionId: number; ex: 0 | 1 | null; status: string; label: string }[];
+  counts: { planned: number; scorable: number; correct: number };
 };
 export type EvaluationBatches = { configured: boolean; batches: EvaluationBatch[]; observedAt: string };
 export type EvaluationReport = ReturnType<typeof projectReport> & { batch: EvaluationBatch; observedAt: string };

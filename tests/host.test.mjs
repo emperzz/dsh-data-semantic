@@ -139,7 +139,8 @@ test('the exact evaluation route requires an owner before reading a registry', a
   await mount().await();
   const guest = connection.createPeer({ principal: { kind: 'guest' } });
   const endpoint = 'http://127.0.0.1/api/semantic-workbench.evaluation';
-  for (const query of ['?view=batches', '?view=report&batchId=legacy-test', '?view=question&batchId=legacy-test&questionId=37']) {
+  for (const query of ['?view=batches', '?view=report&batchId=legacy-test', '?view=question&batchId=legacy-test&questionId=37',
+    '?view=options', '?view=job&jobId=00000000-0000-4000-8000-000000000000']) {
     const denied = await shared.fetch(new Request(endpoint + query), guest);
     assert.equal(denied.status, 403);
     assert.equal(await denied.text(), 'forbidden');
@@ -147,8 +148,12 @@ test('the exact evaluation route requires an owner before reading a registry', a
   const allowed = await shared.fetch(new Request(endpoint + '?view=batches'), connection.browserPeer);
   assert.equal(allowed.status, 200);
   assert.equal((await allowed.json()).configured, false);
-  const post = await shared.fetch(new Request(endpoint, { method: 'POST' }), connection.browserPeer);
-  assert.equal(post.status, 404);
+  const post = (body, peer = connection.browserPeer) => shared.fetch(new Request(endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }), peer);
+  assert.equal((await post({ action: 'preview', datasetId: 'dev', modelId: 'model', questionIds: [37] }, guest)).status, 403);
+  assert.equal((await post({ action: 'preview', datasetId: 'dev', modelId: 'model', questionIds: [37], path: '/private' })).status, 400);
+  assert.equal((await post({ action: 'preview', datasetId: 'dev', modelId: 'model', questionIds: [37] })).status, 503);
 });
 
 const discoveryField = { schema_version: '4.1', id: '01K00000000000000000000001',

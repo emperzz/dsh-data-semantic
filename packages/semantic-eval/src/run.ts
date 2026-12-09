@@ -16,6 +16,12 @@ export const scorer = {
 type Database = { database_id: string; path: string; db_id: string | null };
 export type Discovery = { db_root: string; databases: Database[]; discovery_warning?: string };
 type RunInput = Discovery & { questions: ScoringQuestion[] };
+let sqliteWorker: URL | undefined;
+
+export function configureEvaluationSQLiteWorker(url: URL) {
+  sqliteWorker = url;
+}
+
 type Outcome = { status: 'correct'; ex: 1 } |
   { status: 'missing_submission' | 'invalid_submission' | 'abstained' | 'unknown_database' | 'wrong_database' | 'result_mismatch'; ex: 0 } |
   { status: 'prediction_sql_error' | 'reference_sql_error' | 'timeout' | 'resource_limit' | 'infrastructure_error';
@@ -29,7 +35,7 @@ function birdId(path: string): string | null {
 async function withSQLite<T>(action: (sources: SQLiteSources) => Promise<T>): Promise<T> {
   const temporary = mkdtempSync(join(realpathSync.native(tmpdir()), 'semantic-eval-source-'));
   try {
-    return await action(new SQLiteSources(join(temporary, 'source.json')));
+    return await action(new SQLiteSources(join(temporary, 'source.json'), sqliteWorker));
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }

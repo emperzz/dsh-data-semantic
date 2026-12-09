@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { isRecord, loadDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
+import { snapshotIdentity } from 'dsh-semantic-core';
+import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
 import { describeModel, prompt, promptVersion, type ModelDescriptor } from './model-gateway.ts';
 import { scoreRun, scorer, discoverDatabases, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
@@ -21,7 +23,11 @@ type Plan = {
   snapshot: Fingerprint;
   questions: Question[];
 };
-type CreateOptions = { dataset: string; dbRoot: string; ids: number[]; run: string; model: ModelDescriptor; image: Image };
+type SourceOptions = { dataset: string; dbRoot: string; ids: number[] };
+type CreateOptions = SourceOptions & {
+  run: string; model: ModelDescriptor; image: Image; expectedSource?: BatchSource; beforePublish?: () => void;
+};
+export type BatchSource = { dataset: string; digest: string; dbRoot: string; files: { path: string; identity: string }[] };
 type AttemptStart = { kind: 'answer' | 'score'; at: string };
 type AttemptEnd = {
   status: 'scored' | 'interrupted' | 'model_error' | 'host_error';
@@ -35,25 +41,61 @@ type AttemptEnd = {
 };
 type Attempt = { number: number; start: AttemptStart; end?: AttemptEnd };
 
-export async function createBatch(options: CreateOptions) {
+function datasetDigest(text: string) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+async function inspectSource(options: SourceOptions) {
   const { ids } = options;
-  if (!ids.length || new Set(ids).size !== ids.length) throw new Error('题号清单须非空且不得重复。');
+  if (!ids.length || new Set(ids).size !== ids.length || !ids.every((id) => Number.isSafeInteger(id) && id >= 0)) {
+    throw new Error('题号清单须由互不重复的非负整数组成。');
+  }
   const dataset = realpathSync.native(options.dataset);
-  const { questions, prompts } = loadDataset(dataset);
+  const text = readText(dataset);
+  const { questions, prompts } = parseDataset(text);
   const byId = new Map(questions.map((question, index) => [question.question_id, { ...question, ...prompts[index] }]));
   const selected = ids.map((id) => {
     const question = byId.get(id);
     if (!question) throw new Error(`题集中没有有效的题号 ${id}。`);
     return question;
   });
+  const original = await birdDatabases(options.dbRoot, selected.map(({ db_id }) => db_id));
+  return { dataset, digest: datasetDigest(text), selected, original };
+}
+
+function sourceBinding(source: Awaited<ReturnType<typeof inspectSource>>): BatchSource {
+  const { dataset, digest, original } = source;
+  return { dataset, digest, dbRoot: original.db_root, files: original.databases.map(({ path }) => ({
+    path, identity: snapshotIdentity(join(original.db_root, path)),
+  })) };
+}
+
+export async function inspectBatchSource(options: SourceOptions) {
+  const binding = sourceBinding(await inspectSource(options));
+  verifyBatchSource(options, binding);
+  return binding;
+}
+
+export function verifyBatchSource(options: Pick<SourceOptions, 'dataset' | 'dbRoot'>, binding: BatchSource) {
+  if (realpathSync.native(options.dataset) !== binding.dataset || realpathSync.native(options.dbRoot) !== binding.dbRoot ||
+      datasetDigest(readText(binding.dataset)) !== binding.digest ||
+      binding.files.some(({ path, identity }) => snapshotIdentity(join(binding.dbRoot, path)) !== identity)) {
+    throw new Error('题集或候选库已发生变化。请重新预检。');
+  }
+}
+
+export async function createBatch(options: CreateOptions) {
+  const source = await inspectSource(options);
+  const { dataset, selected, original } = source;
+  const expected = options.expectedSource;
   const model = describeModel(options.model.protocol, options.model.name, options.model.endpoint);
   const { tag, id } = options.image;
   if (!tag || !/^sha256:[a-f0-9]{64}$/u.test(id)) throw new Error('答题镜像标识无效。');
-  const original = await birdDatabases(options.dbRoot, selected.map(({ db_id }) => db_id));
+  if (expected && JSON.stringify(sourceBinding(source)) !== JSON.stringify(expected)) throw new Error('预检源数据已发生变化。');
   const run = resolve(options.run);
   mkdirSync(run, { mode: 0o700 });
   const grading = await stageSnapshot(original, join(realpathSync.native(run), 'snapshot'));
-  const { manifest } = await fingerprintSnapshot(grading);
+  const { manifest, verifyStable } = await fingerprintSnapshot(grading);
   const plan: Plan = {
     format_version: 1, created_at: new Date().toISOString(), model, image: { tag, id },
     prompt: { version: promptVersion, text: prompt }, scorer,
@@ -65,6 +107,9 @@ export async function createBatch(options: CreateOptions) {
     mkdirSync(directory);
     mkdirSync(join(directory, 'attempts'));
   }
+  if (expected) verifyBatchSource(options, expected);
+  verifyStable();
+  options.beforePublish?.();
   writeJson(join(run, 'batch.json'), plan);
   return { run, questions: selected.length, candidate_databases: manifest.length };
 }
@@ -88,13 +133,27 @@ export function batchRuntime(run: string) {
   return { model: describeModel(model.protocol, model.name, model.endpoint), image };
 }
 
-async function checkedSnapshot(run: string, plan: Plan) {
-  const grading = await discoverDatabases(join(run, 'snapshot'));
-  const { manifest, verifyStable } = await fingerprintSnapshot(grading);
-  if (grading.discovery_warning || JSON.stringify(manifest) !== JSON.stringify(plan.snapshot)) {
-    throw new Error('批次 SQLite 快照内容或数据库映射与计划不符。');
+export class BatchExecutionError extends Error {
+  readonly code: 'writer_busy' | 'runtime_mismatch' | 'snapshot_mismatch';
+  constructor(code: BatchExecutionError['code'], message: string, cause?: unknown) {
+    super(message, { cause });
+    this.code = code;
   }
-  return { grading, verifyStable };
+}
+
+async function checkedSnapshot(run: string, plan: Plan) {
+  try {
+    const grading = await discoverDatabases(join(run, 'snapshot'));
+    const { manifest, verifyStable } = await fingerprintSnapshot(grading);
+    if (grading.discovery_warning || JSON.stringify(manifest) !== JSON.stringify(plan.snapshot)) throw new Error();
+    return { grading, verifyStable };
+  } catch (error) {
+    throw new BatchExecutionError('snapshot_mismatch', '批次 SQLite 快照内容或数据库映射与计划不符。', error);
+  }
+}
+
+export async function verifyBatchSnapshot(run: string) {
+  await checkedSnapshot(run, readPlan(run));
 }
 
 function itemDirectory(run: string, id: number) {
@@ -169,19 +228,39 @@ function withWriterLock(run: string) {
     lock.exec('BEGIN EXCLUSIVE');
   } catch (error) {
     lock.close();
-    if (isRecord(error) && (error.errcode === 5 || error.errcode === 6)) throw new Error('此批次正在执行。');
+    if (isRecord(error) && (error.errcode === 5 || error.errcode === 6)) {
+      throw new BatchExecutionError('writer_busy', '此批次正在执行。', error);
+    }
     throw error;
   }
   return lock;
 }
 
+export function reconcilePublishedAttempts(run: string) {
+  const lock = withWriterLock(run);
+  try {
+    const { items } = readBatch(run);
+    if (items.some(({ result }) => result === undefined)) return undefined;
+    for (const { directory, attempts } of items) {
+      const attempt = attempts.at(-1);
+      if (attempt && !attempt.end) closeAttempt(attemptDirectory(directory, attempt.number), { status: 'scored', stage: 'score' });
+    }
+    return { failures: items.some(({ result }) => result?.ex === null) };
+  } finally {
+    lock.close();
+  }
+}
+
 export async function runBatch(run: string, answerer: Answerer,
-  { limit = Infinity, score = scoreAnswer, ordinaryHome }: { limit?: number; score?: typeof scoreAnswer; ordinaryHome?: string } = {}) {
+  { limit = Infinity, score = scoreAnswer, ordinaryHome, beforeQuestion }: {
+    limit?: number; score?: typeof scoreAnswer; ordinaryHome?: string;
+    beforeQuestion?: (questionId: number) => boolean;
+  } = {}) {
   if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('处理上限须为正整数。');
   run = realpathSync.native(run);
   const plan = readPlan(run);
   if (plan.prompt.version !== promptVersion || plan.prompt.text !== prompt || JSON.stringify(plan.scorer) !== JSON.stringify(scorer)) {
-    throw new Error('批次指令或评分版本与当前版本不符，请使用创建时的版本续跑。');
+    throw new BatchExecutionError('runtime_mismatch', '批次指令或评分版本与当前版本不符，请使用创建时的版本续跑。');
   }
   const lock = withWriterLock(run);
   let processed = 0;
@@ -193,6 +272,8 @@ export async function runBatch(run: string, answerer: Answerer,
       const { directory, attempts, answer, result, next } = readItem(run, question);
       const scoreDirectory = join(directory, 'score');
       const last = attempts.at(-1);
+      if (result && (!last || last.end)) continue;
+      if (beforeQuestion && !beforeQuestion(question.question_id)) break;
       if (last && !last.end) {
         const path = attemptDirectory(directory, last.number);
         const staged = join(path, 'score');
@@ -262,17 +343,29 @@ export function isBatch(run: string): boolean {
   return existsSync(join(run, 'batch.json'));
 }
 
-export async function regradeBatch(from: string, directory: string) {
+export function savedPredictionIds(run: string, files = batchFiles) {
+  return readPlan(run, files).questions.flatMap(({ question_id }) =>
+    readAnswer(itemDirectory(run, question_id), question_id, files) ? [question_id] : []);
+}
+
+export async function regradeBatch(from: string, directory: string,
+  { questionIds, files = batchFiles }: { questionIds?: number[]; files?: BatchFiles } = {}) {
   const run = realpathSync.native(from);
-  const plan = readPlan(run);
+  const plan = readPlan(run, files);
+  const fixed = questionIds && new Set(questionIds);
   const questions: ScoringQuestion[] = [];
   const predictions: Record<string, Submission | null> = {};
   for (const question of plan.questions) {
-    const answer = readAnswer(itemDirectory(run, question.question_id), question.question_id);
+    if (fixed && !fixed.has(question.question_id)) continue;
+    const answer = readAnswer(itemDirectory(run, question.question_id), question.question_id, files);
     if (!answer) continue;
     const { question_id, db_id, SQL, evidence, difficulty } = question;
     questions.push({ question_id, db_id, SQL, evidence, difficulty });
     predictions[question_id] = answer.scoring_submission;
+  }
+  if (questionIds && (questions.length !== questionIds.length ||
+      questions.some(({ question_id }, index) => question_id !== questionIds[index]))) {
+    throw new Error('本次选定的预测记录缺失或与批次计划不符。');
   }
   if (!questions.length) throw new Error('批次中没有可离线重评的预测。');
   const { grading, verifyStable } = await checkedSnapshot(run, plan);

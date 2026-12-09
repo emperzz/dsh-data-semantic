@@ -1,0 +1,230 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { verifyBatchSource, type BatchSource } from '../../semantic-eval/src/batch.ts';
+import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
+import type { ModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
+import type { managedEvaluationConfig } from './evaluation-config.ts';
+
+export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+export const managedBatchPattern = new RegExp('^batch-' + uuidPattern.source.slice(1), 'u');
+export type PreviewInput = { datasetId: string; modelId: string; questionIds: number[] };
+export type PreviewData = PreviewInput & { source: BatchSource; model: ModelDescriptor };
+export type EvaluationAction = 'create' | 'start' | 'pause' | 'resume' | 'regrade';
+export type JobState = 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'interrupted';
+export type BatchState = 'preparing' | 'ready' | 'prepare_failed' | 'queued' | 'running' | 'pause_requested' |
+  'paused' | 'completed' | 'completed_with_failures' | 'interrupted' | 'blocked';
+
+export const messages = {
+  invalid_request: '评测请求参数无效。',
+  invalid_source: '题号无效，或题集与 11 个候选库无法完整读取。请检查输入与宿主配置。',
+  unknown_option: '未找到所选数据集或模型配置。',
+  preview_expired: '预检已过期，请重新预检。',
+  preview_stale: '题集、候选库或模型配置已发生变化，请重新预检。',
+  evaluation_unavailable: '评测后台不可用，请检查宿主配置和运行目录。',
+  not_found: '未找到该评测批次或作业。',
+  conflict: '该操作已提交，或批次状态已变化。请刷新后重试。',
+  image_unavailable: '本地缺少此批次锁定的答题镜像。',
+  prepare_failed: '批次尚未完整发布。请检查配置和磁盘，重新预检并创建。',
+  writer_busy: 'CLI 或另一进程正在写入此批次。等待写入结束后继续。',
+  runtime_mismatch: '当前模型、指令或评分版本与批次计划不符。请恢复原配置和版本后继续。',
+  snapshot_mismatch: '批次 SQLite 快照缺失或与计划不符。请恢复原位快照。',
+  model_unavailable: '所选模型凭据不可用，请检查该模型的宿主凭据配置。',
+  orphan_unconfirmed: '无法确认原答题容器已停止，请检查宿主 Docker 后继续。',
+  process_interrupted: '宿主已中断执行。检查进度后可显式继续。',
+  run_failed: '部分题目遇到基础设施故障，详情见逐题尝试。',
+  no_predictions: '批次中没有已保存的预测。',
+  batch_unavailable: '批次缺失、尚未发布，或记录格式不受支持。',
+  regrade_failed: '离线重评未完整发布，请检查原批次和宿主磁盘后重新发起。',
+} as const;
+export type EvaluationCode = keyof typeof messages;
+export class EvaluationError extends Error {
+  readonly code: EvaluationCode;
+  readonly status: number;
+
+  constructor(code: EvaluationCode, status = 422) {
+    super(messages[code]);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export type BatchRecord = {
+  id: string; label: string; state: BatchState; revision: number; planned: number;
+  model_id: string; model_label: string; model: string;
+  active_question: number | null; latest_job: string; reason: EvaluationCode | null; retryable: number;
+};
+export type JobRecord = {
+  id: string; batch_id: string; action: EvaluationAction; state: JobState;
+  input: string; reason: EvaluationCode | null; output: string | null;
+};
+type PreviewRecord = { data: string; expires: number };
+type Receipt = { input: string; job_id: string };
+
+export function openEvaluationRoot(path: string) {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (relative(realpathSync.native(path), path) !== '') throw new Error('Invalid evaluation root');
+  return realpathSync.native(path);
+}
+
+export function verifyPreview(config: ReturnType<typeof managedEvaluationConfig>, data: PreviewData) {
+  const dataset = config.datasets.get(data.datasetId);
+  const model = config.models.get(data.modelId);
+  try {
+    if (!dataset || !model || JSON.stringify(model.descriptor) !== JSON.stringify(data.model)) throw new Error();
+    verifyBatchSource({ dataset: dataset.datasetFile, dbRoot: dataset.dbRoot }, data.source);
+    return { dataset, model };
+  } catch {
+    throw new EvaluationError('preview_stale');
+  }
+}
+
+export class EvaluationControl {
+  readonly db: DatabaseSync;
+  readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+    this.db = new DatabaseSync(join(root, 'control.sqlite'));
+    this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON');
+    this.db.exec(
+      'CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, data TEXT NOT NULL, expires INTEGER NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, label TEXT NOT NULL, planned INTEGER NOT NULL, ' +
+      'model_id TEXT NOT NULL, model_label TEXT NOT NULL, model TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, ' +
+      'active_question INTEGER, latest_job TEXT NOT NULL, reason TEXT, retryable INTEGER NOT NULL DEFAULT 1);' +
+      'CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, action TEXT NOT NULL, ' +
+      'state TEXT NOT NULL, input TEXT NOT NULL, reason TEXT, output TEXT);' +
+      'CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, input TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id));' +
+      'CREATE TABLE IF NOT EXISTS containers (batch_id TEXT PRIMARY KEY REFERENCES batches(id), data TEXT NOT NULL);' +
+      "CREATE UNIQUE INDEX IF NOT EXISTS active_model_job ON jobs(batch_id) WHERE action IN ('start', 'resume') AND state IN ('queued', 'running');" +
+      "CREATE UNIQUE INDEX IF NOT EXISTS active_regrade_job ON jobs(batch_id) WHERE action = 'regrade' AND state IN ('queued', 'running');",
+    );
+  }
+
+  transaction<T>(action: () => T) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  batch(id: string) {
+    return this.db.prepare('SELECT * FROM batches WHERE id = ?').get(id) as BatchRecord | undefined;
+  }
+
+  batches() {
+    return this.db.prepare('SELECT * FROM batches ORDER BY rowid DESC').all() as BatchRecord[];
+  }
+
+  job(id: string) {
+    return this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as JobRecord | undefined;
+  }
+
+  unsettled() {
+    return this.db.prepare("SELECT * FROM jobs WHERE state IN ('queued', 'running') AND action != 'pause' ORDER BY rowid")
+      .all() as JobRecord[];
+  }
+
+  updateBatch(id: string, state: BatchState, reason: EvaluationCode | null = null, latestJob?: string, retryable?: boolean) {
+    this.db.prepare('UPDATE batches SET state = ?, reason = ?, revision = revision + 1, active_question = NULL, ' +
+      'latest_job = COALESCE(?, latest_job), retryable = COALESCE(?, retryable) WHERE id = ?')
+      .run(state, reason, latestJob ?? null, retryable === undefined ? null : Number(retryable), id);
+  }
+
+  updateJob(id: string, state: JobState, reason: EvaluationCode | null = null, output?: object) {
+    this.db.prepare('UPDATE jobs SET state = ?, reason = ?, output = ? WHERE id = ?')
+      .run(state, reason, output ? JSON.stringify(output) : null, id);
+  }
+
+  issuePreview(data: PreviewData) {
+    const previewId = randomUUID();
+    const now = Date.now();
+    const expires = now + 10 * 60 * 1000;
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM previews WHERE expires <= ?').run(now);
+      this.db.prepare('INSERT INTO previews VALUES (?, ?, ?)').run(previewId, JSON.stringify(data), expires);
+    });
+    return { previewId, planned: data.questionIds.length, candidateDatabases: data.source.files.length, expiresAt: new Date(expires).toISOString() };
+  }
+
+  preview(id: string) {
+    const row = this.db.prepare('SELECT * FROM previews WHERE id = ?').get(id) as PreviewRecord | undefined;
+    if (!row || row.expires <= Date.now()) throw new EvaluationError('preview_expired', 409);
+    return JSON.parse(row.data) as PreviewData;
+  }
+
+  replay(requestId: string, input: string) {
+    const record = this.db.prepare('SELECT input, job_id FROM receipts WHERE id = ?').get(requestId) as Receipt | undefined;
+    if (!record) return;
+    if (record.input !== input) throw new EvaluationError('conflict', 409);
+    return this.job(record.job_id);
+  }
+
+  insertJob(batchId: string, action: EvaluationAction, data: object, requestId: string, input: string, state: JobState = 'queued') {
+    const id = randomUUID();
+    this.db.prepare('INSERT INTO jobs(id, batch_id, action, state, input) VALUES (?, ?, ?, ?, ?)')
+      .run(id, batchId, action, state, JSON.stringify(data));
+    this.db.prepare('INSERT INTO receipts VALUES (?, ?, ?)').run(requestId, input, id);
+    return this.job(id)!;
+  }
+
+  claim() {
+    return this.transaction(() => {
+      const job = this.db.prepare("SELECT * FROM jobs WHERE state = 'queued' ORDER BY rowid LIMIT 1").get() as JobRecord | undefined;
+      if (job) this.updateJob(job.id, 'running');
+      return job;
+    });
+  }
+
+  activeModel(batchId: string) {
+    return this.db.prepare("SELECT * FROM jobs WHERE batch_id = ? AND action IN ('start', 'resume') AND state IN ('queued', 'running')")
+      .get(batchId) as JobRecord | undefined;
+  }
+
+  activeRegrade(batchId: string) {
+    return this.db.prepare("SELECT id FROM jobs WHERE batch_id = ? AND action = 'regrade' AND state IN ('queued', 'running')").get(batchId);
+  }
+
+  regrades(batchId: string) {
+    return this.db.prepare("SELECT id AS jobId, state FROM jobs WHERE batch_id = ? AND action = 'regrade' ORDER BY rowid DESC")
+      .all(batchId) as { jobId: string; state: JobState }[];
+  }
+
+  waitingPause(batchId: string) {
+    return this.db.prepare("SELECT * FROM jobs WHERE batch_id = ? AND action = 'pause' AND state = 'running'")
+      .get(batchId) as JobRecord | undefined;
+  }
+
+  admitQuestion(batchId: string, questionId: number) {
+    return this.transaction(() => {
+      const batch = this.batch(batchId);
+      if (!batch || batch.state === 'pause_requested') return false;
+      if (batch.state === 'queued') this.updateBatch(batchId, 'running');
+      this.db.prepare('UPDATE batches SET active_question = ? WHERE id = ?').run(questionId, batchId);
+      return true;
+    });
+  }
+
+  container(batchId: string) {
+    const row = this.db.prepare('SELECT data FROM containers WHERE batch_id = ?').get(batchId) as { data: string } | undefined;
+    return row && JSON.parse(row.data) as AnswerContainerIdentity;
+  }
+
+  rememberContainer(batchId: string, identity: AnswerContainerIdentity) {
+    this.db.prepare('INSERT INTO containers VALUES (?, ?)').run(batchId, JSON.stringify(identity));
+  }
+
+  forgetContainer(batchId: string) {
+    this.db.prepare('DELETE FROM containers WHERE batch_id = ?').run(batchId);
+  }
+
+  close() {
+    this.db.close();
+  }
+}

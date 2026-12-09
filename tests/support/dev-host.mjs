@@ -57,6 +57,7 @@ export function startHost(home, port = 0, environment = {}) {
   return {
     ready,
     exited,
+    interrupt: () => { child.kill('SIGKILL'); return exited; },
     stop: async () => {
       if (child.exitCode === null && child.signalCode === null) child.stdin.end();
       const fallback = setTimeout(() => child.kill(), 12_000);

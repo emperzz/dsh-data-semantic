@@ -53,6 +53,7 @@ export function checkModelRequest(payload: unknown, protocol: Protocol, model: s
 
 export type Model = { protocol: Protocol; name: string; url: URL; key: string };
 export type ModelDescriptor = { protocol: Protocol; name: string; endpoint: string };
+export type ModelCredential = { kind: 'env'; variable: string } | { kind: 'dsh-ref'; file: string; ref: string };
 
 export function describeModel(protocol: string, name: string, endpoint: string): ModelDescriptor {
   if (protocol !== 'openai' && protocol !== 'anthropic') throw new Error('--model-protocol 必须为 openai 或 anthropic。');
@@ -63,20 +64,30 @@ export function describeModel(protocol: string, name: string, endpoint: string):
   return { protocol, name, endpoint: url.href };
 }
 
+function referencedKey(file: string, ref: string) {
+  if (!/^[A-Z0-9_]+$/u.test(ref)) throw new Error('请指定有效的 --credential-ref。');
+  try {
+    const store: unknown = parseYaml(readFileSync(file, 'utf8'));
+    if (isRecord(store) && store.version === 1 && isRecord(store.refs) && typeof store.refs[ref] === 'string') {
+      return store.refs[ref];
+    }
+  } catch {
+    throw new Error('无法读取指定的 DSH 凭据文件。');
+  }
+}
+
+function authenticatedModel({ protocol, name, endpoint }: ModelDescriptor, key: string | undefined): Model {
+  if (!key?.trim() || /[\r\n]/u.test(key)) throw new Error('未找到模型凭据。请设置 BIRD_MODEL_API_KEY 或指定 DSH 凭据引用。');
+  return { protocol, name, url: new URL(endpoint), key };
+}
+
+export function modelFromCredential(model: ModelDescriptor, credential: ModelCredential): Model {
+  const key = credential.kind === 'env' ? process.env[credential.variable] : referencedKey(credential.file, credential.ref);
+  return authenticatedModel(model, key);
+}
+
 export function modelConfig(protocol: string, name: string, endpoint: string, credentialsFile?: string, credentialRef?: string): Model {
   const descriptor = describeModel(protocol, name, endpoint);
-  let key = process.env.BIRD_MODEL_API_KEY;
-  if (!key && credentialsFile) {
-    if (!credentialRef || !/^[A-Z0-9_]+$/u.test(credentialRef)) throw new Error('请指定有效的 --credential-ref。');
-    try {
-      const store: unknown = parseYaml(readFileSync(credentialsFile, 'utf8'));
-      if (isRecord(store) && store.version === 1 && isRecord(store.refs) && typeof store.refs[credentialRef] === 'string') {
-        key = store.refs[credentialRef];
-      }
-    } catch {
-      throw new Error('无法读取指定的 DSH 凭据文件。');
-    }
-  }
-  if (!key?.trim() || /[\r\n]/u.test(key)) throw new Error('未找到模型凭据。请设置 BIRD_MODEL_API_KEY 或指定 DSH 凭据引用。');
-  return { protocol: descriptor.protocol, name, url: new URL(descriptor.endpoint), key };
+  const key = process.env.BIRD_MODEL_API_KEY || (credentialsFile ? referencedKey(credentialsFile, credentialRef ?? '') : undefined);
+  return authenticatedModel(descriptor, key);
 }

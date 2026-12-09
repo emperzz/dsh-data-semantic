@@ -32,10 +32,21 @@
 .sw-eval-detail pre { margin: 6px 0; padding: 8px; border: 1px solid var(--sw-border); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sw-eval-attempts, .sw-eval-tools { padding-inline-start: 1.25rem; margin-block: 6px; }
 .sw-eval-attempts > li + li { margin-top: 10px; }
+.sw-eval-controls { display: grid; gap: 12px; margin-bottom: 12px; }
+.sw-eval-action-bar, .sw-eval-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sw-eval-action-bar { justify-content: space-between; }
+.sw-eval-control-state { color: var(--sw-accent); }
+.sw-eval-create, .sw-eval-run-panel, .sw-eval-regrade { display: grid; gap: 12px; padding-top: 12px; border-top: 1px solid var(--sw-border); }
+.sw-eval-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.sw-eval-ids { grid-column: 1 / -1; }
+.sw-eval-ids textarea { min-width: 0; resize: vertical; }
+.sw-eval-confirm { display: grid; gap: 8px; background: var(--sw-bg); border-inline-start: 2px solid var(--sw-accent); padding: 10px 12px; }
+.sw-eval-regrade section { display: grid; gap: 6px; }
 @media (max-width: 670px) {
   .sw-evaluation .sw-index { padding: 10px; }
   .sw-eval-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sw-eval-comparison, .sw-eval-progress { grid-template-columns: minmax(0, 1fr); }
+  .sw-eval-options { grid-template-columns: minmax(0, 1fr); }
   .sw-eval-metric strong { font-size: 1.15rem; }
   .sw-eval-metric h3 { font-size: 0.8rem; }
   .sw-eval-table :is(td, th) { padding-inline: 3px; }

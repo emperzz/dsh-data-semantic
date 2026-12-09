@@ -11,6 +11,9 @@ import { observeToolArguments, streamUsage } from './telemetry.ts';
 const defaultImage = 'dsh-semantic-eval-bird:0.2.2-rc.5';
 const timeoutMs = 300_000;
 const maxRequests = 24;
+const ownerLabel = 'dsh.semantic-eval.attempt';
+type DockerTarget = { args: ['--context' | '--host', string]; daemon: string };
+export type AnswerContainerIdentity = { name: string; token: string; image: string; target: DockerTarget };
 const providerFailureCodes = new Set([
   'AUTH', 'ACCOUNT_QUOTA', 'CONTENT_REFUSED', 'CONTEXT_WINDOW_EXCEEDED', 'EMPTY_RESPONSE', 'INVALID_RESPONSE',
   'MALFORMED_RESPONSE', 'PI_AI_ERROR', 'QUOTA', 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT',
@@ -62,22 +65,80 @@ export async function localAnswerImage() {
   }
 }
 
+async function docker(args: string[]) {
+  return (await promisify(execFile)('docker', args, { windowsHide: true, timeout: 8000 })).stdout.trim();
+}
+
+async function daemonId(args: string[]) {
+  return await docker([...args, 'info', '--format', '{{.ID}}']);
+}
+
+export async function identifyAnswerContainer(image: string): Promise<AnswerContainerIdentity> {
+  const context = process.env.DOCKER_CONTEXT;
+  const host = process.env.DOCKER_HOST;
+  const args: DockerTarget['args'] = !context && host ? ['--host', host] : ['--context', context || await docker(['context', 'show'])];
+  const daemon = await daemonId(args);
+  if (!daemon) throw new Error('Cannot identify Docker daemon');
+  return { name: 'bird-eval-' + randomUUID(), token: randomUUID(), image, target: { args, daemon } };
+}
+
+export async function retireAnswerContainer(identity: AnswerContainerIdentity): Promise<boolean> {
+  try {
+    const args = identity.target.args;
+    const daemon = await daemonId(args);
+    if (!daemon || daemon !== identity.target.daemon) return false;
+    const list = (filter: string) => docker([...args, 'container', 'ls', '--all', '--no-trunc', '--filter', filter, '--format', '{{.ID}}']);
+    const label = 'label=' + ownerLabel + '=' + identity.token;
+    const name = 'name=^/' + identity.name + '$';
+    const id = await list(label);
+    if (!id) return await list(name) === '' && await daemonId(args) === daemon;
+    if (!/^[a-f0-9]{64}$/u.test(id)) return false;
+    const inspect = await docker([...args, 'container', 'inspect', '--format', '{{json .}}', id])
+      .catch(async (error: unknown) => { if (await list(label) === '') return ''; throw error; });
+    if (!inspect) return await list(name) === '' && await daemonId(args) === daemon;
+    const container: unknown = JSON.parse(inspect);
+    if (!isRecord(container) || container.Id !== id ||
+        container.Image !== identity.image || !isRecord(container.Config) || !isRecord(container.Config.Labels) ||
+        container.Config.Labels[ownerLabel] !== identity.token) return false;
+    await docker([...args, 'container', 'rm', '--force', id]).catch(async (error: unknown) => {
+      if (await list(label) !== '') throw error;
+    });
+    return await list(label) === '' && await daemonId(args) === daemon;
+  } catch {
+    return false;
+  }
+}
+
 export async function answerInContainer(input: AnswerInput, model: Model, requestModel: typeof fetch = fetch,
-  image = defaultImage): Promise<AnswerOutcome> {
-  const name = `bird-eval-${randomUUID()}`;
+  image = defaultImage, identity?: AnswerContainerIdentity): Promise<AnswerOutcome> {
+  const name = identity?.name ?? ('bird-eval-' + randomUUID());
   const privatePaths = privateProbes(input);
   const deadline = AbortSignal.timeout(timeoutMs);
   const controller = new AbortController();
   const signal = AbortSignal.any([deadline, controller.signal]);
   const env = { ...process.env };
   delete env.BIRD_MODEL_API_KEY;
-  const child = spawn('docker', [
-    'run', '--rm', '--interactive', '--name', name, '--pull=never', '--log-driver=none', '--network=none', '--read-only', '--cap-drop=ALL',
+  const settings = [
+    '--rm', '--interactive', '--name', name, '--pull=never', '--log-driver=none', '--network=none', '--read-only', '--cap-drop=ALL',
     '--security-opt=no-new-privileges', '--user=65532:65532', '--pids-limit=128', '--memory=1g',
     '--tmpfs', '/state:rw,nosuid,nodev,noexec,uid=65532,gid=65532,mode=0700,size=256m',
     '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m',
     '--mount', `type=bind,"source=${input.snapshot.replaceAll('"', '""')}",target=${snapshotMount},readonly,bind-recursive=disabled`, image,
-  ], { windowsHide: true, signal, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  ];
+  let command = ['run', ...settings];
+  if (identity) {
+    try {
+      const { args, daemon } = identity.target;
+      if (identity.image !== image || await daemonId(args) !== daemon) throw new Error('Wrong managed image or daemon');
+      // An interrupted create can only leave a stopped container. The worker starts it separately.
+      const id = await docker([...args, 'create', '--label', ownerLabel + '=' + identity.token, ...settings]);
+      if (!/^[a-f0-9]{64}$/u.test(id)) throw new Error('Invalid managed container ID');
+      command = [...args, 'start', '--attach', '--interactive', id];
+    } catch {
+      return { status: 'host_error', code: 'docker_startup', evidence: {} };
+    }
+  }
+  const child = spawn('docker', command, { windowsHide: true, signal, env, stdio: ['pipe', 'pipe', 'pipe'] });
   let processError: string | undefined;
   child.on('error', (error: NodeJS.ErrnoException) => { processError = error.code ?? 'spawn_error'; });
   // Raw stderr can hold transport diagnostics from installed dependencies.
@@ -210,7 +271,7 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
     child.stdin.destroy();
   }
   const code = await exit;
-  if (signal.aborted) {
+  if (signal.aborted && !identity) {
     await promisify(execFile)('docker', ['rm', '-f', name], { env, windowsHide: true, timeout: 8000 }).catch(() => {});
   }
   const dshCode = typeof completion?.code === 'string' ? completion.code : undefined;

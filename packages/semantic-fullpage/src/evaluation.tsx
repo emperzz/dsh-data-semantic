@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
-import { evaluationPath, type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
+import { type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
   type EvaluationReport, type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
+import { EvaluationControls, EvaluationError, evaluationRequest as request } from './evaluation-controls.tsx';
 
 const pollMs = 5_000;
 const missing = '未取得';
@@ -14,29 +15,9 @@ const count = (value?: number) => value?.toLocaleString('zh-CN') ?? missing;
 const elapsed = (value?: number) => value === undefined ? missing : (value / 1000).toFixed(2) + ' 秒';
 const date = (value?: string) => value ? new Date(value).toLocaleString('zh-CN') : missing;
 
-class EvaluationError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
-}
 const unauthorized = (error: unknown) => error instanceof EvaluationError && [401, 403].includes(error.status);
 const unavailable = (error: unknown) => error instanceof EvaluationError && [404, 422].includes(error.status);
 const message = (error: unknown) => error instanceof EvaluationError ? error.message : '暂时无法读取评测，请重试。';
-
-async function request<Value>(params: Record<string, string>, signal: AbortSignal): Promise<Value> {
-  const url = new URL(evaluationPath, document.baseURI);
-  url.search = new URLSearchParams(params).toString();
-  const response = await fetch(url, { signal, redirect: 'manual', cache: 'no-store' });
-  if (response.type === 'opaqueredirect' || response.status === 302 || response.status === 401 || response.status === 403) {
-    throw new EvaluationError(401, '评测访问已失效，请重新进入 DSH。');
-  }
-  if (!response.ok) {
-    const error = await response.json().catch(() => undefined);
-    throw new EvaluationError(response.status, typeof error?.message === 'string' ? error.message : '暂时无法读取评测，请重试。');
-  }
-  if (!response.headers.get('content-type')?.includes('application/json')) {
-    throw new EvaluationError(401, '评测访问已失效，请重新进入 DSH。');
-  }
-  return response.json();
-}
 
 type QueryData = {
   batches?: EvaluationBatches;
@@ -50,6 +31,8 @@ type QueryData = {
 function useEvaluation(active: boolean, batchId: string, questionId: number | undefined) {
   const [data, setData] = useState<QueryData>({});
   const [revision, setRevision] = useState(0);
+  const selected = data.batches?.batches.find((batch) => batch.batchId === batchId);
+  const managed = selected?.controlState && ['preparing', 'queued', 'running', 'pause_requested'].includes(selected.controlState);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -103,7 +86,7 @@ function useEvaluation(active: boolean, batchId: string, questionId: number | un
       if (current || signal.aborted || document.visibilityState !== 'visible') return;
       current = refresh().finally(() => {
         current = undefined;
-        if (!signal.aborted && batchId && document.visibilityState === 'visible') timer = setTimeout(read, pollMs);
+        if (!signal.aborted && batchId && document.visibilityState === 'visible') timer = setTimeout(read, managed ? 2000 : pollMs);
       });
     }
     read();
@@ -115,7 +98,7 @@ function useEvaluation(active: boolean, batchId: string, questionId: number | un
       window.removeEventListener('focus', read);
       document.removeEventListener('visibilitychange', read);
     };
-  }, [active, batchId, questionId, revision]);
+  }, [active, batchId, questionId, revision, managed]);
   return { ...data, retry: () => setRevision((value) => value + 1) };
 }
 
@@ -158,8 +141,10 @@ export function EvaluationPane({ active }: { active: boolean }) {
         </select>
       </label>
       <Button size="sm" type="button" variant="outline" onClick={data.retry}>刷新评测</Button>
-      {selected && <small className="sw-field-description">CLI 批次 · {selected.createdAt ? date(selected.createdAt) : selected.batchId}</small>}
+      {selected && <small className="sw-field-description">{selected.origin === 'cli' ? 'CLI 批次' : '工作台批次'} · {selected.createdAt ? date(selected.createdAt) : selected.batchId}</small>}
     </div>
+    {active && data.batches?.configured && <EvaluationControls batch={selected} report={report} disabled={!!data.listError}
+      onAccepted={(id) => { selectBatch(id); data.retry(); }} />}
     {!data.batches && !data.listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
     {data.listError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{data.listError}</p>}
     {data.batches && !data.batches.configured && <div className="sw-index sw-eval-empty">
@@ -171,7 +156,7 @@ export function EvaluationPane({ active }: { active: boolean }) {
     {Boolean(data.batches?.batches.length) && !selected && <p className="sw-loading">选择一个批次以查看进度和逐题记录。</p>}
     {selected && !report && !(reportError || data.listError) && <p className="sw-loading" role="status">正在读取批次报告…</p>}
     {reportError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{reportError}</p>}
-    {selected && report && <Report report={report} criteria={criteria} onFilter={setCriteria} expanded={expanded}
+    {selected && report && selected.controlState !== 'preparing' && <Report report={report} criteria={criteria} onFilter={setCriteria} expanded={expanded}
       onExpand={setExpanded} detail={detail} detailError={detailError} retry={data.retry} />}
   </section>;
 }

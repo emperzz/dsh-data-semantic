@@ -22,6 +22,7 @@ import { ManagedSkills, managedSkillsRequest, registerManagedSkills } from './ma
 import { managedSkillsPath } from './skill-api.ts';
 import { evaluationPath } from './evaluation-api.ts';
 import { EvaluationReader } from './evaluation-host.ts';
+import { EvaluationJobs } from './evaluation-jobs.ts';
 import { sqlitePath } from './sqlite-api.ts';
 import { sqliteRequest, sqliteTools } from './sqlite-host.ts';
 import {
@@ -557,10 +558,14 @@ export function apply(ctx: Context, config: Config): void {
   }
   const schemaDir = fileURLToPath(new URL('./schema/', import.meta.url));
   const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
-  const evaluation = new EvaluationReader(config.evaluationConfigFile);
+  const evaluationJobs = config.evaluationConfigFile ? new EvaluationJobs(config.evaluationConfigFile, resolveDshHome(), {
+    worker: new URL('./evaluation-worker.js', import.meta.url), sqliteWorker: new URL('./sqlite-worker.js', import.meta.url),
+  }) : undefined;
+  if (evaluationJobs) ctx.effect(() => () => evaluationJobs.close());
+  const evaluation = new EvaluationReader(config.evaluationConfigFile, evaluationJobs);
   ctx.connection.fetch.register({
-    path: '/' + evaluationPath, methods: ['GET'], requestBody: 'buffered',
-    fetch: async (request) => evaluation.fetch(request),
+    path: '/' + evaluationPath, methods: ['GET', 'POST'], requestBody: 'buffered',
+    fetch: async (request) => request.method === 'POST' ? evaluation.operate(request) : evaluation.fetch(request),
   });
   const sqlite = new SQLiteSources(join(resolveDshHome(), 'semantic-sqlite-source.json'), new URL('./sqlite-worker.js', import.meta.url));
   ctx.connection.fetch.register({

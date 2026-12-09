@@ -1,18 +1,18 @@
 ## Context
 
-前置交付是[第一阶段的浏览页面和授权接口](../../../docs/bird-web-evaluation-roadmap.md#开发顺序)。从该阶段的验收记录确认原位 CLI 批次可读、状态和指标与静态 Dashboard 一致。新批次还需宿主私有写目录、可读的完整 BIRD Dev 和本地锁定镜像。仅答题需要可用的模型和匹配的凭据。已发布记录浏览及离线重评可以在模型和镜像不可用时验收。
+前置交付是[第一阶段的浏览页面和授权接口](../../../../docs/bird-web-evaluation-roadmap.md#开发顺序)。从该阶段的验收记录确认原位 CLI 批次可读、状态和指标与静态 Dashboard 一致。新批次还需宿主私有写目录、可读的完整 BIRD Dev 和本地锁定镜像。仅答题需要可用的模型和匹配的凭据。已发布记录浏览及离线重评可以在模型和镜像不可用时验收。
 
 | 当前已有的能力 | 复用入口 |
 | --- | --- |
-| 固定批次计划、尝试日志、串行执行、跨进程 SQLite 写锁、跳过已评分题、恢复预测和暂存评分，CLI 以 `limit` 停在题间 | [`createBatch`、`batchRuntime`、`runBatch`、`withWriterLock`](../../../packages/semantic-eval/src/batch.ts) |
-| 数据集私有评分字段与题干投影，以及 11 库检查、快照复制和指纹 | [`loadDataset`](../../../packages/semantic-eval/src/bird.ts) · [`birdDatabases`、`stageSnapshot`、`fingerprintSnapshot`](../../../packages/semantic-eval/src/snapshot.ts) |
-| 答题镜像探测、模型描述、凭据装载、受限请求转发、实际完整执行验证及离线重评 | [`localAnswerImage`、`answerInContainer`](../../../packages/semantic-eval/src/container.ts) · [`describeModel`、`modelConfig`](../../../packages/semantic-eval/src/model-gateway.ts) · [`captureAnswer`、`scoreAnswer`](../../../packages/semantic-eval/src/single.ts) · [`regradeBatch`](../../../packages/semantic-eval/src/batch.ts) · [`scoreRun`、`showResult`](../../../packages/semantic-eval/src/run.ts) |
+| 固定批次计划、尝试日志、串行执行、跨进程 SQLite 写锁、跳过已评分题、恢复预测和暂存评分，CLI 以 `limit` 停在题间 | [`createBatch`、`batchRuntime`、`runBatch`、`withWriterLock`](../../../../packages/semantic-eval/src/batch.ts) |
+| 数据集私有评分字段与题干投影，以及 11 库检查、快照复制和指纹 | [`loadDataset`](../../../../packages/semantic-eval/src/bird.ts) · [`birdDatabases`、`stageSnapshot`、`fingerprintSnapshot`](../../../../packages/semantic-eval/src/snapshot.ts) |
+| 答题镜像探测、模型描述、凭据装载、受限请求转发、实际完整执行验证及离线重评 | [`localAnswerImage`、`answerInContainer`](../../../../packages/semantic-eval/src/container.ts) · [`describeModel`、`modelConfig`](../../../../packages/semantic-eval/src/model-gateway.ts) · [`captureAnswer`、`scoreAnswer`](../../../../packages/semantic-eval/src/single.ts) · [`regradeBatch`](../../../../packages/semantic-eval/src/batch.ts) · [`scoreRun`、`showResult`](../../../../packages/semantic-eval/src/run.ts) |
 
 现有 `runBatch` 每次调用才领取写锁。其内部在开始时验证版本和快照，随后逐题推进。现有 CLI 启动者负责进程存活，`--limit` 是固定上限。本阶段新增宿主任务记录、独立执行及动态题间门控。
 
 ## Goals / Non-Goals
 
-落实[提案](proposal.md)与[增量规格](specs/bird-web-evaluation/spec.md)中的 Web 控制行为，沿用现行 [BIRD 执行、答题、续跑和重评规格](../../specs/bird-offline-evaluation/spec.md)。CLI 原位批次在 Web 可浏览或作为离线重评来源，模型控制默认只对可证明配置来源的 Web 管理批次开放。
+落实[提案](proposal.md)与[增量规格](specs/bird-web-evaluation/spec.md)中的 Web 控制行为，沿用现行 [BIRD 执行、答题、续跑和重评规格](../../../specs/bird-offline-evaluation/spec.md)。CLI 原位批次在 Web 可浏览或作为离线重评来源，模型控制默认只对可证明配置来源的 Web 管理批次开放。
 
 ## Decisions
 
@@ -69,10 +69,10 @@
 
 | 位置 | 分工 |
 | --- | --- |
-| [`batch.ts`](../../../packages/semantic-eval/src/batch.ts)、[`container.ts`](../../../packages/semantic-eval/src/container.ts)、[`model-gateway.ts`](../../../packages/semantic-eval/src/model-gateway.ts)、[`run.ts`](../../../packages/semantic-eval/src/run.ts) | 增加可选题间检查点、可复用预检及固定重评输入、容器身份、显式凭据解析。`withSQLite` 目前走源代码默认 worker URL，宿主构建需显式接到 `sqlite-worker.js`，CLI 仍可直接运行源码。 |
-| `packages/semantic-plugin/src/evaluation-jobs.ts`、`evaluation-worker.ts`（新增），第一阶段的 `evaluation-api.ts`、`evaluation-host.ts`，[插件构建](../../../packages/semantic-plugin/build.mjs) | 持久任务控制、后台运行入口、owner-only 操作、作业与重评投影。 |
+| [`batch.ts`](../../../../packages/semantic-eval/src/batch.ts)、[`container.ts`](../../../../packages/semantic-eval/src/container.ts)、[`model-gateway.ts`](../../../../packages/semantic-eval/src/model-gateway.ts)、[`run.ts`](../../../../packages/semantic-eval/src/run.ts) | 增加可选题间检查点、可复用预检及固定重评输入、容器身份、显式凭据解析。`withSQLite` 目前走源代码默认 worker URL，宿主构建需显式接到 `sqlite-worker.js`，CLI 仍可直接运行源码。 |
+| `packages/semantic-plugin/src/evaluation-jobs.ts`、`evaluation-worker.ts`（新增），第一阶段的 `evaluation-api.ts`、`evaluation-host.ts`，[插件构建](../../../../packages/semantic-plugin/build.mjs) | 持久任务控制、后台运行入口、owner-only 操作、作业与重评投影。 |
 | 第一阶段的 `packages/semantic-fullpage/src/evaluation.tsx` 与新控制组件 `evaluation-controls.tsx` | 创建向导、任务控制、状态刷新、重评结果入口和窄屏交互。 |
-| `tests/bird-evaluation-jobs.test.mjs`（新增），第一阶段的浏览测试及 [现有 CLI 批次测试](../../../tests/semantic-eval-batch.test.mjs) | 并发与恢复回归、评测入口浏览器验收。见[任务](tasks.md)与[验收方案](acceptance.md)。 |
+| `tests/bird-evaluation-jobs.test.mjs`（新增），第一阶段的浏览测试及 [现有 CLI 批次测试](../../../../tests/semantic-eval-batch.test.mjs) | 并发与恢复回归、评测入口浏览器验收。见[任务](tasks.md)与[验收方案](acceptance.md)。 |
 
 ## Alternatives considered
 
@@ -86,7 +86,7 @@
 
 ## Risks / Trade-offs
 
-首次创建和续跑可能耗时或消耗大量磁盘，详见[真实批次验收记录](../../../docs/bird-web-evaluation-roadmap.md#当前基线)。预检展示规模，后台工作者隔开复制与页面响应。在模型已接收请求但尚未保存结果时，无法由落盘记录确认上游计费结果。操作回执保证本地单写和单次发布，显式继续遵守上述模型重试语义。报告只能看到发布后的数据。
+首次创建和续跑可能耗时或消耗大量磁盘，详见[真实批次验收记录](../../../../docs/bird-web-evaluation-roadmap.md#当前基线)。预检展示规模，后台工作者隔开复制与页面响应。在模型已接收请求但尚未保存结果时，无法由落盘记录确认上游计费结果。操作回执保证本地单写和单次发布，显式继续遵守上述模型重试语义。报告只能看到发布后的数据。
 
 ## Migration Plan
 
