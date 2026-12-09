@@ -4,3 +4,4 @@
 - id: semantic-workbench
   config:
     catalogRoot: !!js "process.env.SEMANTIC_CATALOG_ROOT"
+    evaluationConfigFile: !!js "process.env.SEMANTIC_EVAL_CONFIG"

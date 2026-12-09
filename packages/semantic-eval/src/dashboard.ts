@@ -5,33 +5,12 @@ import { publishText } from 'dsh-semantic-core';
 import { readBatch } from './batch.ts';
 import { isRecord, readText } from './bird.ts';
 
+import { outcomeLabels as labels, predictedDatabase, projectEvidence, projectReport, type Metric } from './report.ts';
+export { summarizeBatch } from './report.ts';
+
 type Item = ReturnType<typeof readBatch>['items'][number];
 type Attempt = Item['attempts'][number];
-type Metric = { numerator: number; denominator: number };
-
-export function summarizeBatch(items: Item[]) {
-  const published = items.flatMap(({ result }) => result ? [result] : []);
-  const scored = published.filter(({ ex }) => ex !== null);
-  const matchesTarget = ({ selected_db_id, target_db_id }: typeof published[number]) => selected_db_id === target_db_id;
-  const rightDatabase = scored.filter(matchesTarget);
-  const infrastructure = items.filter(({ state }) => state === 'infrastructure_failure').length;
-  return {
-    planned: items.length, graded: scored.length, published: published.length,
-    incomplete: items.length - scored.length - infrastructure, infrastructure,
-    selection: { numerator: published.filter(matchesTarget).length, denominator: published.length },
-    sql: { numerator: rightDatabase.filter(({ ex }) => ex === 1).length, denominator: rightDatabase.length },
-    endToEnd: { numerator: scored.filter(({ ex }) => ex === 1).length, denominator: scored.length },
-  };
-}
-
-const labels: Record<string, string> = {
-  correct: '正确', pending: '待答题', awaiting_score: '待评分', infrastructure_failure: '基础设施失败',
-  missing_submission: '缺少提交', invalid_submission: '提交无效', abstained: '主动弃答',
-  unknown_database: '未知数据库', wrong_database: '选错库', result_mismatch: 'SQL 结果不一致',
-  prediction_sql_error: '预测 SQL 错误', reference_sql_error: '参考 SQL 错误', timeout: '执行超时',
-  resource_limit: '超过评分资源上限', infrastructure_error: '评分基础设施故障',
-  scored: '已发布评分', interrupted: '执行中断', model_error: '模型故障', host_error: '宿主故障',
-};
+type Reason = ReturnType<typeof projectReport>['rows'][number]['reason'];
 
 const missing = '未取得';
 const escape = (value: unknown) => String(value ?? missing).replace(/[&<>"']/gu, (character) =>
@@ -47,17 +26,17 @@ function metric(title: string, { numerator, denominator }: Metric, definition: s
 }
 
 function usage(evidence: Record<string, unknown> | undefined) {
-  const available = isRecord(evidence?.usage) ? evidence.usage : {};
-  const requests = evidence?.model_requests;
-  const coverage = typeof requests === 'number' && requests > 0 && typeof available.requests_with_usage === 'number' ?
-    `（${count(available.requests_with_usage)} / ${count(requests)} 次请求上报输入和输出）` : '';
-  const cache = evidence?.protocol === 'anthropic' ?
-    ` · 缓存创建 ${count(available.cache_creation_input_tokens)} · 缓存读取 ${count(available.cache_read_input_tokens)}` : '';
-  return `输入 ${count(available.input_tokens)} · 输出 ${count(available.output_tokens)}${cache} ${coverage}`;
+  const { usage: available } = projectEvidence(evidence);
+  const requests = available.requests;
+  const coverage = typeof requests === 'number' && requests > 0 && typeof available.requestsWithUsage === 'number' ?
+    `（${count(available.requestsWithUsage)} / ${count(requests)} 次请求上报输入和输出）` : '';
+  const cache = available.cacheApplicable ?
+    ` · 缓存创建 ${count(available.cacheCreation)} · 缓存读取 ${count(available.cacheRead)}` : '';
+  return `输入 ${count(available.input)} · 输出 ${count(available.output)}${cache} ${coverage}`;
 }
 
 function toolTrail(evidence: Record<string, unknown> | undefined) {
-  const calls = Array.isArray(evidence?.tool_calls) ? evidence.tool_calls.filter(isRecord) : [];
+  const calls = projectEvidence(evidence).tools;
   if (!calls.length) return '<p class="muted">未记录工具调用</p>';
   return `<ol class="tools">${calls.map((call) => `<li><code>${escape(call.name)}</code>
     <span>${escape(call.status ?? '状态未取得')}</span>
@@ -83,31 +62,11 @@ function attemptDetail(attempt: Attempt) {
   </li>`;
 }
 
-function reason(item: Item) {
-  if (item.result) {
-    const { status } = item.result;
-    if ((status === 'timeout' || status === 'resource_limit') && 'stage' in item.result) {
-      const { stage } = item.result;
-      const stageLabel = { prediction: '预测 SQL', reference: '参考 SQL', infrastructure: '基础设施' }[stage];
-      return { status, key: `${status}:${stage}`, label: `${labels[status]} · ${stageLabel}` };
-    }
-    return { status, key: status, label: labels[status] };
-  }
-  const last = item.attempts.at(-1)?.end;
-  if (item.state === 'infrastructure_failure' && last) {
-    return { status: last.status, key: last.code ?? last.status,
-      label: last.code ? `${labels[last.status]} · ${last.code}` : labels[last.status] };
-  }
-  return { status: item.state, key: item.state, label: labels[item.state] };
-}
-
-function questionDetail(item: Item, databases: ReturnType<typeof readBatch>['plan']['snapshot']) {
+function questionDetail(item: Item, databases: ReturnType<typeof readBatch>['plan']['snapshot'], outcome: Reason) {
   const { question, answer, result, attempts, state } = item;
-  const outcome = reason(item);
   const prediction = answer?.submission;
-  const picked = answer?.scoring_submission;
   const originalId = prediction && 'database_id' in prediction ? prediction.database_id : undefined;
-  const selected = picked && 'database_id' in picked ? databases.find(({ database_id }) => database_id === picked.database_id)?.db_id : undefined;
+  const selected = predictedDatabase(item, databases);
   const sql = prediction && 'sql' in prediction ? prediction.sql : undefined;
   const diagnostic = result && 'message' in result ? result.message : validationMessage(answer?.evidence);
   const tone = result?.ex === 1 ? 'good' : state === 'infrastructure_failure' || result?.ex === 0 ? 'issue' : 'waiting';
@@ -164,13 +123,10 @@ filters.addEventListener('change', () => {
 
 export function exportDashboard(run: string, output: string) {
   const { plan, items } = readBatch(run);
-  const totals = summarizeBatch(items);
+  const { summary: totals, rows } = projectReport(items, plan.snapshot, false);
   const file = resolve(output);
   if (!file.toLowerCase().endsWith('.html')) throw new Error('Dashboard 输出文件须使用 .html 扩展名。');
-  const reasons = new Map(items.map((item) => {
-    const { key, label } = reason(item);
-    return [key, label];
-  }));
+  const reasons = new Map(rows.map(({ reason }) => [reason.key, reason.label]));
   const databases = new Map(items.map(({ question }) => [question.db_id, question.db_id]));
   const difficulties = new Map(items.map(({ question }) => [question.difficulty, question.difficulty]));
   const scriptHash = createHash('sha256').update(filterScript).digest('base64');
@@ -204,7 +160,7 @@ export function exportDashboard(run: string, output: string) {
         ${select('db', '目标库', databases)}${select('difficulty', '难度', difficulties)}${select('reason', '判定或失败原因', reasons)}
       </div>
       <p id="empty" hidden>没有符合筛选条件的题目。</p>
-      ${items.map((item) => questionDetail(item, plan.snapshot)).join('\n')}
+      ${items.map((item, index) => questionDetail(item, plan.snapshot, rows[index].reason)).join('\n')}
     </section>
   </main>
   <script>${filterScript}</script>

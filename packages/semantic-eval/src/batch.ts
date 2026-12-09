@@ -69,8 +69,8 @@ export async function createBatch(options: CreateOptions) {
   return { run, questions: selected.length, candidate_databases: manifest.length };
 }
 
-function readPlan(run: string): Plan {
-  const value = parseJson(readText(join(run, 'batch.json')));
+export function readPlan(run: string, files = batchFiles): Plan {
+  const value = files.json(join(run, 'batch.json'));
   if (!isRecord(value) || value.format_version !== 1 || typeof value.created_at !== 'string' ||
       !isRecord(value.model) || !isRecord(value.image) || !isRecord(value.prompt) || !isRecord(value.scorer) ||
       !isRecord(value.source) || typeof value.source.dataset !== 'string' || typeof value.source.databases !== 'string' ||
@@ -105,24 +105,30 @@ function attemptDirectory(directory: string, number: number) {
   return join(directory, 'attempts', String(number));
 }
 
-function optionalJson<T>(path: string): T | undefined {
+export type BatchFiles = {
+  json: (path: string) => unknown;
+  attempts: (path: string) => string[];
+};
+const batchFiles: BatchFiles = { json: (path) => parseJson(readText(path)), attempts: readdirSync };
+
+function optionalJson<T>(path: string, files: BatchFiles): T | undefined {
   try {
-    return parseJson(readText(path)) as T;
+    return files.json(path) as T;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
 }
 
-function readScore(directory: string, id: number): ScoreResult | undefined {
-  const results = optionalJson<ScoreResult[]>(join(directory, 'results.json'));
-  if (!results) return undefined;
-  if (results.length !== 1 || results[0]?.question_id !== id) throw new Error(`批次题号 ${id} 的评分记录无效。`);
+function readScore(directory: string, id: number, files = batchFiles): ScoreResult | undefined {
+  const results = optionalJson<ScoreResult[]>(join(directory, 'results.json'), files);
+  if (results === undefined) return undefined;
+  if (!Array.isArray(results) || results.length !== 1 || results[0]?.question_id !== id) throw new Error(`批次题号 ${id} 的评分记录无效。`);
   return results[0];
 }
 
-function readAnswer(directory: string, id: number) {
-  const answer = optionalJson<PublishedAnswer & { attempt: number; format_version: number; question_id: number }>(join(directory, 'answer.json'));
+function readAnswer(directory: string, id: number, files = batchFiles) {
+  const answer = optionalJson<PublishedAnswer & { attempt: number; format_version: number; question_id: number }>(join(directory, 'answer.json'), files);
   if (answer && (answer.format_version !== 1 || answer.question_id !== id ||
       (answer.scoring_submission !== null && !submission(answer.scoring_submission)))) {
     throw new Error(`批次题号 ${id} 的预测记录无效。`);
@@ -130,27 +136,27 @@ function readAnswer(directory: string, id: number) {
   return answer;
 }
 
-function readItem(run: string, question: Question) {
+export function readItem(run: string, question: Question, files = batchFiles) {
   const directory = itemDirectory(run, question.question_id);
-  const numbers = readdirSync(join(directory, 'attempts')).filter((name) => /^[1-9][0-9]*$/u.test(name)).map(Number).sort((a, b) => a - b);
+  const numbers = files.attempts(join(directory, 'attempts')).filter((name) => /^[1-9][0-9]*$/u.test(name)).map(Number).filter(Number.isSafeInteger).sort((a, b) => a - b);
   const attempts: Attempt[] = [];
   for (const number of numbers) {
     const path = attemptDirectory(directory, number);
-    const start = optionalJson<AttemptStart>(join(path, 'start.json'));
-    if (start) attempts.push({ number, start, end: optionalJson<AttemptEnd>(join(path, 'end.json')) });
+    const start = optionalJson<AttemptStart>(join(path, 'start.json'), files);
+    if (start) attempts.push({ number, start, end: optionalJson<AttemptEnd>(join(path, 'end.json'), files) });
   }
-  const result = readScore(join(directory, 'score'), question.question_id);
-  const answer = readAnswer(directory, question.question_id);
-  const last = attempts.at(-1);
+  const result = readScore(join(directory, 'score'), question.question_id, files);
+  const answer = readAnswer(directory, question.question_id, files);
+  const last = attempts.findLast(({ end }) => end);
   const failed = last?.end && (last.end.status === 'model_error' || last.end.status === 'host_error');
   const state = result ? result.ex === null ? 'infrastructure_failure' as const : 'graded' as const :
     failed ? 'infrastructure_failure' as const : answer ? 'awaiting_score' as const : 'pending' as const;
   return { question, directory, next: (numbers.at(-1) ?? 0) + 1, result, answer, attempts, state };
 }
 
-export function readBatch(run: string) {
-  const plan = readPlan(run);
-  return { plan, items: plan.questions.map((question) => readItem(run, question)) };
+export function readBatch(run: string, files = batchFiles) {
+  const plan = readPlan(run, files);
+  return { plan, items: plan.questions.map((question) => readItem(run, question, files)) };
 }
 
 function closeAttempt(directory: string, status: Omit<AttemptEnd, 'at'>) {

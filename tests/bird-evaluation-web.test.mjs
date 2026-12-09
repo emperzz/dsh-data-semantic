@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createBatch, runBatch } from '../packages/semantic-eval/src/batch.ts';
+import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
+import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
+
+const { EvaluationReader } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
+const url = 'http://localhost/api/semantic-workbench.evaluation?';
+const report = 'view=report&batchId=legacy-test';
+const item = 'view=question&batchId=legacy-test&questionId=37';
+
+test('registration isolates missing, incompatible, moved and linked batches and never accepts request paths', async (t) => {
+  const options = await birdFixture(t);
+  await createBatch(options);
+  const canonical = await realpath(options.run);
+  const configDir = await mkdtemp(join(await realpath(tmpdir()), 'bird-registry-'));
+  t.after(() => rm(configDir, { recursive: true, force: true }));
+  const config = join(configDir, 'config.json');
+  const registry = (legacyBatches) => writeFile(config, JSON.stringify({ version: 1, legacyBatches }));
+  const entry = { id: 'legacy-test', label: 'CLI fixture', path: canonical };
+  const get = (reader, search = 'view=batches') => reader.fetch(new Request(url + search));
+  const availability = async (reader) => (await (await get(reader)).json()).batches.map(({ availability }) => availability);
+  assert.equal((await (await get(new EvaluationReader())).json()).configured, false);
+  await registry([]);
+  assert.deepEqual(await availability(new EvaluationReader(config)), []);
+  await registry([entry, { ...entry, id: 'legacy-duplicate', path: join(canonical, '.') }]);
+  assert.equal((await get(new EvaluationReader(config))).status, 503);
+  const moved = join(options.directory, 'moved');
+  const broken = join(options.directory, 'broken');
+  const unpublished = join(options.directory, 'unpublished');
+  const missing = join(options.directory, 'missing');
+  await cp(canonical, moved, { recursive: true });
+  await mkdir(broken);
+  await mkdir(unpublished);
+  await writeFile(join(broken, 'batch.json'), '{"format_version":999}');
+  const link = join(options.directory, 'linked');
+  await symlink(canonical, link, process.platform === 'win32' ? 'junction' : 'dir');
+  await registry([entry, ...[missing, unpublished, broken, moved, link].map((path, index) =>
+    ({ id: 'legacy-item-' + index, label: 'Fixture ' + index, path }))]);
+  const reader = new EvaluationReader(config);
+  assert.deepEqual(await availability(reader), ['available', 'unavailable', 'unavailable', 'unavailable', 'unavailable', 'unavailable']);
+  const listed = await (await get(reader)).json();
+  assert.match(listed.batches[4].message, /位置/u);
+  assert.equal((await get(reader, report)).status, 200);
+  assert.equal((await get(reader, report + '&path=' + encodeURIComponent(canonical))).status, 400);
+  assert.equal((await get(reader, report + '&view=batches')).status, 400);
+  assert.equal((await get(reader, 'view=report&batchId=../legacy-test')).status, 400);
+  assert.equal((await get(reader, 'view=report&batchId=legacy-unknown')).status, 404);
+  assert.equal((await get(reader, item.replace('37', '01'))).status, 400);
+  assert.equal((await get(reader, item.replace('37', '99'))).status, 404);
+  const questions = join(canonical, 'questions');
+  await rename(questions, join(canonical, 'original'));
+  await symlink(join(canonical, 'original'), questions, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal((await get(reader, item)).status, 422);
+  assert.equal((await get(reader, report)).status, 422);
+  assert.equal((await get(reader, 'view=report&batchId=legacy-item-0')).status, 422);
+  await writeFile(config, '{');
+  assert.equal((await get(new EvaluationReader(config))).status, 503);
+});
+
+test('views follow atomic publishing and project only owner-facing fields, including old optional records', async (t) => {
+  const options = await birdFixture(t);
+  await createBatch(options);
+  const config = join(options.directory, 'register.json');
+  await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [{ id: 'legacy-test', label: 'CLI', path: await realpath(options.run) }] }));
+  const reader = new EvaluationReader(config);
+  const get = async (query) => {
+    const response = reader.fetch(new Request(url + query));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return response.json();
+  };
+  const planPath = join(options.run, 'batch.json');
+  const before = await readFile(planPath);
+  const { promise: staged, resolve: signal } = Promise.withResolvers();
+  const { promise: released, resolve: release } = Promise.withResolvers();
+  const run = runBatch(options.run, async (input) => fixtureAnswer(input, { sql: 'SELECT value /2 FROM sample' }), { limit: 1, score: async (...args) => {
+    await scoreAnswer(...args);
+    signal();
+    await released;
+  } });
+  try {
+    await Promise.race([staged, run]);
+    const pending = await get(report);
+    assert.deepEqual(pending.rows.map(({ state, ex, predictionSaved }) => [state, ex, predictionSaved]),
+      [['awaiting_score', null, true], ['pending', null, false]]);
+    assert.equal((await get(item)).attempts[0].status, undefined);
+    assert.doesNotMatch(JSON.stringify(pending), /SELECT|SENTINEL|<script/u);
+  } finally {
+    release();
+    await run;
+  }
+  assert.equal((await get(report)).summary.published, 1);
+  const answerPath = join(options.run, 'questions', '37', 'answer.json');
+  const answer = JSON.parse(await readFile(answerPath, 'utf8'));
+  delete answer.evidence.usage;
+  answer.text += ' Bearer SENTINEL-CREDENTIAL C:\\private\\SENTINEL-PATH /private/SENTINEL-PATH';
+  await writeFile(answerPath, JSON.stringify(answer));
+  await rename(join(options.run, 'snapshot'), join(options.directory, 'offline-snapshot'));
+  const details = await get(item);
+  assert.match(details.question.text, /<script>/u);
+  assert.equal(details.question.referenceSql, 'SELECT value FROM sample');
+  assert.equal(details.answer.usage.input, undefined);
+  assert.equal(details.result.ex, 1);
+  assert.equal(details.answer.tools[1].arguments.sql, 'SELECT value /2 FROM sample');
+  assert.doesNotMatch(JSON.stringify(details), /SENTINEL|authorization|privatePaths|model\.invalid|call_id|private evidence/iu);
+  assert.deepEqual(await readFile(planPath), before);
+  const scorePath = join(options.run, 'questions', '37', 'score', 'results.json');
+  const score = JSON.parse(await readFile(scorePath, 'utf8'));
+  score[0].selected_db_id = { path: 'C:\\private\\SENTINEL-PATH' };
+  await writeFile(scorePath, JSON.stringify(score));
+  assert.doesNotMatch(JSON.stringify(await get(report)), /SENTINEL/u);
+  await writeFile(answerPath, 'null');
+  assert.equal(reader.fetch(new Request(url + item)).status, 422);
+  await writeFile(answerPath, JSON.stringify(answer));
+  await writeFile(scorePath, 'null');
+  const malformed = reader.fetch(new Request(url + item));
+  assert.equal(malformed.status, 422);
+  assert.doesNotMatch(await malformed.text(), /results\.json|SENTINEL/u);
+});

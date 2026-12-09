@@ -1,0 +1,42 @@
+.sw-evaluation { min-width: 0; }
+.sw-evaluation .sw-index { padding: 16px; min-width: 0; }
+.sw-evaluation :is(h3, h4, h5, p) { margin: 0; }
+.sw-evaluation :is(p, small, code) { overflow-wrap: anywhere; }
+.sw-eval-selector, .sw-eval-progress, .sw-eval-records, .sw-eval-metrics { margin-bottom: 12px; }
+.sw-eval-selector { display: grid; grid-template-columns: minmax(0, 32rem) auto; justify-content: start; gap: 8px 12px; align-items: end; }
+.sw-eval-selector > small { grid-column: 1 / -1; }
+.sw-eval-empty p { margin-top: 8px; }
+.sw-eval-progress { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); align-items: center; gap: 8px 16px; }
+.sw-eval-progress h3 { margin-bottom: 8px; }
+.sw-eval-progress strong, .sw-eval-metric strong { font-size: 1.65rem; font-variant-numeric: tabular-nums; }
+.sw-eval-progress progress { width: 100%; accent-color: var(--sw-accent); }
+.sw-eval-progress small { grid-column: 1 / -1; }
+.sw-eval-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.sw-eval-metric { display: grid; gap: 6px; align-content: start; }
+.sw-eval-records header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.sw-eval-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.sw-eval-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 0.875rem; overflow-wrap: anywhere; }
+.sw-eval-table :is(td, th) { text-align: start; padding: 8px 5px; vertical-align: top; border-top: 1px solid var(--sw-border); }
+.sw-eval-table thead th { border-top: 0; }
+.sw-eval-table th:first-child { width: 16%; }
+.sw-eval-table th:nth-child(3) { width: 16%; }
+.sw-eval-table th:last-child { width: 15%; }
+.sw-eval-table small { display: block; margin-top: 3px; color: var(--sw-muted); }
+.sw-eval-table [data-outcome='correct'] { font-weight: 650; }
+.sw-eval-expand { background: transparent; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.sw-eval-expand:focus-visible, .sw-evaluation summary:focus-visible { outline: 2px solid var(--sw-accent); outline-offset: 3px; }
+.sw-eval-table .sw-eval-detail { padding: 12px; background: var(--sw-bg); }
+.sw-eval-detail h5 { font-size: inherit; }
+.sw-eval-detail :is(p, h4, h5, details) { margin-block: 6px; }
+.sw-eval-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-block: 12px; }
+.sw-eval-detail pre { margin: 6px 0; padding: 8px; border: 1px solid var(--sw-border); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sw-eval-attempts, .sw-eval-tools { padding-inline-start: 1.25rem; margin-block: 6px; }
+.sw-eval-attempts > li + li { margin-top: 10px; }
+@media (max-width: 670px) {
+  .sw-evaluation .sw-index { padding: 10px; }
+  .sw-eval-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sw-eval-comparison, .sw-eval-progress { grid-template-columns: minmax(0, 1fr); }
+  .sw-eval-metric strong { font-size: 1.15rem; }
+  .sw-eval-metric h3 { font-size: 0.8rem; }
+  .sw-eval-table :is(td, th) { padding-inline: 3px; }
+}

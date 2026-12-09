@@ -1,0 +1,295 @@
+import { Fragment, useEffect, useState } from 'react';
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
+import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
+import { evaluationPath, type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
+  type EvaluationReport, type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
+
+const pollMs = 5_000;
+const missing = '未取得';
+const verdicts = { correct: '正确', incorrect: '错误', ungraded: '未判定' };
+const states = { pending: '待答题', awaiting_score: '待评分', infrastructure_failure: '基础设施失败', graded: '已判定' };
+const attemptStates = { scored: '已发布评分', interrupted: '执行中断', host_error: '宿主故障', model_error: '模型故障' };
+const stages: Record<string, string> = { answer: '答题', score: '评分', prediction: '预测 SQL', reference: '参考 SQL', infrastructure: '基础设施' };
+const count = (value?: number) => value?.toLocaleString('zh-CN') ?? missing;
+const elapsed = (value?: number) => value === undefined ? missing : (value / 1000).toFixed(2) + ' 秒';
+const date = (value?: string) => value ? new Date(value).toLocaleString('zh-CN') : missing;
+
+class EvaluationError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+const unauthorized = (error: unknown) => error instanceof EvaluationError && [401, 403].includes(error.status);
+const unavailable = (error: unknown) => error instanceof EvaluationError && [404, 422].includes(error.status);
+const message = (error: unknown) => error instanceof EvaluationError ? error.message : '暂时无法读取评测，请重试。';
+
+async function request<Value>(params: Record<string, string>, signal: AbortSignal): Promise<Value> {
+  const url = new URL(evaluationPath, document.baseURI);
+  url.search = new URLSearchParams(params).toString();
+  const response = await fetch(url, { signal, redirect: 'manual', cache: 'no-store' });
+  if (response.type === 'opaqueredirect' || response.status === 302 || response.status === 401 || response.status === 403) {
+    throw new EvaluationError(401, '评测访问已失效，请重新进入 DSH。');
+  }
+  if (!response.ok) {
+    const error = await response.json().catch(() => undefined);
+    throw new EvaluationError(response.status, typeof error?.message === 'string' ? error.message : '暂时无法读取评测，请重试。');
+  }
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    throw new EvaluationError(401, '评测访问已失效，请重新进入 DSH。');
+  }
+  return response.json();
+}
+
+type QueryData = {
+  batches?: EvaluationBatches;
+  report?: EvaluationReport;
+  detail?: EvaluationQuestion;
+  listError?: string;
+  reportError?: { batchId: string; message: string };
+  detailError?: { batchId: string; questionId: number; message: string };
+};
+
+function useEvaluation(active: boolean, batchId: string, questionId: number | undefined) {
+  const [data, setData] = useState<QueryData>({});
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let current: Promise<void> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const update = (change: (previous: QueryData) => QueryData) => {
+      if (!signal.aborted) setData(change);
+    };
+    const clearAccess = (error: unknown) => update(() => ({ listError: message(error) }));
+    async function refresh() {
+      try {
+        const batches = await request<EvaluationBatches>({ view: 'batches' }, signal);
+        const registered = batches.batches.some((batch) => batch.batchId === batchId);
+        update((previous) => ({
+          ...previous, batches, listError: undefined,
+          ...(!registered && { report: undefined, detail: undefined, reportError: undefined, detailError: undefined }),
+        }));
+        if (!registered) return;
+      } catch (error) {
+        if (unauthorized(error)) { clearAccess(error); return; }
+        update((previous) => ({ ...previous, listError: message(error) }));
+        return;
+      }
+
+      try {
+        const report = await request<EvaluationReport>({ view: 'report', batchId }, signal);
+        update((previous) => ({ ...previous, report, reportError: undefined }));
+      } catch (error) {
+        if (unauthorized(error)) { clearAccess(error); return; }
+        update((previous) => ({
+          ...previous, reportError: { batchId, message: message(error) },
+          ...(unavailable(error) && { report: undefined, detail: undefined, detailError: undefined }),
+        }));
+        return;
+      }
+      if (questionId === undefined) return;
+      try {
+        const detail = await request<EvaluationQuestion>({ view: 'question', batchId, questionId: String(questionId) }, signal);
+        update((previous) => ({ ...previous, detail, detailError: undefined }));
+      } catch (error) {
+        if (unauthorized(error)) { clearAccess(error); return; }
+        update((previous) => ({
+          ...previous, detailError: { batchId, questionId, message: message(error) },
+          ...(unavailable(error) && { detail: undefined }),
+        }));
+      }
+    }
+    function read() {
+      clearTimeout(timer);
+      if (current || signal.aborted || document.visibilityState !== 'visible') return;
+      current = refresh().finally(() => {
+        current = undefined;
+        if (!signal.aborted && batchId && document.visibilityState === 'visible') timer = setTimeout(read, pollMs);
+      });
+    }
+    read();
+    window.addEventListener('focus', read);
+    document.addEventListener('visibilitychange', read);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener('focus', read);
+      document.removeEventListener('visibilitychange', read);
+    };
+  }, [active, batchId, questionId, revision]);
+  return { ...data, retry: () => setRevision((value) => value + 1) };
+}
+
+const filters = {
+  target: { label: '目标库', value: (row: EvaluationRow) => row.targetDb, text: (row: EvaluationRow) => row.targetDb },
+  difficulty: { label: '难度', value: (row: EvaluationRow) => row.difficulty, text: (row: EvaluationRow) => row.difficulty },
+  verdict: { label: '判定', value: (row: EvaluationRow) => row.verdict ?? 'ungraded',
+    text: (row: EvaluationRow) => verdicts[row.verdict ?? 'ungraded'] },
+  reason: { label: '失败原因', value: (row: EvaluationRow) => row.ex === 0 || row.state === 'infrastructure_failure' ? row.reason.key : '',
+    text: (row: EvaluationRow) => row.reason.label },
+};
+type Filter = keyof typeof filters;
+const filterKeys = Object.keys(filters) as Filter[];
+const emptyFilters = { target: '', difficulty: '', verdict: '', reason: '' };
+
+export function EvaluationPane({ active }: { active: boolean }) {
+  const [batchId, selectBatch] = useSelection('evaluation-batch');
+  const [criteria, setCriteria] = useState(emptyFilters);
+  const [expanded, setExpanded] = useState<number>();
+  const data = useEvaluation(active, batchId, expanded);
+  const selected = data.batches?.batches.find((batch) => batch.batchId === batchId);
+  const report = data.report?.batch.batchId === batchId ? data.report : undefined;
+  const reportError = data.reportError?.batchId === batchId ? data.reportError.message : undefined;
+  const detail = data.detail?.batchId === batchId && data.detail.question.questionId === expanded ? data.detail : undefined;
+  const detailError = data.detailError?.batchId === batchId && data.detailError.questionId === expanded ? data.detailError.message : undefined;
+
+  return <section className="sw-page sw-evaluation" aria-label="BIRD 评测">
+    <header className="sw-page-title"><h2>BIRD 评测</h2></header>
+    <div className="sw-index sw-eval-selector">
+      <label className="sw-field">评测批次
+        <select aria-label="评测批次" value={selected?.batchId ?? ''} disabled={!data.batches?.batches.length} onChange={(event) => {
+          selectBatch(event.target.value);
+          setExpanded(undefined);
+          setCriteria(emptyFilters);
+        }}>
+          <option value="">选择批次</option>
+          {data.batches?.batches.map((batch) => <option value={batch.batchId} key={batch.batchId}>
+            {batch.label}{batch.availability === 'unavailable' ? '（不可用）' : ''}
+          </option>)}
+        </select>
+      </label>
+      <Button size="sm" type="button" variant="outline" onClick={data.retry}>刷新评测</Button>
+      {selected && <small className="sw-field-description">CLI 批次 · {selected.createdAt ? date(selected.createdAt) : selected.batchId}</small>}
+    </div>
+    {!data.batches && !data.listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
+    {data.listError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{data.listError}</p>}
+    {data.batches && !data.batches.configured && <div className="sw-index sw-eval-empty">
+      <h3>尚未配置评测</h3><p>在宿主设置中指定评测登记文件并重载实例。开发环境可以设置 <code>SEMANTIC_EVAL_CONFIG</code>。</p>
+    </div>}
+    {data.batches?.configured && !data.batches.batches.length && <div className="sw-index sw-eval-empty">
+      <h3>没有登记批次</h3><p>将 CLI 批次的原位置添加到评测登记文件并重载实例。</p>
+    </div>}
+    {Boolean(data.batches?.batches.length) && !selected && <p className="sw-loading">选择一个批次以查看进度和逐题记录。</p>}
+    {selected && !report && !(reportError || data.listError) && <p className="sw-loading" role="status">正在读取批次报告…</p>}
+    {reportError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{reportError}</p>}
+    {selected && report && <Report report={report} criteria={criteria} onFilter={setCriteria} expanded={expanded}
+      onExpand={setExpanded} detail={detail} detailError={detailError} retry={data.retry} />}
+  </section>;
+}
+
+function Report({ report, criteria, onFilter, expanded, onExpand, detail, detailError, retry }: {
+  report: EvaluationReport; criteria: typeof emptyFilters; onFilter: (criteria: typeof emptyFilters) => void;
+  expanded?: number; onExpand: (id?: number) => void; detail?: EvaluationQuestion; detailError?: string; retry: () => void;
+}) {
+  const { rows, summary } = report;
+  const visible = rows.filter((row) => filterKeys.every((key) => !criteria[key] || filters[key].value(row) === criteria[key]));
+  const metrics = [
+    ['选库准确率', summary.selection, '选对库 / 已发布评分'],
+    ['选对库后的 SQL 准确率', summary.sql, 'EX 为 1 / 选对库且 EX 可用'],
+    ['端到端准确率', summary.endToEnd, 'EX 为 1 / EX 可用'],
+  ] as const;
+  return <>
+    <section className="sw-index sw-eval-progress" aria-label="批次进度">
+      <div><h3>批次进度</h3><strong>{summary.published} / {summary.planned}</strong> 题已发布评分</div>
+      <div><progress value={summary.published} max={summary.planned || 1} aria-label="已发布评分题数" />
+        <p>有 EX {summary.graded} · 未完成 {summary.incomplete} · 基础设施失败 {summary.infrastructure}</p></div>
+      <small>观察时间 {date(report.observedAt)}</small>
+    </section>
+    <div className="sw-eval-metrics">
+      {metrics.map(([title, metric, rule]) => <section className="sw-index sw-eval-metric" key={title} aria-label={title}>
+        <h3>{title}</h3>
+        <strong>{metric.denominator === 0 ? '—' : (100 * metric.numerator / metric.denominator).toFixed(1) + '%'}</strong>
+        <small>{metric.numerator} / {metric.denominator} · {rule}</small>
+      </section>)}
+    </div>
+    <section className="sw-index sw-eval-records" aria-label="逐题记录">
+      <header><h3>逐题记录</h3><p role="status">{visible.length} / {rows.length} 题</p></header>
+      <div className="sw-eval-filters">
+        {filterKeys.map((key) => {
+          const filter = filters[key];
+          const values = new Map(rows.flatMap((row) => filter.value(row) ? [[filter.value(row), filter.text(row)] as const] : []));
+          if (criteria[key] && !values.has(criteria[key])) values.set(criteria[key], '当前筛选（无匹配）');
+          return <label key={key} className="sw-field">{filter.label}
+            <select aria-label={filter.label} value={criteria[key]} onChange={(event) => onFilter({ ...criteria, [key]: event.target.value })}>
+              <option value="">全部</option>
+              {[...values].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN')).map(([value, label]) =>
+                <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>;
+        })}
+      </div>
+      {!visible.length ? <p className="sw-loading">没有符合筛选条件的题目。</p> :
+        <table className="sw-eval-table" aria-label="逐题结果">
+          <thead><tr><th scope="col">题号</th><th scope="col">数据库</th><th scope="col">难度</th><th scope="col">判定</th><th scope="col">预测</th></tr></thead>
+          <tbody>{visible.map((row) => {
+            const open = expanded === row.questionId;
+            const detailId = 'sw-eval-question-' + row.questionId;
+            return <Fragment key={row.questionId}>
+              <tr>
+                <th scope="row"><button type="button" className="sw-eval-expand" aria-expanded={open}
+                  aria-controls={open ? detailId : undefined} onClick={() => onExpand(open ? undefined : row.questionId)}>
+                  <span aria-hidden="true">{open ? '▾' : '▸'}</span> #{row.questionId}
+                </button></th>
+                <td><code>{row.targetDb}</code>{row.predictedDb && <small>预测 {row.predictedDb}</small>}</td>
+                <td>{row.difficulty}</td>
+                <td data-outcome={row.verdict ?? row.state}><span>{row.reason.label}</span><small>EX {row.ex ?? '—'}</small></td>
+                <td>{row.predictionSaved ? '已保存' : '未保存'}</td>
+              </tr>
+              {open && <tr><td colSpan={5} className="sw-eval-detail">
+                <div id={detailId}>
+                  {detailError && <p className="sw-error" role="alert">{detail && '上次详情已过时。'}{detailError}{' '}
+                    <Button size="sm" variant="outline" onClick={retry}>重试详情</Button></p>}
+                  {!detail && !detailError && <p className="sw-loading" role="status">正在读取题目详情…</p>}
+                  {detail && <Question detail={detail} />}
+                </div>
+              </td></tr>}
+            </Fragment>;
+          })}</tbody>
+        </table>}
+    </section>
+  </>;
+}
+
+function Evidence({ evidence }: { evidence: EvaluationEvidence }) {
+  const { usage, tools, diagnostic } = evidence;
+  return <>
+    {diagnostic && <p>{diagnostic}</p>}
+    <p>Token 输入 {count(usage.input)} · 输出 {count(usage.output)}
+      {usage.cacheApplicable && <> · 缓存创建 {count(usage.cacheCreation)} · 缓存读取 {count(usage.cacheRead)}</>}</p>
+    <p>用量上报 {count(usage.requestsWithUsage)} / {count(usage.requests)} 次请求</p>
+    {tools.length ? <ol className="sw-eval-tools">{tools.map((tool, index) => <li key={index}>
+      <code>{tool.name}</code> · {tool.status ?? missing}
+      {tool.arguments && <pre>{JSON.stringify(tool.arguments, null, 2)}</pre>}
+    </li>)}</ol> : <p>未记录工具调用</p>}
+  </>;
+}
+
+function Question({ detail }: { detail: EvaluationQuestion }) {
+  const { question, answer, result, attempts } = detail;
+  return <>
+    <h4>题目 #{question.questionId}</h4>
+    <p>{question.text}</p>
+    <p>{states[question.state]} · {question.reason.label} · EX {question.ex ?? '—'}</p>
+    {result?.stage && <p>评分阶段 {stages[result.stage]}</p>}
+    <div className="sw-eval-comparison">
+      <section><h5>预测 SQL</h5><p>预测库 <code>{question.predictedDb ?? missing}</code></p>
+        {answer?.discoveryId && <p><code>{answer.discoveryId}</code></p>}
+        <pre>{answer?.sql ?? '无有效 SQL 提交'}</pre></section>
+      <section><h5>参考 SQL</h5><p>目标库 <code>{question.targetDb}</code></p>
+        {question.targetDiscoveryId && <p><code>{question.targetDiscoveryId}</code></p>}
+        <pre>{question.referenceSql}</pre></section>
+    </div>
+    <h5>答题与工具轨迹</h5>
+    <p>答题耗时 {elapsed(answer?.durationMs)}{answer?.startedAt && <> · {date(answer.startedAt)} → {date(answer.endedAt)}</>}</p>
+    {answer ? <><Evidence evidence={answer} />
+      {answer.text && <details><summary>原始回答</summary><pre>{answer.text}</pre></details>}</> : <p>预测尚未保存。</p>}
+    <h5>尝试记录</h5>
+    {attempts.length ? <ol className="sw-eval-attempts">{attempts.map((attempt) => <li key={attempt.number}>
+      <strong>尝试 {attempt.number} · {attempt.kind === 'score' ? '补评分' : '答题'}</strong>
+      <p>{attempt.status ? attemptStates[attempt.status] : '尚无结束记录'}{attempt.stage && <> · {stages[attempt.stage]}</>}
+        {attempt.code && <> · <code>{attempt.code}</code></>}</p>
+      <p>{date(attempt.startedAt)}{attempt.endedAt && <> → {date(attempt.endedAt)} · {elapsed(attempt.durationMs)}</>}</p>
+      {attempt.evidence && <Evidence evidence={attempt.evidence} />}
+      {attempt.text && <details><summary>原始回答</summary><pre>{attempt.text}</pre></details>}
+    </li>)}</ol> : <p>尚无尝试</p>}
+  </>;
+}

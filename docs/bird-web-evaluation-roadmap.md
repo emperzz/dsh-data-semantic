@@ -6,7 +6,7 @@
 
 | 次序 | OpenSpec change | 可独立验收的交付 |
 | --- | --- | --- |
-| 1 | [browse-bird-evaluation-in-workbench](../openspec/changes/browse-bird-evaluation-in-workbench/proposal.md) · [设计](../openspec/changes/browse-bird-evaluation-in-workbench/design.md) · [增量规格](../openspec/changes/browse-bird-evaluation-in-workbench/specs/bird-web-evaluation/spec.md) · [任务](../openspec/changes/browse-bird-evaluation-in-workbench/tasks.md) · [验收](../openspec/changes/browse-bird-evaluation-in-workbench/acceptance.md) | 锁版 DSH 从工作台打开原位 CLI 批次，实时查看已发布进度和逐题诊断。 |
+| 1 | [browse-bird-evaluation-in-workbench（已归档）](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/proposal.md) · [设计](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/design.md) · [增量规格](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/specs/bird-web-evaluation/spec.md) · [任务](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/tasks.md) · [验收](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/acceptance.md) | 锁版 DSH 从工作台打开原位 CLI 批次，实时查看已发布进度和逐题诊断。[验收记录](../openspec/changes/archive/2026-12-09-browse-bird-evaluation-in-workbench/verification.md) · [主规格](../openspec/specs/bird-web-evaluation/spec.md) |
 | 2 | [control-bird-evaluation-from-workbench](../openspec/changes/control-bird-evaluation-from-workbench/proposal.md) · [设计](../openspec/changes/control-bird-evaluation-from-workbench/design.md) · [增量规格](../openspec/changes/control-bird-evaluation-from-workbench/specs/bird-web-evaluation/spec.md) · [任务](../openspec/changes/control-bird-evaluation-from-workbench/tasks.md) · [验收](../openspec/changes/control-bird-evaluation-from-workbench/acceptance.md) | 同页预检和创建，宿主启动、题间暂停、继续和重启恢复，离线重评和回查。 |
 
 第一阶段的浏览 API、稳定批次 ID 和共享报告投影是第二阶段的输入。第二阶段属于同一能力的增量，实施前确认第一阶段代码、验收记录和已同步到主规格的 `bird-web-evaluation` 已可用。归档各阶段时更新本表链接及移动后受影响的仓库内链接。每个阶段完成后按实际执行记录验收与勾选任务，发布状态、口径和运行规则最终由主规格维护。
@@ -19,10 +19,6 @@
 - 普通数据源用于交互式只读查询，继续遵守 [SQLite 数据源规格](../openspec/specs/sqlite-data-source/spec.md)。BIRD 在稳定快照上比较完整结果，遵守 [完整结果 EX 规格](../openspec/specs/bird-offline-evaluation/spec.md#requirement-full-bird-execution-accuracy)。评测页沿用工作台导航和主题，详情参考静态 Dashboard。本功能属现有 BIRD 评测入口延伸。Myceloom 对照验收适用于迁移批次。见[全页交付路线](workbench-visual-roadmap.md)。
 
 ## 实现会话启动说明
-
-**第一阶段**
-
-> 在 dsh-data-semantic 实现 `browse-bird-evaluation-in-workbench`。先运行 `openspec list --json` 和 `openspec validate browse-bird-evaluation-in-workbench --strict`，读 AGENTS.md、本路线的当前基线和第一阶段全部文档。按 tasks.md 实现所有者原位浏览及报告投影，按 acceptance.md 验收真实 DSH Web 入口、旧 CLI 批次、权限和统计。用实际证据更新任务与交接记录。
 
 **第二阶段**
 

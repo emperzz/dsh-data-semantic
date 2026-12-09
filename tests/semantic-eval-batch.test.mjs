@@ -230,3 +230,53 @@ test('the dashboard counts published rows once and exposes filtered diagnostics 
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/u);
   assert.doesNotMatch(html, /<img src=x|private evidence/u);
 });
+
+test('the shared report preserves mixed accuracy, timeout stages and optional usage', async (t) => {
+  const { projectReport, projectEvidence, projectAttempts } = await import('../packages/semantic-eval/src/report.ts');
+  const { scoreAnswer } = await import('../packages/semantic-eval/src/single.ts');
+  const { exportDashboard } = await import('../packages/semantic-eval/src/dashboard.ts');
+  const options = await fixture(t, [37, 1, 2, 4, 5, 6]);
+  await createBatch(options);
+  await runBatch(options.run, async (input) => {
+    const index = Number(/^Question (\d)/u.exec(input.question)[1]);
+    if (index === 5) return { status: 'model_error', code: 'model_http_429', evidence: {} };
+    return complete(input, index === 1 ? 0 : index);
+  }, { limit: 5, score: (directory, grading, question, prediction, verify) => {
+    // Reproduce the older scorer receiving SQL before answer-time validation.
+    const submitted = question.question_id === 2 ? { ...prediction, sql: 'SELECT missing FROM sample' } : prediction;
+    return scoreAnswer(directory, grading, question, submitted, verify);
+  } });
+  const { items, plan } = readBatch(options.run);
+  const report = projectReport(items, plan.snapshot);
+  assert.deepEqual(report.summary, {
+    planned: 6, published: 4, graded: 3, infrastructure: 2, incomplete: 1,
+    selection: { numerator: 3, denominator: 4 }, sql: { numerator: 1, denominator: 2 },
+    endToEnd: { numerator: 1, denominator: 3 },
+  });
+  const file = join(options.directory, 'shared.html');
+  const { file: exported, ...summary } = exportDashboard(options.run, file);
+  assert.equal(exported, file);
+  assert.deepEqual(summary, report.summary);
+  assert.deepEqual(report.rows.map(({ questionId, state, ex, predictedDb }) => [questionId, state, ex, predictedDb]), [
+    [37, 'graded', 1, 'db0'], [1, 'graded', 0, 'db0'], [2, 'graded', 0, 'db2'],
+    [4, 'infrastructure_failure', null, 'db4'], [5, 'infrastructure_failure', null, undefined],
+    [6, 'pending', null, undefined],
+  ]);
+  assert.equal(report.rows[2].reason.key, 'prediction_sql_error');
+  assert.equal(report.rows[3].reason.key, 'reference_sql_error');
+  assert.equal(report.rows[4].reason.key, 'model_http_429');
+  const timeouts = projectReport(['prediction', 'reference', 'infrastructure'].map((stage) => ({
+    ...items[0], result: { ...items[0].result, status: 'timeout', stage },
+  })), plan.snapshot);
+  assert.deepEqual(timeouts.rows.map(({ reason }) => reason.key), ['timeout:prediction', 'timeout:reference', 'timeout:infrastructure']);
+  assert.deepEqual(projectReport([items[5]], plan.snapshot).summary.endToEnd, { numerator: 0, denominator: 0 });
+  assert.deepEqual(JSON.parse(JSON.stringify(projectEvidence({ protocol: 'anthropic', model_requests: 2, usage: { input_tokens: 0, requests_with_usage: 1 } }).usage)),
+    { input: 0, requestsWithUsage: 1, requests: 2, cacheApplicable: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(projectEvidence(undefined).usage)), { cacheApplicable: false });
+  assert.deepEqual(projectAttempts([
+    { number: 1, start: { kind: 'answer', at: '2026-12-08T00:00:00Z' } },
+    { number: 2, start: { kind: 'score', at: '2026-12-08T00:00:01Z' },
+      end: { status: 'host_error', stage: 'score', at: '2026-12-08T00:00:02Z', duration_ms: 0, code: 'score_failed' } },
+  ]).map(({ kind, status, stage, durationMs }) => [kind, status, stage, durationMs]),
+    [['answer', undefined, undefined, undefined], ['score', 'host_error', 'score', 0]]);
+});

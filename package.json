@@ -12,7 +12,7 @@
     "dev": "node scripts/dev.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
-    "test:browser": "node --test --test-concurrency=2 tests/workbench.browser.mjs tests/workbench-styles.browser.mjs tests/knowledge-object-workflows.browser.mjs tests/knowledge-object-proposals.browser.mjs tests/document-maintenance.browser.mjs tests/batch-proposals-and-auto-review.browser.mjs tests/asset-dependency-import.browser.mjs tests/audited-lineage-attachment.browser.mjs tests/assistant-knowledge-discovery.browser.mjs tests/assistant-object-context.browser.mjs tests/metric-discovery.browser.mjs tests/managed-skills.browser.mjs tests/sqlite-sources.browser.mjs",
+    "test:browser": "node --test --test-concurrency=2 tests/workbench.browser.mjs tests/workbench-styles.browser.mjs tests/knowledge-object-workflows.browser.mjs tests/knowledge-object-proposals.browser.mjs tests/document-maintenance.browser.mjs tests/batch-proposals-and-auto-review.browser.mjs tests/asset-dependency-import.browser.mjs tests/audited-lineage-attachment.browser.mjs tests/assistant-knowledge-discovery.browser.mjs tests/assistant-object-context.browser.mjs tests/metric-discovery.browser.mjs tests/managed-skills.browser.mjs tests/sqlite-sources.browser.mjs tests/bird-evaluation.browser.mjs",
     "validate:schema": "node scripts/validate-schema.mjs",
     "validate:catalog": "node scripts/validate-catalog.mjs"
   },

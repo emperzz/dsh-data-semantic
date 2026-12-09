@@ -98,7 +98,7 @@
 }
 @container (max-width: 480px) {
   .sw-business-label { display: none; }
-  .sw-business-nav { padding-inline: 8px; }
+  .sw-business-nav { padding-inline: 8px; flex-wrap: wrap; }
   .sw-business-nav button { flex: 0 0 auto; min-width: 0; padding-inline: 8px; white-space: nowrap; }
 }
 .sw-pane { overflow: auto; }

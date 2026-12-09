@@ -120,6 +120,28 @@ node $eval regrade --from $batch --run "$batch\regraded"
 
 Dashboard 是导出时点的本地只读页面。重新运行 `batch-dashboard` 可更新同一个 HTML 文件。可以按目标库、难度、判定或失败原因筛选，并展开题目查看 SQL、工具调用及尝试记录。报告含参考 SQL 和答题轨迹，请将批次目录和导出文件保存在操作者的私有位置。
 
+### 在工作台浏览 BIRD 批次
+
+在宿主上创建一个 JSON 登记文件。将示例中的路径改成 CLI 批次的原始规范绝对路径，即含有 [批次计划](#运行-bird-批次并查看-dashboard) 的目录。用唯一的 `legacy-` ID 登记每个批次，后缀使用小写英文字母、数字和连字符。
+
+```json
+{
+  "version": 1,
+  "legacyBatches": [
+    { "id": "legacy-dev-baseline", "label": "Dev 基线", "path": "D:/BirdRuns/dev-baseline" }
+  ]
+}
+```
+
+从仓库根目录设置登记文件的绝对路径并启动宿主。自行装配 DSH profile 时，在 `semantic-workbench` 插件配置中设置 `evaluationConfigFile`。修改登记后重载实例。
+
+```powershell
+$env:SEMANTIC_EVAL_CONFIG = 'D:\BirdRuns\evaluation.json'
+npm run dev
+```
+
+用实例所有者身份打开「语义工作台 → 评测」，选择批次，通过「刷新评测」读取最新结果，也可以保持该页打开等待自动刷新。将登记文件、批次和 DSH 启动地址保存在操作者的私有位置。浏览接口与下一阶段的交接见 [BIRD Web 评测路线图](docs/bird-web-evaluation-roadmap.md#开发顺序)。
+
 ## 提案与审阅
 
 默认知识目录为本实例的 `<DSH_HOME>/knowledge`。设置 `SEMANTIC_CATALOG_ROOT` 可以指定其他目录，相对路径以仓库根目录为基准。用其他 DSH profile 装配 bundle 时，将 `semantic-workbench` 的 `config.catalogRoot` 设为知识目录的绝对路径。提案工具和工作台共用该目录。

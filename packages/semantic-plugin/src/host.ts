@@ -20,6 +20,8 @@ import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discove
 import { proposalBatchTool } from './proposal-batch-tool.ts';
 import { ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
 import { managedSkillsPath } from './skill-api.ts';
+import { evaluationPath } from './evaluation-api.ts';
+import { EvaluationReader } from './evaluation-host.ts';
 import { sqlitePath } from './sqlite-api.ts';
 import { sqliteRequest, sqliteTools } from './sqlite-host.ts';
 import {
@@ -36,6 +38,7 @@ export const inject = ['connection', 'tools'];
 
 export interface Config {
   catalogRoot: string;
+  evaluationConfigFile?: string;
 }
 
 const owner = 'dsh-owner';
@@ -554,6 +557,11 @@ export function apply(ctx: Context, config: Config): void {
   }
   const schemaDir = fileURLToPath(new URL('./schema/', import.meta.url));
   const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
+  const evaluation = new EvaluationReader(config.evaluationConfigFile);
+  ctx.connection.fetch.register({
+    path: '/' + evaluationPath, methods: ['GET'], requestBody: 'buffered',
+    fetch: async (request) => evaluation.fetch(request),
+  });
   const sqlite = new SQLiteSources(join(resolveDshHome(), 'semantic-sqlite-source.json'), new URL('./sqlite-worker.js', import.meta.url));
   ctx.connection.fetch.register({
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',

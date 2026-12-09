@@ -1,23 +1,23 @@
 ## Context
 
-本阶段交付真实 DSH Web 的可独立验收入口。实现前从[总入口](../../../docs/bird-web-evaluation-roadmap.md)读取基线及交接顺序。浏览只需要锁版宿主、符合当前格式的已发布批次和实例所有者授权。真实模型、原始题集、Docker 和可用快照均不是打开历史报告的前置条件。
+本阶段交付真实 DSH Web 的可独立验收入口。实现前从[总入口](../../../../docs/bird-web-evaluation-roadmap.md)读取基线及交接顺序。浏览只需要锁版宿主、符合当前格式的已发布批次和实例所有者授权。真实模型、原始题集、Docker 和可用快照均不是打开历史报告的前置条件。
 
 | 当前已有的能力 | 复用入口 |
 | --- | --- |
-| CLI `batch-create` 接收任意输出路径，`batch-dashboard` 在给定观察点导出报告。批次根目录包含 `batch.json`、`snapshot/`、`questions/<id>/attempts/`、已发布的 `answer.json` 和 `score/results.json` | [CLI](../../../packages/semantic-eval/src/cli.ts) · [`createBatch`、`readBatch`、`readItem`、`readPlan`](../../../packages/semantic-eval/src/batch.ts) |
-| 普通 SQLite 发现 ID 的前缀绑定数据源类型与规范路径，评分侧批次映射以快照路径为数据源 | [`sqliteDiscoveryId`](../../../packages/semantic-core/src/sqlite/sources.ts) · [`stageSnapshot`、`fingerprintSnapshot`](../../../packages/semantic-eval/src/snapshot.ts) |
-| 静态报告已有汇总、判定与尝试显示，以及工具和用量投影 | [`summarizeBatch`、`reason`、`exportDashboard`](../../../packages/semantic-eval/src/dashboard.ts) |
-| DSH 全页 bundle 启用工作台原生面板，宿主用 `ctx.connection.fetch.register` 注册精确路径，前端用相对基址同源读取 | [宿主入口](../../../packages/semantic-plugin/src/host.ts) · [全页 bundle](../../../packages/semantic-fullpage/host.mjs) · [`WorkbenchPanel`](../../../packages/semantic-fullpage/src/workbench-panel.tsx) · [`requestWorkbench` 与 `useWorkbenchQuery`](../../../packages/semantic-plugin/src/proposal-reviews.tsx) |
+| CLI `batch-create` 接收任意输出路径，`batch-dashboard` 在给定观察点导出报告。批次根目录包含 `batch.json`、`snapshot/`、`questions/<id>/attempts/`、已发布的 `answer.json` 和 `score/results.json` | [CLI](../../../../packages/semantic-eval/src/cli.ts) · [`createBatch`、`readBatch`、`readItem`、`readPlan`](../../../../packages/semantic-eval/src/batch.ts) |
+| 普通 SQLite 发现 ID 的前缀绑定数据源类型与规范路径，评分侧批次映射以快照路径为数据源 | [`sqliteDiscoveryId`](../../../../packages/semantic-core/src/sqlite/sources.ts) · [`stageSnapshot`、`fingerprintSnapshot`](../../../../packages/semantic-eval/src/snapshot.ts) |
+| 静态报告已有汇总、判定与尝试显示，以及工具和用量投影 | [`summarizeBatch`、`reason`、`exportDashboard`](../../../../packages/semantic-eval/src/dashboard.ts) |
+| DSH 全页 bundle 启用工作台原生面板，宿主用 `ctx.connection.fetch.register` 注册精确路径，前端用相对基址同源读取 | [宿主入口](../../../../packages/semantic-plugin/src/host.ts) · [全页 bundle](../../../../packages/semantic-fullpage/host.mjs) · [`WorkbenchPanel`](../../../../packages/semantic-fullpage/src/workbench-panel.tsx) · [`requestWorkbench` 与 `useWorkbenchQuery`](../../../../packages/semantic-plugin/src/proposal-reviews.tsx) |
 
 ## Goals / Non-Goals
 
-从既有工作台直接浏览原位 CLI 批次及已发布结果。第一阶段的读面供下一阶段直接挂接宿主管理的任务。以现有静态 Dashboard 和工作台数据源页作为信息和交互参考，任务控制见[第二阶段](../../../docs/bird-web-evaluation-roadmap.md#开发顺序)。
+从既有工作台直接浏览原位 CLI 批次及已发布结果。第一阶段的读面供下一阶段直接挂接宿主管理的任务。以现有静态 Dashboard 和工作台数据源页作为信息和交互参考，任务控制见[第二阶段](../../../../docs/bird-web-evaluation-roadmap.md#开发顺序)。
 
 ## Decisions
 
 ### 1. 显式登记原位批次和所有者授权
 
-建议以 `semantic-workbench` 的可选宿主配置 `evaluationConfigFile` 指向一个绝对路径 JSON。开发 profile 在 [dev.patch.yml](../../../scripts/dev.patch.yml) 中接入 `SEMANTIC_EVAL_CONFIG`。本阶段配置格式为 `{ version: 1, legacyBatches: [{ id, label, path }] }`。用 `legacy-<持久别名>` 作公开 ID，限制为小写 ASCII 字母、数字及连字符，校验唯一 ID、非空标签和唯一规范目录。路径由操作者在宿主配置，可在实例目录之外。批次目录及配置由该实例的可信操作者维护。未配置显示引导，配置损坏返回评测专属错误，工作台其余页仍可加载。受支持的配置更新路径是修改宿主文件后重载实例。
+建议以 `semantic-workbench` 的可选宿主配置 `evaluationConfigFile` 指向一个绝对路径 JSON。开发 profile 在 [dev.patch.yml](../../../../scripts/dev.patch.yml) 中接入 `SEMANTIC_EVAL_CONFIG`。本阶段配置格式为 `{ version: 1, legacyBatches: [{ id, label, path }] }`。用 `legacy-<持久别名>` 作公开 ID，限制为小写 ASCII 字母、数字及连字符，校验唯一 ID、非空标签和唯一规范目录。路径由操作者在宿主配置，可在实例目录之外。批次目录及配置由该实例的可信操作者维护。未配置显示引导，配置损坏返回评测专属错误，工作台其余页仍可加载。受支持的配置更新路径是修改宿主文件后重载实例。
 
 宿主读取时先通过 ID 查本地登记，拒绝任意路径入参。校验登记本身、批次根、读取涉及的目录和文件均符合预期类型，拒绝符号链接、Windows junction 及带路径逃逸的目标，并校验规范路径及包含边界。题号来自已验证计划，尝试目录只接受合法数字序号。登记路径在运行期间被改指、消失或不可读时返回批次不可用。记录中 `source.dataset`、`source.databases` 等历史路径仅作评测内部记录，读接口不跟随它们。登记只增加引用。复制、重命名或移动原批次都会改变发现 ID 的路径绑定。浏览只展示已发布事实，可在快照离线时读出历史结果。对仍按原结构存放但已搬迁的记录，可由快速校验检测带快照路径的发现 ID 与当前规范路径不符，显示位置不匹配。禁止自动修正。后续执行及重评另作完整指纹校验。
 
@@ -27,7 +27,7 @@
 
 ### 2. 直接投影发布记录
 
-数据流为 `DSH Web → owner-only 读接口 → 授权批次定位 → semantic-eval 只读投影 → batch.json / 逐题已发布记录`。建议从静态 Dashboard 抽出与 HTML、CSS 无关的共享报告函数，让 Web 和 CLI 调用同一份状态和指标逻辑。沿用 [BIRD 现行报告要求](../../specs/bird-offline-evaluation/spec.md#requirement-read-only-bird-batch-dashboard) 的分子、分母定义。实现时核对 `summarizeBatch` 的细节，选库分母包含已发布但 EX 为 `null` 的评分，有 EX 数只计 `0/1`，未完成数为计划数减有 EX 数和基础设施失败数。基础设施失败包括 `ex: null` 的已发布结果，或无已发布结果且最近结束尝试为模型或宿主故障。对同一题的多次尝试只计一次。三项指标返回整数分子和分母，零分母显示「—」。
+数据流为 `DSH Web → owner-only 读接口 → 授权批次定位 → semantic-eval 只读投影 → batch.json / 逐题已发布记录`。建议从静态 Dashboard 抽出与 HTML、CSS 无关的共享报告函数，让 Web 和 CLI 调用同一份状态和指标逻辑。沿用 [BIRD 现行报告要求](../../../specs/bird-offline-evaluation/spec.md#requirement-read-only-bird-batch-dashboard) 的分子、分母定义。实现时核对 `summarizeBatch` 的细节，选库分母包含已发布但 EX 为 `null` 的评分，有 EX 数只计 `0/1`，未完成数为计划数减有 EX 数和基础设施失败数。基础设施失败包括 `ex: null` 的已发布结果，或无已发布结果且最近结束尝试为模型或宿主故障。对同一题的多次尝试只计一次。三项指标返回整数分子和分母，零分母显示「—」。
 
 已发布评分优先，状态由现有 `readItem` 推导为 `graded`、`pending`、`awaiting_score` 或 `infrastructure_failure`。独立保留预测是否已保存及尝试的 `answer/score` 阶段、开始和结束时间、`scored/interrupted/model_error/host_error`、公开诊断与结果 `status/ex`。未结束尝试只显示「尚无结束记录」。答题耗时优先用答题证据的耗时，评分/恢复尝试耗时按已有记录显示，两者保持粒度。token 显示输入、输出及适用的缓存字段，同时显示有输入输出用量的请求数和总请求数。缺值显示「未取得」，已上报的零保留为零。保持现有按错误阶段区分的失败原因。
 
@@ -51,9 +51,9 @@
 
 | 位置 | 分工 |
 | --- | --- |
-| `packages/semantic-eval/src/report.ts`（新增），[Dashboard](../../../packages/semantic-eval/src/dashboard.ts) 与[批次读取](../../../packages/semantic-eval/src/batch.ts) | 共用报告投影与判定，保留当前导出入口和批次记录格式。 |
-| `packages/semantic-plugin/src/evaluation-api.ts`、`evaluation-host.ts`（新增），[宿主入口](../../../packages/semantic-plugin/src/host.ts) 与[宿主构建](../../../packages/semantic-plugin/build.mjs) | 浏览器安全 DTO 与路径常量、所有者宿主适配、登记校验与发行构建。使 eval 依赖进入宿主构建并核对已有 `sqlite-worker.js` 的定位。浏览器只进口 DTO/常量。 |
-| `packages/semantic-fullpage/src/evaluation.tsx`（新增），[业务导航](../../../packages/semantic-fullpage/src/workbench-panel.tsx) | 页面、选择、轮询、分项加载和文本详情。 |
+| `packages/semantic-eval/src/report.ts`（新增），[Dashboard](../../../../packages/semantic-eval/src/dashboard.ts) 与[批次读取](../../../../packages/semantic-eval/src/batch.ts) | 共用报告投影与判定，保留当前导出入口和批次记录格式。 |
+| `packages/semantic-plugin/src/evaluation-api.ts`、`evaluation-host.ts`（新增），[宿主入口](../../../../packages/semantic-plugin/src/host.ts) 与[宿主构建](../../../../packages/semantic-plugin/build.mjs) | 浏览器安全 DTO 与路径常量、所有者宿主适配、登记校验与发行构建。使 eval 依赖进入宿主构建并核对已有 `sqlite-worker.js` 的定位。浏览器只进口 DTO/常量。 |
+| `packages/semantic-fullpage/src/evaluation.tsx`（新增），[业务导航](../../../../packages/semantic-fullpage/src/workbench-panel.tsx) | 页面、选择、轮询、分项加载和文本详情。 |
 | `tests/bird-evaluation-web.test.mjs`、`tests/bird-evaluation.browser.mjs`（新增） | 合成读边界和真正锁版 DSH 的浏览回归。步骤和完成定义见[任务](tasks.md)及[验收方案](acceptance.md)。 |
 
 ## Alternatives considered

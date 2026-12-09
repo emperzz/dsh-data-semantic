@@ -134,6 +134,23 @@ async function setup(t) {
   };
 }
 
+test('the exact evaluation route requires an owner before reading a registry', async (t) => {
+  const { connection, shared, mount } = await setup(t);
+  await mount().await();
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  const endpoint = 'http://127.0.0.1/api/semantic-workbench.evaluation';
+  for (const query of ['?view=batches', '?view=report&batchId=legacy-test', '?view=question&batchId=legacy-test&questionId=37']) {
+    const denied = await shared.fetch(new Request(endpoint + query), guest);
+    assert.equal(denied.status, 403);
+    assert.equal(await denied.text(), 'forbidden');
+  }
+  const allowed = await shared.fetch(new Request(endpoint + '?view=batches'), connection.browserPeer);
+  assert.equal(allowed.status, 200);
+  assert.equal((await allowed.json()).configured, false);
+  const post = await shared.fetch(new Request(endpoint, { method: 'POST' }), connection.browserPeer);
+  assert.equal(post.status, 404);
+});
+
 const discoveryField = { schema_version: '4.1', id: '01K00000000000000000000001',
   name: 'order_id', semantic_type: 'identifier', aliases: ['订单编号', 'lookup', 'shared'] };
 const discoveryAsset = { schema_version: '4.1', id: 'analytics.orders', database: 'analytics', table_name: 'orders',

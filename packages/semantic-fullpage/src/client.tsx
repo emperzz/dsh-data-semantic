@@ -28,6 +28,7 @@ import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { createAskAboutObject } from './assistant-object-context.ts';
 import { ColumnHandle } from './column-handle.tsx';
 import { WorkbenchPanel, workbenchPanelId, type WorkbenchControls } from './workbench-panel.tsx';
+import evaluationStyles from './evaluation.css';
 import shellStyles from './shell.css';
 
 export const name = 'semantic-workbench-fullpage';
@@ -191,7 +192,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => {
     const disposeTokens = injectWorkbenchTokens();
     const disposeShared = injectWorkbenchStyles();
-    const disposeShell = injectStyle(shellStyleAttribute, shellStyles);
+    const disposeShell = injectStyle(shellStyleAttribute, shellStyles + evaluationStyles);
     const presenter = new ThemePresenter();
     presenter.apply(ctx.theme.getTheme());
     const stopTheme = ctx.on('theme/change', (theme) => presenter.apply(theme));

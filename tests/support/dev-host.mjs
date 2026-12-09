@@ -27,7 +27,7 @@ export async function hostFixture(t) {
 export function startHost(home, port = 0, environment = {}) {
   const env = { ...process.env, SEMANTIC_DSH_HOME: home };
   for (const name of Object.keys(env)) {
-    if (/^(DEEPSEEK_|OPENAI_|ANTHROPIC_|GEMINI_|DSH_)|_API_KEY$|^SEMANTIC_CATALOG_ROOT$/iu.test(name)) delete env[name];
+    if (/^(DEEPSEEK_|OPENAI_|ANTHROPIC_|GEMINI_|DSH_)|_API_KEY$|^SEMANTIC_(CATALOG_ROOT|EVAL_CONFIG)$/iu.test(name)) delete env[name];
   }
   Object.assign(env, environment);
 

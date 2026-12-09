@@ -6,13 +6,14 @@ import type { ChangeSelection, KnowledgeObjectKind } from '../../semantic-plugin
 import type { AskAboutObject } from './assistant-object-context.ts';
 import { AssistantObjectActions } from './ask-assistant.tsx';
 import { AssetDirectory } from './asset-directory.tsx';
+import { EvaluationPane } from './evaluation.tsx';
 import { ChangeList } from './changes.tsx';
 import { KnowledgeObjectDirectory } from './knowledge-object-directory.tsx';
 import { ManagedSkillsPane } from './managed-skills.tsx';
 import { SQLiteSourcesPane } from './sqlite-sources.tsx';
 
 const objectTabs = { field: '字段', metric: '指标', domain: '领域知识' };
-const tabs = { assets: '资产', ...objectTabs, changes: '变更', skills: '技能', sqlite: '数据源' };
+const tabs = { assets: '资产', ...objectTabs, changes: '变更', skills: '技能', sqlite: '数据源', evaluation: '评测' };
 type Tab = keyof typeof tabs;
 export const workbenchPanelId = 'semantic-workbench' as MainPanelId;
 
@@ -79,6 +80,9 @@ export function WorkbenchPanel({ openConversation, openSourceSession, askAboutOb
         </div>)}
       {visited.has('skills') && <div className="sw-pane" hidden={tab !== 'skills'}><ManagedSkillsPane /></div>}
       {visited.has('sqlite') && <div className="sw-pane" hidden={tab !== 'sqlite'}><SQLiteSourcesPane /></div>}
+      {visited.has('evaluation') && <div className="sw-pane" hidden={tab !== 'evaluation'}>
+        <EvaluationPane active={active && tab === 'evaluation'} />
+      </div>}
       {visited.has('changes') && <div className="sw-pane" hidden={tab !== 'changes'}>
         <ChangeList active={active && tab === 'changes'} selected={change} onSelect={selectChange}
           type={type} setType={setType} status={status} setStatus={setStatus} onOpenConversation={openConversation}
