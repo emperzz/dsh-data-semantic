@@ -36,6 +36,7 @@ export const messages = {
   writer_busy: 'CLI 或另一进程正在写入此批次。等待写入结束后继续。',
   runtime_mismatch: '当前模型、指令或评分版本与批次计划不符。请恢复原配置和版本后继续。',
   snapshot_mismatch: '批次 SQLite 快照缺失或与计划不符。请恢复原位快照。',
+  snapshot_volume_unavailable: '无法准备 Docker 本地答题快照。请检查 Docker Linux 引擎、卷和剩余空间后继续。',
   model_unavailable: '所选模型凭据不可用，请检查该模型的宿主凭据配置。',
   orphan_unconfirmed: '无法确认原答题容器已停止，请检查宿主 Docker 后继续。',
   process_interrupted: '宿主已中断执行。检查进度后可显式继续。',

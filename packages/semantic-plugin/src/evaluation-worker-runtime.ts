@@ -206,7 +206,8 @@ export function serveEvaluationWorker({
           blocked = 'orphan_unconfirmed';
           return { status: 'host_error', code: blocked, evidence: {} };
         }
-        if (outcome.status === 'host_error' && (outcome.code === 'runtime_mismatch' || outcome.code === 'model_unavailable')) {
+        if (outcome.status === 'host_error' && (outcome.code === 'runtime_mismatch' || outcome.code === 'model_unavailable' ||
+            outcome.code === 'snapshot_volume_unavailable')) {
           blocked = outcome.code;
         }
         if (outcome.status === 'model_error' && ['AUTH', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID'].includes(outcome.code)) {

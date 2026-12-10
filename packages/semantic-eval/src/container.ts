@@ -10,6 +10,7 @@ import { isRecord } from './bird.ts';
 import { answerContract, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
 import { observeQueryArguments, submittedAnswer } from './telemetry.ts';
+import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot } from './docker-snapshot.ts';
 
 export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-dsh-session';
 const timeoutMs = 300_000;
@@ -122,6 +123,12 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   const queryRefKey = randomBytes(32).toString('hex');
   const { name, image, token, target: { args, daemon } } = identity;
   const privatePaths = privateProbes(input);
+  let snapshotVolume;
+  try {
+    snapshotVolume = await prepareDockerSnapshot(input.snapshot, input.snapshotFiles, identity, parentSignal);
+  } catch {
+    return { status: 'host_error', code: 'snapshot_volume_unavailable', evidence: {} };
+  }
   const deadline = AbortSignal.timeout(timeoutMs);
   const controller = new AbortController();
   const signal = AbortSignal.any([deadline, controller.signal, parentSignal]);
@@ -131,7 +138,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     '--security-opt=no-new-privileges', '--user=65532:65532', '--pids-limit=128', '--memory=1g',
     '--tmpfs', '/state:rw,nosuid,nodev,noexec,uid=65532,gid=65532,mode=0700,size=256m',
     '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m',
-    '--mount', `type=bind,"source=${input.snapshot.replaceAll('"', '""')}",target=${snapshotMount},readonly,bind-recursive=disabled`, image,
+    '--mount', `${dockerSnapshotMount(snapshotVolume, snapshotMount)},volume-subpath=${dockerSnapshotSubpath},readonly`, image,
   ];
   let id;
   try {
@@ -149,7 +156,10 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   let processError: string | undefined;
   child.on('error', (error: NodeJS.ErrnoException) => { processError = error.code ?? 'spawn_error'; });
   // Raw stderr can hold transport diagnostics from installed dependencies.
-  child.stderr.resume();
+  let missingVolumeContents = false;
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    if (chunk.includes('cannot access path') && chunk.includes(snapshotVolume.name)) missingVolumeContents = true;
+  });
   child.stdin.on('error', () => {});
   const exit = new Promise<number | null>((resolve) => child.once('close', resolve));
   const streamClosed = new AbortController();
@@ -158,7 +168,8 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     child.stdin.write(JSON.stringify(value) + '\n', (error) => error ? reject(error) : resolve());
   });
 
-  const evidence: Record<string, unknown> = { image, model: model.name, protocol: model.protocol, model_provider: model.provider };
+  const evidence: Record<string, unknown> = { image, model: model.name, protocol: model.protocol, model_provider: model.provider,
+    snapshot_volume: snapshotVolume };
   const calls: Parameters<typeof submittedAnswer>[0] = [];
   const argumentsByCall: Parameters<typeof observeQueryArguments>[2] = new Map();
   const usage: {
@@ -323,6 +334,9 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   evidence.tool_calls = observedCalls;
   if (timedOut) return { status: 'host_error', code: 'run_timeout', evidence };
   if (processError === 'ENOENT') return { status: 'host_error', code: 'docker_executable_missing', evidence };
+  if (code !== 0 && missingVolumeContents && !evidence.access) {
+    return { status: 'host_error', code: 'snapshot_volume_unavailable', evidence };
+  }
   if (code === 125) return { status: 'host_error', code: 'docker_startup', evidence };
   if (hostError) return { status: 'host_error', code: hostError, evidence };
   if (completion?.reason === 'max-tokens') return { status: 'model_error', code: 'model_max_tokens', evidence };

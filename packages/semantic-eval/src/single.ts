@@ -4,12 +4,13 @@ import { sqliteDiscoveryId } from 'dsh-semantic-core';
 import { loadDataset, type ScoringQuestion, type Submission } from './bird.ts';
 import { promptVersion } from './model-gateway.ts';
 import { scoreRun, showResult, validateAnswerSql, writeJson, type Discovery } from './run.ts';
-import { birdDatabases, stageSnapshot } from './snapshot.ts';
+import { birdDatabases, fingerprintSnapshot, stageSnapshot, type SnapshotFile } from './snapshot.ts';
 import { observedSuccessfulQuery } from './telemetry.ts';
 
 export const snapshotMount = '/databases';
 export type Candidate = { id: string; path: string };
-export type AnswerInput = { question: string; snapshot: string; paths: Candidate[]; privatePaths: Record<string, string>; promptVersion?: string };
+export type AnswerInput = { question: string; snapshot: string; snapshotFiles: readonly SnapshotFile[]; paths: Candidate[];
+  privatePaths: Record<string, string>; promptVersion?: string };
 export type AnswerOutcome = { evidence: Record<string, unknown> } & (
   { status: 'completed'; text: string; submission?: Submission | null } | { status: 'host_error' | 'model_error'; code: string }
 );
@@ -17,12 +18,12 @@ export type Answerer = (input: AnswerInput) => Promise<AnswerOutcome>;
 type Options = { dataset: string; dbRoot: string; questionId: string; run: string; ordinaryHome?: string };
 
 export async function captureAnswer(question: string, grading: Discovery, privatePaths: AnswerInput['privatePaths'], answer: Answerer,
-  version = promptVersion) {
+  snapshotFiles: readonly SnapshotFile[], version = promptVersion) {
   const mapping = grading.databases.map(({ path, database_id }) => ({ path, scoring_database_id: database_id,
     answer_database_id: sqliteDiscoveryId({ kind: 'directory', path: snapshotMount }, path) }));
   const started_at = new Date().toISOString();
   const start = performance.now();
-  const outcome = await answer({ question, snapshot: grading.db_root, privatePaths, promptVersion: version,
+  const outcome = await answer({ question, snapshot: grading.db_root, snapshotFiles, privatePaths, promptVersion: version,
     paths: mapping.map(({ path, answer_database_id }) => ({ path, id: answer_database_id })) });
   const record = () => ({ started_at, ended_at: new Date().toISOString(), duration_ms: Math.round(performance.now() - start),
     prompt_version: version, mapping });
@@ -77,9 +78,10 @@ export async function runSingleQuestion(options: Options, answer: Answerer) {
   let stage = 'snapshot';
   try {
     const grading = await stageSnapshot(original, snapshot);
+    const { manifest } = await fingerprintSnapshot(grading);
     stage = 'answerer';
     const record = await captureAnswer(question, grading, { dataset: realpathSync.native(options.dataset), source: original.db_root, score: run,
-      ...(options.ordinaryHome && { ordinary_home: resolve(options.ordinaryHome) }) }, answer);
+      ...(options.ordinaryHome && { ordinary_home: resolve(options.ordinaryHome) }) }, answer, manifest);
     writeJson(evidenceFile, { ...record, ...metadata });
     if (!('scoring_submission' in record)) return { run, evidence: evidenceFile, status: record.status };
 

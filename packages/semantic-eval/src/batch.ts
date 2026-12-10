@@ -401,7 +401,7 @@ export async function runBatch(run: string, answerer: Answerer,
           const captured = await captureAnswer(question.question, grading, {
             dataset: plan.source.dataset, source: plan.source.databases, score: directory, batch: run,
             ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
-          }, answerer, plan.prompt.version);
+          }, answerer, plan.snapshot, plan.prompt.version);
           if (!('scoring_submission' in captured)) {
             const { status, code, evidence } = captured;
             const text = 'text' in captured ? captured.text : undefined;

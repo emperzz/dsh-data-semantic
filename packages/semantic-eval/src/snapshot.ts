@@ -63,13 +63,14 @@ export async function fingerprintSnapshot(grading: Discovery) {
 }
 
 export type SnapshotFingerprint = Awaited<ReturnType<typeof fingerprintSnapshot>>['manifest'];
+export type SnapshotFile = Pick<SnapshotFingerprint[number], 'path' | 'bytes' | 'sha256'>;
 
-function contentManifest(fingerprints: SnapshotFingerprint) {
+function contentManifest(fingerprints: readonly SnapshotFile[]) {
   return { format_version: 1, files: fingerprints.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 }))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0) };
 }
 
-export function snapshotVersion(fingerprints: SnapshotFingerprint) {
+export function snapshotVersion(fingerprints: readonly SnapshotFile[]) {
   return createHash('sha256').update(JSON.stringify(contentManifest(fingerprints))).digest('hex');
 }
 

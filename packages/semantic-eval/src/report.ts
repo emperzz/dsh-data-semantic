@@ -36,7 +36,7 @@ const knownCodes = new Set([
   'model_max_tokens', 'model_request_failed', 'model_unreachable', 'model_timeout', 'model_empty_response', 'host_timeout',
   'container_failed', 'host_model_unavailable', 'model_tool_limit', 'model_turn_limit', 'invalid_model_json',
   'model_transport', 'runner_relay', 'runner_startup', 'isolation_probe', 'container_protocol',
-  'run_timeout', 'docker_executable_missing', 'docker_startup', 'dsh_incomplete',
+  'run_timeout', 'docker_executable_missing', 'docker_startup', 'snapshot_volume_unavailable', 'dsh_incomplete',
   'reference_sql_error', 'resource_limit', 'timeout', 'infrastructure_error',
   'AUTH', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID',
   'runtime_mismatch', 'model_unavailable', 'ACCOUNT_QUOTA', 'CONTENT_REFUSED', 'CONTEXT_WINDOW_EXCEEDED', 'EMPTY_RESPONSE', 'INVALID_RESPONSE',

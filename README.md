@@ -109,7 +109,7 @@ npm run dev
 
 先在 DSH 的模型设置中配置模型。用实例所有者身份打开「语义工作台 → 评测 → 评测设置」，填写题集文件与候选数据库目录的宿主绝对路径，选择 DSH 模型并保存。保存显示题数与库数后，点击「去运行模型」。默认登记文件位于实例的 `<DSH_HOME>/semantic-evaluation.json`，运行目录默认为 `<DSH_HOME>/semantic-eval`。
 
-从仓库根目录构建答题镜像。需要 Docker Linux 容器引擎。Windows 可使用 Docker Desktop 的 Linux 容器模式。
+从仓库根目录构建答题镜像。需要 Docker 26.0 或更新版本的 CLI 和 Linux 容器引擎，用于挂载[命名卷子路径](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)。Windows 可使用 Docker Desktop 的 Linux 容器模式。
 
 ~~~powershell
 docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-dsh-session -f packages/semantic-eval/headless/Dockerfile .
@@ -127,7 +127,7 @@ docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-dsh-session -f packages/semant
 
 备份评测时先停止宿主，再备份登记文件及整个 `runRoot`。其中 `batches/` 保存批次与逐题记录，`snapshots/` 保存共享清单及数据库，`regrades/` 保存独立重评，`control.sqlite` 保存每批题数、轮次和题目归属、作业与回执。SQLite 发现 ID 绑定规范路径，恢复时使用原来的绝对路径。单独登记的外部批次需备份各自的原始目录，包括自带的 `snapshot/`。
 
-答题容器使用独立的 DSH home、工作区和只读候选库。宿主使用 DSH 模型设置解析每次调用的上限与其他控制。凭据保存在宿主。逐题的 `answer.json` 记录会话、隔离检查、成功查询引用与评分 ID，`score/` 保存离线评分。达到输出上限时保留 `max-tokens` 诊断，可从原批次继续。
+答题容器使用独立的 DSH home、工作区和只读候选库。首次答题时，宿主把批次绑定的快照发布到当前 Docker 引擎的本地卷，准备时间随快照大小和存储速度变化。同版本的后续题目与批次复用该卷。离线评分和备份使用宿主快照。Docker 卷被清理后，下次答题会从原宿主快照重新发布。宿主使用 DSH 模型设置解析每次调用的上限与其他控制。凭据保存在宿主。逐题的 `answer.json` 记录会话、隔离检查、成功查询引用与评分 ID，`score/` 保存离线评分。达到输出上限时保留 `max-tokens` 诊断，可从原批次继续。
 
 要用真实 DSH、Chrome 和本地合成端点验收，先构建工作台和答题镜像，再运行以下命令。测试使用临时评测目录。
 
