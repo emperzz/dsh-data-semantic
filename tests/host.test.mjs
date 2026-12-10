@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import { HostConnectionService } from '@deepseek-ai/dsh-client-connection';
+import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt';
 import { ToolsService } from '@deepseek-ai/dsh-tools';
 import { KnowledgeStore } from 'dsh-semantic-core';
@@ -18,20 +20,26 @@ import { birdFixture } from './support/bird-evaluation-fixture.mjs';
 import { createBatch } from '../packages/semantic-eval/src/batch.ts';
 
 test('only the owner can add BIRD settings while preserving an existing registry', async (t) => {
-  const { connection, shared, mount } = await setup(t);
+  const { connection, shared, mount, root } = await setup(t);
   const fixture = await birdFixture(t);
   await createBatch(fixture);
   const file = join(await realpath(fixture.directory), 'evaluation.json');
   const registry = { version: 1, runRoot: join(fixture.directory, 'managed'),
     legacyBatches: [{ id: 'legacy-original', label: 'Original', path: fixture.run }],
     datasets: [{ id: 'bird-dev-web', label: 'Existing', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
-    models: [{ id: 'registered', label: 'Registered', ...fixture.model,
-      credential: { kind: 'dsh-ref', file: join(fixture.directory, '.credentials.yaml'), ref: 'REGISTERED' } }],
+    models: [{ id: 'registered', label: 'Registered', protocol: 'openai', name: 'old-model',
+      endpoint: 'https://old.invalid/v1', credential: { kind: 'env', variable: 'OLD_KEY_SENTINEL' } }],
   };
   await writeFile(file, JSON.stringify(registry));
   await writeFile(registry.runRoot, 'blocked run directory');
-  const fixtureCred = 'saved-secret-sentinel';
-  await writeFile(registry.models[0].credential.file, 'version: 1\nrefs:\n  REGISTERED: ' + fixtureCred + '\n');
+  await root.plugin((ctx) => {
+    const llm = new LlmRuntime(ctx);
+    class FixtureAdapter extends LlmAdapter {
+      async listModels(provider) { return [{ provider, id: fixture.model.name, name: fixture.model.name }]; }
+      async *stream() { assert.fail('Saving evaluation settings must not call the model'); }
+    }
+    llm.registerAdapter([fixture.model.provider], new FixtureAdapter());
+  }).await();
   await mount({ evaluationConfigFile: file }).await();
   const path = 'http://127.0.0.1/api/semantic-workbench.evaluation-settings';
   const request = (body, peer = connection.browserPeer) => shared.fetch(new Request(path, body && {
@@ -48,8 +56,9 @@ test('only the owner can add BIRD settings while preserving an existing registry
   assert.equal(get.status, 200);
   const original = await get.json();
   assert.equal((await request(undefined, guest)).status, 403);
-  assert.equal(original.models.find(({ id }) => id === 'registered').credentialReady, true);
-  const input = { revision: original.revision, datasetFile: fixture.dataset, dbRoot: fixture.dbRoot, modelId: 'registered' };
+  const [model] = original.models;
+  assert.match(model.id, /^dsh-/u);
+  const input = { revision: original.revision, datasetFile: fixture.dataset, dbRoot: fixture.dbRoot, modelId: model.id };
   assert.equal((await request(input, guest)).status, 403);
   assert.equal((await request({ ...input, modelId: 'unregistered' })).status, 422);
   assert.equal((await request({ ...input, dbRoot: fixture.directory + '/missing' })).status, 422);
@@ -61,18 +70,29 @@ test('only the owner can add BIRD settings while preserving an existing registry
   assert.equal((await request(input)).status, 503);
   assert.equal(await readFile(file, 'utf8'), JSON.stringify(registry));
   await unlink(registry.runRoot);
+  await mkdir(registry.runRoot);
+  const control = new DatabaseSync(join(registry.runRoot, 'control.sqlite'));
+  control.exec(`CREATE TABLE sample_settings (dataset_id TEXT NOT NULL, model_id TEXT NOT NULL,
+    batch_size INTEGER NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY (dataset_id, model_id));
+    INSERT INTO sample_settings VALUES ('bird-dev-web', 'registered', 10, 1);`);
+  control.close();
   const attempts = await Promise.all([request(input), request(input)]);
   assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 409]);
   const result = attempts.find(({ status }) => status === 200);
   const saved = await result.text();
-  assert.doesNotMatch(saved, new RegExp(fixtureCred, 'u'));
   assert.deepEqual(JSON.parse(saved).counts, { questions: 2, databases: 11 });
   const updated = JSON.parse(await readFile(file, 'utf8'));
   assert.equal(updated.runRoot, registry.runRoot);
   assert.deepEqual(updated.legacyBatches, registry.legacyBatches);
-  assert.deepEqual(updated.models, registry.models);
-  assert.deepEqual(updated.datasets[0], registry.datasets[0]);
-  assert.equal(updated.datasets.length, 2);
+  assert.deepEqual(updated.models, [{ ...model, ...fixture.model, id: 'registered' }]);
+  assert.doesNotMatch(saved + JSON.stringify(updated), /OLD_KEY_SENTINEL|old\.invalid/u);
+  assert.equal(updated.datasets[0].id, 'bird-dev-web');
+  assert.equal(updated.datasets.length, 1);
+  assert.equal((await (await request()).json()).modelId, model.id);
+  const sampling = await shared.fetch(new Request(
+    'http://127.0.0.1/api/semantic-workbench.evaluation?view=sampling&datasetId=bird-dev-web&modelId=registered'), connection.browserPeer);
+  assert.equal(sampling.status, 200);
+  assert.equal((await sampling.json()).batchSize, 10);
   assert.deepEqual(await readLegacy(), [37, 1]);
   assert.equal((await request(input)).status, 409);
 });
@@ -191,7 +211,7 @@ async function setup(t) {
   const connection = root.get('connection');
   const shared = connection.createSharedFetchHandler('/api');
   return {
-    catalogRoot, connection, shared, tools: root.get('tools'),
+    catalogRoot, connection, root, shared, tools: root.get('tools'),
     mount: (options = {}) => root.plugin(workbench, { catalogRoot, ...options }),
   };
 }

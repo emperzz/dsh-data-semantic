@@ -68,61 +68,24 @@ node packages/semantic-eval/src/cli.ts regrade --from bird-run --run bird-run-re
 
 每次运行使用新目录。`predictions.json` 保存原始提交，私有的 `run.json` 保存评分版本、数据库映射和参考数据，`results.json` 保存逐题结果。重评读取旧运行保存的输入，并使用原路径上当前的 SQLite 快照。`status` 和 `stage` 标记故障发生在哪里，`ex: null` 表示该题没有可用的 EX。评分每题最多用 30 秒，每侧完整结果最多 100 万行和 32 MiB 的行键数据。超限时给出诊断。
 
-### 用受限 DSH headless 答一道题
+### 离线查看、导出和重评 BIRD 批次
 
-从仓库根目录构建答题镜像。需要本机 Docker Linux 容器引擎。Windows 可使用 Docker Desktop 的 Linux 容器模式。
+将下例路径改为工作台批次所在目录。离线重评使用已保存的预测和批次绑定的快照，生成独立评分目录。批次含参考答案和答题证据，应保存在操作者的私有位置。
 
-```powershell
-docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-v4 -f packages/semantic-eval/headless/Dockerfile .
-```
-
-以下示例使用本地 BIRD Dev 和已配置的 MiniMax 中国区 API key。按需替换数据路径、题号和模型。`--model-url` 填服务完整的流式消息接口，`--model-protocol` 选择 `anthropic` 或 `openai`（Chat Completions）。凭据通过操作者进程的 `BIRD_MODEL_API_KEY` 环境变量提供，也可由该进程用 `--credentials-file` 和 `--credential-ref` 读取现有 DSH 凭据引用。
-
-```powershell
-$bird = 'D:\GitRepo\bird\dev\dev_20240627'
-$run = Join-Path $env:TEMP ('bird-headless-' + [guid]::NewGuid())
-node packages/semantic-eval/src/cli.ts answer --dataset "$bird\dev.json" --db-root "$bird\dev_databases\dev_databases" --question-id 0 --run $run --model-protocol anthropic --model MiniMax-M3.1-Flash --model-url https://api.minimaxi.com/anthropic/v1/messages --credentials-file "$env:USERPROFILE\.dsh\.credentials.yaml" --credential-ref MINIMAX_CN_API_KEY
-node packages/semantic-eval/src/cli.ts show --run "$run\score" --question-id 0
-node packages/semantic-eval/src/cli.ts regrade --from "$run\score" --run "$run\regraded"
-```
-
-每次使用一个新的私有运行目录，并为全部 11 个 SQLite 快照保留磁盘空间。答题容器仅使用独立工作区、独立 DSH home、只读 SQLite 快照和模型转发通道。`answer.json` 保存会话状态、隔离和工具核验、最终文本、提交及 ID 对照。`score/` 沿用离线评分记录。正常答错和无效提交都提供可查询的评分。宿主或模型故障以退出码 1 报告，故障证据在运行目录内。为了保留重评能力，请保留 `snapshot/`。
-
-运行真实容器与合成模型的确定性回归时，先构建同一镜像，再执行下面的命令。
-
-```powershell
-$env:BIRD_TEST_CONTAINER = '1'
-node --test tests/semantic-eval-headless.test.mjs
-Remove-Item Env:BIRD_TEST_CONTAINER
-```
-
-### 运行 BIRD 批次并查看 Dashboard
-
-先按单题说明准备答题镜像和模型凭据。下面的 PowerShell 示例固定使用题号 `0,195`，第一次运行只处理一题，第二次用原批次继续。
-
-```powershell
-$bird = 'D:\GitRepo\bird\dev\dev_20240627'
-$batch = Join-Path $env:TEMP ('bird-batch-' + [guid]::NewGuid())
+~~~powershell
+$batch = 'D:\BirdRuns\managed\batches\<批次 ID>'
 $eval = 'packages/semantic-eval/src/cli.ts'
-$credentials = "$env:USERPROFILE\.dsh\.credentials.yaml"
-node $eval batch-create --dataset "$bird\dev.json" --db-root "$bird\dev_databases\dev_databases" --questions 0,195 --run $batch --model-protocol anthropic --model MiniMax-M3.1-Flash --model-url https://api.minimaxi.com/anthropic/v1/messages
-node $eval batch-run --run $batch --limit 1 --credentials-file $credentials --credential-ref MINIMAX_CN_API_KEY
-node $eval batch-run --run $batch --credentials-file $credentials --credential-ref MINIMAX_CN_API_KEY
+node $eval show --run $batch --question-id 0
 node $eval batch-dashboard --run $batch --out "$batch\dashboard.html"
 Invoke-Item "$batch\dashboard.html"
-node $eval show --run $batch --question-id 0
 node $eval regrade --from $batch --run "$batch\regraded"
-```
-
-按逗号顺序处理题号。创建时使用新目录并复制一次 11 库，保留 `batch.json` 和 `snapshot/` 以便续跑及重评。SQLite 发现 ID 绑定快照路径，请在原位置续跑。如果初始化在发布 `batch.json` 前中断，使用一个新的输出目录重新创建。
-
-`batch-run` 跳过已有完整评分的题目，并优先为已保存预测补评分。模型和宿主故障写入逐题尝试，执行继续处理其余题目，并以退出码 1 提醒操作者。再次运行会重试尚未发布评分的失败题。离线重评读取所有已保存预测，包括尚未完成原评分的预测，并生成新的评分目录。
+~~~
 
 Dashboard 是导出时点的本地只读页面。重新运行 `batch-dashboard` 可更新同一个 HTML 文件。可以按目标库、难度、判定或失败原因筛选，并展开题目查看 SQL、工具调用及尝试记录。报告含参考 SQL 和答题轨迹，请将批次目录和导出文件保存在操作者的私有位置。
 
 ### 在工作台浏览 BIRD 批次
 
-在宿主上创建一个 JSON 登记文件。将示例中的路径改成 CLI 批次的原始规范绝对路径，即含有 [批次计划](#运行-bird-批次并查看-dashboard) 的目录。用唯一的 `legacy-` ID 登记每个批次，后缀使用小写英文字母、数字和连字符。
+在宿主上创建一个 JSON 登记文件。将示例路径改成批次原始目录的规范绝对路径，其中须含有批次计划 `batch.json`。用唯一的 `legacy-` ID 登记每个批次，后缀使用小写英文字母、数字和连字符。
 
 ```json
 {
@@ -144,44 +107,38 @@ npm run dev
 
 ### 从工作台运行和重评 BIRD 批次
 
-用实例所有者身份打开「语义工作台 → 评测 → 评测设置」。填写题集文件与候选数据库目录的宿主绝对路径，选择模型并保存。内置 MiniMax 中国区模型使用 `MINIMAX_CN_API_KEY` 凭据引用，优先读取实例的 `.credentials.yaml`，也可使用用户默认 DSH 目录下的凭据文件。保存显示题数与库数后，点击「去运行模型」。默认登记文件位于实例的 `<DSH_HOME>/semantic-evaluation.json`，运行目录默认为 `<DSH_HOME>/semantic-eval`。
+先在 DSH 的模型设置中配置模型。用实例所有者身份打开「语义工作台 → 评测 → 评测设置」，填写题集文件与候选数据库目录的宿主绝对路径，选择 DSH 模型并保存。保存显示题数与库数后，点击「去运行模型」。默认登记文件位于实例的 `<DSH_HOME>/semantic-evaluation.json`，运行目录默认为 `<DSH_HOME>/semantic-eval`。
 
-先按[单题评测](#用受限-dsh-headless-答一道题)在宿主准备锁版答题镜像。评测运行目录使用操作者私有的本地磁盘，宿主重启后继续使用原目录。每个已发布的候选库内容版本占用一套 11 个 SQLite 文件，位于 `snapshots/<版本 ID>/databases/`。同一版本的管理批次共用这套文件，更新源库后创建的批次会引用新版本。
+从仓库根目录构建答题镜像。需要 Docker Linux 容器引擎。Windows 可使用 Docker Desktop 的 Linux 容器模式。
 
-需要登记其他模型或 CLI 批次时，可使用显式宿主登记文件。评测设置会保留该文件里的已有登记及运行目录。以下是宿主登记示例。
-
-~~~json
-{
-  "version": 1,
-  "legacyBatches": [],
-  "runRoot": "D:/BirdRuns/workbench",
-  "datasets": [
-    {
-      "id": "bird-dev", "label": "BIRD Dev",
-      "datasetFile": "D:/GitRepo/bird/dev/dev_20240627/dev.json",
-      "dbRoot": "D:/GitRepo/bird/dev/dev_20240627/dev_databases/dev_databases"
-    }
-  ],
-  "models": [
-    {
-      "id": "minimax", "label": "MiniMax M3.1 Flash",
-      "protocol": "anthropic", "name": "MiniMax-M3.1-Flash",
-      "endpoint": "https://api.minimaxi.com/anthropic/v1/messages",
-      "credential": { "kind": "env", "variable": "BIRD_MODEL_API_KEY" }
-    }
-  ]
-}
+~~~powershell
+docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-dsh-native -f packages/semantic-eval/headless/Dockerfile .
 ~~~
 
-在宿主启动环境中设置示例所选的凭据变量。也可以将 `credential` 写为 `{"kind":"dsh-ref","file":"C:/path/to/.credentials.yaml","ref":"MINIMAX_CN_API_KEY"}`，使用现有 DSH 凭据文件中的指定引用。`endpoint` 填写完整 HTTPS 流式接口。按[浏览 BIRD 批次](#在工作台浏览-bird-批次)一节的方式启动 DSH。
+评测运行目录使用操作者私有的本地磁盘，宿主重启后继续使用原目录。每个已发布的候选库内容版本占用一套 11 个 SQLite 文件，位于 `snapshots/<版本 ID>/databases/`。同一版本的管理批次共用这套文件，更新源库后创建的批次会引用新版本。
+
+如需设置独立运行目录或登记其他目录中的批次，配置宿主登记文件。`runRoot` 为可选的宿主绝对路径。评测登记的模型条目只包含 DSH 提供商和模型引用。[在工作台浏览 BIRD 批次](#在工作台浏览-bird-批次)
 
 进入「运行模型」，选择数据集与模型。在「按轮次抽样」保存每批题数，选择「预检下一批」查看预计抽取数和本轮可分配数，再选择「确认抽样运行」。确认后宿主准备批次、发布或复用候选库快照，并开始答题。页面显示本轮和本批已评测数。每轮只分配每道题一次，最后一批按余量取题。整轮判分完成后，再次确认才会开启新轮。
 
 也可以在「新建固定批次」输入用逗号或换行分隔的有序题号。预检显示题数和候选库数，有效期 10 分钟。批次显示「待启动」后，选择「启动模型答题」并确认。暂停在当前题结束后生效。宿主重启后可找回原批次并显式继续。已保存预测的题会优先补评，未保存预测的题可能再次请求模型。
 
-进入「离线重评」可使用当次受理时已保存的预测及批次绑定的快照，查看独立结果。该操作可用于管理批次及已登记的 CLI 批次。[批次 CLI 命令](#运行-bird-批次并查看-dashboard)也能读取工作台管理批次，`--run` 或 `--from` 指向 `runRoot/batches/<批次 ID>`。
+进入「离线重评」可使用当次受理时已保存的预测及批次绑定的快照，查看独立结果。该操作可用于管理批次及已登记的外部批次。工作台管理批次的 CLI 输入路径为 `runRoot/batches/<批次 ID>`。[离线查看、导出和重评 BIRD 批次](#离线查看导出和重评-bird-批次)
 
-备份评测时，先停止宿主和对这些批次进行写入的 CLI，再备份登记文件及整个 `runRoot`。其中 `batches/` 保存批次与逐题记录，`snapshots/` 保存共享清单及数据库，`regrades/` 保存独立重评，`control.sqlite` 保存每批题数、轮次和题目归属、作业与回执。SQLite 发现 ID 绑定规范路径，恢复时使用原来的绝对路径。单独登记的历史 CLI 批次需备份各自的原始目录，包括自带的 `snapshot/`。
+备份评测时先停止宿主，再备份登记文件及整个 `runRoot`。其中 `batches/` 保存批次与逐题记录，`snapshots/` 保存共享清单及数据库，`regrades/` 保存独立重评，`control.sqlite` 保存每批题数、轮次和题目归属、作业与回执。SQLite 发现 ID 绑定规范路径，恢复时使用原来的绝对路径。单独登记的外部批次需备份各自的原始目录，包括自带的 `snapshot/`。
+
+答题容器使用独立的 DSH home、工作区和只读候选库。宿主使用 DSH 模型设置解析每次调用的上限与其他控制。凭据保存在宿主。逐题的 `answer.json` 记录会话、隔离检查、成功查询引用与评分 ID，`score/` 保存离线评分。达到输出上限时保留 `max-tokens` 诊断，可从原批次继续。
+
+要用真实 DSH、Chrome 和本地合成端点验收，先构建工作台和答题镜像，再运行以下命令。测试使用临时评测目录。
+
+~~~powershell
+npm run build
+$env:SEMANTIC_BROWSER_CHANNEL = 'chrome'
+$env:BIRD_TEST_CONTAINER = '1'
+node --test tests/bird-evaluation.browser.mjs
+Remove-Item Env:BIRD_TEST_CONTAINER
+Remove-Item Env:SEMANTIC_BROWSER_CHANNEL
+~~~
 
 ## 提案与审阅
 

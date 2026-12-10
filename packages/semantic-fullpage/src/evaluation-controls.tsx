@@ -385,7 +385,7 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
             value={modelSelected ? modelId : ''}
             disabled={busy} onChange={(event) => setModel(event.target.value)}>
             <option value="">选择模型</option>
-            {options.models.map(({ id, label, protocol }) => <option key={id} value={id}>{label} · {protocol}</option>)}
+            {options.models.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
           </select></label>
         </div>
         <section className="sw-eval-create" aria-label="按轮次抽样">

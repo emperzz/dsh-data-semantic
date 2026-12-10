@@ -9,17 +9,14 @@ const disabled = [
   'skill-filesystem', 'repeat-tool-reminder', 'otel', 'session-telemetry-otel',
 ];
 
-export function profile({ protocol, model, prompt }, port) {
+export function profile({ provider, model, prompt, contextWindow, retryPolicy }, port) {
   return [
     ...disabled.map((id) => ({ id, disabled: true })),
     { id: 'system-prompt', config: { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: prompt } },
-    { id: 'agent-default-model', config: { provider: 'bird-model', model } },
-    { id: 'llm-pi-ai', config: { providers: { 'bird-model': {
-      api: protocol === 'anthropic' ? 'anthropic-messages' : 'openai-completions',
-      apiKeyEnv: 'BIRD_RELAY_KEY', baseURL: `http://127.0.0.1:${port}/model`,
-      models: [{ id: model, contextWindow: 65536, maxTokens: 8192 }],
-      retryPolicy: { mode: 'normal', maxRetries: 0 },
-    } } } },
+    { id: 'agent-default-model', config: { provider, model } },
+    { id: 'llm-pi-ai', disabled: true },
+    { insert: [{ id: 'bird-dsh-relay', name: '/runtime/packages/semantic-eval/headless/dsh-relay.mjs',
+      config: { provider, model, port, contextWindow, retryPolicy } }] },
     { insert: [{ id: 'bird-sqlite', name: '/runtime/packages/semantic-eval/headless/sqlite.ts' }] },
   ];
 }

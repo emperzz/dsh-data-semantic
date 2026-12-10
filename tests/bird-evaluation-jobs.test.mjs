@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { access, chmod, cp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { access, appendFile, chmod, cp, mkdir, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -9,7 +10,8 @@ import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { createBatch, readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../packages/semantic-eval/src/container.ts';
-import { modelConfig, modelFromCredential } from '../packages/semantic-eval/src/model-gateway.ts';
+import { isMainThread } from 'node:worker_threads';
+import { managedEvaluationConfig } from '../packages/semantic-plugin/src/evaluation-config.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { EvaluationReader } from '../packages/semantic-plugin/src/evaluation-host.ts';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
@@ -27,16 +29,44 @@ async function fixture(t, synthetic = false) {
   const runRoot = join(source.directory, 'managed');
   const config = { version: 1, runRoot, legacyBatches: [],
     datasets: [{ id: 'dev', label: 'BIRD Dev', datasetFile: source.dataset, dbRoot: source.dbRoot }],
-    models: [{ ...source.model, id: 'fixture', label: 'Fixture', credential: {
-      kind: 'env', variable: synthetic ? 'BIRD_TEST_EVALUATION_KEY' : 'UNSET_BIRD_FIXTURE_KEY',
-    } }] };
+    models: [{ ...source.model, id: 'fixture', label: 'Fixture' }] };
   const save = () => writeFile(file, JSON.stringify(config));
   await save();
+  const exists = (name) => access(join(runRoot, name)).then(() => true, () => false);
+  const dshModels = {
+    async prepare(model) {
+      if (await exists('model-unavailable')) throw new Error('Synthetic model unavailable');
+      return { model };
+    },
+    async answer({ paths, question }, _model, _identity, signal) {
+      assert.equal(isMainThread, true);
+      if (await exists('model-unavailable')) assert.fail('An offline operation requested the model');
+      const id = question.endsWith('37') ? 37 : 1;
+      await appendFile(join(runRoot, 'entered-' + id), '1');
+      if (await exists('exit-during-answer')) {
+        if (!signal.aborted) await once(signal, 'abort');
+        await writeFile(join(runRoot, 'answer-cancelled'), '');
+        return { status: 'host_error', code: 'process_interrupted', evidence: {} };
+      }
+      if (await exists('hold-' + id)) {
+        for (let i = 0; i < 250 && !await exists('release-' + id); i++) await setTimeout(25);
+      }
+      if (await exists('failure-' + id)) return { status: 'model_error', code: 'RATE_LIMIT', evidence: {} };
+      if (await exists('invalid-submission-' + id)) return { status: 'completed', text: 'Invalid final submission', evidence: {} };
+      const wrong = await exists('wrong-database-' + id);
+      const database = paths.find(({ path }) => path.startsWith(id === 37 && !wrong ? 'db0/' : 'db1/'));
+      const args = { database_id: database.id, sql: 'SELECT value FROM sample' };
+      return { status: 'completed', text: JSON.stringify(args), submission: args, evidence: {
+        tool_calls: [{ name: 'query_sqlite', call_id: 'synthetic', status: 'completed', arguments: args }],
+      } };
+    },
+  };
   const restart = async () => {
     await jobs?.close();
-    jobs = new EvaluationJobs(file, source.directory, synthetic ? {
-      worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
-    } : {});
+    jobs = new EvaluationJobs(file, source.directory, {
+      dshModels,
+      ...(synthetic && { worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url) }),
+    });
     await jobs.ready;
     return jobs;
   };
@@ -308,7 +338,7 @@ test('sampled batches pause between questions and retry a model failure in the o
   assert.equal(await readFile(join(runRoot, 'entered-' + second), 'utf8'), '11');
 });
 
-test('preflight rejects invalid questions, changed datasets, library files and model destinations', async (t) => {
+test('preflight rejects invalid questions, changed datasets, library files and model routes', async (t) => {
   const { dataset, dbRoot, jobs, preview, config, save, runRoot } = await fixture(t);
   for (const ids of [[], [37, 37], [30], [-1], [1.5], ['37']]) {
     await assert.rejects(preview(ids), { code: 'invalid_source' });
@@ -330,7 +360,7 @@ test('preflight rejects invalid questions, changed datasets, library files and m
   db.close();
   expectStale(second.previewId);
   const third = await preview();
-  config.models[0].endpoint = 'https://other.invalid/v1/messages';
+  config.models[0].provider = 'other-provider';
   await save();
   expectStale(third.previewId);
   const fourth = await jobs.preview(input);
@@ -341,31 +371,16 @@ test('preflight rejects invalid questions, changed datasets, library files and m
   assert.deepEqual(jobs.batches(), []);
 });
 
-test('an explicit credential reference wins over the CLI default only for the selected Web model', async (t) => {
-  const { directory, model } = await birdFixture(t);
-  const file = join(directory, 'credentials.yaml');
-  await writeFile(file, 'version: 1\nrefs:\n  SELECTED_KEY: selected-fixture-key\n');
-  const original = process.env.BIRD_MODEL_API_KEY;
-  process.env.BIRD_MODEL_API_KEY = 'cli-fixture-key';
-  t.after(() => {
-    if (original === undefined) delete process.env.BIRD_MODEL_API_KEY;
-    else process.env.BIRD_MODEL_API_KEY = original;
-  });
-  assert.equal(modelFromCredential(model, { kind: 'dsh-ref', file, ref: 'SELECTED_KEY' }).key, 'selected-fixture-key');
-  assert.equal(modelFromCredential(model, { kind: 'env', variable: 'BIRD_MODEL_API_KEY' }).key, 'cli-fixture-key');
-  assert.equal(modelConfig(model.protocol, model.name, model.endpoint, file, 'SELECTED_KEY').key, 'cli-fixture-key');
-});
-
-test('a model credential uses the instance reference as soon as it is available', async (t) => {
-  const { directory, model } = await birdFixture(t);
-  const file = join(directory, 'instance.yaml');
-  const fallbackFile = join(directory, 'default.yaml');
-  const ref = 'SELECTED_KEY';
-  const reference = { kind: 'dsh-ref', file, fallbackFile, ref };
-  await writeFile(fallbackFile, 'version: 1\nrefs:\n  SELECTED_KEY: default-fixture-key\n');
-  assert.equal(modelFromCredential(model, reference).key, 'default-fixture-key');
-  await writeFile(file, 'version: 1\nrefs:\n  SELECTED_KEY: instance-fixture-key\n');
-  assert.equal(modelFromCredential(model, reference).key, 'instance-fixture-key');
+test('evaluation registration accepts only DSH model references', async (t) => {
+  const { file, directory, config, save } = await fixture(t, true);
+  assert.equal(managedEvaluationConfig(file, directory).models.size, 1);
+  for (const extra of [{ endpoint: 'https://model.invalid' }, { credential: { kind: 'env', variable: 'PRIVATE_KEY' } }]) {
+    const [original] = config.models;
+    config.models = [{ ...original, ...extra }];
+    await save();
+    assert.throws(() => managedEvaluationConfig(file, directory), /Invalid DSH evaluation model/u);
+    config.models = [original];
+  }
 });
 
 test('legacy-only configuration uses the canonical DSH home for the default run root', async (t) => {
@@ -387,7 +402,7 @@ test('legacy-only configuration uses the canonical DSH home for the default run 
   await access(join(home, 'semantic-eval', 'control.sqlite'));
 });
 
-test('background creation publishes a fixed plan without model credentials', async (t) => {
+test('background creation publishes a fixed plan without requesting an answer', async (t) => {
   const image = await localAnswerImage().catch(() => null);
   if (!image) return t.skip('Local locked BIRD image unavailable');
   const { jobs, preview, runRoot } = await fixture(t);
@@ -524,6 +539,22 @@ test('a restarted consumer waits for explicit resume and recovers published pred
   await access(join(first, 'score', 'results.json'));
 });
 
+test('worker exit cancels an in-flight host answer and allows explicit resume', async (t) => {
+  const f = await fixture(t, true);
+  const batch = await prepared(f, [37]);
+  await writeFile(join(f.runRoot, 'exit-during-answer'), '');
+  const started = f.jobs.change('start', batch.id, batch.revision, randomUUID());
+  await waitForFile(join(f.runRoot, 'answer-cancelled'));
+  assert.equal(await readFile(join(f.runRoot, 'entered-37'), 'utf8'), '1');
+  await rm(join(f.runRoot, 'exit-during-answer'));
+  const jobs = await f.restart();
+  assert.equal(jobs.job(started.jobId).state, 'interrupted');
+  const resume = jobs.change('resume', batch.id, jobs.batches()[0].revision, randomUUID());
+  assert.equal((await settled(jobs, resume.jobId)).state, 'completed');
+  assert.equal(await readFile(join(f.runRoot, 'entered-37'), 'utf8'), '11');
+  assert.equal(readPlan(jobs.batchPath(batch.id)).questions[0].question_id, 37);
+});
+
 test('a pause during the only question is honored even if that question fails', async (t) => {
   const f = await fixture(t, true);
   const batch = await prepared(f, [37]);
@@ -626,8 +657,7 @@ test('resume scores a saved prediction with no usable model credential or contai
   await waitForFile(join(f.runRoot, 'score-exited'));
   const prediction = join(f.jobs.batchPath(batch.id), 'questions', '37', 'answer.json');
   const saved = await readFile(prediction);
-  f.config.models[0].credential.variable = 'UNSET_BIRD_FIXTURE_KEY';
-  await f.save();
+  await writeFile(join(f.runRoot, 'model-unavailable'), '');
   await rm(join(f.runRoot, 'exit-before-score'));
   await writeFile(join(f.runRoot, 'image-unavailable'), '');
   const jobs = await f.restart();

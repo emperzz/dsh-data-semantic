@@ -202,7 +202,7 @@ function textProjection(paths: string[], records: unknown[]) {
 
 function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion {
   const { question, answer, result, attempts } = item;
-  const redact = textProjection([entry.path, plan.source.dataset, plan.source.databases, plan.model.endpoint ?? ''],
+  const redact = textProjection([entry.path, plan.source.dataset, plan.source.databases],
     [answer, ...attempts.map(({ end }) => end)]);
   const allowedId = (value: unknown) => typeof value === 'string' && discoveryId.test(value) ? value : undefined;
   function evidence(value: Record<string, unknown> | undefined): EvaluationEvidence {
@@ -376,7 +376,7 @@ export class EvaluationReader {
         return response({
           configured: this.configured, available: this.jobs?.available ?? false,
           datasets: [...(config?.datasets.values() ?? [])].map(({ id, label }) => ({ id, label })),
-          models: [...(config?.models.values() ?? [])].map(({ id, label, descriptor }) => ({ id, label, protocol: descriptor.protocol })),
+          models: [...(config?.models.values() ?? [])].map(({ id, label }) => ({ id, label })),
         } satisfies EvaluationOptions);
       }
       if (kind === 'sampling') {

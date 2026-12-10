@@ -1,0 +1,103 @@
+import { createHash } from 'node:crypto';
+import type SettingsRuntime from '@deepseek-ai/dsh-settings';
+import { isRecord } from '../../semantic-eval/src/bird.ts';
+import type { LlmRuntime, PreparedLlmCall } from '@deepseek-ai/dsh-llm';
+import type { StreamChunk } from '@deepseek-ai/dsh-llm/types';
+import { answerInContainer, retireAnswerContainer, type AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
+import { DshModelBindingError, type DshModelStream } from '../../semantic-eval/src/dsh-model.ts';
+import type { AnswerInput, AnswerOutcome } from '../../semantic-eval/src/single.ts';
+import { dshModel, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
+
+function binding(model: DshModelDescriptor, call: PreparedLlmCall, settingsFingerprint?: string): DshModelDescriptor {
+  return { ...dshModel(model.provider, model.name),
+    ...(call.context && { contextWindow: call.context.contextWindow }),
+    ...(call.config.maxTokens !== undefined && { maxTokens: call.config.maxTokens }),
+    ...(call.config.reasoningEffort !== undefined && { reasoningEffort: call.config.reasoningEffort }),
+    retryPolicy: call.retryPolicy,
+    ...(settingsFingerprint && { settingsFingerprint }) };
+}
+
+export class DshEvaluationModels {
+  private readonly runtime: () => LlmRuntime | undefined;
+
+  private readonly settings: () => SettingsRuntime | undefined;
+
+  constructor(runtime: () => LlmRuntime | undefined, settings: () => SettingsRuntime | undefined) {
+    this.runtime = runtime;
+    this.settings = settings;
+  }
+
+  private fingerprint(llm: LlmRuntime, provider: string) {
+    const route = llm.listConfigurableProviders().find((entry) => entry.provider === provider);
+    if (!route) return;
+    let value: unknown = this.settings()?.describe({ redactSecrets: true }).find(({ ns }) => ns === route.settingsNs)?.value;
+    for (const key of route.settingsPath) value = isRecord(value) ? value[key] : undefined;
+    if (value !== undefined) {
+      const encoded = JSON.stringify(value, (_key, item) => isRecord(item)
+        ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+      return createHash('sha256').update(encoded).digest('hex');
+    }
+  }
+
+  async options() {
+    const llm = this.runtime();
+    if (!llm) return [];
+    const groups = await Promise.all(llm.listProviders().map(async ({ id, name }) => {
+      const models = await llm.listModels(id).catch(() => []);
+      return models.map((model) => ({
+        id: 'dsh-' + createHash('sha256').update(JSON.stringify([id, model.id])).digest('hex').slice(0, 40),
+        label: name === model.name ? name : name + ' · ' + model.name,
+        descriptor: dshModel(id, model.id),
+      }));
+    }));
+    return groups.flat();
+  }
+
+  async prepare(model: DshModelDescriptor, signal?: AbortSignal) {
+    const llm = this.runtime();
+    if (!llm) throw new Error('DSH model service unavailable');
+    const before = this.fingerprint(llm, model.provider);
+    const call = await llm.prepareCall({ provider: model.provider, model: model.name }, signal);
+    const after = this.fingerprint(llm, model.provider);
+    if (before !== after) throw new Error('DSH model settings changed during preparation');
+    return { call, model: binding(model, call, after) };
+  }
+
+  private async prepareBound(model: DshModelDescriptor, signal: AbortSignal) {
+    const current = await this.prepare(model, AbortSignal.any([signal, AbortSignal.timeout(30_000)]))
+      .catch(() => { throw new DshModelBindingError('model_unavailable'); });
+    if (JSON.stringify(current.model) !== JSON.stringify(model)) throw new DshModelBindingError('runtime_mismatch');
+    return current.call;
+  }
+
+  async answer(input: AnswerInput, model: DshModelDescriptor, identity: AnswerContainerIdentity,
+    signal: AbortSignal): Promise<AnswerOutcome> {
+    try {
+      const call = await this.prepareBound(model, signal);
+      return await answerInContainer(input, model, this.stream(model, call), identity, signal);
+    } catch (error) {
+      if (error instanceof DshModelBindingError) return { status: 'host_error', code: error.code, evidence: {} };
+      throw error;
+    } finally {
+      if (signal.aborted) await retireAnswerContainer(identity);
+    }
+  }
+
+  private stream(model: DshModelDescriptor, firstCall: PreparedLlmCall): DshModelStream {
+    let pending: PreparedLlmCall | undefined = firstCall;
+    const prepare = (signal: AbortSignal) => this.prepareBound(model, signal);
+    return async function* (request, signal): AsyncGenerator<StreamChunk> {
+      // DSH prepares a single dispatch. Each subsequent tool turn binds a fresh call.
+      const call = pending ?? await prepare(signal);
+      pending = undefined;
+      for await (const chunk of call.stream({ ...request, ...call.config, signal })) {
+        // Provider failures may contain private transport diagnostics.
+        if (chunk.type === 'finish' && (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted')) {
+          const { code, providerRetryAfterMs } = chunk.reason.failure;
+          yield { type: 'finish', reason: { kind: chunk.reason.kind, failure: { code, message: 'DSH model call failed.',
+            ...(providerRetryAfterMs !== undefined && { providerRetryAfterMs }) } } };
+        } else yield chunk;
+      }
+    };
+  }
+}

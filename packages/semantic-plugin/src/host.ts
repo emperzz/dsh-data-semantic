@@ -3,7 +3,8 @@ import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-client-connection';
-import { defaultDshHome, resolveDshHome } from '@deepseek-ai/dsh-home-paths';
+import type {} from '@deepseek-ai/dsh-llm';
+import { resolveDshHome } from '@deepseek-ai/dsh-home-paths';
 import type {} from '@deepseek-ai/dsh-plugin-manager/types';
 import type {} from '@deepseek-ai/dsh-session';
 import {
@@ -22,6 +23,7 @@ import { ManagedSkills, managedSkillsRequest, registerManagedSkills } from './ma
 import { managedSkillsPath } from './skill-api.ts';
 import { evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
 import { EvaluationReader } from './evaluation-host.ts';
+import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { EvaluationJobs } from './evaluation-jobs.ts';
 import { BirdEvaluationSettings } from './evaluation-settings.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
@@ -565,6 +567,7 @@ export function apply(ctx: Context, config: Config): void {
   configureEvaluationSQLiteWorker(sqliteWorker);
   // The DSH home may use Windows short-path aliases or may not exist in an embedding.
   const registry = config.evaluationConfigFile || join(existsSync(home) ? realpathSync.native(home) : home, 'semantic-evaluation.json');
+  const dshModels = new DshEvaluationModels(() => ctx.get('llm'), () => ctx.get('settings'));
   let evaluationJobs: EvaluationJobs | undefined;
   let startup: Promise<void> | undefined;
   let stopping = false;
@@ -576,7 +579,7 @@ export function apply(ctx: Context, config: Config): void {
       if (evaluationJobs) await evaluationJobs.close();
       if (stopping) return;
       evaluationJobs = new EvaluationJobs(registry, home, {
-        worker: new URL('./evaluation-worker.js', import.meta.url), sqliteWorker,
+        worker: new URL('./evaluation-worker.js', import.meta.url), sqliteWorker, dshModels,
       });
       evaluation = new EvaluationReader(registry, evaluationJobs);
       await evaluationJobs.ready;
@@ -589,7 +592,7 @@ export function apply(ctx: Context, config: Config): void {
     await startup?.catch(() => {});
     await evaluationJobs?.close();
   });
-  const settings = new BirdEvaluationSettings(registry, home, defaultDshHome(), activateEvaluation);
+  const settings = new BirdEvaluationSettings(registry, home, dshModels, activateEvaluation);
   ctx.connection.fetch.register({
     path: '/' + evaluationSettingsPath, methods: ['GET', 'POST'], requestBody: 'buffered',
     fetch: (request) => settings.request(request),

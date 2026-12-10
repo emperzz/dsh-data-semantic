@@ -4,30 +4,19 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { publishText } from 'dsh-semantic-core';
 import { isRecord, loadDataset } from '../../semantic-eval/src/bird.ts';
-import { describeModel, modelFromCredential } from '../../semantic-eval/src/model-gateway.ts';
+import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { birdDatabases } from '../../semantic-eval/src/snapshot.ts';
 import type { EvaluationSettings } from './evaluation-api.ts';
-import { evaluationLocalPath, parseManagedEvaluationConfig, readEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
+import { evaluationLocalPath, parseManagedEvaluationConfig, readEvaluationConfig } from './evaluation-config.ts';
+import type { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { openEvaluationRoot } from './evaluation-control.ts';
 
-const presetId = 'minimax-cn';
-const presetLabel = 'MiniMax M3.1 Flash（中国区）';
-const presetName = 'MiniMax-M3.1-Flash';
-const presetEndpoint = 'https://api.minimaxi.com/anthropic/v1/messages';
-const presetRef = 'MINIMAX_CN_API_KEY';
 const fields = ['revision', 'datasetFile', 'dbRoot', 'modelId'] as const;
 type Draft = Pick<EvaluationSettings, typeof fields[number]>;
 
 function isDraft(value: unknown): value is Draft {
   return isRecord(value) && Object.keys(value).length === fields.length &&
     fields.every((field) => typeof value[field] === 'string' && value[field].length > 0 && value[field].length <= 4096);
-}
-
-function credentialReady({ descriptor, credential }: EvaluationModel) {
-  try {
-    modelFromCredential(descriptor, credential);
-    return true;
-  } catch { return false; }
 }
 
 class SettingsError extends Error {
@@ -43,7 +32,7 @@ function expectRevision(actual: string, expected: string) {
 }
 
 export class BirdEvaluationSettings {
-  constructor(private readonly file: string, private readonly home: string, private readonly userHome: string,
+  constructor(private readonly file: string, private readonly home: string, private readonly dshModels: DshEvaluationModels,
     private readonly activate: () => Promise<void>) {}
 
   private registry() {
@@ -60,23 +49,16 @@ export class BirdEvaluationSettings {
     return { raw, exists, config, revision };
   }
 
-  private preset(): EvaluationModel {
-    return {
-      id: presetId, label: presetLabel, descriptor: describeModel('anthropic', presetName, presetEndpoint),
-      credential: { kind: 'dsh-ref', file: join(this.home, '.credentials.yaml'), ref: presetRef,
-        ...(this.home !== this.userHome && { fallbackFile: join(this.userHome, '.credentials.yaml') }) },
-    };
-  }
-
-  private form({ raw, config, revision }: ReturnType<BirdEvaluationSettings['registry']>): EvaluationSettings {
+  private async form({ raw, config, revision }: ReturnType<BirdEvaluationSettings['registry']>): Promise<EvaluationSettings> {
     const saved = isRecord(raw.webSettings) ? raw.webSettings : undefined;
     const dataset = typeof saved?.datasetId === 'string' ? config.datasets.get(saved.datasetId) : undefined;
-    const models = [...config.models.values()];
-    if (!config.models.has(presetId)) models.push(this.preset());
+    const models = await this.dshModels.options();
+    const registration = typeof saved?.modelId === 'string' ? config.models.get(saved.modelId) : undefined;
+    const selected = registration && models.find(({ descriptor }) => matchesModelReference(descriptor, registration.descriptor));
     return {
       revision, datasetFile: dataset?.datasetFile ?? '', dbRoot: dataset?.dbRoot ?? '',
-      modelId: typeof saved?.modelId === 'string' ? saved.modelId : '',
-      models: models.map((model) => ({ id: model.id, label: model.label, credentialReady: credentialReady(model) })),
+      modelId: selected?.id ?? '',
+      models: models.map(({ id, label }) => ({ id, label })),
     };
   }
 
@@ -84,8 +66,10 @@ export class BirdEvaluationSettings {
     const current = this.registry();
     expectRevision(current.revision, draft.revision);
     const { raw, config } = current;
-    const model = config.models.get(draft.modelId) ?? (draft.modelId === presetId ? this.preset() : undefined);
-    if (!model || !credentialReady(model)) throw new SettingsError(422, '所选模型的凭据不可用，请检查宿主凭据配置。');
+    const model = (await this.dshModels.options()).find(({ id }) => id === draft.modelId);
+    if (!model) throw new SettingsError(422, '所选 DSH 模型不存在，请重新载入设置。');
+    try { await this.dshModels.prepare(model.descriptor); }
+    catch { throw new SettingsError(422, '所选 DSH 模型不可用，请检查 DSH 模型设置。'); }
 
     let datasetFile, questions;
     try {
@@ -108,31 +92,37 @@ export class BirdEvaluationSettings {
     catch { throw new SettingsError(503, '评测运行目录不可用，请检查宿主路径和写入权限后重试。'); }
 
     const saved = isRecord(raw.webSettings) ? raw.webSettings : undefined;
-    let datasetId = typeof saved?.datasetId === 'string' && config.datasets.has(saved.datasetId) ? saved.datasetId : 'bird-dev-web';
-    if (datasetId !== saved?.datasetId) {
+    const previousDataset = typeof saved?.datasetId === 'string' ? config.datasets.get(saved.datasetId) :
+      [...config.datasets.values()].find((entry) => entry.datasetFile === datasetFile && entry.dbRoot === discovery.db_root);
+    let datasetId = previousDataset?.id ?? 'bird-dev-web';
+    if (!previousDataset) {
       for (let suffix = 2; config.datasets.has(datasetId); suffix++) datasetId = 'bird-dev-web-' + suffix;
     }
-    const dataset = { id: datasetId, label: 'BIRD Dev（工作台）', datasetFile, dbRoot: discovery.db_root };
-    const previousDatasets = Array.isArray(raw.datasets) ? raw.datasets : [];
-    const previousModels = Array.isArray(raw.models) ? raw.models : [];
+    const dataset = { id: datasetId, label: previousDataset?.label ?? 'BIRD Dev（工作台）', datasetFile, dbRoot: discovery.db_root };
+    const existing = [...config.models.values()].find(({ descriptor }) => matchesModelReference(descriptor, model.descriptor));
+    const retired = typeof saved?.modelId === 'string' ? saved.modelId :
+      config.datasets.size === 1 && config.retiredModelIds.size === 1 ? [...config.retiredModelIds][0] : undefined;
+    const unchangedSource = previousDataset?.datasetFile === datasetFile && previousDataset.dbRoot === discovery.db_root;
+    const reusedId = unchangedSource && retired && config.retiredModelIds.has(retired) ? retired : undefined;
+    const modelId = existing?.id ?? reusedId ?? model.id;
     const next = {
       ...raw,
-      datasets: [...previousDatasets.filter((entry) => entry.id !== datasetId), dataset],
-      models: config.models.has(model.id) ? previousModels : [...previousModels, {
-        id: model.id, label: model.label, ...model.descriptor, credential: model.credential,
-      }],
-      webSettings: { datasetId, modelId: model.id },
+      datasets: [...config.datasets.values()].map((entry) => entry.id === datasetId ? dataset : entry)
+        .concat(previousDataset ? [] : [dataset]),
+      models: [...config.models.values()].map(({ id, label, descriptor }) => ({ id, label, ...descriptor }))
+        .concat(existing ? [] : [{ id: modelId, label: model.label, ...model.descriptor }]),
+      webSettings: { datasetId, modelId },
     };
     publishText(this.file, JSON.stringify(next, null, 2) + '\n', current.exists ? 'replace' : 'create');
     try { await this.activate(); }
     catch { throw new SettingsError(503, '设置已保存，但评测后台未启动。请检查运行目录，重新载入设置后重试。'); }
-    return { ...this.form(this.registry()), counts: { questions: questions.length, databases: discovery.databases.length } };
+    return { ...await this.form(this.registry()), counts: { questions: questions.length, databases: discovery.databases.length } };
   }
 
   async request(request: Request) {
     try {
       if (new URL(request.url).search) throw new SettingsError(400, '评测设置请求无效。');
-      if (request.method === 'GET') return response(this.form(this.registry()));
+      if (request.method === 'GET') return response(await this.form(this.registry()));
       if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
         throw new SettingsError(415, '需要 JSON 请求。');
       }

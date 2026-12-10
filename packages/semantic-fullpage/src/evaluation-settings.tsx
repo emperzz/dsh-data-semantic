@@ -59,7 +59,7 @@ export function EvaluationSettingsPane({ onSaved, onRun }: { onSaved: () => void
     {loading && <p role="status">正在读取评测设置…</p>}
     {error && <p className="sw-error" role="alert">{error}</p>}
     {settings && <form className="sw-eval-settings-form" onSubmit={(event) => void save(event)}>
-      <p>填写 DSH 宿主上的绝对路径。保存会校验数据和模型凭据。</p>
+      <p>填写 DSH 宿主上的绝对路径，选择已配置的模型。</p>
       <label className="sw-field">题集文件
         <input required maxLength={4096} disabled={locked} value={settings.datasetFile}
           onChange={(event) => edit('datasetFile', event.target.value)} />
@@ -73,14 +73,14 @@ export function EvaluationSettingsPane({ onSaved, onRun }: { onSaved: () => void
           onChange={(event) => edit('modelId', event.target.value)}>
           <option value="">选择模型</option>
           {settings.models.map((model) => <option key={model.id} value={model.id}>
-            {model.label}{model.credentialReady ? '' : '（缺少凭据）'}
+            {model.label}
           </option>)}
         </select>
       </label>
-      {selected && !selected.credentialReady && <p className="sw-field-description">请在宿主配置所选模型的凭据，然后重新载入设置。</p>}
+      {!settings.models.length && <p className="sw-field-description">请先在 DSH 的模型设置中添加模型，然后重新载入评测设置。</p>}
       {settings.counts && <p role="status">已保存 · <span>{settings.counts.questions} 题 · {settings.counts.databases} 个候选库</span></p>}
       <div className="sw-eval-actions">
-        <Button type="submit" size="sm" disabled={locked || !selected?.credentialReady}>{saving ? '正在校验并保存…' : '保存设置'}</Button>
+        <Button type="submit" size="sm" disabled={locked || !selected}>{saving ? '正在校验并保存…' : '保存设置'}</Button>
         {settings.counts && <Button type="button" size="sm" variant="outline" onClick={onRun}>去运行模型</Button>}
       </div>
     </form>}

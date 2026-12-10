@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:https';
+import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -22,19 +22,12 @@ const cli = async (...args) => JSON.parse((await promisify(execFile)(process.exe
 const api = 'api/semantic-workbench.evaluation';
 const launch = () => chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
 
-async function controlledBirdModel(directory, questions) {
-  const cert = join(directory, 'test-cert.pem');
-  const key = join(directory, 'test-key.pem');
-  const config = join(directory, 'test-cert.cnf');
-  await writeFile(config, '[req]\nprompt = no\ndistinguished_name = dn\nx509_extensions = test_tls\n' +
-    '[dn]\nCN = 127.0.0.1\n[test_tls]\nsubjectAltName = IP:127.0.0.1\nbasicConstraints = critical,CA:TRUE\n');
-  await promisify(execFile)('openssl', ['req', '-config', config, '-x509', '-newkey', 'rsa:2048', '-nodes',
-    '-days', '1', '-keyout', key, '-out', cert]);
+async function controlledBirdModel(questions, { outputLimit, truncateId } = {}) {
   const counts = new Map();
   const databases = new Map(questions.map(({ question_id, db_id }) => [question_id, db_id]));
   const errors = [];
   let gate;
-  const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (request, response) => {
+  const server = createServer(async (request, response) => {
     try {
       assert.equal(request.url, '/chat/completions');
       assert.equal(request.headers.authorization, 'Bearer locked-bird-test-key');
@@ -42,7 +35,8 @@ async function controlledBirdModel(directory, questions) {
       for await (const chunk of request) chunks.push(chunk);
       const raw = Buffer.concat(chunks).toString();
       assert.doesNotMatch(raw, /private evidence|reference SQL|SELECT value FROM sample/u);
-      const { messages, tools } = JSON.parse(raw);
+      const { messages, tools, max_tokens, max_completion_tokens } = JSON.parse(raw);
+      if (outputLimit) assert.equal(max_tokens ?? max_completion_tokens, outputLimit);
       assert.deepEqual(tools.map(({ function: tool }) => tool.name).sort(),
         ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite', 'submit_answer']);
       const questionId = Number(messages[1].content.split(' ').at(-1));
@@ -53,6 +47,13 @@ async function controlledBirdModel(directory, questions) {
         gate = undefined;
         waiting.enter(questionId);
         await waiting.wait;
+      }
+      if (questionId === truncateId && counts.get(questionId) === 1) {
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.end('data: ' + JSON.stringify({ id: 'synthetic-truncated', model: 'synthetic',
+          object: 'chat.completion.chunk', created: 1, choices: [{ index: 0, delta: { content: 'Truncated' }, finish_reason: 'length' }] }) +
+          '\n\ndata: [DONE]\n\n');
+        return;
       }
       const tool = (name, args) => ({ tool_calls: [{ index: 0, id: 'synthetic-' + step, type: 'function',
         function: { name, arguments: JSON.stringify(args) } }] });
@@ -74,7 +75,8 @@ async function controlledBirdModel(directory, questions) {
       }
       assert.ok(delta);
       const event = (data, finish_reason) => JSON.stringify({ id: 'synthetic-turn', model: 'synthetic',
-        object: 'chat.completion.chunk', created: 1, choices: [{ index: 0, delta: data, finish_reason }] });
+        object: 'chat.completion.chunk', created: 1, choices: [{ index: 0, delta: data, finish_reason }],
+        ...(finish_reason && { usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } }) });
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.end('data: ' + event(delta, null) + '\n\ndata: ' + event({}, 'tool_calls') + '\n\ndata: [DONE]\n\n');
     } catch (error) {
@@ -84,7 +86,7 @@ async function controlledBirdModel(directory, questions) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return { cert, endpoint: 'https://127.0.0.1:' + server.address().port + '/chat/completions', counts, errors,
+  return { baseURL: 'http://127.0.0.1:' + server.address().port, counts, errors,
     hold(questionId) {
       const arrived = Promise.withResolvers();
       const release = Promise.withResolvers();
@@ -131,36 +133,46 @@ async function theme(page, scheme) {
   await settings.waitFor({ state: 'hidden' });
 }
 
+async function configureBirdModel(home, { baseURL }, maxTokens = 8192) {
+  const profile = join(home, 'profiles', 'semantic-workbench-fullpage');
+  await mkdir(profile, { recursive: true });
+  await writeFile(join(profile, 'cordis.patch.yml'), JSON.stringify([{ id: 'llm-pi-ai', config: {
+    providers: { 'bird-fixture': { apiKeyEnv: 'BIRD_FIXTURE_API_KEY', api: 'openai-completions',
+      baseURL, retryPolicy: { mode: 'normal', maxRetries: 0 }, models: [{ id: 'synthetic', contextWindow: 65_536, maxTokens }] } },
+  } }]));
+  await writeFile(join(home, '.credentials.yaml'), 'version: 1\nrefs:\n  BIRD_FIXTURE_API_KEY: locked-bird-test-key\n');
+}
+
 async function managedBirdHost(t, fixture, questions) {
   await writeFile(fixture.dataset, JSON.stringify(questions));
-  const model = await controlledBirdModel(fixture.directory, questions).catch((error) => {
-    if (error.code !== 'ENOENT') throw error;
-  });
-  if (!model) return;
+  const model = await controlledBirdModel(questions);
   t.after(() => model.stop());
   const { home, start } = await hostFixture(t);
+  await configureBirdModel(home, model);
   const config = join(await realpath(home), 'managed-evaluation.json');
   const runRoot = join(fixture.directory, 'managed');
   await writeFile(config, JSON.stringify({ version: 1, runRoot, legacyBatches: [],
     datasets: [{ id: 'dev', label: 'BIRD Dev 合成夹具', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
-    models: [{ id: 'synthetic', label: '合成模型', protocol: 'openai', name: 'synthetic', endpoint: model.endpoint,
-      credential: { kind: 'env', variable: 'BIRD_BROWSER_FIXTURE_KEY' } }],
+    models: [{ id: 'synthetic', label: '合成模型', protocol: 'dsh', provider: 'bird-fixture', name: 'synthetic' }],
   }));
   const chatModel = await proposalModel(t, {});
-  const environment = { SEMANTIC_EVAL_CONFIG: config, NODE_EXTRA_CA_CERTS: model.cert,
-    BIRD_BROWSER_FIXTURE_KEY: 'locked-bird-test-key', DEEPSEEK_BASE_URL: chatModel.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' };
+  const environment = { SEMANTIC_EVAL_CONFIG: config, DEEPSEEK_BASE_URL: chatModel.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' };
   return { model, runRoot, start: (port) => start(port, environment) };
 }
 
 test('locked DSH saves BIRD settings from a fresh browser and loads them after restart', { timeout: 300_000 }, async (t) => {
   const fixture = await birdFixture(t);
   const { home, start } = await hostFixture(t);
-  const key = 'browser-evaluation-reference-sentinel';
+  const key = 'locked-bird-test-key';
   const registry = join(home, 'semantic-evaluation.json');
-  await writeFile(join(home, '.credentials.yaml'), 'version: 1\nrefs:\n  MINIMAX_CN_API_KEY: ' + key + '\n');
-  const model = await proposalModel(t, {});
-  const environment = { DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key' };
-  let host = start(0, environment);
+  const data = JSON.parse(await readFile(fixture.dataset, 'utf8')).map((row) =>
+    ({ ...row, question: 'Find the values for question ' + row.question_id }));
+  await writeFile(fixture.dataset, JSON.stringify(data));
+  const outputLimit = 12_345;
+  const model = await controlledBirdModel(data, { outputLimit, truncateId: 1 });
+  t.after(() => model.stop());
+  await configureBirdModel(home, model, outputLimit);
+  let host = start(0);
   let url = await host.ready;
   const browser = await launch();
   try {
@@ -174,7 +186,9 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
     const settings = view.getByRole('region', { name: '评测设置' });
     const initial = await readSettings();
     assert.doesNotMatch(JSON.stringify(initial), new RegExp(key, 'u'));
-    const draft = { revision: initial.revision, datasetFile: fixture.dataset, dbRoot: fixture.dbRoot, modelId: 'minimax-cn' };
+    const native = initial.models.find(({ label }) => label.includes('synthetic'));
+    assert.ok(native, JSON.stringify(initial));
+    const draft = { revision: initial.revision, datasetFile: fixture.dataset, dbRoot: fixture.dbRoot, modelId: native.id };
     const guest = await browser.newContext();
     try {
       const result = await guest.request.post(settingsUrl(), { data: draft, maxRedirects: 0 });
@@ -186,21 +200,24 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
 
     await settings.getByLabel('题集文件', { exact: true }).fill(fixture.dataset);
     await settings.getByLabel('候选数据库目录', { exact: true }).fill(fixture.dbRoot);
-    await settings.getByLabel('评测模型', { exact: true }).selectOption('minimax-cn');
+    await settings.getByLabel('评测模型', { exact: true }).selectOption(native.id);
     await settings.getByRole('button', { name: '保存设置' }).click();
     await settings.getByText('2 题 · 11 个候选库', { exact: true }).waitFor();
     const saved = await readFile(registry, 'utf8');
     assert.doesNotMatch(saved, new RegExp(key, 'u'));
+    assert.deepEqual(JSON.parse(saved).models, [{ id: native.id, label: native.label, protocol: 'dsh',
+      provider: 'bird-fixture', name: 'synthetic' }]);
     assert.equal((await post(draft)).status(), 409);
     assert.equal(await readFile(registry, 'utf8'), saved);
 
     await settings.getByRole('button', { name: '去运行模型' }).click();
     await view.getByLabel('数据集', { exact: true }).selectOption('bird-dev-web');
-    await view.getByLabel('模型', { exact: true }).selectOption('minimax-cn');
+    await view.getByLabel('模型', { exact: true }).selectOption(native.id);
     await view.getByLabel('题号', { exact: true }).fill('37,1');
     await view.getByRole('button', { name: '预检', exact: true }).click();
     await view.getByText('2 题 · 11 个候选库', { exact: true }).waitFor();
     const image = await localAnswerImage().catch(() => undefined);
+    if (process.env.BIRD_TEST_CONTAINER === '1') assert.ok(image, 'The rebuilt local DSH answer image is required');
     if (image) {
       const received = Promise.withResolvers();
       const release = Promise.withResolvers();
@@ -221,14 +238,65 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
       assert.equal(await view.getByText('宿主回执待确认。', { exact: true }).count(), 0);
     }
     await host.stop();
-    host = start(0, environment);
+    host = start(0);
     url = await host.ready;
     const reopened = await browser.newContext({ locale: 'en-US' });
     const restartedPage = await reopened.newPage();
     view = await openEvaluation(restartedPage, url, false);
     await view.getByRole('button', { name: '评测设置', exact: true }).click();
     assert.equal(await view.getByLabel('题集文件', { exact: true }).inputValue(), fixture.dataset);
-    if (image) assert.equal((await (await restartedPage.request.get(new URL(api + '?view=batches', url).href)).json()).batches[0].controlState, 'ready');
+    if (image) {
+      const { batches: [batch] } = await (await restartedPage.request.get(new URL(api + '?view=batches', url).href)).json();
+      assert.equal(batch.controlState, 'ready');
+      const run = join(home, 'semantic-eval', 'batches', batch.batchId);
+      const { retryPolicy, settingsFingerprint, ...binding } = readPlan(run).model;
+      assert.deepEqual(binding, { protocol: 'dsh', provider: 'bird-fixture', name: 'synthetic',
+        contextWindow: 65_536, maxTokens: outputLimit });
+      assert.equal(retryPolicy.maxRetries, 0);
+      assert.match(settingsFingerprint, /^[a-f0-9]{64}$/u);
+      await view.getByRole('button', { name: '返回评测', exact: true }).click();
+      const start = await restartedPage.request.post(new URL(api, url).href, {
+        data: { action: 'start', batchId: batch.batchId, expectedRevision: batch.revision, requestId: crypto.randomUUID() },
+      });
+      assert.ok(start.ok(), await start.text());
+      const end = async (id, number = 1) => JSON.parse(await persisted(join(run, 'questions', String(id), 'attempts', String(number), 'end.json')));
+      const scored = await end(37);
+      assert.equal(scored.status, 'scored', JSON.stringify({ scored, errors: model.errors.map(String) }));
+      const grades = JSON.parse(await readFile(join(run, 'questions', '37', 'score', 'results.json'), 'utf8'));
+      assert.equal(grades[0].ex, 1, JSON.stringify(grades));
+      const savedAnswer = JSON.parse(await readFile(join(run, 'questions', '37', 'answer.json'), 'utf8'));
+      assert.equal(savedAnswer.evidence.access.snapshot_read_only, true);
+      assert.equal(savedAnswer.evidence.access.loopback_only, true);
+      assert.ok(Object.values(savedAnswer.evidence.access.unreadable).every((count) => count > 0));
+      assert.deepEqual(savedAnswer.evidence.usage, { input_tokens: 9, output_tokens: 6, requests_with_usage: 3 });
+      assert.equal(savedAnswer.evidence.sql_validation.status, 'verified');
+      const truncated = await end(1);
+      assert.equal(truncated.status, 'model_error', JSON.stringify(truncated));
+      assert.equal(truncated.code, 'model_max_tokens');
+      assert.equal(truncated.evidence.dsh_reason, 'max-tokens');
+      assert.deepEqual([...model.counts], [[37, 3], [1, 1]]);
+      const batchesUrl = new URL(api + '?view=batches', url).href;
+      let current;
+      for (let i = 0; i < 100; i++) {
+        const { batches } = await (await restartedPage.request.get(batchesUrl)).json();
+        current = batches.find(({ batchId }) => batchId === batch.batchId);
+        if (current?.controlState === 'completed_with_failures') break;
+        await setTimeout(200);
+      }
+      assert.equal(current?.controlState, 'completed_with_failures');
+      const resumed = await restartedPage.request.post(new URL(api, url).href, { data: {
+        action: 'resume', batchId: batch.batchId, expectedRevision: current.revision, requestId: crypto.randomUUID(),
+      } });
+      assert.ok(resumed.ok(), await resumed.text());
+      const retried = await end(1, 2);
+      assert.equal(retried.status, 'scored', JSON.stringify(retried));
+      const second = await cli('show', '--run', run, '--question-id', '1');
+      assert.equal(second.ex, 1);
+      assert.deepEqual([...model.counts], [[37, 3], [1, 4]]);
+      t.diagnostic(JSON.stringify({ image, outputLimit, scores: [37, 1].map((id) => ({ id, ex: 1 })),
+        truncated: truncated.evidence.dsh_reason, requests: [...model.counts], usage: savedAnswer.evidence.usage }));
+      assert.deepEqual(model.errors, []);
+    }
   } finally {
     await browser.close();
     await host.stop();
@@ -242,7 +310,6 @@ test('locked DSH continues and pauses managed batches across page and host lifet
   const dataset = JSON.parse(await readFile(fixture.dataset, 'utf8'));
   dataset[1].db_id = 'db1';
   const managed = await managedBirdHost(t, fixture, dataset);
-  if (!managed) return t.skip('OpenSSL unavailable for the local test certificate');
   const { model, runRoot, start } = managed;
   let host = start(0);
   let url = await host.ready;
@@ -479,7 +546,6 @@ test('locked DSH runs sampled batches on confirmation and restores round progres
   dataset[1].db_id = 'db1';
   dataset.push({ ...dataset[1], question_id: 91, db_id: 'db2', question: 'Compare fixture for 91' });
   const managed = await managedBirdHost(t, fixture, dataset);
-  if (!managed) return t.skip('OpenSSL unavailable for the local test certificate');
   const { model, runRoot, start } = managed;
   let host = start(0);
   let url = await host.ready;
@@ -645,19 +711,10 @@ test('locked DSH shows setup guidance for missing and empty evaluation registrie
   } finally { await browser.close(); }
 });
 
-test('locked DSH opens an original CLI batch, refreshes published scores and protects owner details', { timeout: 210_000 }, async (t) => {
+test('locked DSH opens a registered external batch, refreshes published scores and protects owner details', { timeout: 210_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const options = await birdFixture(t);
-  let image;
-  try { image = await localAnswerImage(); } catch { /* CI may have no Docker image. */ }
-  if (image) {
-    await cli('batch-create', '--dataset', options.dataset, '--db-root', options.dbRoot, '--questions', options.ids.join(','),
-      '--run', options.run, '--model-protocol', options.model.protocol, '--model', options.model.name, '--model-url', options.model.endpoint);
-    t.diagnostic('Origin: CLI batch-create with the local locked image (' + image.tag + ', ' + image.id + ')');
-  } else {
-    await createBatch(options);
-    t.diagnostic('Origin: synthetic format-v1 record, local CLI image unavailable');
-  }
+  await createBatch(options);
   const path = await realpath(options.run);
   const planPath = join(path, 'batch.json');
   const snapshotPath = join(path, 'snapshot', 'db0', 'db0.sqlite');

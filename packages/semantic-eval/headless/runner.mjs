@@ -60,11 +60,9 @@ const incoming = createInterface({ input: process.stdin, crlfDelay: Infinity })[
 
 async function start(config) {
   await probe(config.privatePaths);
-  const endpoint = config.protocol === 'anthropic' ? '/model/v1/messages' : '/model/chat/completions';
   let busy = false;
   const relay = createServer(async (request, response) => {
-    const matchesEndpoint = request.url === endpoint || (config.protocol === 'anthropic' && request.url === `${endpoint}?beta=true`);
-    if (request.method !== 'POST' || !matchesEndpoint || busy) {
+    if (request.method !== 'POST' || request.url !== '/dsh' || busy) {
       response.writeHead(403).end();
       return;
     }
@@ -85,7 +83,7 @@ async function start(config) {
         response.writeHead(status, { 'content-type': 'application/json' }).end('{"error":{"message":"Model gateway rejected the request"}}');
         return;
       }
-      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.writeHead(200, { 'content-type': 'application/x-ndjson' });
       for (;;) {
         const result = await incoming.next();
         if (result.done) throw new Error('relay_closed');
@@ -119,7 +117,7 @@ async function start(config) {
   await writeFile(patch, JSON.stringify(profile(config, relay.address().port)), { flag: 'wx' });
   const child = spawn(process.execPath, ['/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', 'headless', '--patch', patch, '--json', '-'], {
     cwd: work,
-    env: { PATH: process.env.PATH, HOME: home, DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1', BIRD_RELAY_KEY: 'local-relay',
+    env: { PATH: process.env.PATH, HOME: home, DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1',
       BIRD_QUERY_REF_KEY: config.queryRefKey,
       // The native loader can load the trusted image binaries in place without an executable temp directory.
       NARB_DISABLE_NATIVE_CACHE: '1' },

@@ -9,7 +9,7 @@ export type EvaluationSettings = {
   datasetFile: string;
   dbRoot: string;
   modelId: string;
-  models: { id: string; label: string; credentialReady: boolean }[];
+  models: { id: string; label: string }[];
   counts?: { questions: number; databases: number };
 };
 export type EvaluationBatch = {
@@ -32,7 +32,7 @@ export type EvaluationBatch = {
 export type EvaluationOptions = {
   configured: boolean; available: boolean;
   datasets: { id: string; label: string }[];
-  models: { id: string; label: string; protocol: string }[];
+  models: { id: string; label: string }[];
 };
 export type EvaluationPreview = { previewId: string; planned: number; candidateDatabases: number; expiresAt: string };
 export type EvaluationSamplePreview = EvaluationPreview & { available: number; startsRound: boolean };

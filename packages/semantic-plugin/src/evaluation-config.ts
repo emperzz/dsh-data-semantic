@@ -1,13 +1,11 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize, parse, relative } from 'node:path';
 import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
-import { describeModel, type ModelCredential, type ModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
+import { dshModel, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 
 export type Dataset = { id: string; label: string; datasetFile: string; dbRoot: string };
-export type EvaluationModel = { id: string; label: string; descriptor: ModelDescriptor; credential: ModelCredential };
+export type EvaluationModel = { id: string; label: string; descriptor: DshModelDescriptor };
 const optionId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/u;
-const credentialName = /^[A-Z_][A-Z0-9_]*$/u;
-
 export function evaluationLocalPath(value: unknown): string {
   if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0') ||
       (process.platform === 'win32' && !/^[A-Za-z]:[\\/]$/u.test(parse(value).root))) throw new Error('Invalid local path');
@@ -35,19 +33,6 @@ function options<T>(value: unknown, parseEntry: (entry: Record<string, unknown>,
   return result;
 }
 
-function modelCredential(value: unknown): ModelCredential {
-  if (isRecord(value)) {
-    if (value.kind === 'env' && typeof value.variable === 'string' && credentialName.test(value.variable)) {
-      return { kind: 'env', variable: value.variable };
-    }
-    if (value.kind === 'dsh-ref' && typeof value.ref === 'string' && /^[A-Z0-9_]+$/u.test(value.ref)) {
-      return { kind: 'dsh-ref', file: evaluationLocalPath(value.file), ref: value.ref,
-        ...(value.fallbackFile !== undefined && { fallbackFile: evaluationLocalPath(value.fallbackFile) }) };
-    }
-  }
-  throw new Error('Invalid model credential source');
-}
-
 export function managedEvaluationConfig(file: string, home: string) {
   return parseManagedEvaluationConfig(readEvaluationConfig(file), home);
 }
@@ -57,11 +42,19 @@ export function parseManagedEvaluationConfig(raw: ReturnType<typeof readEvaluati
   const datasets = options(raw.datasets, (entry, id, label): Dataset => ({
     id, label, datasetFile: evaluationLocalPath(entry.datasetFile), dbRoot: evaluationLocalPath(entry.dbRoot),
   }));
-  const models = options(raw.models, (entry, id, label): EvaluationModel => {
-    if (typeof entry.protocol !== 'string' || typeof entry.name !== 'string' || !entry.name.trim() || typeof entry.endpoint !== 'string') {
-      throw new Error('Invalid evaluation model');
+  const models = new Map<string, EvaluationModel>();
+  const retiredModelIds = new Set<string>();
+  // Read only registration IDs from retired models so settings can keep the existing sampling pair.
+  options(raw.models, (entry, id, label) => {
+    if (typeof entry.protocol === 'string' && entry.protocol !== 'dsh') {
+      retiredModelIds.add(id);
+      return;
     }
-    return { id, label, descriptor: describeModel(entry.protocol, entry.name, entry.endpoint), credential: modelCredential(entry.credential) };
+    if (entry.protocol !== 'dsh' || typeof entry.provider !== 'string' || typeof entry.name !== 'string' ||
+        Object.keys(entry).length !== 5) {
+      throw new Error('Invalid DSH evaluation model');
+    }
+    models.set(id, { id, label, descriptor: dshModel(entry.provider, entry.name) });
   });
   const batchesRoot = join(runRoot, 'batches');
   for (const entry of raw.legacyBatches as unknown[]) {
@@ -70,5 +63,5 @@ export function parseManagedEvaluationConfig(raw: ReturnType<typeof readEvaluati
     const rel = relative(batchesRoot, path);
     if (!rel || (!isAbsolute(rel) && !rel.startsWith('..'))) throw new Error('Managed batch locations are reserved');
   }
-  return { runRoot, datasets, models };
+  return { runRoot, datasets, models, retiredModelIds };
 }

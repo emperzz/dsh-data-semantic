@@ -7,7 +7,10 @@ import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verif
 import { readPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationRounds, type EvaluationSampling } from './evaluation-rounds.ts';
 
-type WorkerOptions = { worker?: URL; sqliteWorker?: URL };
+import type { DshEvaluationModels } from './evaluation-dsh-models.ts';
+import type { EvaluationHostRequest } from './evaluation-answer-rpc.ts';
+
+type WorkerOptions = { worker?: URL; sqliteWorker?: URL; dshModels?: Pick<DshEvaluationModels, 'prepare' | 'answer'> };
 type Reads = {
   preview: { input: PreviewInput; output: ReturnType<EvaluationControl['issuePreview']> };
   'sample-preview': { input: EvaluationPair; output: ReturnType<EvaluationRounds['preview']> };
@@ -15,7 +18,7 @@ type Reads = {
 };
 export type EvaluationReadRequest = { [Kind in keyof Reads]: { kind: Kind; id: number; input: Reads[Kind]['input'] } }[keyof Reads];
 type ReadResult = Reads[keyof Reads]['output'];
-type Reply = { kind: 'ready' } | { kind: 'read'; id: number; data?: ReadResult; code?: keyof typeof messages; status?: number };
+type Reply = EvaluationHostRequest | { kind: 'ready' } | { kind: 'read'; id: number; data?: ReadResult; code?: keyof typeof messages; status?: number };
 
 export class EvaluationJobs {
   private control?: EvaluationControl;
@@ -53,6 +56,10 @@ export class EvaluationJobs {
       worker.on('error', offline);
       worker.on('exit', offline);
       worker.on('message', (reply: Reply) => {
+        if (reply.kind === 'resolve-model' || reply.kind === 'answer-question') {
+          void this.serveHostRequest(reply, options.dshModels);
+          return;
+        }
         if (reply.kind === 'ready') {
           this.online = true;
           ready.resolve();
@@ -69,6 +76,22 @@ export class EvaluationJobs {
       });
     } catch {
       ready.reject(new EvaluationError('evaluation_unavailable', 503));
+    }
+  }
+
+  private async serveHostRequest(request: EvaluationHostRequest, models: WorkerOptions['dshModels']) {
+    const { port, model } = request;
+    const controller = new AbortController();
+    port.once('close', () => controller.abort());
+    try {
+      const result = request.kind === 'resolve-model'
+        ? (await models?.prepare(model, controller.signal))?.model
+        : await models?.answer(request.input, model, request.identity, controller.signal);
+      port.postMessage(result ?? null);
+    } catch {
+      port.postMessage(null);
+    } finally {
+      port.close();
     }
   }
 
@@ -150,7 +173,7 @@ export class EvaluationJobs {
       const job = control.insertJob(batchId, action, preview, requestId, input);
       control.db.prepare(
         "INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job) VALUES (?, ?, ?, ?, ?, ?, 'preparing', 1, ?)",
-      ).run(batchId, dataset.label + ' · ' + model.label, preview.questionIds.length, model.id, model.label, JSON.stringify(model.descriptor), job.id);
+      ).run(batchId, dataset.label + ' · ' + model.label, preview.questionIds.length, model.id, model.label, JSON.stringify(preview.model), job.id);
       if (preview.sampling) this.rounds.allocate(preview, batchId);
       return job;
     });

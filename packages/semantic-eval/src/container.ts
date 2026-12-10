@@ -3,12 +3,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { checkDshModelRequest, DshModelBindingError, type DshModelRequest, type DshModelStream } from './dsh-model.ts';
+import type { TokenUsage } from '@deepseek-ai/dsh-llm/types';
 import { isRecord } from './bird.ts';
-import { answerContract, checkModelRequest, maxRequestBytes, maxResponseBytes, type Model } from './model-gateway.ts';
+import { answerContract, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
-import { observeToolArguments, streamUsage, submittedAnswer } from './telemetry.ts';
+import { observeQueryArguments, submittedAnswer } from './telemetry.ts';
 
-const defaultImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-v4';
+export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-dsh-native';
 const timeoutMs = 300_000;
 const maxRequests = 24;
 const ownerLabel = 'dsh.semantic-eval.attempt';
@@ -55,7 +57,7 @@ function validateProbe(event: Record<string, unknown>, input: AnswerInput, priva
       found.filter((entry: unknown) => isRecord(entry) && entry.path === path && entry.id === id).length === 1);
 }
 
-export async function localAnswerImage(tag = defaultImage) {
+export async function localAnswerImage(tag = dshAnswerImage) {
   try {
     const { stdout } = await promisify(execFile)('docker', ['image', 'inspect', '--format', '{{.Id}}', '--', tag],
       { windowsHide: true, timeout: 8000 });
@@ -109,73 +111,125 @@ export async function retireAnswerContainer(identity: AnswerContainerIdentity): 
   }
 }
 
-export async function answerInContainer(input: AnswerInput, model: Model, requestModel: typeof fetch = fetch,
-  image = defaultImage, identity?: AnswerContainerIdentity): Promise<AnswerOutcome> {
+export async function answerInContainer(input: AnswerInput, model: DshModelDescriptor, stream: DshModelStream,
+  identity: AnswerContainerIdentity, parentSignal: AbortSignal): Promise<AnswerOutcome> {
   const contract = answerContract(input.promptVersion);
   if (!contract) return { status: 'host_error', code: 'model_system_prompt', evidence: {} };
-  const queryRefKey = contract.structured ? randomBytes(32).toString('hex') : undefined;
-  const name = identity?.name ?? ('bird-eval-' + randomUUID());
+  const declaredTools = contract.toolNames;
+  const queryRefKey = randomBytes(32).toString('hex');
+  const { name, image, token, target: { args, daemon } } = identity;
   const privatePaths = privateProbes(input);
   const deadline = AbortSignal.timeout(timeoutMs);
   const controller = new AbortController();
-  const signal = AbortSignal.any([deadline, controller.signal]);
-  const env = { ...process.env };
-  delete env.BIRD_MODEL_API_KEY;
+  const signal = AbortSignal.any([deadline, controller.signal, parentSignal]);
+  // The recorded attempt owns cleanup after the attached client exits, including interrupted runs.
   const settings = [
-    '--rm', '--interactive', '--name', name, '--pull=never', '--log-driver=none', '--network=none', '--read-only', '--cap-drop=ALL',
+    '--interactive', '--name', name, '--pull=never', '--log-driver=none', '--network=none', '--read-only', '--cap-drop=ALL',
     '--security-opt=no-new-privileges', '--user=65532:65532', '--pids-limit=128', '--memory=1g',
     '--tmpfs', '/state:rw,nosuid,nodev,noexec,uid=65532,gid=65532,mode=0700,size=256m',
     '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m',
     '--mount', `type=bind,"source=${input.snapshot.replaceAll('"', '""')}",target=${snapshotMount},readonly,bind-recursive=disabled`, image,
   ];
-  let command = ['run', ...settings];
-  if (identity) {
-    try {
-      const { args, daemon } = identity.target;
-      if (identity.image !== image || await daemonId(args) !== daemon) throw new Error('Wrong managed image or daemon');
-      // An interrupted create can only leave a stopped container. The worker starts it separately.
-      const id = await docker([...args, 'create', '--label', ownerLabel + '=' + identity.token, ...settings]);
-      if (!/^[a-f0-9]{64}$/u.test(id)) throw new Error('Invalid managed container ID');
-      command = [...args, 'start', '--attach', '--interactive', id];
-    } catch {
-      return { status: 'host_error', code: 'docker_startup', evidence: {} };
-    }
+  let id;
+  try {
+    if (await daemonId(args) !== daemon) throw new Error('Wrong managed Docker daemon');
+    signal.throwIfAborted();
+    // Creation is separate so it can leave only a stopped container if the worker exits.
+    id = await docker([...args, 'create', '--label', ownerLabel + '=' + token, ...settings]);
+    if (!/^[a-f0-9]{64}$/u.test(id)) throw new Error('Invalid managed container ID');
+    signal.throwIfAborted();
+  } catch {
+    return { status: 'host_error', code: 'docker_startup', evidence: {} };
   }
-  const child = spawn('docker', command, { windowsHide: true, signal, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn('docker', [...args, 'start', '--attach', '--interactive', id],
+    { windowsHide: true, signal, stdio: ['pipe', 'pipe', 'pipe'] });
   let processError: string | undefined;
   child.on('error', (error: NodeJS.ErrnoException) => { processError = error.code ?? 'spawn_error'; });
   // Raw stderr can hold transport diagnostics from installed dependencies.
   child.stderr.resume();
   child.stdin.on('error', () => {});
   const exit = new Promise<number | null>((resolve) => child.once('close', resolve));
+  const streamClosed = new AbortController();
+  void exit.then(() => streamClosed.abort());
   const send = (value: unknown) => new Promise<void>((resolve, reject) => {
     child.stdin.write(JSON.stringify(value) + '\n', (error) => error ? reject(error) : resolve());
   });
 
-  const evidence: Record<string, unknown> = { image, model: model.name, protocol: model.protocol, model_origin: model.url.origin };
+  const evidence: Record<string, unknown> = { image, model: model.name, protocol: model.protocol, model_provider: model.provider };
   const calls: Parameters<typeof submittedAnswer>[0] = [];
-  const modelStatus: number[] = [];
-  const argumentsByCall: Parameters<typeof observeToolArguments>[2] = new Map();
+  const argumentsByCall: Parameters<typeof observeQueryArguments>[2] = new Map();
   const usage: {
     input_tokens: number | null; output_tokens: number | null; requests_with_usage: number;
     cache_creation_input_tokens?: number; cache_read_input_tokens?: number;
   } = { input_tokens: null, output_tokens: null, requests_with_usage: 0 };
-  evidence.model_http_status = modelStatus;
   let forwarded = 0;
   let session: string | undefined;
   let completion: Record<string, unknown> | undefined;
   let reportedExit: unknown;
   let hostError: string | undefined;
   let modelError: string | undefined;
+  let dshModelFailure: string | undefined;
+
+  function recordUsage({ input, output, cacheCreation, cacheRead }: {
+    input?: number; output?: number; cacheCreation?: number; cacheRead?: number;
+  }) {
+    if (input !== undefined) usage.input_tokens = (usage.input_tokens ?? 0) + input;
+    if (output !== undefined) usage.output_tokens = (usage.output_tokens ?? 0) + output;
+    if (input !== undefined && output !== undefined) usage.requests_with_usage++;
+    if (cacheCreation !== undefined) usage.cache_creation_input_tokens = (usage.cache_creation_input_tokens ?? 0) + cacheCreation;
+    if (cacheRead !== undefined) usage.cache_read_input_tokens = (usage.cache_read_input_tokens ?? 0) + cacheRead;
+  }
+
+  async function writeData(chunk: Uint8Array) {
+    for (let offset = 0; offset < chunk.byteLength; offset += 32768) {
+      await send({ data: Buffer.from(chunk.subarray(offset, offset + 32768)).toString('base64') });
+    }
+  }
+
+  async function relayDsh(request: DshModelRequest) {
+    let latest: TokenUsage | undefined;
+    dshModelFailure = undefined;
+    modelError = undefined;
+    try {
+      await send({ status: 200 });
+      let bytes = 0;
+      for await (const chunk of stream(request, AbortSignal.any([signal, streamClosed.signal]))) {
+        const data = Buffer.from(JSON.stringify(chunk) + '\n');
+        bytes += data.byteLength;
+        if (bytes > maxResponseBytes) throw new Error('response_limit');
+        if (chunk.type === 'usage') latest = chunk.usage;
+        if (chunk.type === 'finish' && chunk.reason.kind === 'error') {
+          dshModelFailure = chunk.reason.failure.code;
+        }
+        await writeData(data);
+      }
+      await send({ done: true });
+    } catch (error) {
+      if (error instanceof DshModelBindingError) hostError ??= error.code;
+      else modelError ??= 'model_transport';
+      await send({ failed: true });
+    } finally {
+      if (latest) recordUsage({ input: latest.inputTokens, output: latest.outputTokens,
+        cacheCreation: latest.cacheWriteTokens, cacheRead: latest.cacheReadTokens });
+    }
+  }
 
   async function relay(body: string) {
+    let nativeRequest: DshModelRequest | undefined;
     try {
       if (!evidence.access || !session) throw new Error('missing_probe_or_session');
       if (forwarded >= maxRequests || Buffer.byteLength(body) > maxRequestBytes) throw new Error('model_request_limit');
       const payload: unknown = JSON.parse(body);
-      const tools = checkModelRequest(payload, model.protocol, model.name, input.question, forwarded === 0, contract);
-      observeToolArguments(payload, model.protocol, argumentsByCall);
-      evidence.declared_tools = tools;
+      nativeRequest = checkDshModelRequest(payload, model, session, input.question, forwarded === 0, contract);
+      for (const message of nativeRequest.messages) {
+        if (message.role !== 'assistant') continue;
+        for (const block of message.content) {
+          if (block.type !== 'tool-call' || block.name !== 'query_sqlite') continue;
+          try { observeQueryArguments(block.id, JSON.parse(block.arguments), argumentsByCall); }
+          catch { /* A malformed call has no verified SQL arguments. */ }
+        }
+      }
+      evidence.declared_tools = declaredTools;
       evidence.question_only_verified = true;
     } catch (error) {
       hostError ??= error instanceof SyntaxError ? 'invalid_model_json' : (error as Error).message;
@@ -183,50 +237,12 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
       return;
     }
     forwarded++;
-    const headers: Record<string, string> = model.protocol === 'anthropic' ? { 'x-api-key': model.key, 'anthropic-version': '2023-06-01' } :
-      { authorization: `Bearer ${model.key}` };
-    let responseStarted = false;
-    const tokens = streamUsage(model.protocol);
-    try {
-      const response = await requestModel(model.url, {
-        method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body,
-        signal, redirect: 'error',
-      });
-      modelStatus.push(response.status);
-      if (!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
-        await response.body?.cancel();
-        modelError = response.ok ? 'model_invalid_stream' : `model_http_${response.status}`;
-        await send({ status: response.ok ? 502 : response.status });
-        return;
-      }
-      await send({ status: 200 });
-      responseStarted = true;
-      let bytes = 0;
-      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-        bytes += chunk.byteLength;
-        if (bytes > maxResponseBytes) throw new Error('response_limit');
-        tokens.push(chunk);
-        // Bound each transport frame independently of upstream chunk sizes.
-        for (let offset = 0; offset < chunk.byteLength; offset += 32768) {
-          await send({ data: Buffer.from(chunk.subarray(offset, offset + 32768)).toString('base64') });
-        }
-      }
-      await send({ done: true });
-    } catch {
-      modelError ??= 'model_transport';
-      await send(responseStarted ? { failed: true } : { status: 502 });
-    } finally {
-      const { input, output, cacheCreation, cacheRead } = tokens.finish();
-      if (input !== undefined) usage.input_tokens = (usage.input_tokens ?? 0) + input;
-      if (output !== undefined) usage.output_tokens = (usage.output_tokens ?? 0) + output;
-      if (input !== undefined && output !== undefined) usage.requests_with_usage++;
-      if (cacheCreation !== undefined) usage.cache_creation_input_tokens = (usage.cache_creation_input_tokens ?? 0) + cacheCreation;
-      if (cacheRead !== undefined) usage.cache_read_input_tokens = (usage.cache_read_input_tokens ?? 0) + cacheRead;
-    }
+    await relayDsh(nativeRequest);
   }
 
   try {
-    await send({ question: input.question, model: model.name, protocol: model.protocol, prompt: contract.prompt, privatePaths, queryRefKey });
+    await send({ question: input.question, model: model.name, provider: model.provider, prompt: contract.prompt, privatePaths, queryRefKey,
+      contextWindow: model.contextWindow, retryPolicy: model.retryPolicy });
     for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
       const event: unknown = JSON.parse(line);
       if (!isRecord(event)) throw new Error('runner_event');
@@ -278,9 +294,6 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
     child.stdin.destroy();
   }
   const code = await exit;
-  if (signal.aborted && !identity) {
-    await promisify(execFile)('docker', ['rm', '-f', name], { env, windowsHide: true, timeout: 8000 }).catch(() => {});
-  }
   const dshCode = typeof completion?.code === 'string' ? completion.code : undefined;
   Object.assign(evidence, { session_id: session ?? null, model_requests: forwarded, docker_exit: code,
     dsh_exit: reportedExit ?? null, dsh_reason: completion?.reason ?? null, dsh_error_code: dshCode ?? null });
@@ -291,13 +304,15 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
   if (processError === 'ENOENT') return { status: 'host_error', code: 'docker_executable_missing', evidence };
   if (code === 125) return { status: 'host_error', code: 'docker_startup', evidence };
   if (hostError) return { status: 'host_error', code: hostError, evidence };
+  if (completion?.reason === 'max-tokens') return { status: 'model_error', code: 'model_max_tokens', evidence };
+  if (dshModelFailure && completion?.reason === 'error') return { status: 'model_error', code: dshModelFailure, evidence };
   if (modelError) return { status: 'model_error', code: modelError, evidence };
   if (completion?.reason === 'error' && dshCode && (providerFailureCodes.has(dshCode) || /^HTTP_[1-5][0-9]{2}$/u.test(dshCode))) {
     return { status: 'model_error', code: dshCode, evidence };
   }
   if (code === 0 && reportedExit === 0 && completion?.reason === 'completed' && typeof completion.text === 'string' && forwarded > 0) {
     return { status: 'completed', text: completion.text, evidence,
-      ...(queryRefKey && { submission: submittedAnswer(observedCalls, queryRefKey) }) };
+      submission: submittedAnswer(observedCalls, queryRefKey) };
   }
   return { status: 'host_error', code: 'dsh_incomplete', evidence };
 }

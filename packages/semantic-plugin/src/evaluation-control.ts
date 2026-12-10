@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { verifyBatchSource, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
-import type { ModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
+import { matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import type { managedEvaluationConfig } from './evaluation-config.ts';
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
@@ -13,7 +13,7 @@ export type EvaluationPair = { datasetId: string; modelId: string };
 export type PreviewInput = EvaluationPair & { questionIds: number[] };
 export type SamplingAllocation = { scope: string; settingsRevision: number; previous: string | null;
   assigned: number; order?: number[] };
-export type PreviewData = PreviewInput & { source: BatchSource; model: ModelDescriptor; sampling?: SamplingAllocation };
+export type PreviewData = PreviewInput & { source: BatchSource; model: DshModelDescriptor; sampling?: SamplingAllocation };
 export type EvaluationAction = 'create' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
 export type JobState = 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'interrupted';
 export type BatchState = 'preparing' | 'ready' | 'prepare_failed' | 'queued' | 'running' | 'pause_requested' |
@@ -78,7 +78,7 @@ export function verifyPreview(config: ReturnType<typeof managedEvaluationConfig>
   const dataset = config.datasets.get(data.datasetId);
   const model = config.models.get(data.modelId);
   try {
-    if (!dataset || !model || JSON.stringify(model.descriptor) !== JSON.stringify(data.model)) throw new Error();
+    if (!dataset || !model || !matchesModelReference(model.descriptor, data.model)) throw new Error();
     verifyBatchSource({ dataset: dataset.datasetFile, dbRoot: dataset.dbRoot }, data.source);
     return { dataset, model };
   } catch {

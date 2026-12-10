@@ -7,10 +7,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { createBatch, readBatch, regradeBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
-import { answerContract } from '../packages/semantic-eval/src/model-gateway.ts';
+import { prompt } from '../packages/semantic-eval/src/model-gateway.ts';
 import { showResult } from '../packages/semantic-eval/src/run.ts';
 
-const model = { protocol: 'anthropic', name: 'fixture', endpoint: 'https://model.invalid/v1/messages' };
+const model = { protocol: 'dsh', provider: 'fixture-provider', name: 'fixture' };
 const image = { tag: 'fixture-image', id: 'sha256:' + 'a'.repeat(64) };
 
 async function fixture(t, ids = [37, 1]) {
@@ -76,20 +76,13 @@ test('a fixed batch stops at a question boundary and resumes without rerunning a
   assert.equal(JSON.parse(await readFile(join(regraded, 'run.json'), 'utf8')).regraded_from, await realpath(options.run));
 });
 
-test('a v3 batch passes its pinned legacy protocol to the answerer and records it on resume', async (t) => {
+test('a retired answer contract cannot resume model execution', async (t) => {
   const options = await fixture(t, [37]);
   await createBatch(options);
   const manifestPath = join(options.run, 'batch.json');
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  const version = 'bird-sqlite-v3';
-  await writeFile(manifestPath, JSON.stringify({ ...manifest, prompt: { version, text: answerContract(version).prompt } }));
-  await runBatch(options.run, async (input) => {
-    assert.equal(input.promptVersion, version);
-    return complete(input, 0);
-  });
-  const [{ answer, result }] = readBatch(options.run).items;
-  assert.equal(answer.prompt_version, version);
-  assert.equal(result.ex, 1);
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, prompt: { version: 'bird-sqlite-v3', text: prompt } }));
+  await assert.rejects(runBatch(options.run, () => assert.fail('The model must not run')), { code: 'runtime_mismatch' });
 });
 
 test('an exited writer leaves its prediction recoverable and a fully generated score is only published once', async (t) => {
@@ -305,7 +298,7 @@ test('shared preparation refuses noncanonical managed directory spellings on Win
   assert.deepEqual(await readdir(join(sharedRunRoot, 'batches')), []);
 });
 
-test('CLI reads, continues and regrades a shared plan with a saved prediction and no model credentials', async (t) => {
+test('CLI exports and regrades a shared plan with a saved prediction and no model credentials', async (t) => {
   const options = await fixture(t, [37]);
   const sharedRunRoot = await realpath(options.directory);
   const run = join(sharedRunRoot, 'batches', 'managed');
@@ -318,8 +311,6 @@ test('CLI reads, continues and regrades a shared plan with a saved prediction an
   const dashboard = join(options.directory, 'dashboard.html');
   await invoke('batch-dashboard', '--run', run, '--out', dashboard);
   assert.match(await readFile(dashboard, 'utf8'), /Question 0/u);
-  assert.equal((await invoke('batch-run', '--run', run)).processed, 1);
-  assert.equal((await invoke('show', '--run', run, '--question-id', '37')).ex, 1);
   const output = join(options.directory, 'cli-regrade');
   await invoke('regrade', '--from', run, '--run', output);
   assert.equal((await invoke('show', '--run', output, '--question-id', '37')).ex, 1);
@@ -441,8 +432,8 @@ test('the shared report preserves mixed accuracy, timeout stages and optional us
   })), plan.snapshot);
   assert.deepEqual(timeouts.rows.map(({ reason }) => reason.key), ['timeout:prediction', 'timeout:reference', 'timeout:infrastructure']);
   assert.deepEqual(projectReport([items[5]], plan.snapshot).summary.endToEnd, { numerator: 0, denominator: 0 });
-  assert.deepEqual(JSON.parse(JSON.stringify(projectEvidence({ protocol: 'anthropic', model_requests: 2, usage: { input_tokens: 0, requests_with_usage: 1 } }).usage)),
-    { input: 0, requestsWithUsage: 1, requests: 2, cacheApplicable: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(projectEvidence({ protocol: 'dsh', model_requests: 2, usage: { input_tokens: 0, cache_read_input_tokens: 0, requests_with_usage: 1 } }).usage)),
+    { input: 0, cacheRead: 0, requestsWithUsage: 1, requests: 2, cacheApplicable: true });
   assert.deepEqual(JSON.parse(JSON.stringify(projectEvidence(undefined).usage)), { cacheApplicable: false });
   assert.deepEqual(projectAttempts([
     { number: 1, start: { kind: 'answer', at: '2026-12-08T00:00:00Z' } },

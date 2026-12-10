@@ -21,7 +21,7 @@ export async function birdFixture(t) {
     SQL: 'SELECT value FROM sample', evidence: 'private evidence', difficulty: question_id === 37 ? 'simple' : 'moderate',
   }))));
   return { directory, dbRoot, dataset, ids, run: join(directory, 'batch'),
-    model: { protocol: 'anthropic', name: 'fixture', endpoint: 'https://model.invalid/v1/messages' },
+    model: { protocol: 'dsh', provider: 'fixture-provider', name: 'fixture' },
     image: { tag: 'fixture-image', id: 'sha256:' + 'a'.repeat(64) } };
 }
 
@@ -30,7 +30,7 @@ export function fixtureAnswer({ paths }, { sql = 'SELECT value FROM sample' } = 
   const text = JSON.stringify(args);
   return {
     status: 'completed', text, submission: args,
-    evidence: { protocol: 'anthropic', model_requests: 1, usage: { input_tokens: 0, requests_with_usage: 1 },
+    evidence: { protocol: 'dsh', model_requests: 1, usage: { input_tokens: 0, cache_read_input_tokens: 0, requests_with_usage: 1 },
       upstream_response: 'SENTINEL-CREDENTIAL', privatePaths: 'C:\\private\\SENTINEL-PATH',
       tool_calls: [
         { name: 'list_sqlite_databases', status: 'completed' },

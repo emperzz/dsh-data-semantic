@@ -26,18 +26,20 @@ export const outcomeLabels = {
   unknown_database: '未知数据库', wrong_database: '选错库', result_mismatch: 'SQL 结果不一致',
   prediction_sql_error: '预测 SQL 错误', reference_sql_error: '参考 SQL 错误', timeout: '执行超时',
   resource_limit: '超过评分资源上限', infrastructure_error: '评分基础设施故障',
+  model_max_tokens: '输出达到 token 上限',
   scored: '已发布评分', interrupted: '执行中断', model_error: '模型故障', host_error: '宿主故障',
 };
 
 export const publicStageLabels = { prediction: '预测 SQL', reference: '参考 SQL', infrastructure: '基础设施' };
 const knownCodes = new Set([
   'answer_failed', 'score_failed', 'process_interrupted', 'sql_validation_failed', 'model_invalid_stream',
-  'model_request_failed', 'model_unreachable', 'model_timeout', 'model_empty_response', 'host_timeout',
+  'model_max_tokens', 'model_request_failed', 'model_unreachable', 'model_timeout', 'model_empty_response', 'host_timeout',
   'container_failed', 'host_model_unavailable', 'model_tool_limit', 'model_turn_limit', 'invalid_model_json',
   'model_transport', 'runner_relay', 'runner_startup', 'isolation_probe', 'container_protocol',
   'run_timeout', 'docker_executable_missing', 'docker_startup', 'dsh_incomplete',
   'reference_sql_error', 'resource_limit', 'timeout', 'infrastructure_error',
-  'AUTH', 'ACCOUNT_QUOTA', 'CONTENT_REFUSED', 'CONTEXT_WINDOW_EXCEEDED', 'EMPTY_RESPONSE', 'INVALID_RESPONSE',
+  'AUTH', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID',
+  'runtime_mismatch', 'model_unavailable', 'ACCOUNT_QUOTA', 'CONTENT_REFUSED', 'CONTEXT_WINDOW_EXCEEDED', 'EMPTY_RESPONSE', 'INVALID_RESPONSE',
   'MALFORMED_RESPONSE', 'PI_AI_ERROR', 'QUOTA', 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT',
 ]);
 
@@ -94,7 +96,7 @@ export function projectEvidence(evidence: Record<string, unknown> | undefined) {
     usage: {
       input: numberField(input_tokens), output: numberField(output_tokens),
       cacheCreation: numberField(cache_creation_input_tokens), cacheRead: numberField(cache_read_input_tokens),
-      cacheApplicable: evidence?.protocol === 'anthropic',
+      cacheApplicable: numberField(cache_creation_input_tokens) !== undefined || numberField(cache_read_input_tokens) !== undefined,
       requestsWithUsage: numberField(requests_with_usage), requests: numberField(evidence?.model_requests),
     },
     tools: Array.isArray(evidence?.tool_calls) ? evidence.tool_calls.filter(isRecord) : [],

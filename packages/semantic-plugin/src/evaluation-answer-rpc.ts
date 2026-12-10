@@ -1,0 +1,40 @@
+import { MessageChannel, type MessagePort } from 'node:worker_threads';
+import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
+import type { DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
+import type { AnswerInput, AnswerOutcome } from '../../semantic-eval/src/single.ts';
+
+type Request =
+  | { kind: 'resolve-model'; model: DshModelDescriptor }
+  | { kind: 'answer-question'; model: DshModelDescriptor; input: AnswerInput; identity: AnswerContainerIdentity };
+export type EvaluationHostRequest = Request & { port: MessagePort };
+type Endpoint = Pick<MessagePort, 'postMessage'>;
+
+async function request<Result>(host: Endpoint, input: Request, timeout: number): Promise<Result> {
+  const { port1, port2 } = new MessageChannel();
+  try {
+    const result = new Promise<Result>((resolve, reject) => {
+      port1.once('message', (reply: Result | null) => {
+        if (reply === null) reject(new Error('Evaluation host request failed'));
+        else resolve(reply);
+      });
+      port1.once('close', () => reject(new Error('Evaluation host request closed')));
+    });
+    const timer = setTimeout(() => port1.close(), timeout);
+    try {
+      host.postMessage({ ...input, port: port2 } satisfies EvaluationHostRequest, [port2]);
+      return await result;
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    port1.close();
+  }
+}
+
+export function resolveDshModel(host: Endpoint, model: DshModelDescriptor) {
+  return request<DshModelDescriptor>(host, { kind: 'resolve-model', model }, 30_000);
+}
+
+export function requestAnswer(host: Endpoint, model: DshModelDescriptor, input: AnswerInput, identity: AnswerContainerIdentity) {
+  return request<AnswerOutcome>(host, { kind: 'answer-question', model, input, identity }, 360_000);
+}

@@ -1,8 +1,8 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { sqliteDiscoveryId } from 'dsh-semantic-core';
-import { loadDataset, submission, type ScoringQuestion, type Submission } from './bird.ts';
-import { answerContract, promptVersion } from './model-gateway.ts';
+import { loadDataset, type ScoringQuestion, type Submission } from './bird.ts';
+import { promptVersion } from './model-gateway.ts';
 import { scoreRun, showResult, validateAnswerSql, writeJson, type Discovery } from './run.ts';
 import { birdDatabases, stageSnapshot } from './snapshot.ts';
 import { observedSuccessfulQuery } from './telemetry.ts';
@@ -28,12 +28,7 @@ export async function captureAnswer(question: string, grading: Discovery, privat
     prompt_version: version, mapping });
   if (outcome.status !== 'completed') return { ...record(), ...outcome };
 
-  let final: Submission | undefined;
-  if (answerContract(version)?.structured === false) {
-    try { final = submission(JSON.parse(outcome.text)); } catch { /* No legacy JSON submission. */ }
-  } else {
-    final = outcome.submission ?? undefined;
-  }
+  const final = outcome.submission ?? undefined;
   let scoringSubmission = final;
   let evidence = outcome.evidence;
   if (final && 'database_id' in final) {

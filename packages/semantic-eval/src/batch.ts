@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
 import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
-import { answerContract, describeModel, prompt, promptVersion, type ModelDescriptor } from './model-gateway.ts';
+import { answerContract, canonicalModel, prompt, promptVersion, type DshModelDescriptor } from './model-gateway.ts';
 import { scoreRun, scorer, discoverDatabases, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
 import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion, stageSnapshot,
@@ -15,7 +15,7 @@ type Image = { tag: string; id: string };
 type SnapshotLocation = { format_version: 1 } | { format_version: 2; snapshot_id: string };
 type Plan = SnapshotLocation & {
   created_at: string;
-  model: ModelDescriptor;
+  model: DshModelDescriptor;
   image: Image;
   prompt: { version: string; text: string };
   scorer: typeof scorer;
@@ -26,7 +26,7 @@ type Plan = SnapshotLocation & {
 };
 type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
 type CreateOptions = SourceOptions & { ids: number[];
-  run: string; model: ModelDescriptor; image: Image; expectedSource?: BatchSource; beforePublish?: () => void;
+  run: string; model: DshModelDescriptor; image: Image; expectedSource?: BatchSource; beforePublish?: () => void;
   sharedRunRoot?: string; sampled?: true;
 };
 export type BatchSource = { dataset: string; digest: string; dbRoot: string; files: { path: string; identity: string }[];
@@ -110,7 +110,7 @@ export async function createBatch(options: CreateOptions) {
   const source = await inspectSource(options);
   const { dataset, selected, original } = source;
   const expected = options.expectedSource;
-  const model = describeModel(options.model.protocol, options.model.name, options.model.endpoint);
+  const model = canonicalModel(options.model);
   const { tag, id } = options.image;
   if (!tag || !/^sha256:[a-f0-9]{64}$/u.test(id)) throw new Error('答题镜像标识无效。');
   const run = resolve(options.run);
@@ -189,7 +189,7 @@ export function readPlan(run: string, files = batchFiles): Plan {
 export function batchRuntime(run: string) {
   const { model, image } = readPlan(run);
   if (typeof image.id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(image.id)) throw new Error('答题镜像标识无效。');
-  return { model: describeModel(model.protocol, model.name, model.endpoint), image };
+  return { model: canonicalModel(model), image };
 }
 
 export class BatchExecutionError extends Error {

@@ -4,20 +4,21 @@ import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import { BatchExecutionError, batchRuntime, createBatch, inspectBatchSource, inspectRoundSource, publishedGrades, readPlan, reconcilePublishedAttempts,
   readBatch, regradeBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
-import { answerInContainer, identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
-import { modelFromCredential } from '../../semantic-eval/src/model-gateway.ts';
+import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
+import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
-import { managedEvaluationConfig } from './evaluation-config.ts';
+import { managedEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
 import { evaluationRegistry, registeredFiles } from './evaluation-host.ts';
 import { readPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationControl, EvaluationError, verifyPreview, type BatchState, type EvaluationCode, type JobRecord, type JobState,
   type PreviewData } from './evaluation-control.ts';
+import { requestAnswer, resolveDshModel } from './evaluation-answer-rpc.ts';
 import type { EvaluationReadRequest } from './evaluation-jobs.ts';
 import { EvaluationRounds, roundScope } from './evaluation-rounds.ts';
 
 export function serveEvaluationWorker({
-  image = localAnswerImage, answer = answerInContainer, score = scoreAnswer, recoverContainer = retireAnswerContainer, regrade = regradeBatch,
+  image = localAnswerImage, score = scoreAnswer, recoverContainer = retireAnswerContainer, regrade = regradeBatch,
   identifyContainer = identifyAnswerContainer,
 } = {}) {
   type Request = { kind: 'wake' | 'stop' } | EvaluationReadRequest;
@@ -45,6 +46,11 @@ export function serveEvaluationWorker({
     return current;
   }
 
+  async function resolveModel({ descriptor }: EvaluationModel) {
+    try { return await resolveDshModel(port, descriptor); }
+    catch { throw new EvaluationError('model_unavailable'); }
+  }
+
   function reconcileGrades(batchId: string) {
     let grades: number[];
     try { grades = publishedGrades(managedRun(batchId)); }
@@ -62,24 +68,26 @@ export function serveEvaluationWorker({
       const dataset = current.datasets.get(input.datasetId);
       const model = current.models.get(input.modelId);
       if (!dataset || !model) throw new EvaluationError('unknown_option', 404);
+      const descriptor = await resolveModel(model);
       const locations = { dataset: dataset.datasetFile, dbRoot: dataset.dbRoot };
       if (kind === 'preview' && 'questionIds' in input) {
         const source = await inspectBatchSource({ ...locations, ids: input.questionIds })
           .catch(() => { throw new EvaluationError('invalid_source'); });
-        return port.postMessage({ kind: 'read', id, data: control.issuePreview({ ...input, source, model: model.descriptor }) });
+        return port.postMessage({ kind: 'read', id, data: control.issuePreview({ ...input, source, model: descriptor }) });
       }
       const key = JSON.stringify([input.datasetId, input.modelId]);
       let binding = sources.get(key);
       if (binding) {
         try {
           verifyPreview(current, binding);
+          if (JSON.stringify(binding.model) !== JSON.stringify(descriptor)) throw new Error('DSH model changed');
           if (kind === 'sample-preview') await verifySourceInventory(locations, binding.source);
         }
         catch { sources.delete(key); binding = undefined; }
       }
       if (!binding) {
         try {
-          binding = { ...input, ...await inspectRoundSource(locations), model: model.descriptor };
+          binding = { ...input, ...await inspectRoundSource(locations), model: descriptor };
           sources.set(key, binding);
         } catch {
           if (kind !== 'sampling') throw new EvaluationError('invalid_source');
@@ -105,7 +113,7 @@ export function serveEvaluationWorker({
     if (data.sampling) {
       const dataset = current.datasets.get(data.datasetId);
       const model = current.models.get(data.modelId);
-      if (!dataset || !model || JSON.stringify(model.descriptor) !== JSON.stringify(data.model)) throw new EvaluationError('preview_stale');
+      if (!dataset || !model || !matchesModelReference(model.descriptor, data.model)) throw new EvaluationError('preview_stale');
       try { verifyPreview(current, data); }
       catch {
         const { source } = await inspectRoundSource({ dataset: dataset.datasetFile, dbRoot: dataset.dbRoot })
@@ -115,11 +123,12 @@ export function serveEvaluationWorker({
       }
     }
     const { dataset, model } = verifyPreview(current, data);
+    if (JSON.stringify(await resolveModel(model)) !== JSON.stringify(data.model)) throw new EvaluationError('preview_stale');
     const parent = join(root, 'batches');
     mkdirSync(parent, { mode: 0o700, recursive: true });
     if (relative(parent, realpathSync.native(parent)) !== '') throw new EvaluationError('prepare_failed');
     await createBatch({ run: join(parent, job.batch_id), dataset: dataset.datasetFile, dbRoot: dataset.dbRoot,
-      ids: data.questionIds, model: model.descriptor, image: localImage, expectedSource: data.source, sharedRunRoot: root,
+      ids: data.questionIds, model: data.model, image: localImage, expectedSource: data.source, sharedRunRoot: root,
       sampled: data.sampling && true,
       beforePublish: () => { verifyPreview(config(), data); },
     });
@@ -164,7 +173,7 @@ export function serveEvaluationWorker({
       const run = managedRun(batch.id);
       const runtime = batchRuntime(run);
       const selected = config().models.get(batch.model_id);
-      if (!selected || JSON.stringify(runtime.model) !== batch.model || JSON.stringify(selected.descriptor) !== batch.model) {
+      if (!selected || JSON.stringify(runtime.model) !== batch.model || !matchesModelReference(selected.descriptor, runtime.model)) {
         throw new EvaluationError('runtime_mismatch');
       }
       const outcome = await runBatch(run, async (input) => {
@@ -175,16 +184,9 @@ export function serveEvaluationWorker({
         const local = await image(runtime.image.tag).catch(() => undefined);
         if (local?.id !== runtime.image.id || local.tag !== runtime.image.tag) blocked = 'image_unavailable';
         if (blocked) return { status: 'host_error', code: blocked, evidence: {} };
-        let model;
-        try {
-          const current = config().models.get(batch.model_id);
-          if (!current || JSON.stringify(current.descriptor) !== batch.model) {
-            blocked = 'runtime_mismatch';
-            return { status: 'host_error', code: blocked, evidence: {} };
-          }
-          model = modelFromCredential(current.descriptor, current.credential);
-        } catch {
-          blocked = 'model_unavailable';
+        const current = config().models.get(batch.model_id);
+        if (!current || !matchesModelReference(current.descriptor, runtime.model)) {
+          blocked = 'runtime_mismatch';
           return { status: 'host_error', code: blocked, evidence: {} };
         }
         const identity = await identifyContainer(runtime.image.id).catch(() => undefined);
@@ -193,10 +195,22 @@ export function serveEvaluationWorker({
           return { status: 'host_error', code: blocked, evidence: {} };
         }
         control.rememberContainer(batch.id, identity);
-        const outcome = await answer(input, model, fetch, runtime.image.id, identity);
+        let outcome;
+        try { outcome = await requestAnswer(port, runtime.model, input, identity); }
+        catch {
+          // The host may still be cleaning up after a closed request. Keep the identity for resume.
+          blocked = 'orphan_unconfirmed';
+          return { status: 'host_error', code: blocked, evidence: {} };
+        }
         if (!await retirePrevious(batch.id, runtime.image.id)) {
           blocked = 'orphan_unconfirmed';
           return { status: 'host_error', code: blocked, evidence: {} };
+        }
+        if (outcome.status === 'host_error' && (outcome.code === 'runtime_mismatch' || outcome.code === 'model_unavailable')) {
+          blocked = outcome.code;
+        }
+        if (outcome.status === 'model_error' && ['AUTH', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID'].includes(outcome.code)) {
+          blocked = 'model_unavailable';
         }
         return outcome;
       }, {
