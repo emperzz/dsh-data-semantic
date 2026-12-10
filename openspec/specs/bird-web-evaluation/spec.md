@@ -47,6 +47,12 @@
 - **THEN** 页面标示上次数据已过时，恢复后更新当前批次并保留适用的筛选和详情选择
 - **AND** 认证失效时清除受保护的详情
 
+#### Scenario: Return to an earlier sampled batch from the results page
+
+- **WHEN** 同一数据集和模型在同一轮次完成了多个批次，操作者正在查看最新批次
+- **THEN** 「评测批次」显示各工作台批次的创建时间和批次短号，操作者可选回较早的批次
+- **AND** 页面显示所选批次的统计和逐题详情，查看过程不会触发模型请求或重新判分
+
 ### Requirement: Configure BIRD evaluation from the workbench
 
 工作台 SHALL 在评测未配置时显示「评测设置」。只有 DSH 实例所有者 SHALL 能读取和保存设置。所有者 SHALL 能指定宿主 BIRD 题集及候选数据库目录，并通过宿主 DSH 模型目录选取已配置的模型。宿主 MUST 在保存前校验题集、库覆盖和所选模型路由，并显示题数和候选库数。设置接口 MUST 仅接收模型选项的标识，响应不得披露凭据值，保存过程不得调用模型。

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
-import { type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
+import { type EvaluationBatch, type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
   type EvaluationReport, type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
 import { EvaluationControls, EvaluationError, evaluationRequest as request, type EvaluationScreen } from './evaluation-controls.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
@@ -15,6 +15,13 @@ const stages: Record<string, string> = { answer: '答题', score: '评分', pred
 const count = (value?: number) => value?.toLocaleString('zh-CN') ?? missing;
 const elapsed = (value?: number) => value === undefined ? missing : (value / 1000).toFixed(2) + ' 秒';
 const date = (value?: string) => value ? new Date(value).toLocaleString('zh-CN') : missing;
+
+function batchOptionLabel(batch: EvaluationBatch) {
+  if (batch.origin === 'cli') return batch.label;
+  const shortId = batch.batchId.replace(/^batch-/u, '').slice(0, 8);
+  const identity = batch.createdAt ? `${date(batch.createdAt)} · ${shortId}` : shortId;
+  return `${identity} · ${batch.label}`;
+}
 
 const unauthorized = (error: unknown) => error instanceof EvaluationError && [401, 403].includes(error.status);
 const unavailable = (error: unknown) => error instanceof EvaluationError && [404, 422].includes(error.status);
@@ -163,7 +170,7 @@ export function EvaluationPane({ active, renderReplay }: {
           onChange={(event) => chooseBatch(event.target.value)}>
           <option value="">选择批次</option>
           {data.batches?.batches.map((batch) => <option value={batch.batchId} key={batch.batchId}>
-            {batch.label}{batch.availability === 'unavailable' ? '（不可用）' : ''}
+            {batchOptionLabel(batch)}{batch.availability === 'unavailable' ? '（不可用）' : ''}
           </option>)}
         </select>
       </label>

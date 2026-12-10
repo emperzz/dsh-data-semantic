@@ -727,6 +727,19 @@ test('locked DSH runs sampled batches on confirmation and restores round progres
     await view.getByText('确认后将开启新一轮并运行本批。', { exact: true }).waitFor();
     assert.equal((await sampling()).current.roundId, initial.roundId);
     assert.deepEqual([...model.counts], finalRequests);
+
+    await button('查看结果').click();
+    const firstOption = await batchSelector.locator(`option[value="${firstBatch}"]`).textContent();
+    const tailOption = await batchSelector.locator(`option[value="${tailBatch}"]`).textContent();
+    assert.notEqual(firstOption?.trim(), tailOption?.trim(), 'Same-round batches must have distinct visible labels');
+    await batchSelector.selectOption({ label: firstOption.trim() });
+    const reportProgress = view.getByRole('region', { name: '批次进度', exact: true });
+    await reportProgress.getByText('2 / 2', { exact: true }).waitFor();
+    await view.getByRole('region', { name: '端到端准确率', exact: true }).getByText('100.0%', { exact: true }).waitFor();
+    await button(`#${firstQuestion}`).click();
+    await view.getByRole('heading', { name: `题目 #${firstQuestion}`, exact: true }).waitFor();
+    assert.equal(await button(`#${tailIds[0]}`).count(), 0);
+    assert.deepEqual([...model.counts], finalRequests);
     t.diagnostic(JSON.stringify({ image, roundId: initial.roundId, firstBatch, tailBatch, assigned, tailIds }));
   } finally {
     gates.forEach(({ release }) => release());
