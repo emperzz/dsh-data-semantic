@@ -14,8 +14,6 @@ const discoveryId = /^[0-9a-f]{32}:[^/\\:\0]+\/[^/\\:\0]+\.sqlite$/u;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const unavailable = '批次缺失、尚未发布，或记录格式不受支持。';
 const moved = '批次位置与原快照映射不匹配。';
-const toolNames = new Set(['list_sqlite_databases', 'get_sqlite_schema', 'query_sqlite', 'submit_answer']);
-const toolStatuses = new Set(['completed', 'failed', 'error', 'rejected', 'cancelled', 'aborted', 'interrupted', 'pending', 'running']);
 const secretKey = /(?:authorization|credential|api[_-]?key|password|secret|access[_-]?token|private[_-]?paths?|upstream[_-]?response)/iu;
 
 type Plan = ReturnType<typeof readPlan>;
@@ -206,7 +204,7 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
     [answer, ...attempts.map(({ end }) => end)]);
   const allowedId = (value: unknown) => typeof value === 'string' && discoveryId.test(value) ? value : undefined;
   function evidence(value: Record<string, unknown> | undefined): EvaluationEvidence {
-    const { tools, usage } = projectEvidence(value);
+    const { usage } = projectEvidence(value);
     const validation = isRecord(value?.sql_validation) ? value.sql_validation.status : undefined;
     const diagnostic = typeof validation === 'string' ? new Map([
       ['not_executed', '当前会话没有成功试查相同数据库上的原样 SQL。'],
@@ -216,21 +214,9 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
       ['timeout', '预测 SQL 验证超时。'],
       ['resource_limit', '预测 SQL 验证超过资源上限。'],
     ]).get(validation) : undefined;
-    return { usage, diagnostic, tools: tools.map((call) => {
-      const args: Record<string, string | number> = {};
-      if (typeof call.name === 'string' && toolNames.has(call.name) && isRecord(call.arguments)) {
-        const database = allowedId(call.arguments.database_id);
-        const sql = redact(call.arguments.sql, true);
-        if (database) args.database_id = database;
-        if (sql !== undefined && call.name === 'query_sqlite') args.sql = sql;
-        if (typeof call.arguments.max_rows === 'number' && call.name === 'query_sqlite') args.max_rows = call.arguments.max_rows;
-      }
-      return {
-        name: typeof call.name === 'string' && toolNames.has(call.name) ? call.name : '其他工具',
-        status: typeof call.status === 'string' && toolStatuses.has(call.status) ? call.status : undefined,
-        ...(Object.keys(args).length && { arguments: args }),
-      };
-    }) };
+    const sessionId = value?.session_id;
+    return { usage, diagnostic, ...(value?.dsh_session_archived === true && typeof sessionId === 'string' &&
+      sessionId.startsWith('session-') && uuidPattern.test(sessionId.slice(8)) && { sessionId }) };
   }
 
   const [row] = projectReport([item], plan.snapshot).rows;
@@ -243,10 +229,10 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
     },
     attempts: projectAttempts(attempts).map((attempt, index) => {
       const end = attempts[index].end;
-      return { ...attempt, ...(end?.evidence && { evidence: evidence(end.evidence) }), text: redact(end?.text) };
+      return { ...attempt, ...(end?.evidence && { evidence: evidence(end.evidence) }) };
     }),
     answer: answer && {
-      ...evidence(answer.evidence), text: redact(answer.text),
+      ...evidence(answer.evidence),
       sql: predicted && 'sql' in predicted ? redact(predicted.sql, true) : undefined,
       discoveryId: predicted && 'database_id' in predicted ? allowedId(predicted.database_id) : undefined,
       startedAt: typeof answer.started_at === 'string' && stamp.test(answer.started_at) ? answer.started_at : undefined,

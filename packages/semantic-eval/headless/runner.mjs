@@ -13,6 +13,22 @@ const root = '/databases';
 const maxRequestBytes = 8 * 1024 * 1024;
 const emit = (data) => process.stdout.write(JSON.stringify(data) + '\n');
 
+async function exportSession(sessionId) {
+  const { Context } = await import('@deepseek-ai/cordis');
+  const jsonl = await import('@deepseek-ai/dsh-session-persistence-jsonl');
+  const ctx = new Context();
+  const backend = ctx.plugin(jsonl, { root: home + '/sessions' });
+  try {
+    await backend;
+    const handle = await ctx.sessionPersistence.open(sessionId, 'read');
+    try {
+      const { events } = await handle.read();
+      const line = JSON.stringify({ type: 'native_session', sessionId, createdAt: handle.header.createdAt, events });
+      if (events.length && Buffer.byteLength(line) <= 16 * 1024 * 1024) process.stdout.write(line + '\n');
+    } finally { await handle.close(); }
+  } finally { await backend.dispose(); }
+}
+
 async function blocked(path, flags, codes) {
   try {
     const handle = await open(path, flags);
@@ -128,10 +144,14 @@ async function start(config) {
   // The provider and any user data can appear in raw diagnostics. Only structured status leaves the container.
   child.stderr.resume();
   const exit = once(child, 'close');
+  let sessionId;
   for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
     let event;
     try { event = JSON.parse(line); } catch { continue; }
-    if (event?.type === 'session') emit({ type: 'session', sessionId: event.sessionId });
+    if (event?.type === 'session') {
+      sessionId = event.sessionId;
+      emit({ type: 'session', sessionId });
+    }
     if (event?.type === 'final') {
       const code = event.reason?.error?.code;
       emit({ type: 'final', sessionId: event.sessionId, reason: event.reason?.kind,
@@ -145,6 +165,7 @@ async function start(config) {
   relay.closeAllConnections();
   relay.close();
   emit({ type: 'exit', code });
+  if (sessionId) await exportSession(sessionId).catch(() => {});
 }
 
 try {

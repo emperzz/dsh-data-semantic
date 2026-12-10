@@ -3,7 +3,7 @@ import type SettingsRuntime from '@deepseek-ai/dsh-settings';
 import { isRecord } from '../../semantic-eval/src/bird.ts';
 import type { LlmRuntime, PreparedLlmCall } from '@deepseek-ai/dsh-llm';
 import type { StreamChunk } from '@deepseek-ai/dsh-llm/types';
-import { answerInContainer, retireAnswerContainer, type AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
+import { answerInContainer, retireAnswerContainer, type AnswerContainerIdentity, type AnswerSession } from '../../semantic-eval/src/container.ts';
 import { DshModelBindingError, type DshModelStream } from '../../semantic-eval/src/dsh-model.ts';
 import type { AnswerInput, AnswerOutcome } from '../../semantic-eval/src/single.ts';
 import { dshModel, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
@@ -22,7 +22,8 @@ export class DshEvaluationModels {
 
   private readonly settings: () => SettingsRuntime | undefined;
 
-  constructor(runtime: () => LlmRuntime | undefined, settings: () => SettingsRuntime | undefined) {
+  constructor(runtime: () => LlmRuntime | undefined, settings: () => SettingsRuntime | undefined,
+    private readonly archiveSession?: (session: AnswerSession) => Promise<void>) {
     this.runtime = runtime;
     this.settings = settings;
   }
@@ -74,7 +75,7 @@ export class DshEvaluationModels {
     signal: AbortSignal): Promise<AnswerOutcome> {
     try {
       const call = await this.prepareBound(model, signal);
-      return await answerInContainer(input, model, this.stream(model, call), identity, signal);
+      return await answerInContainer(input, model, this.stream(model, call), identity, signal, this.archiveSession);
     } catch (error) {
       if (error instanceof DshModelBindingError) return { status: 'host_error', code: error.code, evidence: {} };
       throw error;

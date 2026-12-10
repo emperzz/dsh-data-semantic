@@ -78,7 +78,8 @@ async function controlledBirdModel(questions, { outputLimit, truncateId } = {}) 
         object: 'chat.completion.chunk', created: 1, choices: [{ index: 0, delta: data, finish_reason }],
         ...(finish_reason && { usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } }) });
       response.writeHead(200, { 'content-type': 'text/event-stream' });
-      response.end('data: ' + event(delta, null) + '\n\ndata: ' + event({}, 'tool_calls') + '\n\ndata: [DONE]\n\n');
+      const reasoning = step === 0 ? 'data: ' + event({ reasoning_content: `Inspect candidates for ${questionId}.` }, null) + '\n\n' : '';
+      response.end(reasoning + 'data: ' + event(delta, null) + '\n\ndata: ' + event({}, 'tool_calls') + '\n\ndata: [DONE]\n\n');
     } catch (error) {
       errors.push(error);
       response.writeHead(500).end();
@@ -255,10 +256,10 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
       assert.equal(retryPolicy.maxRetries, 0);
       assert.match(settingsFingerprint, /^[a-f0-9]{64}$/u);
       await view.getByRole('button', { name: '返回评测', exact: true }).click();
-      const start = await restartedPage.request.post(new URL(api, url).href, {
+      const startResponse = await restartedPage.request.post(new URL(api, url).href, {
         data: { action: 'start', batchId: batch.batchId, expectedRevision: batch.revision, requestId: crypto.randomUUID() },
       });
-      assert.ok(start.ok(), await start.text());
+      assert.ok(startResponse.ok(), await startResponse.text());
       const end = async (id, number = 1) => JSON.parse(await persisted(join(run, 'questions', String(id), 'attempts', String(number), 'end.json')));
       const scored = await end(37);
       assert.equal(scored.status, 'scored', JSON.stringify({ scored, errors: model.errors.map(String) }));
@@ -270,10 +271,44 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
       assert.ok(Object.values(savedAnswer.evidence.access.unreadable).every((count) => count > 0));
       assert.deepEqual(savedAnswer.evidence.usage, { input_tokens: 9, output_tokens: 6, requests_with_usage: 3 });
       assert.equal(savedAnswer.evidence.sql_validation.status, 'verified');
+      assert.equal(savedAnswer.evidence.dsh_session_archived, true);
+      const detailUrl = new URL(`${api}?view=question&batchId=${batch.batchId}&questionId=37`, url);
+      const detailResponse = await restartedPage.request.get(detailUrl.href);
+      assert.ok(detailResponse.ok(), await detailResponse.text());
+      assert.equal((await detailResponse.json()).answer.sessionId, savedAnswer.evidence.session_id);
+      const unauthorized = await browser.newContext();
+      try {
+        const response = await unauthorized.request.get(detailUrl.href, { maxRedirects: 0 });
+        assert.ok([302, 401, 403].includes(response.status()));
+        assert.doesNotMatch(await response.text(), new RegExp(savedAnswer.evidence.session_id));
+      } finally { await unauthorized.close(); }
+      await view.getByLabel('评测批次', { exact: true }).selectOption(batch.batchId);
+      await view.getByRole('button', { name: '#37', exact: true }).click();
+      const selection = () => restartedPage.evaluate(() => localStorage.getItem('dsh.sessions.current'));
+      const previousSession = await selection();
+      await view.getByRole('button', { name: '打开原生会话', exact: true }).click();
+      const replay = restartedPage.getByRole('dialog', { name: 'DSH 答题会话' });
+      await replay.getByText('Find the values for question 37', { exact: true }).waitFor();
+      assert.equal(await replay.locator('[data-composer-input]:visible').count(), 0);
+      await replay.getByRole('tab', { name: '轨迹' }).click();
+      const trajectory = replay.getByRole('tabpanel', { name: '轨迹' });
+      await trajectory.getByRole('row', { name: /assistant/i }).first().click();
+      await trajectory.getByRole('tab', { name: 'Preview', exact: true }).click();
+      await trajectory.getByRole('tabpanel', { name: 'Preview' }).getByText('Inspect candidates for 37.', { exact: true }).waitFor();
+      await trajectory.getByRole('row', { name: /query_sqlite/ }).first().click();
+      await trajectory.getByRole('tab', { name: 'Result', exact: true }).click();
+      await trajectory.getByRole('tabpanel', { name: 'Result' }).getByText(/rows/).first().waitFor();
+      await restartedPage.route(detailUrl.href, route => route.fulfill({ status: 403 }));
+      await replay.waitFor({ state: 'hidden' });
+      await restartedPage.unroute(detailUrl.href);
+      assert.equal(await selection(), previousSession);
+      assert.equal(await view.getByRole('button', { name: '#37', exact: true }).getAttribute('aria-expanded'), 'true');
       const truncated = await end(1);
       assert.equal(truncated.status, 'model_error', JSON.stringify(truncated));
       assert.equal(truncated.code, 'model_max_tokens');
       assert.equal(truncated.evidence.dsh_reason, 'max-tokens');
+      assert.equal(truncated.evidence.dsh_session_archived, true);
+      assert.notEqual(truncated.evidence.session_id, savedAnswer.evidence.session_id);
       assert.deepEqual([...model.counts], [[37, 3], [1, 1]]);
       const batchesUrl = new URL(api + '?view=batches', url).href;
       let current;
@@ -296,6 +331,16 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
       t.diagnostic(JSON.stringify({ image, outputLimit, scores: [37, 1].map((id) => ({ id, ex: 1 })),
         truncated: truncated.evidence.dsh_reason, requests: [...model.counts], usage: savedAnswer.evidence.usage }));
       assert.deepEqual(model.errors, []);
+      await host.stop();
+      host = start(0);
+      const replayPage = await reopened.newPage();
+      const replayView = await openEvaluation(replayPage, await host.ready, false);
+      await replayView.getByLabel('评测批次', { exact: true }).selectOption(batch.batchId);
+      await replayView.getByRole('button', { name: '#37', exact: true }).click();
+      await replayView.getByRole('button', { name: '打开原生会话', exact: true }).click();
+      await replayPage.getByRole('dialog', { name: 'DSH 答题会话' })
+        .getByText('Find the values for question 37', { exact: true }).waitFor();
+      assert.deepEqual([...model.counts], [[37, 3], [1, 4]]);
     }
   } finally {
     await browser.close();

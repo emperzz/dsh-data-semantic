@@ -105,7 +105,8 @@ test('views follow atomic publishing and project only owner-facing fields, inclu
   assert.equal(details.question.referenceSql, 'SELECT value FROM sample');
   assert.equal(details.answer.usage.input, undefined);
   assert.equal(details.result.ex, 1);
-  assert.equal(details.answer.tools[1].arguments.sql, 'SELECT value /2 FROM sample');
+  assert.equal(details.answer.sql, 'SELECT value /2 FROM sample');
+  assert.equal(details.answer.sessionId, undefined);
   assert.doesNotMatch(JSON.stringify(details), /SENTINEL|authorization|privatePaths|model\.invalid|call_id|private evidence/iu);
   assert.deepEqual(await readFile(planPath), before);
   const scorePath = join(options.run, 'questions', '37', 'score', 'results.json');
@@ -120,4 +121,31 @@ test('views follow atomic publishing and project only owner-facing fields, inclu
   const malformed = reader.fetch(new Request(url + item));
   assert.equal(malformed.status, 422);
   assert.doesNotMatch(await malformed.text(), /results\.json|SENTINEL/u);
+});
+
+test('question details link each archived DSH session without serving its events', async (t) => {
+  const options = await birdFixture(t);
+  await createBatch(options);
+  const config = join(options.directory, 'register.json');
+  await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [{ id: 'legacy-test', label: 'CLI', path: await realpath(options.run) }] }));
+  const reader = new EvaluationReader(config);
+  const get = (query) => reader.fetch(new Request(url + query));
+  const first = 'session-3232fac5-2cfc-4c14-83a9-ce3a3da1f50f';
+  const second = 'session-caefc482-030b-41b3-a24b-432fdccae08a';
+
+  await runBatch(options.run, async () => ({ status: 'model_error', code: 'TIMEOUT', evidence: {
+    session_id: first, dsh_session_archived: true,
+  } }), { limit: 1 });
+  await runBatch(options.run, async (input) => {
+    const answer = fixtureAnswer(input);
+    Object.assign(answer.evidence, { session_id: second, dsh_session_archived: true });
+    return answer;
+  }, { limit: 1 });
+
+  const details = await get(item).json();
+  assert.equal(details.answer.sessionId, second);
+  assert.equal(details.attempts[0].evidence.sessionId, first);
+  assert.equal(details.result.ex, 1);
+  assert.doesNotMatch(JSON.stringify(await get(report).json()), /session-/u);
+  assert.equal(get('view=history&batchId=legacy-test&questionId=37&attempt=2').status, 400);
 });

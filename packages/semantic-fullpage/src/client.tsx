@@ -27,9 +27,14 @@ import { injectWorkbenchStyles, injectWorkbenchTokens } from '../../semantic-plu
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { createAskAboutObject } from './assistant-object-context.ts';
 import { ColumnHandle } from './column-handle.tsx';
+import { EvaluationReplayBody, replaySlot, type OpenEvaluationReplay } from './evaluation-replay.tsx';
 import { WorkbenchPanel, workbenchPanelId, type WorkbenchControls } from './workbench-panel.tsx';
 import evaluationStyles from './evaluation.css';
 import shellStyles from './shell.css';
+
+declare module '@deepseek-ai/dsh-api-session-controller/client' {
+  interface SessionReferenceSourceMap { semanticEvaluation: unknown }
+}
 
 export const name = 'semantic-workbench-fullpage';
 export const inject = ['slots', 'theme'];
@@ -299,7 +304,8 @@ export function apply(ctx: Context): void {
       return () => { installed = false; askAboutObject = unavailable; };
     });
     let openSource: WorkbenchControls['openSourceSession'] = () => false;
-    const stopSource = ctx.inject(['uiWorkspace', 'sessions', 'workspaces'], (scope) => {
+    let openReplay: OpenEvaluationReplay = async () => { throw new Error('DSH session unavailable'); };
+    const stopSource = ctx.inject(['uiWorkspace', 'sessions', 'workspaces', 'conversation'], (scope) => {
       const sessions = scope.sessions as unknown as ISessions;
       const workspaces = scope.workspaces as unknown as IWorkspaces;
       openSource = (id) => {
@@ -310,18 +316,40 @@ export function apply(ctx: Context): void {
         setConversation(true);
         return true;
       };
+      openReplay = async (id, signal) => {
+        const sessionId = id as SessionId;
+        if (!Object.hasOwn(sessions.list.getSnapshot().byId, sessionId)) await sessions.refresh();
+        signal.throwIfAborted();
+        if (!workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) throw new Error('DSH session is not archived');
+        const reference = sessions.retain(sessionId, { source: 'semanticEvaluation', signal });
+        const blocks = scope.conversation.blocks;
+        const previous = blocks.storeFor(sessionId).getSnapshot();
+        const block = { reason: '评测答题会话仅供查看。' };
+        blocks.set(sessionId, block);
+        const release = () => {
+          signal.removeEventListener('abort', release);
+          if (blocks.storeFor(sessionId).getSnapshot() === block) blocks.set(sessionId, previous);
+          reference.release();
+        };
+        signal.addEventListener('abort', release, { once: true });
+        try { await reference.ready; return reference; }
+        catch (error) { release(); throw error; }
+      };
       return () => { openSource = () => false; };
     });
     const stopWorkbench = ctx.slots.inject('main', () => {
       const unregister = ctx.slots.register({
-        name: 'main', key: workbenchPanelId, inject: (): WorkbenchControls => ({
+        name: 'main', key: workbenchPanelId, children: { [replaySlot]: { kind: 'single', scope: 'session' } },
+        inject: (): WorkbenchControls => ({
           openConversation: () => setConversation(true), openSourceSession: (id) => openSource(id),
           askAboutObject: (object, origin) => askAboutObject(object, origin),
+          openEvaluationReplay: (id, signal) => openReplay(id, signal),
         }),
       }, WorkbenchPanel);
       instance.actions.selectPanel(workbenchPanelId);
       return unregister;
     });
+    const stopReplay = ctx.slots.inject(replaySlot, () => ctx.slots.register({ name: replaySlot }, EvaluationReplayBody));
     const stopEntry = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
       name: 'sidebar.panellist', id: workbenchPanelId, order: -1, label: '语义工作台',
     }, ({ size }) => <IconDatabaseOutlineRegular size={size} />));
@@ -339,7 +367,7 @@ export function apply(ctx: Context): void {
     const stopPanels = ctx.slots.subscribe('main', () =>
       instance.actions.retainMainPanels(ctx.slots.entries('main').flatMap(({ options }) => options.key ?? [])));
     return () => {
-      stopPanels(); stopEntry(); stopWorkbench(); stopFrame(); stopPanelInfo(); native.dispose();
+      stopPanels(); stopEntry(); stopReplay(); stopWorkbench(); stopFrame(); stopPanelInfo(); native.dispose();
       void stopAsk.dispose(); void stopSource.dispose(); void stopLayout();
     };
   });

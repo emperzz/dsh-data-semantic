@@ -1,5 +1,5 @@
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
-import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
+import type { InjectFace, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import { useState } from 'react';
 import { readSelection, useSelection } from '../../semantic-plugin/src/browser-state.ts';
 import type { ChangeSelection, KnowledgeObjectKind } from '../../semantic-plugin/src/review-api.ts';
@@ -7,6 +7,7 @@ import type { AskAboutObject } from './assistant-object-context.ts';
 import { AssistantObjectActions } from './ask-assistant.tsx';
 import { AssetDirectory } from './asset-directory.tsx';
 import { EvaluationPane } from './evaluation.tsx';
+import { EvaluationReplay, replaySlot, type OpenEvaluationReplay } from './evaluation-replay.tsx';
 import { ChangeList } from './changes.tsx';
 import { KnowledgeObjectDirectory } from './knowledge-object-directory.tsx';
 import { ManagedSkillsPane } from './managed-skills.tsx';
@@ -20,10 +21,12 @@ export const workbenchPanelId = 'semantic-workbench' as MainPanelId;
 export type WorkbenchControls = {
   openConversation: () => void;
   openSourceSession: (id: string) => boolean;
+  openEvaluationReplay: OpenEvaluationReplay;
   askAboutObject: AskAboutObject;
 };
 
-export function WorkbenchPanel({ openConversation, openSourceSession, askAboutObject, usePanelInfo }: PropsRuntime<'main'> & InjectFace<WorkbenchControls>) {
+export function WorkbenchPanel({ openConversation, openSourceSession, openEvaluationReplay, askAboutObject,
+  usePanelInfo, SessionProvider, renderSlot }: PropsRuntime<'main'> & InjectFace<WorkbenchControls> & PropsRenderSlots<typeof replaySlot>) {
   const [savedTab, saveTab] = useSelection('tab');
   const legacyType = savedTab === 'reviews' ? 'asset' : savedTab === 'metrics' ? 'metric' : 'all';
   const tab: Tab = legacyType !== 'all' ? 'changes' : Object.hasOwn(tabs, savedTab) ? savedTab as Tab : 'assets';
@@ -81,7 +84,9 @@ export function WorkbenchPanel({ openConversation, openSourceSession, askAboutOb
       {visited.has('skills') && <div className="sw-pane" hidden={tab !== 'skills'}><ManagedSkillsPane /></div>}
       {visited.has('sqlite') && <div className="sw-pane" hidden={tab !== 'sqlite'}><SQLiteSourcesPane /></div>}
       {visited.has('evaluation') && <div className="sw-pane" hidden={tab !== 'evaluation'}>
-        <EvaluationPane active={active && tab === 'evaluation'} />
+        <EvaluationPane active={active && tab === 'evaluation'} renderReplay={(id, onClose) =>
+          <EvaluationReplay key={id} id={id} openReplay={openEvaluationReplay} onClose={onClose}
+            SessionProvider={SessionProvider} renderSlot={renderSlot} />} />
       </div>}
       {visited.has('changes') && <div className="sw-pane" hidden={tab !== 'changes'}>
         <ChangeList active={active && tab === 'changes'} selected={change} onSelect={selectChange}

@@ -5,17 +5,20 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { checkDshModelRequest, DshModelBindingError, type DshModelRequest, type DshModelStream } from './dsh-model.ts';
 import type { TokenUsage } from '@deepseek-ai/dsh-llm/types';
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session/types';
 import { isRecord } from './bird.ts';
 import { answerContract, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
 import { observeQueryArguments, submittedAnswer } from './telemetry.ts';
 
-export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-dsh-native';
+export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-dsh-session';
 const timeoutMs = 300_000;
 const maxRequests = 24;
+const maxSessionBytes = 16 * 1024 * 1024;
 const ownerLabel = 'dsh.semantic-eval.attempt';
 type DockerTarget = { args: ['--context' | '--host', string]; daemon: string };
 export type AnswerContainerIdentity = { name: string; token: string; image: string; target: DockerTarget };
+export type AnswerSession = { id: SessionId; createdAt: number; events: readonly SessionEvent[] };
 const providerFailureCodes = new Set([
   'AUTH', 'ACCOUNT_QUOTA', 'CONTENT_REFUSED', 'CONTEXT_WINDOW_EXCEEDED', 'EMPTY_RESPONSE', 'INVALID_RESPONSE',
   'MALFORMED_RESPONSE', 'PI_AI_ERROR', 'QUOTA', 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT',
@@ -112,7 +115,7 @@ export async function retireAnswerContainer(identity: AnswerContainerIdentity): 
 }
 
 export async function answerInContainer(input: AnswerInput, model: DshModelDescriptor, stream: DshModelStream,
-  identity: AnswerContainerIdentity, parentSignal: AbortSignal): Promise<AnswerOutcome> {
+  identity: AnswerContainerIdentity, parentSignal: AbortSignal, archiveSession?: (session: AnswerSession) => Promise<void>): Promise<AnswerOutcome> {
   const contract = answerContract(input.promptVersion);
   if (!contract) return { status: 'host_error', code: 'model_system_prompt', evidence: {} };
   const declaredTools = contract.toolNames;
@@ -164,8 +167,10 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   } = { input_tokens: null, output_tokens: null, requests_with_usage: 0 };
   let forwarded = 0;
   let session: string | undefined;
+  let nativeSession: AnswerSession | undefined;
   let completion: Record<string, unknown> | undefined;
   let reportedExit: unknown;
+  let headlessFinished = false;
   let hostError: string | undefined;
   let modelError: string | undefined;
   let dshModelFailure: string | undefined;
@@ -259,6 +264,14 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
           if (session || typeof event.sessionId !== 'string' || !event.sessionId) throw new Error('session_identity');
           session = event.sessionId;
           break;
+        case 'native_session': {
+          if (!nativeSession && session && event.sessionId === session && Buffer.byteLength(line) <= maxSessionBytes &&
+              typeof event.createdAt === 'number' && Number.isSafeInteger(event.createdAt) && event.createdAt >= 0 &&
+              Array.isArray(event.events) && event.events.length) {
+            nativeSession = { id: session as SessionId, createdAt: event.createdAt, events: event.events };
+          }
+          break;
+        }
         case 'tool_call':
           if (typeof event.name !== 'string' || !contract.toolNames.includes(event.name) || typeof event.callId !== 'string') throw new Error('tool_call');
           const submitted = isRecord(event.input) ? event.input : undefined;
@@ -278,6 +291,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
           break;
         case 'exit':
           reportedExit = event.code;
+          headlessFinished = !deadline.aborted;
           break;
         case 'relay_error':
           if (!modelError) hostError ??= 'runner_relay';
@@ -288,19 +302,26 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
       }
     }
   } catch {
-    hostError ??= 'container_protocol';
+    if (!deadline.aborted || !headlessFinished) hostError ??= 'container_protocol';
     controller.abort();
   } finally {
     child.stdin.destroy();
   }
   const code = await exit;
+  const timedOut = deadline.aborted && !headlessFinished;
   const dshCode = typeof completion?.code === 'string' ? completion.code : undefined;
   Object.assign(evidence, { session_id: session ?? null, model_requests: forwarded, docker_exit: code,
     dsh_exit: reportedExit ?? null, dsh_reason: completion?.reason ?? null, dsh_error_code: dshCode ?? null });
   evidence.usage = usage;
+  if (nativeSession && archiveSession && !signal.aborted) {
+    try {
+      await archiveSession(nativeSession);
+      evidence.dsh_session_archived = true;
+    } catch { /* The session is supplementary evidence. A storage failure does not discard the scored answer. */ }
+  }
   const observedCalls = calls.map((call) => ({ ...call, arguments: call.arguments ?? argumentsByCall.get(call.call_id) }));
   evidence.tool_calls = observedCalls;
-  if (deadline.aborted) return { status: 'host_error', code: 'run_timeout', evidence };
+  if (timedOut) return { status: 'host_error', code: 'run_timeout', evidence };
   if (processError === 'ENOENT') return { status: 'host_error', code: 'docker_executable_missing', evidence };
   if (code === 125) return { status: 'host_error', code: 'docker_startup', evidence };
   if (hostError) return { status: 'host_error', code: hostError, evidence };
@@ -310,7 +331,9 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   if (completion?.reason === 'error' && dshCode && (providerFailureCodes.has(dshCode) || /^HTTP_[1-5][0-9]{2}$/u.test(dshCode))) {
     return { status: 'model_error', code: dshCode, evidence };
   }
-  if (code === 0 && reportedExit === 0 && completion?.reason === 'completed' && typeof completion.text === 'string' && forwarded > 0) {
+  // Once the runner reports Headless has exited, only the optional log export remains.
+  if ((code === 0 || deadline.aborted && headlessFinished) && reportedExit === 0 &&
+      completion?.reason === 'completed' && typeof completion.text === 'string' && forwarded > 0) {
     return { status: 'completed', text: completion.text, evidence,
       submission: submittedAnswer(observedCalls, queryRefKey) };
   }

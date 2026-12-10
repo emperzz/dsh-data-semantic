@@ -112,7 +112,7 @@ npm run dev
 从仓库根目录构建答题镜像。需要 Docker Linux 容器引擎。Windows 可使用 Docker Desktop 的 Linux 容器模式。
 
 ~~~powershell
-docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-dsh-native -f packages/semantic-eval/headless/Dockerfile .
+docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-dsh-session -f packages/semantic-eval/headless/Dockerfile .
 ~~~
 
 评测运行目录使用操作者私有的本地磁盘，宿主重启后继续使用原目录。每个已发布的候选库内容版本占用一套 11 个 SQLite 文件，位于 `snapshots/<版本 ID>/databases/`。同一版本的管理批次共用这套文件，更新源库后创建的批次会引用新版本。

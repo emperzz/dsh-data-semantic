@@ -6,7 +6,9 @@ import type {} from '@deepseek-ai/dsh-client-connection';
 import type {} from '@deepseek-ai/dsh-llm';
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths';
 import type {} from '@deepseek-ai/dsh-plugin-manager/types';
-import type {} from '@deepseek-ai/dsh-session';
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
+import type {} from '@deepseek-ai/dsh-session-persistence';
+import type {} from '@deepseek-ai/dsh-workspace';
 import {
   assetUpdateCandidate, generateUlid, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, KnowledgeStore,
   KnowledgeStorageError, loadSchemaBundle, metricProposalCandidate, SQLiteSources, type ChangeRecord, type KnowledgeProposalKind,
@@ -567,7 +569,17 @@ export function apply(ctx: Context, config: Config): void {
   configureEvaluationSQLiteWorker(sqliteWorker);
   // The DSH home may use Windows short-path aliases or may not exist in an embedding.
   const registry = config.evaluationConfigFile || join(existsSync(home) ? realpathSync.native(home) : home, 'semantic-evaluation.json');
-  const dshModels = new DshEvaluationModels(() => ctx.get('llm'), () => ctx.get('settings'));
+  const dshModels = new DshEvaluationModels(() => ctx.get('llm'), () => ctx.get('settings'), async ({ id, createdAt, events }) => {
+    const persistence = ctx.get('sessionPersistence');
+    const workspaces = ctx.get('workspaceRegistry');
+    if (!persistence || !workspaces) throw new Error('DSH session archive unavailable');
+    const handle = await persistence.create({ id, createdAt, version: SESSION_FORMAT_VERSION, isSeeded: false,
+      cwd: join(home, 'semantic-eval-replay') });
+    try {
+      await workspaces.archiveSession(id);
+      await handle.append(events);
+    } finally { await handle.close(); }
+  });
   let evaluationJobs: EvaluationJobs | undefined;
   let startup: Promise<void> | undefined;
   let stopping = false;

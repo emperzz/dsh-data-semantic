@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
 import { type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
@@ -115,19 +115,29 @@ type Filter = keyof typeof filters;
 const filterKeys = Object.keys(filters) as Filter[];
 const emptyFilters = { target: '', difficulty: '', verdict: '', reason: '' };
 
-export function EvaluationPane({ active }: { active: boolean }) {
+type ReplayAction = (sessionId: string) => void;
+
+export function EvaluationPane({ active, renderReplay }: {
+  active: boolean; renderReplay: (sessionId: string, onClose: () => void) => ReactNode;
+}) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsRevision, setSettingsRevision] = useState(0);
   const [screen, setScreen] = useState<EvaluationScreen>('report');
   const [batchId, selectBatch] = useSelection('evaluation-batch');
   const [criteria, setCriteria] = useState(emptyFilters);
   const [expanded, setExpanded] = useState<number>();
+  const [replaySession, setReplaySession] = useState<string>();
   const data = useEvaluation(active, batchId, expanded);
   const selected = data.batches?.batches.find((batch) => batch.batchId === batchId);
   const report = data.report?.batch.batchId === batchId ? data.report : undefined;
   const reportError = data.reportError?.batchId === batchId ? data.reportError.message : undefined;
   const detail = data.detail?.batchId === batchId && data.detail.question.questionId === expanded ? data.detail : undefined;
   const detailError = data.detailError?.batchId === batchId && data.detailError.questionId === expanded ? data.detailError.message : undefined;
+  const replayAvailable = active && !settingsOpen && !!replaySession && (detail?.answer?.sessionId === replaySession ||
+    detail?.attempts.some(({ evidence }) => evidence?.sessionId === replaySession));
+  useEffect(() => {
+    if (!replayAvailable) setReplaySession(undefined);
+  }, [replayAvailable]);
   function chooseBatch(id: string) {
     if (id === batchId) return;
     selectBatch(id);
@@ -175,14 +185,15 @@ export function EvaluationPane({ active }: { active: boolean }) {
     {selected && !report && !(reportError || data.listError) && <p className="sw-loading" role="status">正在读取批次报告…</p>}
     {reportError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{reportError}</p>}
     {selected && report && selected.controlState !== 'preparing' && <Report report={report} criteria={criteria} onFilter={setCriteria} expanded={expanded}
-      onExpand={setExpanded} detail={detail} detailError={detailError} retry={data.retry} />}
+      onExpand={setExpanded} detail={detail} detailError={detailError} retry={data.retry} onReplay={setReplaySession} />}
     </div>
+    {replayAvailable && renderReplay(replaySession, () => setReplaySession(undefined))}
   </section>;
 }
 
-function Report({ report, criteria, onFilter, expanded, onExpand, detail, detailError, retry }: {
+function Report({ report, criteria, onFilter, expanded, onExpand, detail, detailError, retry, onReplay }: {
   report: EvaluationReport; criteria: typeof emptyFilters; onFilter: (criteria: typeof emptyFilters) => void;
-  expanded?: number; onExpand: (id?: number) => void; detail?: EvaluationQuestion; detailError?: string; retry: () => void;
+  expanded?: number; onExpand: (id?: number) => void; detail?: EvaluationQuestion; detailError?: string; retry: () => void; onReplay: ReplayAction;
 }) {
   const { rows, summary } = report;
   const visible = rows.filter((row) => filterKeys.every((key) => !criteria[key] || filters[key].value(row) === criteria[key]));
@@ -243,7 +254,7 @@ function Report({ report, criteria, onFilter, expanded, onExpand, detail, detail
                   {detailError && <p className="sw-error" role="alert">{detail && '上次详情已过时。'}{detailError}{' '}
                     <Button size="sm" variant="outline" onClick={retry}>重试详情</Button></p>}
                   {!detail && !detailError && <p className="sw-loading" role="status">正在读取题目详情…</p>}
-                  {detail && <Question detail={detail} />}
+                  {detail && <Question detail={detail} onReplay={onReplay} />}
                 </div>
               </td></tr>}
             </Fragment>;
@@ -253,21 +264,19 @@ function Report({ report, criteria, onFilter, expanded, onExpand, detail, detail
   </>;
 }
 
-function Evidence({ evidence }: { evidence: EvaluationEvidence }) {
-  const { usage, tools, diagnostic } = evidence;
+function Evidence({ evidence, onReplay }: { evidence: EvaluationEvidence; onReplay: ReplayAction }) {
+  const { usage, diagnostic, sessionId } = evidence;
   return <>
     {diagnostic && <p>{diagnostic}</p>}
     <p>Token 输入 {count(usage.input)} · 输出 {count(usage.output)}
       {usage.cacheApplicable && <> · 缓存创建 {count(usage.cacheCreation)} · 缓存读取 {count(usage.cacheRead)}</>}</p>
     <p>用量上报 {count(usage.requestsWithUsage)} / {count(usage.requests)} 次请求</p>
-    {tools.length ? <ol className="sw-eval-tools">{tools.map((tool, index) => <li key={index}>
-      <code>{tool.name}</code> · {tool.status ?? missing}
-      {tool.arguments && <pre>{JSON.stringify(tool.arguments, null, 2)}</pre>}
-    </li>)}</ol> : <p>未记录工具调用</p>}
+    {sessionId ? <Button type="button" size="sm" variant="outline" onClick={() => onReplay(sessionId)}>打开原生会话</Button> :
+      <p>未记录答题过程。</p>}
   </>;
 }
 
-function Question({ detail }: { detail: EvaluationQuestion }) {
+function Question({ detail, onReplay }: { detail: EvaluationQuestion; onReplay: ReplayAction }) {
   const { question, answer, result, attempts } = detail;
   return <>
     <h4>题目 #{question.questionId}</h4>
@@ -282,18 +291,16 @@ function Question({ detail }: { detail: EvaluationQuestion }) {
         {question.targetDiscoveryId && <p><code>{question.targetDiscoveryId}</code></p>}
         <pre>{question.referenceSql}</pre></section>
     </div>
-    <h5>答题与工具轨迹</h5>
+    <h5>答题过程与用量</h5>
     <p>答题耗时 {elapsed(answer?.durationMs)}{answer?.startedAt && <> · {date(answer.startedAt)} → {date(answer.endedAt)}</>}</p>
-    {answer ? <><Evidence evidence={answer} />
-      {answer.text && <details><summary>原始回答</summary><pre>{answer.text}</pre></details>}</> : <p>预测尚未保存。</p>}
+    {answer ? <Evidence evidence={answer} onReplay={onReplay} /> : <p>预测尚未保存。</p>}
     <h5>尝试记录</h5>
     {attempts.length ? <ol className="sw-eval-attempts">{attempts.map((attempt) => <li key={attempt.number}>
       <strong>尝试 {attempt.number} · {attempt.kind === 'score' ? '补评分' : '答题'}</strong>
       <p>{attempt.status ? attemptStates[attempt.status] : '尚无结束记录'}{attempt.stage && <> · {stages[attempt.stage]}</>}
         {attempt.code && <> · <code>{attempt.code}</code></>}</p>
       <p>{date(attempt.startedAt)}{attempt.endedAt && <> → {date(attempt.endedAt)} · {elapsed(attempt.durationMs)}</>}</p>
-      {attempt.evidence && <Evidence evidence={attempt.evidence} />}
-      {attempt.text && <details><summary>原始回答</summary><pre>{attempt.text}</pre></details>}
+      {attempt.evidence && <Evidence evidence={attempt.evidence} onReplay={onReplay} />}
     </li>)}</ol> : <p>尚无尝试</p>}
   </>;
 }

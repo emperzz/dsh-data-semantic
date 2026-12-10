@@ -30,8 +30,13 @@
 .sw-eval-detail :is(p, h4, h5, details) { margin-block: 6px; }
 .sw-eval-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-block: 12px; }
 .sw-eval-detail pre { margin: 6px 0; padding: 8px; border: 1px solid var(--sw-border); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.sw-eval-attempts, .sw-eval-tools { padding-inline-start: 1.25rem; margin-block: 6px; }
+.sw-eval-attempts { padding-inline-start: 1.25rem; margin-block: 6px; }
 .sw-eval-attempts > li + li { margin-top: 10px; }
+.sw-eval-replay { width: min(64rem, calc(100vw - 2rem)); max-width: none; }
+.sw-eval-replay-content { height: min(72vh, 44rem); min-height: 0; display: flex; flex-direction: column; }
+.sw-eval-replay-content > :last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.sw-eval-replay-view { flex: 1; min-height: 0; display: flex; }
+.sw-eval-replay :is([data-conversation-region="composer"], [data-turn-tail] [data-clock="end"] button) { display: none; }
 .sw-eval-controls { display: grid; gap: 12px; margin-bottom: 12px; }
 .sw-eval-action-bar, .sw-eval-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .sw-eval-action-bar { justify-content: space-between; }
