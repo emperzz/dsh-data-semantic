@@ -85,13 +85,15 @@ test('reads exact tables, views, columns, primary and foreign keys and preserves
     SELECT "Order #" AS "duplicate", "Region Label" AS "duplicate", x'001eff', NULL FROM rows; /* end */`);
   assert.deepEqual(result, { columns: ['duplicate', 'duplicate', "x'001eff'", 'NULL'], rows: [
     [{ type: 'integer', value: '9007199254740993' }, 'CA', { type: 'blob', hex: '001eff' }, null],
-  ], truncated: false });
+  ], returned_rows: 1, truncated: false });
   assert.deepEqual(await sources.query(id, 'SELECT "Order #" FROM "Sales Data" WHERE 0'),
-    { columns: ['Order #'], rows: [], truncated: false });
+    { columns: ['Order #'], rows: [], returned_rows: 0, truncated: false });
   assert.deepEqual(await sources.query(id, 'VALUES (1),(2)', { maxRows: 1 }),
-    { columns: ['column1'], rows: [[1]], truncated: true });
-  assert.equal((await sources.query(id, 'VALUES (1)', { maxRows: 1 })).truncated, false);
-  assert.equal((await sources.query(id, 'SELECT randomblob(1048576)')).truncated, true);
+    { columns: ['column1'], rows: [[1]], returned_rows: 1, truncated: true, truncation_reason: 'row_limit' });
+  assert.deepEqual(await sources.query(id, 'VALUES (1)', { maxRows: 1 }),
+    { columns: ['column1'], rows: [[1]], returned_rows: 1, truncated: false });
+  assert.deepEqual(await sources.query(id, 'SELECT randomblob(1048576) AS payload'),
+    { columns: ['payload'], rows: [], returned_rows: 0, truncated: true, truncation_reason: 'byte_limit' });
   assert.deepEqual((await sources.query(id, 'WITH RECURSIVE x(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM x WHERE n < 3) SELECT count(*) FROM x')).rows, [[3]]);
 });
 

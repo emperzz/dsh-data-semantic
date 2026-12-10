@@ -61,7 +61,7 @@ export function sqliteTools(sources: SQLiteSources) {
       'Read ordinary tables and views, declared column names and types, primary key positions, and foreign key mappings for one configured SQLite database.',
       { database_id }, ({ database_id }, signal) => sources.metadata(database_id, signal)),
     sqliteTool('query_sqlite', '查询 SQLite',
-      'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. Returns ordered columns and rows, with a truncated flag when a result limit is reached.',
+      'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. Returns ordered columns and rows. returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.',
       { database_id, sql: { type: 'string', required: true, description: 'One read-only SQLite query.' },
         max_rows: { type: 'integer', description: 'Maximum number of rows, from 1 to 500. Defaults to 100.' } },
       ({ database_id, sql, max_rows }, signal) => sources.query(database_id, sql, { maxRows: max_rows, signal })),

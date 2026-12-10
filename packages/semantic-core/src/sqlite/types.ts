@@ -25,7 +25,10 @@ export type SQLiteRelation = {
 export type SQLiteMetadata = { relations: SQLiteRelation[] };
 export type SQLiteValue = null | number | string |
   { type: 'integer' | 'real'; value: string } | { type: 'blob'; hex: string };
-export type SQLiteResult = { columns: string[]; rows: SQLiteValue[][]; truncated: boolean };
+export type SQLiteResult = { columns: string[]; rows: SQLiteValue[][]; returned_rows: number } & (
+  { truncated: false; truncation_reason?: never } |
+  { truncated: true; truncation_reason: 'row_limit' | 'byte_limit' }
+);
 
 export const sqliteLimits = { sqlLength: 20_000, defaultRows: 100, maxRows: 500, resultBytes: 1024 * 1024 };
 export const sqliteComparisonLimits = { timeoutMs: 30_000, maxRows: 1_000_000, resultBytes: 32 * 1024 * 1024 };

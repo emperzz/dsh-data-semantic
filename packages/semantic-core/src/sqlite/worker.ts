@@ -117,13 +117,17 @@ function readQuery(statement: StatementSync, maxRows: number): SQLiteResult {
   let bytes = Buffer.byteLength(JSON.stringify(columns));
   if (bytes > sqliteLimits.resultBytes) throw new SQLiteSourceError(422, 'SQLite 查询的结果列超过体积上限。');
   for (const values of statement.iterate() as unknown as Iterable<SQLOutputValue[]>) {
-    if (rows.length === maxRows) return { columns, rows, truncated: true };
+    if (rows.length === maxRows) {
+      return { returned_rows: rows.length, truncated: true, truncation_reason: 'row_limit', columns, rows };
+    }
     const row = values.map(resultValue);
     bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
-    if (bytes > sqliteLimits.resultBytes) return { columns, rows, truncated: true };
+    if (bytes > sqliteLimits.resultBytes) {
+      return { returned_rows: rows.length, truncated: true, truncation_reason: 'byte_limit', columns, rows };
+    }
     rows.push(row);
   }
-  return { columns, rows, truncated: false };
+  return { returned_rows: rows.length, truncated: false, columns, rows };
 }
 
 function run({ path, snapshot, read }: SQLiteWorkerRequest): SQLiteWorkerResult {

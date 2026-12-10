@@ -92,7 +92,8 @@ test('locked DSH configures and reloads SQLite, reads schema and SQL, and shares
     const session = await readSession();
     const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
     args['sqlite-schema'] = { database_id: databaseId };
-    args['sqlite-query'] = { database_id: databaseId, sql: 'SELECT "Label" FROM "Source Name"' };
+    args['sqlite-query'] = { database_id: databaseId,
+      sql: 'SELECT "Label" FROM "Source Name" UNION ALL SELECT \'South\' ORDER BY 1', max_rows: 1 };
     let turn = 0;
     for (const [key, proof] of [['sqlite-list', /north\/sales/u], ['sqlite-schema', /Region Label/u], ['sqlite-query', /North/u]]) {
       await composer.fill(key);
@@ -102,6 +103,11 @@ test('locked DSH configures and reloads SQLite, reads schema and SQL, and shares
       assert.ok(block, key);
       assert.equal(Boolean(block.is_error), false, JSON.stringify(block.content));
       assert.match(JSON.stringify(block.content), proof);
+      if (key === 'sqlite-query') {
+        const content = typeof block.content === 'string' ? block.content : block.content[0].text;
+        assert.deepEqual(JSON.parse(content), { columns: ['Label'], rows: [['North']],
+          returned_rows: 1, truncated: true, truncation_reason: 'row_limit' });
+      }
       assert.equal(await readSession(), session);
     }
     assert.deepEqual(model.errors, []);
