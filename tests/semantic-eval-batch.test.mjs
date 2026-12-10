@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { createBatch, readBatch, regradeBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
+import { answerContract } from '../packages/semantic-eval/src/model-gateway.ts';
 import { showResult } from '../packages/semantic-eval/src/run.ts';
 
 const model = { protocol: 'anthropic', name: 'fixture', endpoint: 'https://model.invalid/v1/messages' };
@@ -38,7 +39,8 @@ function complete(input, index, sql = 'SELECT value FROM sample') {
   assert.equal(input.paths.length, 11);
   assert.match(input.question, /^Question \d/u);
   const database = input.paths.find(({ path }) => path === `db${index}/db${index}.sqlite`);
-  return { status: 'completed', text: JSON.stringify({ database_id: database.id, sql }),
+  const submission = { database_id: database.id, sql };
+  return { status: 'completed', text: JSON.stringify(submission), submission,
     evidence: { session_id: `session-${index}`, tool_calls: [
       { name: 'list_sqlite_databases', status: 'completed' },
       { name: 'query_sqlite', call_id: `query-${index}`, status: 'completed', arguments: { database_id: database.id, sql } },
@@ -74,6 +76,22 @@ test('a fixed batch stops at a question boundary and resumes without rerunning a
   assert.equal(JSON.parse(await readFile(join(regraded, 'run.json'), 'utf8')).regraded_from, await realpath(options.run));
 });
 
+test('a v3 batch passes its pinned legacy protocol to the answerer and records it on resume', async (t) => {
+  const options = await fixture(t, [37]);
+  await createBatch(options);
+  const manifestPath = join(options.run, 'batch.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  const version = 'bird-sqlite-v3';
+  await writeFile(manifestPath, JSON.stringify({ ...manifest, prompt: { version, text: answerContract(version).prompt } }));
+  await runBatch(options.run, async (input) => {
+    assert.equal(input.promptVersion, version);
+    return complete(input, 0);
+  });
+  const [{ answer, result }] = readBatch(options.run).items;
+  assert.equal(answer.prompt_version, version);
+  assert.equal(result.ex, 1);
+});
+
 test('an exited writer leaves its prediction recoverable and a fully generated score is only published once', async (t) => {
   const options = await fixture(t, [37]);
   await createBatch(options);
@@ -85,7 +103,7 @@ test('an exited writer leaves its prediction recoverable and a fully generated s
       import { scoreAnswer } from ${JSON.stringify(scoreModule)};
       await runBatch(process.argv[1], async ({ paths }) => {
         const args = { database_id: paths[0].id, sql: 'SELECT value FROM sample' };
-        return { status: 'completed', text: JSON.stringify(args), evidence: { tool_calls: [
+        return { status: 'completed', text: JSON.stringify(args), submission: args, evidence: { tool_calls: [
           { name: 'query_sqlite', call_id: 'query-1', status: 'completed', arguments: args },
         ] } };
       }, { score: async (...args) => {

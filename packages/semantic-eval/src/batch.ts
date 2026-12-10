@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
 import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
-import { describeModel, prompt, promptVersion, type ModelDescriptor } from './model-gateway.ts';
+import { answerContract, describeModel, prompt, promptVersion, type ModelDescriptor } from './model-gateway.ts';
 import { scoreRun, scorer, discoverDatabases, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
 import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion, stageSnapshot,
@@ -349,7 +349,8 @@ export async function runBatch(run: string, answerer: Answerer,
   if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('处理上限须为正整数。');
   run = realpathSync.native(run);
   const plan = readPlan(run);
-  if (plan.prompt.version !== promptVersion || plan.prompt.text !== prompt || JSON.stringify(plan.scorer) !== JSON.stringify(scorer)) {
+  const contract = answerContract(plan.prompt.version);
+  if (!contract || contract.prompt !== plan.prompt.text || JSON.stringify(plan.scorer) !== JSON.stringify(scorer)) {
     throw new BatchExecutionError('runtime_mismatch', '批次指令或评分版本与当前版本不符，请使用创建时的版本续跑。');
   }
   const lock = withWriterLock(run);
@@ -400,7 +401,7 @@ export async function runBatch(run: string, answerer: Answerer,
           const captured = await captureAnswer(question.question, grading, {
             dataset: plan.source.dataset, source: plan.source.databases, score: directory, batch: run,
             ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
-          }, answerer);
+          }, answerer, plan.prompt.version);
           if (!('scoring_submission' in captured)) {
             const { status, code, evidence } = captured;
             const text = 'text' in captured ? captured.text : undefined;

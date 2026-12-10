@@ -1,4 +1,5 @@
-import { isRecord } from './bird.ts';
+import { isRecord, submission } from './bird.ts';
+import { queryReference } from '../headless/query-reference.ts';
 import { type Protocol } from './model-gateway.ts';
 
 function tokenCount(value: unknown): number | undefined {
@@ -49,6 +50,24 @@ export function streamUsage(protocol: Protocol) {
 }
 
 type ToolArguments = { database_id?: string; sql?: string; max_rows?: number };
+type ObservedCall = { name: string; call_id: string; status?: string; arguments?: unknown };
+
+export function submittedAnswer(calls: ObservedCall[], key: string) {
+  const accepted = calls.filter(({ name, status }) => name === 'submit_answer' && status === 'completed');
+  if (accepted.length !== 1) return null;
+  const [submit] = accepted;
+  if (calls.filter(({ call_id }) => call_id === submit.call_id).length !== 1) return null;
+  const args = submit.arguments;
+  if (!isRecord(args) || Object.keys(args).length !== 1) return null;
+  if (args.abstain === true) return { abstain: true } as const;
+  if (typeof args.query_ref !== 'string' || !args.query_ref) return null;
+  const matching = calls.filter(({ call_id }) => queryReference(key, call_id) === args.query_ref);
+  if (matching.length !== 1) return null;
+  const [query] = matching;
+  if (query.name !== 'query_sqlite' || query.status !== 'completed' || calls.indexOf(query) >= calls.indexOf(submit) ||
+      !isRecord(query.arguments)) return null;
+  return submission({ database_id: query.arguments.database_id, sql: query.arguments.sql }) ?? null;
+}
 
 export function observedSuccessfulQuery(calls: unknown, databaseId: string, sql: string): boolean {
   if (!Array.isArray(calls)) return false;

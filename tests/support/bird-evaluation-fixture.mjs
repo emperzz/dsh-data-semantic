@@ -29,7 +29,7 @@ export function fixtureAnswer({ paths }, { sql = 'SELECT value FROM sample' } = 
   const args = { database_id: paths.find(({ path }) => path === 'db0/db0.sqlite').id, sql };
   const text = JSON.stringify(args);
   return {
-    status: 'completed', text,
+    status: 'completed', text, submission: args,
     evidence: { protocol: 'anthropic', model_requests: 1, usage: { input_tokens: 0, requests_with_usage: 1 },
       upstream_response: 'SENTINEL-CREDENTIAL', privatePaths: 'C:\\private\\SENTINEL-PATH',
       tool_calls: [

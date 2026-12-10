@@ -567,7 +567,7 @@ test('regrading uses exactly the published predictions at acceptance and retains
   const batch = await prepared(f);
   const { jobs, runRoot } = f;
   const run = jobs.batchPath(batch.id);
-  const submission = async () => ({ status: 'completed', text: '{"abstain":true}', evidence: {} });
+  const submission = async () => ({ status: 'completed', text: '', submission: { abstain: true }, evidence: {} });
   assert.throws(() => jobs.regrade(batch.id, randomUUID(), () => ({ source: run, ids: [] })), { code: 'no_predictions' });
   await runBatch(run, submission, { limit: 1 });
   await rm(f.dataset);

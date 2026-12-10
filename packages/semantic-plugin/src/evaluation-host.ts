@@ -14,7 +14,7 @@ const discoveryId = /^[0-9a-f]{32}:[^/\\:\0]+\/[^/\\:\0]+\.sqlite$/u;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const unavailable = '批次缺失、尚未发布，或记录格式不受支持。';
 const moved = '批次位置与原快照映射不匹配。';
-const toolNames = new Set(['list_sqlite_databases', 'get_sqlite_schema', 'query_sqlite']);
+const toolNames = new Set(['list_sqlite_databases', 'get_sqlite_schema', 'query_sqlite', 'submit_answer']);
 const toolStatuses = new Set(['completed', 'failed', 'error', 'rejected', 'cancelled', 'aborted', 'interrupted', 'pending', 'running']);
 const secretKey = /(?:authorization|credential|api[_-]?key|password|secret|access[_-]?token|private[_-]?paths?|upstream[_-]?response)/iu;
 

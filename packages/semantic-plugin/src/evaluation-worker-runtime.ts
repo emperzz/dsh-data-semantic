@@ -172,7 +172,7 @@ export function serveEvaluationWorker({
           blocked = 'orphan_unconfirmed';
           return { status: 'host_error', code: blocked, evidence: {} };
         }
-        const local = await image().catch(() => undefined);
+        const local = await image(runtime.image.tag).catch(() => undefined);
         if (local?.id !== runtime.image.id || local.tag !== runtime.image.tag) blocked = 'image_unavailable';
         if (blocked) return { status: 'host_error', code: blocked, evidence: {} };
         let model;

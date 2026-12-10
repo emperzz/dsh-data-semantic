@@ -11,5 +11,6 @@ COPY packages/semantic-core/schema packages/semantic-core/schema
 COPY packages/semantic-plugin/src/sqlite-host.ts packages/semantic-plugin/src/sqlite-host.ts
 COPY packages/semantic-eval/headless/*.mjs packages/semantic-eval/headless/
 COPY packages/semantic-eval/headless/sqlite.ts packages/semantic-eval/headless/sqlite.ts
+COPY packages/semantic-eval/headless/query-reference.ts packages/semantic-eval/headless/query-reference.ts
 USER 65532:65532
 ENTRYPOINT ["node", "/runtime/packages/semantic-eval/headless/runner.mjs"]

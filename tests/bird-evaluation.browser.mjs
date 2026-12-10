@@ -43,7 +43,8 @@ async function controlledBirdModel(directory, questions) {
       const raw = Buffer.concat(chunks).toString();
       assert.doesNotMatch(raw, /private evidence|reference SQL|SELECT value FROM sample/u);
       const { messages, tools } = JSON.parse(raw);
-      assert.deepEqual(tools.map(({ function: tool }) => tool.name).sort(), ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite']);
+      assert.deepEqual(tools.map(({ function: tool }) => tool.name).sort(),
+        ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite', 'submit_answer']);
       const questionId = Number(messages[1].content.split(' ').at(-1));
       counts.set(questionId, (counts.get(questionId) ?? 0) + 1);
       const step = (messages.length - 2) / 2;
@@ -59,7 +60,6 @@ async function controlledBirdModel(directory, questions) {
       assert.ok(db);
       const sql = 'SELECT DISTINCT value FROM sample';
       let delta;
-      let finish = 'tool_calls';
       if (step === 0) delta = tool('list_sqlite_databases', {});
       if (step === 1) {
         const latest = JSON.parse(messages.at(-1).content);
@@ -68,16 +68,15 @@ async function controlledBirdModel(directory, questions) {
         delta = tool('query_sqlite', { database_id: database.id, sql });
       }
       if (step === 2) {
-        assert.deepEqual(JSON.parse(messages.at(-1).content).rows, [[Number(db.slice(2))]]);
-        const args = JSON.parse(messages.at(-2).tool_calls[0].function.arguments);
-        delta = { content: JSON.stringify(args) };
-        finish = 'stop';
+        const latest = JSON.parse(messages.at(-1).content);
+        assert.deepEqual(latest.rows, [[Number(db.slice(2))]]);
+        delta = tool('submit_answer', { query_ref: latest.query_ref });
       }
       assert.ok(delta);
       const event = (data, finish_reason) => JSON.stringify({ id: 'synthetic-turn', model: 'synthetic',
         object: 'chat.completion.chunk', created: 1, choices: [{ index: 0, delta: data, finish_reason }] });
       response.writeHead(200, { 'content-type': 'text/event-stream' });
-      response.end('data: ' + event(delta, null) + '\n\ndata: ' + event({}, finish) + '\n\ndata: [DONE]\n\n');
+      response.end('data: ' + event(delta, null) + '\n\ndata: ' + event({}, 'tool_calls') + '\n\ndata: [DONE]\n\n');
     } catch (error) {
       errors.push(error);
       response.writeHead(500).end();

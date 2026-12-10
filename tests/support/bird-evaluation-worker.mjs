@@ -52,7 +52,7 @@ serveEvaluationWorker({
     const wrong = await exists('wrong-database-' + id);
     const database = paths.find(({ path }) => path.startsWith(id === 37 && !wrong ? 'db0/' : 'db1/'));
     const args = { database_id: database.id, sql: 'SELECT value FROM sample' };
-    return { status: 'completed', text: JSON.stringify(args), evidence: {
+    return { status: 'completed', text: JSON.stringify(args), submission: args, evidence: {
       tool_calls: [{ name: 'query_sqlite', call_id: 'synthetic', status: 'completed', arguments: args }],
     } };
   },

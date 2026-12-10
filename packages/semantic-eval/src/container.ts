@@ -1,14 +1,14 @@
 import { execFile, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { isRecord } from './bird.ts';
-import { checkModelRequest, maxRequestBytes, maxResponseBytes, prompt, toolNames, type Model } from './model-gateway.ts';
+import { answerContract, checkModelRequest, maxRequestBytes, maxResponseBytes, type Model } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
-import { observeToolArguments, streamUsage } from './telemetry.ts';
+import { observeToolArguments, streamUsage, submittedAnswer } from './telemetry.ts';
 
-const defaultImage = 'dsh-semantic-eval-bird:0.2.2-rc.5';
+const defaultImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-v4';
 const timeoutMs = 300_000;
 const maxRequests = 24;
 const ownerLabel = 'dsh.semantic-eval.attempt';
@@ -55,13 +55,13 @@ function validateProbe(event: Record<string, unknown>, input: AnswerInput, priva
       found.filter((entry: unknown) => isRecord(entry) && entry.path === path && entry.id === id).length === 1);
 }
 
-export async function localAnswerImage() {
+export async function localAnswerImage(tag = defaultImage) {
   try {
-    const { stdout } = await promisify(execFile)('docker', ['image', 'inspect', '--format', '{{.Id}}', defaultImage],
+    const { stdout } = await promisify(execFile)('docker', ['image', 'inspect', '--format', '{{.Id}}', '--', tag],
       { windowsHide: true, timeout: 8000 });
-    return { tag: defaultImage, id: stdout.trim() };
+    return { tag, id: stdout.trim() };
   } catch {
-    throw new Error(`无法读取本地答题镜像 ${defaultImage}。`);
+    throw new Error(`无法读取本地答题镜像 ${tag}。`);
   }
 }
 
@@ -111,6 +111,9 @@ export async function retireAnswerContainer(identity: AnswerContainerIdentity): 
 
 export async function answerInContainer(input: AnswerInput, model: Model, requestModel: typeof fetch = fetch,
   image = defaultImage, identity?: AnswerContainerIdentity): Promise<AnswerOutcome> {
+  const contract = answerContract(input.promptVersion);
+  if (!contract) return { status: 'host_error', code: 'model_system_prompt', evidence: {} };
+  const queryRefKey = contract.structured ? randomBytes(32).toString('hex') : undefined;
   const name = identity?.name ?? ('bird-eval-' + randomUUID());
   const privatePaths = privateProbes(input);
   const deadline = AbortSignal.timeout(timeoutMs);
@@ -150,7 +153,7 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
   });
 
   const evidence: Record<string, unknown> = { image, model: model.name, protocol: model.protocol, model_origin: model.url.origin };
-  const calls: { name: string; call_id: string; status?: string }[] = [];
+  const calls: Parameters<typeof submittedAnswer>[0] = [];
   const modelStatus: number[] = [];
   const argumentsByCall: Parameters<typeof observeToolArguments>[2] = new Map();
   const usage: {
@@ -170,7 +173,7 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
       if (!evidence.access || !session) throw new Error('missing_probe_or_session');
       if (forwarded >= maxRequests || Buffer.byteLength(body) > maxRequestBytes) throw new Error('model_request_limit');
       const payload: unknown = JSON.parse(body);
-      const tools = checkModelRequest(payload, model.protocol, model.name, input.question, forwarded === 0);
+      const tools = checkModelRequest(payload, model.protocol, model.name, input.question, forwarded === 0, contract);
       observeToolArguments(payload, model.protocol, argumentsByCall);
       evidence.declared_tools = tools;
       evidence.question_only_verified = true;
@@ -223,7 +226,7 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
   }
 
   try {
-    await send({ question: input.question, model: model.name, protocol: model.protocol, prompt, privatePaths });
+    await send({ question: input.question, model: model.name, protocol: model.protocol, prompt: contract.prompt, privatePaths, queryRefKey });
     for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
       const event: unknown = JSON.parse(line);
       if (!isRecord(event)) throw new Error('runner_event');
@@ -241,8 +244,12 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
           session = event.sessionId;
           break;
         case 'tool_call':
-          if (typeof event.name !== 'string' || !toolNames.includes(event.name) || typeof event.callId !== 'string') throw new Error('tool_call');
-          calls.push({ name: event.name, call_id: event.callId });
+          if (typeof event.name !== 'string' || !contract.toolNames.includes(event.name) || typeof event.callId !== 'string') throw new Error('tool_call');
+          const submitted = isRecord(event.input) ? event.input : undefined;
+          const args = event.name === 'submit_answer' && submitted && Object.keys(submitted).length === 1
+            ? (typeof submitted.query_ref === 'string' && submitted.query_ref.length <= 1024 ? { query_ref: submitted.query_ref } :
+              submitted.abstain === true ? { abstain: true } : undefined) : undefined;
+          calls.push({ name: event.name, call_id: event.callId, ...(args && { arguments: args }) });
           break;
         case 'tool_result': {
           const call = calls.find(({ call_id }) => call_id === event.callId);
@@ -278,7 +285,8 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
   Object.assign(evidence, { session_id: session ?? null, model_requests: forwarded, docker_exit: code,
     dsh_exit: reportedExit ?? null, dsh_reason: completion?.reason ?? null, dsh_error_code: dshCode ?? null });
   evidence.usage = usage;
-  evidence.tool_calls = calls.map((call) => ({ ...call, arguments: argumentsByCall.get(call.call_id) }));
+  const observedCalls = calls.map((call) => ({ ...call, arguments: call.arguments ?? argumentsByCall.get(call.call_id) }));
+  evidence.tool_calls = observedCalls;
   if (deadline.aborted) return { status: 'host_error', code: 'run_timeout', evidence };
   if (processError === 'ENOENT') return { status: 'host_error', code: 'docker_executable_missing', evidence };
   if (code === 125) return { status: 'host_error', code: 'docker_startup', evidence };
@@ -288,7 +296,8 @@ export async function answerInContainer(input: AnswerInput, model: Model, reques
     return { status: 'model_error', code: dshCode, evidence };
   }
   if (code === 0 && reportedExit === 0 && completion?.reason === 'completed' && typeof completion.text === 'string' && forwarded > 0) {
-    return { status: 'completed', text: completion.text, evidence };
+    return { status: 'completed', text: completion.text, evidence,
+      ...(queryRefKey && { submission: submittedAnswer(observedCalls, queryRefKey) }) };
   }
   return { status: 'host_error', code: 'dsh_incomplete', evidence };
 }

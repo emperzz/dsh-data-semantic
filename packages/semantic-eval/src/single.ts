@@ -2,33 +2,38 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { sqliteDiscoveryId } from 'dsh-semantic-core';
 import { loadDataset, submission, type ScoringQuestion, type Submission } from './bird.ts';
-import { promptVersion } from './model-gateway.ts';
+import { answerContract, promptVersion } from './model-gateway.ts';
 import { scoreRun, showResult, validateAnswerSql, writeJson, type Discovery } from './run.ts';
 import { birdDatabases, stageSnapshot } from './snapshot.ts';
 import { observedSuccessfulQuery } from './telemetry.ts';
 
 export const snapshotMount = '/databases';
 export type Candidate = { id: string; path: string };
-export type AnswerInput = { question: string; snapshot: string; paths: Candidate[]; privatePaths: Record<string, string> };
+export type AnswerInput = { question: string; snapshot: string; paths: Candidate[]; privatePaths: Record<string, string>; promptVersion?: string };
 export type AnswerOutcome = { evidence: Record<string, unknown> } & (
-  { status: 'completed'; text: string } | { status: 'host_error' | 'model_error'; code: string }
+  { status: 'completed'; text: string; submission?: Submission | null } | { status: 'host_error' | 'model_error'; code: string }
 );
 export type Answerer = (input: AnswerInput) => Promise<AnswerOutcome>;
 type Options = { dataset: string; dbRoot: string; questionId: string; run: string; ordinaryHome?: string };
 
-export async function captureAnswer(question: string, grading: Discovery, privatePaths: AnswerInput['privatePaths'], answer: Answerer) {
+export async function captureAnswer(question: string, grading: Discovery, privatePaths: AnswerInput['privatePaths'], answer: Answerer,
+  version = promptVersion) {
   const mapping = grading.databases.map(({ path, database_id }) => ({ path, scoring_database_id: database_id,
     answer_database_id: sqliteDiscoveryId({ kind: 'directory', path: snapshotMount }, path) }));
   const started_at = new Date().toISOString();
   const start = performance.now();
-  const outcome = await answer({ question, snapshot: grading.db_root, privatePaths,
+  const outcome = await answer({ question, snapshot: grading.db_root, privatePaths, promptVersion: version,
     paths: mapping.map(({ path, answer_database_id }) => ({ path, id: answer_database_id })) });
   const record = () => ({ started_at, ended_at: new Date().toISOString(), duration_ms: Math.round(performance.now() - start),
-    prompt_version: promptVersion, mapping });
+    prompt_version: version, mapping });
   if (outcome.status !== 'completed') return { ...record(), ...outcome };
 
   let final: Submission | undefined;
-  try { final = submission(JSON.parse(outcome.text)); } catch { /* No JSON submission. */ }
+  if (answerContract(version)?.structured === false) {
+    try { final = submission(JSON.parse(outcome.text)); } catch { /* No legacy JSON submission. */ }
+  } else {
+    final = outcome.submission ?? undefined;
+  }
   let scoringSubmission = final;
   let evidence = outcome.evidence;
   if (final && 'database_id' in final) {

@@ -73,7 +73,7 @@ node packages/semantic-eval/src/cli.ts regrade --from bird-run --run bird-run-re
 从仓库根目录构建答题镜像。需要本机 Docker Linux 容器引擎。Windows 可使用 Docker Desktop 的 Linux 容器模式。
 
 ```powershell
-docker build -t dsh-semantic-eval-bird:0.2.2-rc.5 -f packages/semantic-eval/headless/Dockerfile .
+docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-v4 -f packages/semantic-eval/headless/Dockerfile .
 ```
 
 以下示例使用本地 BIRD Dev 和已配置的 MiniMax 中国区 API key。按需替换数据路径、题号和模型。`--model-url` 填服务完整的流式消息接口，`--model-protocol` 选择 `anthropic` 或 `openai`（Chat Completions）。凭据通过操作者进程的 `BIRD_MODEL_API_KEY` 环境变量提供，也可由该进程用 `--credentials-file` 和 `--credential-ref` 读取现有 DSH 凭据引用。

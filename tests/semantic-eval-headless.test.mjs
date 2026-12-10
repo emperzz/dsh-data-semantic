@@ -5,14 +5,15 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { SQLiteSources } from 'dsh-semantic-core';
+import { queryReference } from '../packages/semantic-eval/headless/query-reference.ts';
 import { answerInContainer } from '../packages/semantic-eval/src/container.ts';
 import { checkModelRequest, prompt } from '../packages/semantic-eval/src/model-gateway.ts';
 import { runSingleQuestion } from '../packages/semantic-eval/src/single.ts';
 import { discoverDatabases, regradeRun, showResult } from '../packages/semantic-eval/src/run.ts';
-import { streamUsage } from '../packages/semantic-eval/src/telemetry.ts';
+import { streamUsage, submittedAnswer } from '../packages/semantic-eval/src/telemetry.ts';
 
 const question = 'What values are in the sample table?';
-const tools = ['list_sqlite_databases', 'get_sqlite_schema', 'query_sqlite'];
+const tools = ['list_sqlite_databases', 'get_sqlite_schema', 'query_sqlite', 'submit_answer'];
 const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'));
 
 function queryCall(database_id, sql, status = 'completed') {
@@ -52,7 +53,7 @@ test('single-question scoring persists the final submission and translates disco
     assert.notEqual(discovery.databases[0].database_id, original.databases[0].database_id);
     const answer = input.paths.find(({ path }) => path === 'db0/db0.sqlite');
     const sql = 'SELECT value FROM sample';
-    return { status: 'completed', text: JSON.stringify({ database_id: answer.id, sql }),
+    return { status: 'completed', text: '', submission: { database_id: answer.id, sql },
       evidence: { tool_calls: [queryCall(answer.id, sql)] } };
   });
   assert.equal(result.status, 'scored');
@@ -71,10 +72,11 @@ test('distinguishes invalid final text, answerer failure, abstention and an unkn
   const fixtureOptions = await fixture(t);
   for (const [name, outcome, status, grade] of [
     ['invalid', { status: 'completed', text: 'I found no answer' }, 'invalid_submission', 'invalid_submission'],
+    ['json-without-tool', { status: 'completed', text: '{"abstain":true}' }, 'invalid_submission', 'invalid_submission'],
     ['model', { status: 'model_error', code: 'http_429' }, 'model_error', undefined],
     ['host', { status: 'host_error', code: 'isolation' }, 'host_error', undefined],
-    ['abstain', { status: 'completed', text: '{"abstain":true}' }, 'scored', 'abstained'],
-    ['unknown', { status: 'completed', text: '{"database_id":"unknown","sql":"SELECT 1"}' }, 'invalid_submission', 'invalid_submission'],
+    ['abstain', { status: 'completed', text: '', submission: { abstain: true } }, 'scored', 'abstained'],
+    ['unknown', { status: 'completed', text: '', submission: { database_id: 'unknown', sql: 'SELECT 1' } }, 'invalid_submission', 'invalid_submission'],
   ]) {
     const run = join(fixtureOptions.directory, name);
     const result = await runSingleQuestion({ ...fixtureOptions, run }, async () => ({ ...outcome, evidence: {} }));
@@ -100,7 +102,7 @@ test('the final SQL and database must match one successful query in the session'
           'failed-trial': [queryCall(first.id, sql, 'error')],
           'duplicate-call-id': [successful, queryCall(first.id, 'SELECT 1')],
         };
-        return { status: 'completed', text: JSON.stringify({ database_id: first.id, sql }),
+        return { status: 'completed', text: JSON.stringify({ database_id: first.id, sql }), submission: { database_id: first.id, sql },
           evidence: { tool_calls: traces[name] } };
       });
       assert.equal(result.status, 'invalid_submission');
@@ -127,7 +129,7 @@ test('a successful preview cannot publish SQL that fails later in execution', as
     const { rows, truncated } = await sources.query(databases.find(({ path }) => path === first.path).id, sql);
     assert.equal(rows.length, 100);
     assert.equal(truncated, true);
-    return { status: 'completed', text: JSON.stringify({ database_id: first.id, sql }),
+    return { status: 'completed', text: '', submission: { database_id: first.id, sql },
       evidence: { tool_calls: [queryCall(first.id, sql)] } };
   });
   assert.equal(result.status, 'invalid_submission');
@@ -142,7 +144,7 @@ test('a successfully executed empty result can still be submitted as SQL', async
   const run = join(options.directory, 'empty');
   const sql = 'SELECT value FROM sample WHERE value = -1';
   const result = await runSingleQuestion({ ...options, run }, async ({ paths: [first] }) => ({
-    status: 'completed', text: JSON.stringify({ database_id: first.id, sql }), evidence: { tool_calls: [queryCall(first.id, sql)] },
+    status: 'completed', text: '', submission: { database_id: first.id, sql }, evidence: { tool_calls: [queryCall(first.id, sql)] },
   }));
   assert.equal(result.status, 'scored');
   assert.equal((await readJson(join(run, 'answer.json'))).evidence.sql_validation.status, 'verified');
@@ -154,7 +156,7 @@ test('retains the submitted answer when the scorer cannot create its output dire
   const run = join(fixtureOptions.directory, 'interrupted-score');
   const result = await runSingleQuestion({ ...fixtureOptions, run }, async () => {
     await mkdir(join(run, 'score'));
-    return { status: 'completed', text: '{"abstain":true}', evidence: {} };
+    return { status: 'completed', text: '', submission: { abstain: true }, evidence: {} };
   });
   assert.equal(result.status, 'host_error');
   assert.equal((await readJson(join(run, 'scoring-error.json'))).stage, 'score');
@@ -174,6 +176,19 @@ test('checks the wire payload for both provider protocols before forwarding', ()
     assert.throws(() => checkModelRequest({ ...payload, tools: [] }, protocol, model, question, true), /tools/u);
     assert.throws(() => checkModelRequest({ ...payload, messages: [...messages, { role: 'user', content: 'private' }] },
       protocol, model, question, true), /messages/u);
+  }
+});
+
+test('only a completed submit can choose an earlier successful query in the same trace', () => {
+  const query = queryCall('discovered-id', 'SELECT 1');
+  const key = 'test-session';
+  const submit = { name: 'submit_answer', call_id: 'submit-1', status: 'completed', arguments: { query_ref: queryReference(key, 'query-1') } };
+  assert.deepEqual(submittedAnswer([query, submit], key), { database_id: 'discovered-id', sql: 'SELECT 1' });
+  assert.equal(submittedAnswer([query, submit], 'other-session'), null);
+  assert.equal(submittedAnswer([query, { ...submit, arguments: { query_ref: 'query-1' } }], key), null);
+  for (const calls of [[query], [submit], [submit, query], [query, query, submit], [query, submit, submit],
+    [{ ...query, status: 'error' }, submit], [query, { ...submit, status: 'error' }]]) {
+    assert.equal(submittedAnswer(calls, key), null);
   }
 });
 
@@ -200,6 +215,7 @@ test('real restricted DSH routes only SQLite tools to a deterministic model and 
   const run = join(fixtureOptions.directory, 'docker');
   const model = { protocol: 'openai', name: 'synthetic', url: new URL('https://model.invalid/chat/completions'), key: 'fixture-key' };
   let observation;
+  let queryRef;
   let count = 0;
   const result = await runSingleQuestion({ ...fixtureOptions, run }, (input) => answerInContainer(input, model, async (url, init) => {
     assert.equal(url.href, model.url.href);
@@ -222,7 +238,9 @@ test('real restricted DSH routes only SQLite tools to a deterministic model and 
       return call('query_sqlite', { database_id: observation.id, sql: 'SELECT DISTINCT value FROM sample' });
     }
     assert.deepEqual(latest.rows, [[0]]);
-    return streamResponse({ content: JSON.stringify({ database_id: observation.id, sql: 'SELECT DISTINCT value FROM sample' }) }, 'stop');
+    assert.match(latest.query_ref, /^[a-f0-9]{64}$/u);
+    queryRef = latest.query_ref;
+    return call('submit_answer', { query_ref: queryRef });
   }));
   const saved = await readJson(join(run, 'answer.json'));
   assert.equal(result.status, 'scored', JSON.stringify({ status: saved.status, code: saved.code, evidence: saved.evidence }));
@@ -232,7 +250,8 @@ test('real restricted DSH routes only SQLite tools to a deterministic model and 
   assert.equal(saved.evidence.access.loopback_only, true);
   assert.equal(saved.evidence.question_only_verified, true);
   assert.deepEqual(saved.evidence.tool_calls.map(({ name, status }) => [name, status]), tools.map((tool) => [tool, 'completed']));
-  assert.deepEqual(saved.evidence.tool_calls.at(-1).arguments, { database_id: observation.id, sql: 'SELECT DISTINCT value FROM sample' });
+  assert.deepEqual(saved.evidence.tool_calls.at(-2).arguments, { database_id: observation.id, sql: 'SELECT DISTINCT value FROM sample' });
+  assert.deepEqual(saved.evidence.tool_calls.at(-1).arguments, { query_ref: queryRef });
   assert.deepEqual(saved.evidence.sql_validation, { status: 'verified' });
   assert.deepEqual(saved.evidence.usage, { input_tokens: null, output_tokens: null, requests_with_usage: 0 });
   assert.ok(!JSON.stringify(saved).includes(model.key));
@@ -241,7 +260,26 @@ test('real restricted DSH routes only SQLite tools to a deterministic model and 
   const untested = await runSingleQuestion({ ...fixtureOptions, run: untestedRun }, (input) => answerInContainer(input, model,
     async () => streamResponse({ content: JSON.stringify({ database_id: input.paths[0].id, sql: 'SELECT 1' }) }, 'stop')));
   assert.equal(untested.status, 'invalid_submission');
-  assert.equal((await readJson(join(untestedRun, 'answer.json'))).evidence.sql_validation.status, 'not_executed');
+  assert.equal((await readJson(join(untestedRun, 'answer.json'))).submission, null);
+
+  const invalidRefRun = join(fixtureOptions.directory, 'unknown-ref');
+  const invalidRef = await runSingleQuestion({ ...fixtureOptions, run: invalidRefRun }, (input) => answerInContainer(input, model,
+    async (_url, init) => {
+      const { messages } = JSON.parse(init.body);
+      if (messages.length > 2) return streamResponse({ content: '{"abstain":true}' }, 'stop');
+      return streamResponse({ tool_calls: [{ index: 0, id: 'bad_ref', type: 'function',
+        function: { name: 'submit_answer', arguments: '{"query_ref":"unseen"}' } }] }, 'tool_calls');
+    }));
+  assert.equal(invalidRef.status, 'invalid_submission');
+  assert.equal((await readJson(join(invalidRefRun, 'answer.json'))).evidence.tool_calls[0].status, 'error');
+
+  const duplicateRun = join(fixtureOptions.directory, 'duplicate-submit');
+  const duplicate = await runSingleQuestion({ ...fixtureOptions, run: duplicateRun }, (input) => answerInContainer(input, model,
+    async () => streamResponse({ tool_calls: [0, 1].map((index) => ({ index, id: `submit_${index}`, type: 'function',
+      function: { name: 'submit_answer', arguments: '{"abstain":true}' } })) }, 'tool_calls')));
+  assert.equal(duplicate.result?.status, 'abstained');
+  const duplicateSaved = await readJson(join(duplicateRun, 'answer.json'));
+  assert.equal(duplicateSaved.evidence.tool_calls.filter(({ status }) => status === 'completed').length, 1);
 
   const noResultRun = join(fixtureOptions.directory, 'no-result');
   const noResult = await runSingleQuestion({ ...fixtureOptions, run: noResultRun }, (input) => answerInContainer(input, model,
@@ -253,10 +291,12 @@ test('real restricted DSH routes only SQLite tools to a deterministic model and 
           function: { name: 'query_sqlite', arguments: JSON.stringify(query) } }] }, 'tool_calls');
       }
       assert.deepEqual(JSON.parse(messages.at(-1).content).rows, []);
-      return streamResponse({ content: '{"abstain":true}' }, 'stop');
+      const latest = JSON.parse(messages.at(-1).content);
+      return streamResponse({ tool_calls: [{ index: 0, id: 'submit_empty', type: 'function',
+        function: { name: 'submit_answer', arguments: JSON.stringify({ query_ref: latest.query_ref }) } }] }, 'tool_calls');
     }));
-  assert.equal(noResult.result.status, 'abstained');
-  assert.deepEqual(await readJson(join(noResultRun, 'score', 'predictions.json')), { 37: { abstain: true } });
+  assert.equal(noResult.result.status, 'result_mismatch');
+  assert.equal((await readJson(join(noResultRun, 'answer.json'))).evidence.sql_validation.status, 'verified');
 
   const failedRun = join(fixtureOptions.directory, 'provider-failure');
   const failed = await runSingleQuestion({ ...fixtureOptions, run: failedRun }, (input) => answerInContainer(input, model,
@@ -274,10 +314,10 @@ test('real restricted DSH routes only SQLite tools to a deterministic model and 
       const events = [
         { type: 'message_start', message: { id: 'synthetic', type: 'message', role: 'assistant', model: 'synthetic', content: [],
           stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } },
-        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '{"abstain":true}' } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_abstain', name: 'submit_answer', input: {} } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"abstain":true}' } },
         { type: 'content_block_stop', index: 0 },
-        { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 1 } },
         { type: 'message_stop' },
       ];
       return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),

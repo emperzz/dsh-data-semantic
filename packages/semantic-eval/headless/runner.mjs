@@ -120,6 +120,7 @@ async function start(config) {
   const child = spawn(process.execPath, ['/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', 'headless', '--patch', patch, '--json', '-'], {
     cwd: work,
     env: { PATH: process.env.PATH, HOME: home, DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1', BIRD_RELAY_KEY: 'local-relay',
+      BIRD_QUERY_REF_KEY: config.queryRefKey,
       // The native loader can load the trusted image binaries in place without an executable temp directory.
       NARB_DISABLE_NATIVE_CACHE: '1' },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -138,7 +139,8 @@ async function start(config) {
       emit({ type: 'final', sessionId: event.sessionId, reason: event.reason?.kind,
         code: typeof code === 'string' && /^[A-Z_0-9]{1,64}$/u.test(code) ? code : undefined, text: event.text });
     }
-    if (event?.type === 'tool_call') emit({ type: 'tool_call', name: event.tool, callId: event.callId });
+    if (event?.type === 'tool_call') emit({ type: 'tool_call', name: event.tool, callId: event.callId,
+      ...(event.tool === 'submit_answer' && { input: event.input }) });
     if (event?.type === 'tool_result') emit({ type: 'tool_result', callId: event.callId, status: event.status });
   }
   const [code] = await exit;
