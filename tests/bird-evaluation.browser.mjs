@@ -507,6 +507,10 @@ test('locked DSH continues and pauses managed batches across page and host lifet
     await verify(closed);
 
     const paused = await create();
+    const runModel = view.getByRole('button', { name: '运行模型', exact: true });
+    assert.equal(await runModel.getAttribute('aria-pressed'), 'true');
+    await runModel.click();
+    assert.equal(await selected(), paused, 'Clicking the active model view keeps the newly created batch selected');
     const pausedGate = gate();
     await launchModel();
     await arrive(pausedGate);

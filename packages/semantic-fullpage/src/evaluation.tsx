@@ -181,8 +181,9 @@ export function EvaluationPane({ active, renderReplay }: {
   }
 
   function changeScreen(next: EvaluationScreen) {
+    if (next === screen) return;
     if (next === 'model' && scopeBatchId) selectRunBatch(scopeBatchId);
-    if (next !== screen) resetReportSelection();
+    resetReportSelection();
     setScreen(next);
   }
 
