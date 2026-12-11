@@ -63,8 +63,8 @@ test("asset rename settles two consecutive moves and resolves older workbench hi
   assert.deepEqual(first.apply.before, asset);
   assert.equal(second.apply.after.id, "analytics.processed_orders");
   assert.equal(store.get("asset", asset.id), undefined);
-  assert.deepEqual(new Set(store.listDocumentHistory("asset", "analytics.processed_orders").map(({ id }) => id)),
-    new Set([created.id, first.id, second.id]));
+  assert.deepEqual(store.listDocumentHistory("asset", "analytics.processed_orders").map(({ id }) => id),
+    [created.id, first.id, second.id].sort());
   assert.equal(validateCatalog(root).ok, true);
 });
 

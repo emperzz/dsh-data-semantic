@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
@@ -163,9 +165,11 @@ test('the owner previews and confirms a lineage attachment with a host-bound act
   assert.deepEqual(saved.lineage_attachment.members[0].before, returns);
   assert.equal((await write({ action: 'resume', id }, guest)).status, 403);
   assert.deepEqual(await (await write({ action: 'resume', id })).json(), saved);
+  const changeScans = countChangeScans(t, catalogRoot);
   const history = await shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.assets?id=' + returns.id),
     connection.browserPeer);
   assert.deepEqual((await history.json()).map(({ id, kind }) => ({ id, kind })), [{ id, kind: 'lineage-attachment' }]);
+  assert.equal(changeScans(), 1, 'change-directory scans for asset history');
 });
 
 test('the owner can preview and settle document maintenance through the DSH connection', async (t) => {
@@ -214,6 +218,17 @@ async function setup(t) {
     catalogRoot, connection, root, shared, tools: root.get('tools'),
     mount: (options = {}) => root.plugin(workbench, { catalogRoot, ...options }),
   };
+}
+
+function countChangeScans(t, catalogRoot) {
+  const directory = join(fs.realpathSync.native(catalogRoot), 'changes');
+  const readdirSync = t.mock.method(fs, 'readdirSync');
+  syncBuiltinESMExports();
+  t.after(() => {
+    readdirSync.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return () => readdirSync.mock.calls.filter(({ arguments: [path] }) => path === directory).length;
 }
 
 test('the exact evaluation route requires an owner before reading a registry', async (t) => {
@@ -838,12 +853,72 @@ test('metric history links to the original asset package without exposing it as 
     review: { by: 'owner', at, outcome: 'approved' },
     apply: { at, after: asset, fields_after: [], metrics_after: [metric], import_dependencies: [] } };
   // A historical bundle was written by the old producer, before the managed workflow existed.
-  await writeFile(join(catalogRoot, 'changes', bundle.id + '.yaml'), stringify(bundle));
+  const changes = join(catalogRoot, 'changes');
+  const file = join(changes, bundle.id + '.yaml');
+  await writeFile(file, stringify(bundle));
+  const legacyChangeId = '01K00000000000000000000004';
+  await writeFile(join(changes, legacyChangeId + '.yaml'), stringify({
+    schema_version: '1.0', id: legacyChangeId, document: { type: 'metric', id: metric.id },
+    operation: 'create', origin: 'human', status: 'applied', proposer: 'legacy-owner',
+    created_at: at, apply: { at, after: metric },
+  }));
   const read = (path) => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.' + path), connection.browserPeer);
-  const detail = await (await read(`knowledge-objects?kind=metric&id=${metric.id}`)).json();
-  assert.ok(detail.history.some(({ id, kind }) => id === bundle.id && kind === 'asset-import'));
-  assert.deepEqual(await (await read(`changes?id=${bundle.id}`)).json(), bundle);
+  const changeScans = countChangeScans(t, catalogRoot);
+  const scans = {};
+  const readCounted = async (label, path) => {
+    const before = changeScans();
+    const response = await read(path);
+    scans[label] = changeScans() - before;
+    return { status: response.status, body: await response.json() };
+  };
+  const historyPath = `knowledge-objects?kind=metric&id=${metric.id}`;
+  const bundlePath = `changes?id=${bundle.id}`;
+  const missingPath = 'changes?id=01K00000000000000000000003';
+  const notFound = { status: 404, body: { message: '找不到变更记录。' } };
+  const detail = await readCounted('metric history', historyPath);
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.deepEqual(detail.body.history.map(({ id, kind }) => ({ id, kind })), [{ id: bundle.id, kind: 'asset-import' }]);
+  assert.deepEqual(await readCounted('legacy import detail', bundlePath), { status: 200, body: bundle });
+  assert.deepEqual(await readCounted('missing detail', missingPath), notFound);
+  assert.deepEqual(await readCounted('unsupported detail', `changes?id=${legacyChangeId}`), notFound);
   assert.equal((await read(`metric-proposals?id=${bundle.id}`)).status, 404);
+
+  const edited = { ...bundle, rationale: 'Updated directly on disk' };
+  await writeFile(file, stringify(edited));
+  assert.deepEqual(await readCounted('external edit', bundlePath), { status: 200, body: edited });
+
+  const invalidFile = join(changes, 'invalid.yaml');
+  await writeFile(invalidFile, '{ broken');
+  const invalid = await readCounted('malformed YAML', missingPath);
+  assert.equal(invalid.status, 500);
+  assert.deepEqual(invalid.body.diagnostics.map(({ code, source }) => ({ code, source })),
+    [{ code: 'CATALOG_YAML', source: 'invalid.yaml' }]);
+  await unlink(invalidFile);
+
+  const duplicate = join(changes, bundle.id + '.yml');
+  await writeFile(duplicate, stringify(edited));
+  const expectedDiagnostics = ['.yaml', '.yml'].map((extension) => ({
+    code: 'STORAGE_DUPLICATE_ID', source: bundle.id + extension, path: '/id',
+  }));
+  for (const [label, path] of [['duplicate ID in detail', missingPath], ['duplicate ID in history', historyPath]]) {
+    const result = await readCounted(label, path);
+    assert.equal(result.status, 500);
+    assert.deepEqual(result.body.diagnostics.map(({ code, source, path }) => ({ code, source, path })), expectedDiagnostics);
+  }
+  await unlink(duplicate);
+  await unlink(file);
+  await unlink(join(changes, legacyChangeId + '.yaml'));
+  await rmdir(changes);
+  await writeFile(changes, 'expected a directory');
+  const blocked = await readCounted('invalid directory', missingPath);
+  assert.equal(blocked.status, 500);
+  assert.deepEqual(blocked.body.diagnostics.map(({ code, source }) => ({ code, source })),
+    [{ code: 'STORAGE_DIRECTORY', source: 'changes' }]);
+
+  assert.deepEqual(scans, {
+    'metric history': 1, 'legacy import detail': 1, 'missing detail': 1, 'unsupported detail': 1, 'external edit': 1,
+    'malformed YAML': 1, 'duplicate ID in detail': 1, 'duplicate ID in history': 1, 'invalid directory': 0,
+  });
 });
 
 test('the import tool binds the source DSH session and only the owner can review', async (t) => {

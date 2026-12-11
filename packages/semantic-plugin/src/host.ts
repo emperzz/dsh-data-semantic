@@ -370,7 +370,7 @@ function changesRequest(request: Request, store: KnowledgeStore): Response {
   try {
     const id = new URL(request.url).searchParams.get('id');
     if (id !== null) {
-      const record = store.getMaintenance(id) ?? store.getAssetEdit(id) ?? store.getKnowledgeEdit(id) ?? store.getAppliedAssetMetricImport(id);
+      const record = store.getWorkbenchChangeDetail(id);
       return record ? json(record) : json({ message: '找不到变更记录。' }, 404);
     }
     return json(store.listWorkbenchChanges().map(changeSummary));

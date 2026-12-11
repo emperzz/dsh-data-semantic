@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { basename } from "node:path";
 import { isAssetCreation, type AssetCreationRecord } from "../changes/asset-creation.ts";
+import { isAppliedAssetMetricImport } from "../changes/asset-import.ts";
 import {
   assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal,
   type AssetEditRecord, type AssetUpdateRecord,
@@ -277,11 +278,20 @@ export class KnowledgeQueryStore {
     return this.#core.read("change").entries.map(asChange).filter(isWorkbenchChange);
   }
 
+  getWorkbenchChangeDetail(id: string): ChangeRecord | undefined {
+    const entry = this.#core.read("change").byId.get(id)?.[0];
+    if (!entry) return undefined;
+    const record = asChange(entry);
+    return isMaintenanceRecord(record) || isAssetEdit(record) || isKnowledgeEdit(record) ||
+      isAppliedAssetMetricImport(record) ? record : undefined;
+  }
+
   listDocumentHistory(kind: ChangeDocumentType, id: string): ChangeRecord[] {
     const entries = this.#core.read("change").entries;
     const edges = validHistoryEdges(entries, this.#core.bundle);
     const deletions = validHistoryDeletions(entries, this.#core.bundle);
-    return this.listWorkbenchChanges().filter((record) => {
+    return entries.map(asChange).filter((record) => {
+      if (!isWorkbenchChange(record)) return false;
       if (record.status === "applied" && record.import_fields !== undefined) {
         if (kind === "field") return Boolean(record.apply?.fields_after?.some((field) => field.id === id));
         if (kind === "metric") return Boolean(record.apply?.metrics_after?.some((metric) => metric.id === id));

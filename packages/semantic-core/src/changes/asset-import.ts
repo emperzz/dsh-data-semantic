@@ -51,6 +51,14 @@ export function isAssetImport(record: ChangeRecord): record is AssetImportRecord
   return record.workflow === "asset-dependency-import";
 }
 
+/** Historical metric imports may predate the workflow marker. */
+export function isAppliedAssetMetricImport(record: ChangeRecord): record is ChangeRecord & {
+  operation: "create"; status: "applied";
+} {
+  return record.document.type === "asset" && record.operation === "create" && record.status === "applied" &&
+    Boolean(record.apply?.metrics_after?.length);
+}
+
 export function importFingerprint(value: unknown): string {
   const canonical = JSON.stringify(value, (_key, item: unknown) => isPlainObject(item)
     ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]))

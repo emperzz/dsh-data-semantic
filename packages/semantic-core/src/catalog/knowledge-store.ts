@@ -170,6 +170,10 @@ export class KnowledgeStore {
     return this.queries.listWorkbenchChanges();
   }
 
+  getWorkbenchChangeDetail(id: string): ChangeRecord | undefined {
+    return this.queries.getWorkbenchChangeDetail(id);
+  }
+
   listDocumentHistory(kind: ChangeDocumentType, id: string): ChangeRecord[] {
     return this.queries.listDocumentHistory(kind, id);
   }

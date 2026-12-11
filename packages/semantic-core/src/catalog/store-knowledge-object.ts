@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse } from "yaml";
 import type { AssetCreationReviewInput } from "../changes/asset-creation.ts";
+import { isAppliedAssetMetricImport } from "../changes/asset-import.ts";
 import {
   isKnowledgeEdit, isKnowledgeProposal, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, matchesKnowledgeEditSnapshots,
   matchesKnowledgeProposalSnapshots,
@@ -19,13 +20,6 @@ import {
   asChange, assistant, fileNameFor, invalidMetadata, knowledgeYaml, requireText, requireUnoccupiedPath, storageError,
   KnowledgeStorageError, type ProposalPreview,
 } from "./store-shared.ts";
-
-function isAppliedAssetMetricImport(record: ChangeRecord): record is ChangeRecord & {
-  operation: "create"; status: "applied";
-} {
-  return record.document.type === "asset" && record.operation === "create" && record.status === "applied" &&
-    Boolean(record.apply?.metrics_after?.length);
-}
 
 /** Knowledge object proposals and human edits, including their recovery paths. */
 export class KnowledgeObjectStore {
