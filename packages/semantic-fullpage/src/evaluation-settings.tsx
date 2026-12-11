@@ -8,7 +8,9 @@ const request = (signal?: AbortSignal, body?: Draft) =>
   evaluationRequest<EvaluationSettings>({}, signal, body, evaluationSettingsPath);
 const errorMessage = (error: unknown) => error instanceof EvaluationError ? error.message : '评测设置请求失败，请重试。';
 
-export function EvaluationSettingsPane({ onSaved, onRun }: { onSaved: () => void; onRun: () => void }) {
+export function EvaluationSettingsPane({ onAccessLost, onSaved, onRun }: {
+  onAccessLost: (message: string) => void; onSaved: () => void; onRun: () => void;
+}) {
   const [settings, setSettings] = useState<EvaluationSettings>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
@@ -24,10 +26,11 @@ export function EvaluationSettingsPane({ onSaved, onRun }: { onSaved: () => void
       if (!controller.signal.aborted) {
         setSettings(undefined);
         setError(errorMessage(failure));
+        if (failure instanceof EvaluationError && failure.status === 401) onAccessLost(failure.message);
       }
     }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [reload]);
+  }, [onAccessLost, reload]);
 
   function edit<K extends 'datasetFile' | 'dbRoot' | 'modelId'>(field: K, value: string) {
     setSettings((current) => current && { ...current, [field]: value, counts: undefined });
@@ -44,7 +47,10 @@ export function EvaluationSettingsPane({ onSaved, onRun }: { onSaved: () => void
       setSettings(await request(undefined, { revision, datasetFile, dbRoot, modelId }));
       onSaved();
     } catch (failure) {
-      if (failure instanceof EvaluationError && failure.status === 401) setSettings(undefined);
+      if (failure instanceof EvaluationError && failure.status === 401) {
+        setSettings(undefined);
+        onAccessLost(failure.message);
+      }
       setError(errorMessage(failure));
     } finally { setSaving(false); }
   }

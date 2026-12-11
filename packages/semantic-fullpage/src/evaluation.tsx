@@ -1,16 +1,18 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
 import { type EvaluationBatch, type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
   type EvaluationReport, type EvaluationResult, type EvaluationResultRegrade, type EvaluationResultReport, type EvaluationResults,
   type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
-import { EvaluationControls, EvaluationError, evaluationRequest as request, useEvaluationProgress,
+import { EvaluationControls, EvaluationError, evaluationRequest as request,
   type EvaluationScreen } from './evaluation-controls.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
 import { AccuracyMetrics, RegradeReport, RoundIdentity } from './evaluation-report.tsx';
 
 const pollMs = 5_000;
+const runningPollMs = 2_000;
 const completedResultPollMs = 10_000;
+const batchesParams = { view: 'batches' };
 const resultsParams = { view: 'results' };
 const missing = '未取得';
 const verdicts = { correct: '正确', incorrect: '错误', ungraded: '未判定' };
@@ -31,78 +33,69 @@ function batchOptionLabel(batch: EvaluationBatch) {
 const unauthorized = (error: unknown) => error instanceof EvaluationError && [401, 403].includes(error.status);
 const unavailable = (error: unknown) => error instanceof EvaluationError && [404, 422].includes(error.status);
 const message = (error: unknown) => error instanceof EvaluationError ? error.message : '暂时无法读取评测，请重试。';
+const running = ({ controlState }: EvaluationBatch) =>
+  controlState && ['preparing', 'queued', 'running', 'pause_requested'].includes(controlState);
 
-type QueryData = {
-  batches?: EvaluationBatches;
-  report?: EvaluationReport;
-  detail?: EvaluationQuestion;
-  listError?: string;
-  reportError?: { batchId: string; message: string };
-  detailError?: { batchId: string; questionId: number; message: string };
-};
+type Access = { generation: number; error?: string };
 
-function useEvaluation(active: boolean, batchId: string, questionId: number | undefined) {
-  const [data, setData] = useState<QueryData>({});
-  const [revision, setRevision] = useState(0);
-  const selected = data.batches?.batches.find((batch) => batch.batchId === batchId);
-  const managed = selected?.controlState && ['preparing', 'queued', 'running', 'pause_requested'].includes(selected.controlState);
+function useEvaluationAccess() {
+  const [state, setState] = useState<Access>({ generation: 0 });
+  const latest = useRef(state);
+  const update = useCallback((next: Access) => {
+    latest.current = next;
+    setState(next);
+  }, []);
+  const deny = useCallback((error: string) => {
+    const access = latest.current;
+    if (!access.error) update({ generation: access.generation + 1, error });
+  }, [update]);
+  return { state, latest, update, deny };
+}
+
+function useEvaluationRead<Value>(params: Record<string, string> | undefined, active: boolean, revision: number,
+  interval: number | ((value?: Value) => number), { state, latest, update, deny }: ReturnType<typeof useEvaluationAccess>,
+  retainOnError = false) {
+  const [result, setResult] = useState<{ params: typeof params; generation: number; value?: Value; error?: string }>();
   useEffect(() => {
-    if (!active) return;
+    if (!active || !params) return;
     const controller = new AbortController();
     const { signal } = controller;
-    let current: Promise<void> | undefined;
+    let fetching = false;
+    let lastValue: Value | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const update = (change: (previous: QueryData) => QueryData) => {
-      if (!signal.aborted) setData(change);
-    };
-    const clearAccess = (error: unknown) => update(() => ({ listError: message(error) }));
-    async function refresh() {
-      try {
-        const batches = await request<EvaluationBatches>({ view: 'batches' }, signal);
-        const registered = batches.batches.some((batch) => batch.batchId === batchId);
-        update((previous) => ({
-          ...previous, batches, listError: undefined,
-          ...(!registered && { report: undefined, detail: undefined, reportError: undefined, detailError: undefined }),
-        }));
-        if (!registered) return;
-      } catch (error) {
-        if (unauthorized(error)) { clearAccess(error); return; }
-        update((previous) => ({ ...previous, listError: message(error) }));
-        return;
-      }
-
-      try {
-        const report = await request<EvaluationReport>({ view: 'report', batchId }, signal);
-        update((previous) => ({ ...previous, report, reportError: undefined }));
-      } catch (error) {
-        if (unauthorized(error)) { clearAccess(error); return; }
-        update((previous) => ({
-          ...previous, reportError: { batchId, message: message(error) },
-          ...(unavailable(error) && { report: undefined, detail: undefined, detailError: undefined }),
-        }));
-        return;
-      }
-      if (questionId === undefined) return;
-      try {
-        const detail = await request<EvaluationQuestion>({ view: 'question', batchId, questionId: String(questionId) }, signal);
-        update((previous) => ({ ...previous, detail, detailError: undefined }));
-      } catch (error) {
-        if (unauthorized(error)) { clearAccess(error); return; }
-        update((previous) => ({
-          ...previous, detailError: { batchId, questionId, message: message(error) },
-          ...(unavailable(error) && { detail: undefined }),
-        }));
-      }
-    }
-    function read() {
+    async function read() {
       clearTimeout(timer);
-      if (current || signal.aborted || document.visibilityState !== 'visible') return;
-      current = refresh().finally(() => {
-        current = undefined;
-        if (!signal.aborted && document.visibilityState === 'visible') timer = setTimeout(read, managed ? 2000 : pollMs);
-      });
+      if (!params || fetching || signal.aborted || document.hidden) return;
+      const access = latest.current;
+      const isList = params === batchesParams;
+      if (access.error && !isList) return;
+      fetching = true;
+      try {
+        const value = await request<Value>(params, signal);
+        if (signal.aborted || access !== latest.current) return;
+        if (isList && access.error) update({ generation: access.generation });
+        lastValue = value;
+        setResult({ params, generation: access.generation, value });
+      } catch (error) {
+        if (signal.aborted || access !== latest.current) return;
+        if (unauthorized(error)) {
+          deny(message(error));
+          return;
+        }
+        const retain = isList || (retainOnError && !unavailable(error));
+        setResult((previous) => ({
+          params, generation: access.generation, error: message(error),
+          value: retain && previous?.params === params && previous.generation === access.generation
+            ? previous.value : undefined,
+        }));
+      } finally {
+        fetching = false;
+        if (!signal.aborted && !document.hidden) {
+          timer = setTimeout(read, typeof interval === 'number' ? interval : interval(lastValue));
+        }
+      }
     }
-    read();
+    void read();
     window.addEventListener('focus', read);
     document.addEventListener('visibilitychange', read);
     return () => {
@@ -111,8 +104,8 @@ function useEvaluation(active: boolean, batchId: string, questionId: number | un
       window.removeEventListener('focus', read);
       document.removeEventListener('visibilitychange', read);
     };
-  }, [active, batchId, questionId, revision, managed]);
-  return { ...data, revision, retry: () => setRevision((value) => value + 1) };
+  }, [active, deny, interval, latest, params, retainOnError, revision, update]);
+  return result?.params === params && result?.generation === state.generation && !state.error ? result : undefined;
 }
 
 const filters = {
@@ -141,30 +134,43 @@ export function EvaluationPane({ active, renderReplay }: {
   const [criteria, setCriteria] = useState(emptyFilters);
   const [expanded, setExpanded] = useState<number>();
   const [replaySession, setReplaySession] = useState<string>();
-  const data = useEvaluation(active, batchId, expanded);
-  const selected = data.batches?.batches.find((batch) => batch.batchId === batchId);
-  const report = data.report?.batch.batchId === batchId ? data.report : undefined;
-  const reportError = data.reportError?.batchId === batchId ? data.reportError.message : undefined;
-  const showRound = active && !settingsOpen && screen !== 'model' && !batchId && !!data.batches?.configured && !data.listError;
-  const catalog = useEvaluationProgress<EvaluationResults>(showRound ? resultsParams : undefined, data.revision, pollMs);
+  const [revision, setRevision] = useState(0);
+  const [detailRevision, setDetailRevision] = useState(0);
+  const refresh = () => setRevision((value) => value + 1);
+  const readActive = active && !settingsOpen;
+  const access = useEvaluationAccess();
+  const listInterval = useCallback((value?: EvaluationBatches) =>
+    value?.batches.some((batch) => batch.batchId === batchId && running(batch)) ? runningPollMs : pollMs, [batchId]);
+  const list = useEvaluationRead<EvaluationBatches>(batchesParams, readActive, revision, listInterval, access);
+  const batches = list?.value;
+  const listError = access.state.error ?? list?.error;
+  const selected = batches?.batches.find((batch) => batch.batchId === batchId);
+  const selectedId = selected?.batchId;
+  const batchParams = useMemo(() => selectedId ? { view: 'report', batchId: selectedId } : undefined, [selectedId]);
+  const batchPoll = selected && running(selected) ? runningPollMs : pollMs;
+  const batchQuery = useEvaluationRead<EvaluationReport>(batchParams, readActive, revision, batchPoll, access, true);
+  const report = batchQuery?.value;
+  const reportError = batchQuery?.error;
+  const roundScope = screen !== 'model' && !batchId && !!batches?.configured && !listError;
+  const catalog = useEvaluationRead<EvaluationResults>(roundScope ? resultsParams : undefined, readActive, revision, pollMs, access);
   const completed = catalog?.value?.completed ?? [];
   const round = completed.find(({ unavailable }) => !unavailable) ?? catalog?.value?.current ?? completed[0];
-  const roundId = round && !round.unavailable ? round.resultId : undefined;
+  const roundId = roundScope && round && !round.unavailable ? round.resultId : undefined;
   const roundParams = useMemo(() => roundId && screen === 'report' ? { view: 'result', resultId: roundId } : undefined, [roundId, screen]);
   const regradeParams = useMemo(() => roundId && screen === 'regrade' ?
     { view: 'result-regrade', resultId: roundId } : undefined, [roundId, screen]);
-  const roundReport = useEvaluationProgress<EvaluationResultReport>(roundParams, data.revision, completedResultPollMs);
-  const regradeReport = useEvaluationProgress<EvaluationResultRegrade>(regradeParams, data.revision, pollMs);
-  const detailBatch = roundReport?.value?.rows.find(({ questionId }) => questionId === expanded)?.batchId;
-  const roundDetailParams = useMemo(() => detailBatch && expanded !== undefined ?
+  const roundReport = useEvaluationRead<EvaluationResultReport>(roundParams, readActive, revision, completedResultPollMs, access);
+  const regradeReport = useEvaluationRead<EvaluationResultRegrade>(regradeParams, readActive, revision, pollMs, access);
+  const visibleReport = screen === 'regrade' ? undefined : batchId ?
+    (selected?.controlState !== 'preparing' ? report : undefined) : roundReport?.value;
+  const detailBatch = batchId ? visibleReport && batchId :
+    roundReport?.value?.rows.find(({ questionId }) => questionId === expanded)?.batchId;
+  const detailParams = useMemo(() => detailBatch && expanded !== undefined ?
     { view: 'question', batchId: detailBatch, questionId: String(expanded) } : undefined, [detailBatch, expanded]);
-  const roundDetail = useEvaluationProgress<EvaluationQuestion>(roundDetailParams, data.revision, completedResultPollMs);
-  const detail = batchId ? data.detail?.batchId === batchId && data.detail.question.questionId === expanded ? data.detail : undefined :
-    roundDetail?.value;
-  const detailError = batchId ?
-    data.detailError?.batchId === batchId && data.detailError.questionId === expanded ? data.detailError.message : undefined :
-    roundDetail?.error;
-  const replayAvailable = active && !settingsOpen && !!replaySession && (detail?.answer?.sessionId === replaySession ||
+  const detailQuery = useEvaluationRead<EvaluationQuestion>(detailParams, readActive, revision + detailRevision,
+    batchId ? batchPoll : completedResultPollMs, access, !!batchId);
+  const detail = detailQuery?.value;
+  const replayAvailable = readActive && !!replaySession && (detail?.answer?.sessionId === replaySession ||
     detail?.attempts.some(({ evidence }) => evidence?.sessionId === replaySession));
   useEffect(() => {
     if (!replayAvailable) setReplaySession(undefined);
@@ -188,8 +194,6 @@ export function EvaluationPane({ active, renderReplay }: {
   }
 
   const roundQuery = screen === 'regrade' ? regradeReport : roundReport;
-  const visibleReport = screen === 'regrade' ? undefined : batchId ?
-    (selected?.controlState !== 'preparing' ? report : undefined) : roundReport?.value;
 
   return <section className="sw-page sw-evaluation" aria-label="BIRD 评测">
     <header className="sw-page-title sw-eval-action-bar">
@@ -198,47 +202,47 @@ export function EvaluationPane({ active, renderReplay }: {
         {settingsOpen ? '返回评测' : '评测设置'}
       </Button>
     </header>
-    {settingsOpen && active && <EvaluationSettingsPane onSaved={() => {
+    {settingsOpen && active && <EvaluationSettingsPane onAccessLost={access.deny} onSaved={() => {
       setSettingsRevision((value) => value + 1);
-      data.retry();
+      refresh();
     }} onRun={() => { setScreen('model'); setSettingsOpen(false); }} />}
     <div hidden={settingsOpen}>
     <div className="sw-index sw-eval-selector">
       <label className="sw-field">评测批次
-        <select aria-label="评测批次" value={selected?.batchId ?? ''} disabled={!data.batches?.batches.length}
+        <select aria-label="评测批次" value={selected?.batchId ?? ''} disabled={!batches?.batches.length}
           onChange={(event) => chooseBatch(event.target.value)}>
           <option value="">{screen === 'model' ? '选择批次' : '整轮'}</option>
-          {data.batches?.batches.map((batch) => <option value={batch.batchId} key={batch.batchId}>
+          {batches?.batches.map((batch) => <option value={batch.batchId} key={batch.batchId}>
             {batchOptionLabel(batch)}{batch.availability === 'unavailable' ? '（不可用）' : ''}
           </option>)}
         </select>
       </label>
-      <Button size="sm" type="button" variant="outline" onClick={data.retry}>刷新评测</Button>
+      <Button size="sm" type="button" variant="outline" onClick={refresh}>刷新评测</Button>
       {selected && <small className="sw-field-description">{selected.origin === 'cli' ? 'CLI 批次' : '工作台批次'} · {selected.createdAt ? date(selected.createdAt) : selected.batchId}</small>}
     </div>
-    {active && data.batches?.configured && <EvaluationControls batch={selected} report={report} disabled={!!data.listError}
-      screen={screen} onScreenChange={changeScreen} settingsRevision={settingsRevision} reportRevision={data.revision}
-      onAccepted={(id) => { if (screen === 'model') selectRunBatch(id); data.retry(); }} />}
-    {!data.batches && !data.listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
-    {data.listError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{data.listError}</p>}
-    {data.batches && !data.batches.configured && <div className="sw-index sw-eval-empty">
+    {active && batches?.configured && <EvaluationControls active={readActive} batch={selected} report={report} disabled={!!listError}
+      screen={screen} onScreenChange={changeScreen} settingsRevision={settingsRevision} reportRevision={revision}
+      onAccepted={(id) => { if (screen === 'model') selectRunBatch(id); refresh(); }} />}
+    {!batches && !listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
+    {listError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{listError}</p>}
+    {batches && !batches.configured && <div className="sw-index sw-eval-empty">
       <h3>尚未配置评测</h3><p>打开「评测设置」登记 BIRD 数据集和模型。</p>
     </div>}
-    {data.batches?.configured && !data.batches.batches.length && <div className="sw-index sw-eval-empty">
+    {batches?.configured && !batches.batches.length && <div className="sw-index sw-eval-empty">
       <h3>没有登记批次</h3><p>选择「运行模型」创建批次。也可以在宿主登记已有 CLI 批次。</p>
     </div>}
-    {showRound && <>
+    {roundScope && <>
       {(!catalog || (roundId && !roundQuery)) && <p className="sw-loading" role="status">正在读取整轮报告…</p>}
-      {catalog?.value && !round && !!data.batches?.batches.length && <p className="sw-loading">暂无可查看的整轮评测。</p>}
+      {catalog?.value && !round && !!batches?.batches.length && <p className="sw-loading">暂无可查看的整轮评测。</p>}
       {round?.unavailable && <p className="sw-error" role="alert">整轮评测的批次记录不可用。</p>}
       {(catalog?.error || roundQuery?.error) && <p className="sw-error" role="alert">{catalog?.error ?? roundQuery?.error}</p>}
       {screen === 'regrade' && round && regradeReport?.value && <RegradeReport report={regradeReport.value} round={round} />}
     </>}
-    {selected && !report && !(reportError || data.listError) && <p className="sw-loading" role="status">正在读取批次报告…</p>}
+    {selected && !report && !(reportError || listError) && <p className="sw-loading" role="status">正在读取批次报告…</p>}
     {reportError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{reportError}</p>}
     {visibleReport && <Report report={visibleReport} round={batchId ? undefined : round} criteria={criteria}
-        onFilter={setCriteria} expanded={expanded} onExpand={setExpanded} detail={detail} detailError={detailError}
-        retry={data.retry} onReplay={setReplaySession} />}
+        onFilter={setCriteria} expanded={expanded} onExpand={setExpanded} detail={detail} detailError={detailQuery?.error}
+        retry={() => setDetailRevision((value) => value + 1)} onReplay={setReplaySession} />}
     </div>
     {replayAvailable && renderReplay(replaySession, () => setReplaySession(undefined))}
   </section>;

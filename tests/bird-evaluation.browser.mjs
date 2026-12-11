@@ -816,7 +816,9 @@ test('locked DSH switches one round or batch report for results and offline regr
   const host = start(0, { SEMANTIC_EVAL_CONFIG: config, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' });
   const browser = await launch();
   try {
-    const view = await openEvaluation(await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } }), await host.ready);
+    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+    await page.clock.install();
+    const view = await openEvaluation(page, await host.ready);
     const chooseBatch = view.getByLabel('评测批次', { exact: true });
     const button = (name) => view.getByRole('button', { name, exact: true });
     const region = (name) => view.getByRole('region', { name, exact: true });
@@ -871,6 +873,37 @@ test('locked DSH switches one round or batch report for results and offline regr
     await button('查看结果').click();
     await roundProgress.getByText('2 / 2', { exact: true }).waitFor();
     assert.equal(await roundRegrade.count(), 0);
+
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
+    const requests = [];
+    const readView = (request) => {
+      const url = new URL(request.url());
+      if (request.method() === 'GET' && url.pathname.endsWith('/' + api)) return url.searchParams.get('view');
+    };
+    page.on('request', (request) => {
+      const kind = readView(request);
+      if (kind) requests.push(kind);
+    });
+    await button(`#${tailQuestion}`).press('Enter');
+    await view.getByRole('heading', { name: `题目 #${tailQuestion}`, exact: true }).waitFor();
+    assert.deepEqual(requests.splice(0), ['question'], 'Expanding a question in the round report');
+
+    async function checkSettings(views) {
+      await button('评测设置').press('Enter');
+      await view.getByRole('region', { name: '评测设置' }).waitFor();
+      requests.length = 0;
+      await page.clock.runFor(20_000);
+      assert.deepEqual(requests, [], 'Hidden round or regrade poll');
+      const reads = views.map((kind) => page.waitForResponse((response) => response.ok() && readView(response.request()) === kind));
+      await button('返回评测').press('Enter');
+      await Promise.all(reads);
+      assert.deepEqual(requests.splice(0).sort(), [...views].sort(), 'Immediate round or regrade refresh');
+    }
+    await checkSettings(['batches', 'results', 'result', 'question']);
+    await button('离线重评').press('Enter');
+    await roundRegrade.getByText('已重评 2 / 2 题', { exact: true }).waitFor();
+    await checkSettings(['batches', 'results', 'result-regrade']);
+    t.diagnostic('Round detail click issued one detail GET; round result and aggregate regrade issued zero GETs in settings');
   } finally {
     await browser.close();
     await host.stop();
@@ -896,6 +929,213 @@ test('locked DSH shows setup guidance for missing and empty evaluation registrie
     await view.getByRole('button', { name: '运行模型', exact: true }).click();
     await view.getByText('请在「评测设置」中登记数据集和模型。', { exact: true }).waitFor();
   } finally { await browser.close(); }
+});
+
+test('locked DSH polls the BIRD batch list at the selected batch cadence', { timeout: 120_000 }, async (t) => {
+  const { home, start } = await hostFixture(t);
+  const fixture = await birdFixture(t);
+  const activeRun = join(fixture.directory, 'active');
+  await createBatch(fixture);
+  await createBatch({ ...fixture, run: activeRun });
+  const config = join(await realpath(home), 'eval.json');
+  await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [
+    { id: 'legacy-history', label: '历史批次', path: await realpath(fixture.run) },
+    { id: 'legacy-active', label: '活动批次', path: await realpath(activeRun) },
+  ] }));
+  const model = await proposalModel(t, {});
+  const host = start(0, { SEMANTIC_EVAL_CONFIG: config, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' });
+  const browser = await launch();
+  let page;
+  try {
+    page = await browser.newPage({ locale: 'en-US' });
+    await page.clock.install();
+    // Record timer-triggered reads at fetch entry, before browser network events arrive.
+    await page.addInitScript((endpoint) => {
+      const fetch = window.fetch;
+      window.batchListReads = [];
+      window.fetch = (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input, document.baseURI);
+        if (url.pathname.endsWith('/' + endpoint) && url.searchParams.get('view') === 'batches') {
+          window.batchListReads.push(Date.now());
+        }
+        return fetch(input, init);
+      };
+    }, api);
+    const listUrl = '**/' + api + '?view=batches';
+    let responseNumber = 0;
+    await page.route(listUrl, async (route) => {
+      const number = ++responseNumber;
+      const response = await route.fetch();
+      const json = await response.json();
+      for (const batch of json.batches) {
+        if (batch.batchId === 'legacy-active') batch.controlState = 'running';
+        if (batch.batchId === 'legacy-history') batch.label += ' ' + number;
+      }
+      await route.fulfill({ response, json });
+    });
+    const view = await openEvaluation(page, await host.ready);
+    const selection = view.getByLabel('评测批次');
+    await selection.getByRole('option', { name: /^历史批次/u }).waitFor({ state: 'attached' });
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
+    const readTimes = () => page.evaluate(() => window.batchListReads);
+
+    async function checkInterval(batchId, interval) {
+      if (batchId) {
+        await selection.selectOption(batchId);
+        await view.getByRole('region', { name: '批次进度' }).waitFor();
+      }
+      const nextList = page.waitForRequest(listUrl);
+      await view.getByRole('button', { name: '刷新评测', exact: true }).press('Enter');
+      const response = await (await nextList).response();
+      const { batches } = await response.json();
+      const label = batches.find(({ batchId }) => batchId === 'legacy-history').label;
+      await selection.getByRole('option', { name: label, exact: true }).waitFor({ state: 'attached' });
+      const initial = await readTimes();
+      const start = initial.at(-1);
+      const scope = batchId || 'round';
+      // Each response changes the list object and its rendered option label.
+      const labelNumber = Number(label.split(' ').at(-1));
+      for (let cycle = 1; cycle <= 2; cycle++) {
+        await page.clock.runFor(interval - 1);
+        const reads = (await readTimes()).slice(initial.length);
+        assert.equal(reads.length, cycle - 1, scope + ' must wait for its polling interval');
+        await page.clock.runFor(1);
+        await selection.getByRole('option', { name: '历史批次 ' + (labelNumber + cycle), exact: true })
+          .waitFor({ state: 'attached' });
+        assert.deepEqual((await readTimes()).slice(initial.length), Array.from({ length: cycle }, (_, index) =>
+          start + (index + 1) * interval), scope + ' must schedule one list read per interval');
+      }
+    }
+
+    await checkInterval('', 5000);
+    await checkInterval('legacy-history', 5000);
+    await checkInterval('legacy-active', 2000);
+    t.diagnostic('Batch list polling with a background active batch: round 5000 ms, history 5000 ms, active selection 2000 ms');
+  } finally {
+    await page?.unrouteAll({ behavior: 'wait' });
+    await browser.close();
+    await host.stop();
+  }
+});
+
+test('locked DSH refreshes BIRD reports independently of question clicks and settings', { timeout: 120_000 }, async (t) => {
+  const { home, start } = await hostFixture(t);
+  const fixture = await birdFixture(t);
+  await createBatch(fixture);
+  const config = join(await realpath(home), 'eval.json');
+  await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [
+    { id: 'legacy-refresh', label: '刷新验收批次', path: await realpath(fixture.run) },
+  ] }));
+  const model = await proposalModel(t, {});
+  const host = start(0, { SEMANTIC_EVAL_CONFIG: config, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' });
+  const browser = await launch();
+  const release = Promise.withResolvers();
+  try {
+    const page = await browser.newPage({ locale: 'en-US' });
+    await page.clock.install();
+    const view = await openEvaluation(page, await host.ready);
+    const button = (name) => view.getByRole('button', { name, exact: true });
+    const heading = (id) => view.getByRole('heading', { name: '题目 #' + id, exact: true });
+    const requests = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (request.method() !== 'GET' || !url.pathname.endsWith('/' + api)) return;
+      const kind = url.searchParams.get('view');
+      requests.push(kind === 'question' ? kind + ':' + url.searchParams.get('questionId') : kind);
+    });
+    const takeRequests = () => requests.splice(0).sort();
+    const reportResponse = (response) => response.ok() && new URL(response.url()).searchParams.get('view') === 'report';
+    await view.getByLabel('评测批次').selectOption('legacy-refresh');
+    await view.getByRole('region', { name: '批次进度' }).waitFor();
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
+    takeRequests();
+
+    // Hold a real response until the browser has switched to the second question.
+    const firstDetail = /evaluation\?view=question&batchId=legacy-refresh&questionId=37$/u;
+    const held = Promise.withResolvers();
+    await page.route(firstDetail, async (route) => {
+      held.resolve(route.fetch({ timeout: 12_000 }));
+      const response = await held.promise;
+      await release.promise;
+      await route.fulfill({ response }).catch(() => {}); // The browser may have aborted the request.
+    }, { times: 1 });
+    const firstRequest = page.waitForRequest((request) => firstDetail.test(request.url()));
+    await button('#37').press('Enter');
+    await Promise.all([firstRequest, held.promise]);
+    const expandRequests = takeRequests();
+    assert.deepEqual(expandRequests, ['question:37'], 'Expanding a question with the clock frozen');
+    const cancelled = page.waitForEvent('requestfailed', (request) => firstDetail.test(request.url()));
+    await button('#1').press('Enter');
+    await heading(1).waitFor();
+    await cancelled;
+    release.resolve();
+    assert.equal(await heading(37).count(), 0);
+    const switchRequests = takeRequests();
+    assert.deepEqual(switchRequests, ['question:1'], 'Switching questions with the clock frozen');
+    await button('#1').press('Enter');
+    await heading(1).waitFor({ state: 'detached' });
+    assert.deepEqual(takeRequests(), [], 'Collapsing a question');
+
+    // Move virtual time separately so automatic requests cannot be attributed to clicks.
+    const polled = page.waitForResponse(reportResponse);
+    await page.clock.runFor(5001);
+    await polled;
+    assert.deepEqual(takeRequests(), ['batches', 'report'], 'Visible automatic poll');
+
+    await button('#1').press('Enter');
+    await heading(1).waitFor();
+    await button('评测设置').press('Enter');
+    await view.getByRole('region', { name: '评测设置' }).waitFor();
+    takeRequests(); // The settings panel owns its own reads.
+    await page.clock.runFor(20_000);
+    assert.deepEqual(takeRequests().filter((kind) => /^(batches|report|question)/u.test(kind)), [], 'Hidden evaluation poll');
+    const resumed = page.waitForResponse(reportResponse);
+    const expandedAgain = page.waitForResponse((response) => response.ok() &&
+      new URL(response.url()).searchParams.get('questionId') === '1');
+    await button('返回评测').press('Enter');
+    await Promise.all([resumed, expandedAgain]);
+    assert.deepEqual(takeRequests(), ['batches', 'question:1', 'report'], 'Immediate return with the clock frozen');
+
+    const manuallyRefreshed = Promise.all(['batches', 'report', 'question'].map((kind) =>
+      page.waitForResponse((response) => response.ok() && new URL(response.url()).searchParams.get('view') === kind)));
+    await button('刷新评测').press('Enter');
+    await manuallyRefreshed;
+    assert.deepEqual(takeRequests(), ['batches', 'question:1', 'report'], 'Manual refresh');
+
+    await page.route(firstDetail, (route) => route.fulfill({ status: 503, json: { message: '验收模拟详情故障' } }), { times: 1 });
+    await button('#37').press('Enter');
+    await view.getByRole('alert').filter({ hasText: '验收模拟详情故障' }).waitFor();
+    assert.equal(await heading(1).count(), 0);
+    assert.deepEqual(takeRequests(), ['question:37']);
+    await button('重试详情').press('Enter');
+    await heading(37).waitFor();
+    assert.deepEqual(takeRequests(), ['question:37'], 'Detail retry');
+
+    await page.route(firstDetail, (route) => route.fulfill({ status: 403 }), { times: 1 });
+    await button('刷新评测').press('Enter');
+    await view.getByRole('alert').filter({ hasText: '评测访问已失效' }).waitFor();
+    assert.equal(await view.getByRole('table', { name: '逐题结果' }).count(), 0);
+    await button('刷新评测').press('Enter');
+    await heading(37).waitFor();
+
+    await page.route('**/' + api + '-settings', (route) => route.fulfill({ status: 403 }), { times: 1 });
+    await button('评测设置').press('Enter');
+    await view.getByRole('region', { name: '评测设置' }).getByRole('alert').filter({ hasText: '评测访问已失效' }).waitFor();
+    await page.route('**/' + api + '?view=batches', (route) => route.fulfill({ status: 503 }), { times: 1 });
+    const delayedRecovery = page.waitForResponse((response) => response.status() === 503 &&
+      new URL(response.url()).searchParams.get('view') === 'batches');
+    await button('返回评测').press('Enter');
+    await delayedRecovery;
+    await view.getByRole('alert').filter({ hasText: '评测访问已失效' }).waitFor();
+    assert.equal(await view.getByRole('table', { name: '逐题结果' }).count(), 0);
+    await button('刷新评测').press('Enter');
+    await heading(37).waitFor();
+    t.diagnostic('Additional full batch reports: expand 0, switch 0, collapse 0; visible poll 1, settings poll 0, return 1, manual refresh 1');
+  } finally {
+    release.resolve();
+    await browser.close();
+    await host.stop();
+  }
 });
 
 test('locked DSH opens a registered external batch, refreshes published scores and protects owner details', { timeout: 210_000 }, async (t) => {

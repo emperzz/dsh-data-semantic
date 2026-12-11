@@ -69,8 +69,10 @@ function useJob(id?: string) {
       try {
         const next = await evaluationRequest<EvaluationJob>({ view: 'job', jobId: id }, controller.signal);
         again = activeJob(next.state);
-        setJob(next);
-        setError(undefined);
+        if (!controller.signal.aborted) {
+          setJob(next);
+          setError(undefined);
+        }
       } catch (failure) {
         if (!controller.signal.aborted) setError(errorText(failure));
         if (failure instanceof EvaluationError && [401, 404].includes(failure.status)) again = false;
@@ -152,8 +154,8 @@ function RoundProgress({ round, historical = false, selectedBatch, onSelect, dis
   </div>;
 }
 
-export function EvaluationControls({ batch, report, disabled, screen, onScreenChange, settingsRevision, reportRevision, onAccepted }: {
-  batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean;
+export function EvaluationControls({ active, batch, report, disabled, screen, onScreenChange, settingsRevision, reportRevision, onAccepted }: {
+  active: boolean; batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean;
   screen: EvaluationScreen; onScreenChange: (screen: EvaluationScreen) => void; settingsRevision: number; reportRevision: number;
   onAccepted: (id: string) => void;
 }) {
@@ -173,12 +175,12 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const [regradeSelection, setRegradeSelection] = useState<{ batchId: string; jobId: string }>();
-  const control = useJob(batch?.latestJobId);
+  const control = useJob(active ? batch?.latestJobId : undefined);
   const regrades = report?.batch.regrades ?? [];
   const canCorrect = report?.rows.some(({ ex, predictionSaved, scorerVersion }) =>
     ex === 0 && predictionSaved && scorerVersion === 'bird-dev-set-ex-v1');
   const regradeId = (regradeSelection?.batchId === batch?.batchId && regradeSelection?.jobId) || regrades[0]?.jobId;
-  const offline = useJob(screen === 'regrade' ? regradeId : undefined);
+  const offline = useJob(active && screen === 'regrade' ? regradeId : undefined);
   const completedRegradeId = offline.job?.result?.regradeId;
   const regradeParams = useMemo(() => completedRegradeId ? { view: 'regrade', jobId: completedRegradeId } : undefined,
     [completedRegradeId]);
@@ -187,7 +189,7 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
   const datasetSelected = options?.datasets.some(({ id }) => id === datasetId);
   const modelSelected = options?.models.some(({ id }) => id === modelId);
   const configuredPair = datasetSelected && modelSelected;
-  const samplingAvailable = screen === 'model' && !disabled && !!options?.available && configuredPair;
+  const samplingAvailable = active && screen === 'model' && !disabled && !!options?.available && configuredPair;
   const samplingParams = useMemo(() => samplingAvailable ? { view: 'sampling', datasetId, modelId } : undefined,
     [samplingAvailable, datasetId, modelId]);
   const samplingQuery = useEvaluationProgress<EvaluationSampling>(samplingParams, samplingRevision + settingsRevision);
@@ -195,7 +197,7 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
   const currentRound = sampling?.current;
   const historyRound = sampling?.rounds.find(({ roundId }) => roundId === historyRoundId && roundId !== currentRound?.roundId);
   const selectedRoundId = batch?.roundId;
-  const showSelectedRound = screen === 'model' && !disabled && selectedRoundId &&
+  const showSelectedRound = active && screen === 'model' && !disabled && selectedRoundId &&
     selectedRoundId !== currentRound?.roundId && selectedRoundId !== historyRound?.roundId;
   const selectedRoundFromPair = showSelectedRound ? sampling?.rounds.find(({ roundId }) => roundId === selectedRoundId) : undefined;
   const roundIdToRead = showSelectedRound && !selectedRoundFromPair ? selectedRoundId : undefined;
@@ -208,12 +210,13 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
   const incomplete = currentRound?.latestBatch && currentRound.latestBatch.graded < currentRound.latestBatch.planned;
 
   useEffect(() => {
-    if (screen !== 'model') return;
+    if (!active || screen !== 'model') return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function readOptions() {
       try {
         const value = await evaluationRequest<EvaluationOptions>({ view: 'options' }, controller.signal);
+        if (controller.signal.aborted) return;
         setOptions(value);
         setOptionsError(undefined);
         if (!value.available && !controller.signal.aborted) timer = setTimeout(readOptions, 2000);
@@ -223,7 +226,7 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
     }
     void readOptions();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [screen, settingsRevision]);
+  }, [active, screen, settingsRevision]);
 
   useEffect(() => {
     setPreview(undefined);
