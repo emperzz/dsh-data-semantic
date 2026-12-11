@@ -1,14 +1,14 @@
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, type Stats } from 'node:fs';
-import { dirname, isAbsolute, join, normalize, parse, relative, sep } from 'node:path';
+import { dirname, isAbsolute, parse, relative, sep } from 'node:path';
 import { scheduler } from 'node:timers/promises';
 import { batchSnapshotDirectory, datasetDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
   type BatchFiles, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseDataset, parseJson, readText } from '../../semantic-eval/src/bird.ts';
-import { outcomeLabels, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
+import { projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
   EvaluationResult, EvaluationResultRegrade, EvaluationResultReport, EvaluationResults } from './evaluation-api.ts';
-import type { Dataset } from './evaluation-config.ts';
+import { evaluationLocalPath, type Dataset } from './evaluation-config.ts';
 import { EvaluationError, managedBatchPattern, uuidPattern, type BatchRecord } from './evaluation-control.ts';
 import type { EvaluationJobs } from './evaluation-jobs.ts';
 
@@ -86,15 +86,8 @@ function readJson(path: string, boundary: string, onRead?: (file: Stats) => void
   }
 }
 
-function localPath(value: unknown): string {
-  if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0') ||
-      (process.platform === 'win32' && !/^[A-Za-z]:[\\/]$/u.test(parse(value).root))) throw new Error('Invalid local path');
-  const path = normalize(value);
-  return path === parse(path).root ? path : path.replace(/[\\/]+$/u, '');
-}
-
 export function evaluationRegistry(file: string) {
-  const path = localPath(file);
+  const path = evaluationLocalPath(file);
   const value = readJson(path, parse(path).root);
   if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.legacyBatches)) throw new Error('Invalid registry');
   const entries = new Map<string, Entry>();
@@ -102,7 +95,7 @@ export function evaluationRegistry(file: string) {
   for (const entry of value.legacyBatches) {
     if (!isRecord(entry) || typeof entry.id !== 'string' || !batchIdPattern.test(entry.id) ||
         typeof entry.label !== 'string' || !entry.label.trim() || entries.has(entry.id)) throw new Error('Invalid registration');
-    const path = localPath(entry.path);
+    const path = evaluationLocalPath(entry.path);
     let identity: Stats | undefined;
     let canonical = path;
     try {

@@ -1,10 +1,8 @@
-import { mkdirSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import { sqliteDiscoveryId } from 'dsh-semantic-core';
-import { loadDataset, type ScoringQuestion, type Submission } from './bird.ts';
+import type { ScoringQuestion, Submission } from './bird.ts';
 import { promptVersion } from './model-gateway.ts';
-import { scoreRun, showResult, validateAnswerSql, writeJson, type Discovery } from './run.ts';
-import { birdDatabases, fingerprintSnapshot, stageSnapshot, type SnapshotFile } from './snapshot.ts';
+import { scoreRun, validateAnswerSql, type Discovery } from './run.ts';
+import type { SnapshotFile } from './snapshot.ts';
 import { observedSuccessfulQuery } from './telemetry.ts';
 
 export const snapshotMount = '/databases';
@@ -15,7 +13,6 @@ export type AnswerOutcome = { evidence: Record<string, unknown> } & (
   { status: 'completed'; text: string; submission?: Submission | null } | { status: 'host_error' | 'model_error'; code: string }
 );
 export type Answerer = (input: AnswerInput) => Promise<AnswerOutcome>;
-type Options = { dataset: string; dbRoot: string; questionId: string; run: string; ordinaryHome?: string };
 
 export async function captureAnswer(question: string, grading: Discovery, privatePaths: AnswerInput['privatePaths'], answer: Answerer,
   snapshotFiles: readonly SnapshotFile[], version = promptVersion) {
@@ -58,41 +55,4 @@ export function scoreAnswer(score: string, grading: Discovery, question: Scoring
   const { question_id, db_id, SQL, evidence, difficulty } = question;
   return scoreRun(score, { ...grading, questions: [{ question_id, db_id, SQL, evidence, difficulty }] },
     JSON.stringify({ [question_id]: prediction }, null, 2) + '\n', undefined, verifyInputs);
-}
-
-export async function runSingleQuestion(options: Options, answer: Answerer) {
-  const { prompts, questions } = loadDataset(options.dataset);
-  const index = questions.findIndex(({ question_id }) => String(question_id) === options.questionId);
-  if (index === -1) throw new Error(`题集中没有有效的 question_id ${JSON.stringify(options.questionId)}。`);
-  const { question } = prompts[index];
-  const scoringQuestion = questions[index];
-  const original = await birdDatabases(options.dbRoot, [scoringQuestion.db_id]);
-
-  const run = resolve(options.run);
-  mkdirSync(run, { mode: 0o700 });
-  const snapshot = join(realpathSync.native(run), 'snapshot');
-  const score = join(run, 'score');
-  const evidenceFile = join(run, 'answer.json');
-  const metadata = { format_version: 1, prompt_version: promptVersion, question_id: scoringQuestion.question_id,
-    started_at: new Date().toISOString() };
-  let stage = 'snapshot';
-  try {
-    const grading = await stageSnapshot(original, snapshot);
-    const { manifest } = await fingerprintSnapshot(grading);
-    stage = 'answerer';
-    const record = await captureAnswer(question, grading, { dataset: realpathSync.native(options.dataset), source: original.db_root, score: run,
-      ...(options.ordinaryHome && { ordinary_home: resolve(options.ordinaryHome) }) }, answer, manifest);
-    writeJson(evidenceFile, { ...record, ...metadata });
-    if (!('scoring_submission' in record)) return { run, evidence: evidenceFile, status: record.status };
-
-    stage = 'score';
-    await scoreAnswer(score, grading, scoringQuestion, record.scoring_submission);
-    return { run, evidence: evidenceFile, status: record.status, score, result: showResult(score, options.questionId) };
-  } catch (error) {
-    const file = stage === 'score' ? join(run, 'scoring-error.json') : evidenceFile;
-    const report = { ...metadata, status: 'host_error', stage,
-      ...(stage === 'snapshot' && { message: error instanceof Error ? error.message : String(error) }) };
-    writeJson(file, report);
-    return { run, evidence: file, status: report.status };
-  }
 }

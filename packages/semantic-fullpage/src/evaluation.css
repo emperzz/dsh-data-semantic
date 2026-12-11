@@ -31,7 +31,7 @@
 .sw-eval-detail h5 { font-size: inherit; }
 .sw-eval-detail :is(p, h4, h5, details) { margin-block: 6px; }
 .sw-eval-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-block: 12px; }
-.sw-eval-detail pre { margin: 6px 0; padding: 8px; border: 1px solid var(--sw-border); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sw-eval-detail pre { margin: 6px 0; padding: 8px; border: 1px solid var(--sw-border); border-radius: var(--sw-radius-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .sw-eval-attempts { padding-inline-start: 1.25rem; margin-block: 6px; }
 .sw-eval-attempts > li + li { margin-top: 10px; }
 .sw-eval-replay { width: min(64rem, calc(100vw - 2rem)); max-width: none; }
@@ -54,7 +54,7 @@
 .sw-eval-batch-size small { align-self: center; }
 .sw-eval-round-progress { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .sw-eval-round-progress section { display: grid; align-content: start; gap: 6px; padding: 10px 12px;
-  border: 1px solid var(--sw-border); border-radius: 4px; background: var(--sw-bg); }
+  border: 1px solid var(--sw-border); border-radius: var(--sw-radius-sm); background: var(--sw-bg); }
 .sw-eval-round-progress h4 { font-size: inherit; }
 .sw-eval-round-progress strong { font-variant-numeric: tabular-nums; }
 .sw-eval-round-progress progress { width: 100%; accent-color: var(--sw-accent); }

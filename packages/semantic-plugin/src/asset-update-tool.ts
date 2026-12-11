@@ -1,6 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
-import { KnowledgeStorageError, type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter } from './proposal-tool-parameters.ts';
+import { type KnowledgeStore } from 'dsh-semantic-core';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 const columnValue = { required: true, oneOf: [{ type: 'string' }, { type: 'boolean' }, { type: 'null' }] } as const;
@@ -53,9 +53,7 @@ export function assetUpdateTool(store: KnowledgeStore) {
           columnPatch: column_patch, requestId: request_id, replaces, dshSessionId });
         return { ...proposalReceipt(record, diagnostics), asset_id: record.document.id };
       } catch (error) {
-        if (!(error instanceof KnowledgeStorageError)) throw error;
-        throw new Error(error.diagnostics.map((item) =>
-          ['code' in item ? item.code : undefined, item.path, item.message].filter(Boolean).join(' ')).join('\n'));
+        throw proposalToolError(error);
       }
     },
   });
@@ -86,9 +84,7 @@ export function withdrawAssetUpdateTool(store: KnowledgeStore) {
         const record = store.withdrawAssetUpdate(id, { by: 'dsh-assistant', sessionId }, note);
         return { id: record.id, status: 'withdrawn' as const };
       } catch (error) {
-        if (!(error instanceof KnowledgeStorageError)) throw error;
-        throw new Error(error.diagnostics.map((item) =>
-          ['code' in item ? item.code : undefined, item.path, item.message].filter(Boolean).join(' ')).join('\n'));
+        throw proposalToolError(error);
       }
     },
   });

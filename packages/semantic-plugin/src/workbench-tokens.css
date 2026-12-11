@@ -72,6 +72,9 @@
   font-size: var(--sw-text-md);
 }
 
+.sw-maintenance-dialog::backdrop { --sw-dialog-backdrop: rgb(0 0 0 / 48%); }
+.sw-skill-dialog::backdrop { --sw-dialog-backdrop: rgb(0 0 0 / 38%); }
+
 /*
  * The dark set is designed here rather than copied from the host: the host
  * dark palette is DeepSeek blue, while this layer keeps the Myceloom cool

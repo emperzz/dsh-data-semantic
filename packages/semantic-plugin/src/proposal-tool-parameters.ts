@@ -1,4 +1,4 @@
-import type { ChangeRecord, ProposalDiagnostic } from 'dsh-semantic-core';
+import { KnowledgeStorageError, type ChangeRecord, type ProposalDiagnostic } from 'dsh-semantic-core';
 
 export const rationaleParameter = {
   type: 'string', required: true, description: 'Why this change should be made.',
@@ -32,4 +32,10 @@ export function proposalReceipt(record: ChangeRecord, diagnostics: ProposalDiagn
       diagnostics: diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')),
     } : {}),
   };
+}
+
+export function proposalToolError(error: unknown) {
+  if (!(error instanceof KnowledgeStorageError)) return error;
+  return new Error(error.diagnostics.map((item) =>
+    ['code' in item ? item.code : undefined, item.path, item.message].filter(Boolean).join(' ')).join('\n'));
 }

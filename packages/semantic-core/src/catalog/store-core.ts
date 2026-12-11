@@ -236,7 +236,6 @@ export class CatalogCore {
   }
 
   checkAssetTarget(id: string, write: CatalogWrite, recoverySnapshot?: JsonObject, baseline?: ProposalPreview["baseline"]): CatalogEntry | undefined {
-    const directory = this.directory("asset");
     const entries = this.read("asset", baseline).byId.get(id) ?? [];
     const existing = entries[0];
     if (existing) {

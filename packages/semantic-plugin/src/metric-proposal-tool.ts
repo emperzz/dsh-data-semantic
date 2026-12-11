@@ -1,6 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
-import { KnowledgeStorageError, type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter } from './proposal-tool-parameters.ts';
+import { type KnowledgeStore } from 'dsh-semantic-core';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function metricProposalTool(store: KnowledgeStore) {
@@ -56,9 +56,7 @@ export function metricProposalTool(store: KnowledgeStore) {
         const { record, diagnostics } = store.submitAssistantMetricProposal(draft);
         return { ...proposalReceipt(record, diagnostics), metric_id: record.document.id };
       } catch (error) {
-        if (!(error instanceof KnowledgeStorageError)) throw error;
-        throw new Error(error.diagnostics.map((item) =>
-          ['code' in item ? item.code : undefined, item.path, item.message].filter(Boolean).join(' ')).join('\n'));
+        throw proposalToolError(error);
       }
     },
   });

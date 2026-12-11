@@ -195,6 +195,7 @@ npm run build
 npm test
 npx playwright install chromium
 npm run test:browser
+npm run validate:styles
 ```
 
 `--version` 应输出 `0.2.2-rc.5`。配置输出应包含 `id: semantic-workbench`、`name: dsh-semantic-fullpage` 和 `config.catalogRoot`。`npm test` 验证默认 profile 装配、端口冲突、停止重启及工具和接口生命周期。浏览器测试使用锁版 DSH、临时运行目录与本地合成模型响应，覆盖默认启动、原生侧栏、资产和指标会话提案、表单编辑、审批与冲突、刷新和重启。若使用本机已安装的 Chrome，可设置 `SEMANTIC_BROWSER_CHANNEL=chrome` 后直接运行 `npm run test:browser`。

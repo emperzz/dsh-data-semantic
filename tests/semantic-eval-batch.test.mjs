@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { SQLiteSources } from 'dsh-semantic-core';
 import { createBatch, readBatch, regradeBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
 import { prompt } from '../packages/semantic-eval/src/model-gateway.ts';
 import { showResult } from '../packages/semantic-eval/src/run.ts';
@@ -49,14 +50,18 @@ function complete(input, index, sql = 'SELECT value FROM sample') {
 
 test('a fixed batch stops at a question boundary and resumes without rerunning a published grade', async (t) => {
   const options = await fixture(t);
+  await writeFile(join(options.dbRoot, 'db0', 'column-notes.csv'), 'private column notes');
   await createBatch(options);
   const snapshots = [];
   await runBatch(options.run, async (input) => {
     snapshots.push(input.snapshot);
     assert.match(input.question, /^Question 0/u);
+    await assert.rejects(readFile(join(input.snapshot, 'db0', 'column-notes.csv')), { code: 'ENOENT' });
     return complete(input, 0);
   }, { limit: 1 });
   const first = await readFile(join(options.run, 'questions', '37', 'answer.json'), 'utf8');
+  const answer = JSON.parse(first);
+  assert.notEqual(answer.submission.database_id, answer.scoring_submission.database_id);
   assert.deepEqual(readBatch(options.run).items.map(({ state }) => state), ['graded', 'pending']);
   await rm(options.dataset);
   await runBatch(options.run, async (input) => {
@@ -74,6 +79,47 @@ test('a fixed batch stops at a question boundary and resumes without rerunning a
   await regradeBatch(options.run, regraded);
   assert.equal(showResult(regraded, '1').ex, 1);
   assert.equal(JSON.parse(await readFile(join(regraded, 'run.json'), 'utf8')).regraded_from, await realpath(options.run));
+});
+
+test('batch grading distinguishes verified SQL, invalid submissions and abstention', async (t) => {
+  const options = await fixture(t, [37, 1, 2, 3, 4, 5, 6]);
+  await createBatch(options);
+  const previewSql = `WITH RECURSIVE numbers(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 105)
+    SELECT abs(CASE WHEN n = 105 THEN -9223372036854775808 ELSE n END) FROM numbers`;
+  await runBatch(options.run, async (input) => {
+    const index = Number(/^Question (\d)/u.exec(input.question)[1]);
+    if (index === 4) {
+      return { status: 'completed', text: '', submission: { database_id: 'unknown', sql: 'SELECT 1' }, evidence: {} };
+    }
+    if (index === 5) return { status: 'completed', text: '{"abstain":true}', evidence: {} };
+    if (index === 6) return { status: 'completed', text: '', submission: { abstain: true }, evidence: {} };
+    if (index === 2) return complete(input, index, 'SELECT value FROM sample WHERE value = -1');
+    if (index === 3) {
+      const sources = new SQLiteSources(join(options.directory, 'preview-source.json'));
+      sources.configure({ kind: 'directory', path: input.snapshot });
+      const { databases } = await sources.list();
+      const database = databases.find(({ path }) => path === 'db3/db3.sqlite');
+      const preview = await sources.query(database.id, previewSql);
+      assert.equal(preview.truncated, true);
+      return complete(input, index, previewSql);
+    }
+    const outcome = complete(input, index);
+    const trial = index === 0 ? complete(input, index, 'SELECT 1') : complete(input, 0);
+    return { ...outcome, evidence: trial.evidence };
+  });
+  const { items } = readBatch(options.run);
+  assert.deepEqual(items.map(({ result, answer }) => [result.status, answer.evidence.sql_validation?.status]), [
+    ['invalid_submission', 'not_executed'],
+    ['invalid_submission', 'not_executed'],
+    ['result_mismatch', 'verified'],
+    ['invalid_submission', 'sql_error'],
+    ['invalid_submission', 'unknown_database'],
+    ['invalid_submission', undefined],
+    ['abstained', undefined],
+  ]);
+  for (const { answer, result } of items) {
+    if (result.status === 'invalid_submission') assert.equal(answer.scoring_submission, null);
+  }
 });
 
 test('a retired answer contract cannot resume model execution', async (t) => {

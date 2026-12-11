@@ -1,5 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
-import { KnowledgeStorageError, type KnowledgeStore } from 'dsh-semantic-core';
+import { type KnowledgeStore } from 'dsh-semantic-core';
+import { proposalToolError } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function proposalBatchTool(store: KnowledgeStore) {
@@ -72,9 +73,7 @@ export function proposalBatchTool(store: KnowledgeStore) {
       try {
         return store.submitProposalBatch(session, batch_key, entries);
       } catch (error) {
-        if (!(error instanceof KnowledgeStorageError)) throw error;
-        throw new Error(error.diagnostics.map((item) =>
-          ['code' in item ? item.code : undefined, item.path, item.message].filter(Boolean).join(' ')).join('\n'));
+        throw proposalToolError(error);
       }
     },
   });
