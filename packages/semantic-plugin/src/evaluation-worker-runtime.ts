@@ -7,6 +7,7 @@ import { BatchExecutionError, batchRuntime, createBatch, inspectBatchSource, ins
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { birdScorer, configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
+import { isSnapshotCheckCode } from '../../semantic-eval/src/report.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
 import { managedEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
 import { evaluationRegistry, registeredFiles } from './evaluation-host.ts';
@@ -207,7 +208,7 @@ export function serveEvaluationWorker({
           return { status: 'host_error', code: blocked, evidence: {} };
         }
         if (outcome.status === 'host_error' && (outcome.code === 'runtime_mismatch' || outcome.code === 'model_unavailable' ||
-            outcome.code === 'snapshot_volume_unavailable')) {
+            outcome.code === 'snapshot_volume_unavailable' || isSnapshotCheckCode(outcome.code))) {
           blocked = outcome.code;
         }
         if (outcome.status === 'model_error' && ['AUTH', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID'].includes(outcome.code)) {

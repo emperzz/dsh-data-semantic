@@ -52,6 +52,8 @@ async function fixture(t, synthetic = false) {
         for (let i = 0; i < 250 && !await exists('release-' + id); i++) await setTimeout(25);
       }
       if (await exists('failure-' + id)) return { status: 'model_error', code: 'RATE_LIMIT', evidence: {} };
+      if (await exists('version-timeout')) return { status: 'host_error', code: 'snapshot_version_timeout',
+        evidence: { snapshot_check: { command: 'version', attempts: 2, timed_out: true, elapsed_ms: 16251 } } };
       if (await exists('invalid-submission-' + id)) return { status: 'completed', text: 'Invalid final submission', evidence: {} };
       const wrong = await exists('wrong-database-' + id);
       const database = paths.find(({ path }) => path.startsWith(id === 37 && !wrong ? 'db0/' : 'db1/'));
@@ -99,6 +101,23 @@ async function settled(jobs, jobId) {
   }
   assert.fail('Background evaluation did not settle');
 }
+
+test('a snapshot preflight timeout blocks the batch with a specific message and allows resume', async t => {
+  const f = await fixture(t, true);
+  const batch = await prepared(f, [37, 1]);
+  await writeFile(join(f.runRoot, 'version-timeout'), '');
+  const started = f.jobs.change('start', batch.id, batch.revision, randomUUID());
+  const failed = await settled(f.jobs, started.jobId);
+  assert.equal(failed.code, 'snapshot_version_timeout');
+  assert.match(failed.message, /docker version.*连续两次超时/u);
+  assert.equal(f.jobs.batches()[0].state, 'blocked');
+  const { items } = readBatch(f.jobs.batchPath(batch.id));
+  assert.equal(items[0].attempts[0].end.evidence.snapshot_check.elapsed_ms, 16251);
+  assert.equal(items[1].attempts.length, 0);
+  await rm(join(f.runRoot, 'version-timeout'));
+  const resumed = f.jobs.change('resume', batch.id, f.jobs.batches()[0].revision, randomUUID());
+  assert.equal((await settled(f.jobs, resumed.jobId)).state, 'completed');
+});
 
 test('sampled confirmation reserves once, auto-starts, persists counts and requires a manual next round', async (t) => {
   const { jobs, runRoot, restart } = await fixture(t, true);

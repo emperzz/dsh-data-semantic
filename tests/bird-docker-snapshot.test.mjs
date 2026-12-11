@@ -6,16 +6,64 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { identifyAnswerContainer, localAnswerImage } from '../packages/semantic-eval/src/container.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runSnapshotCheck } from '../packages/semantic-eval/src/docker-snapshot.ts';
+import { answerInContainer, identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../packages/semantic-eval/src/container.ts';
+import { captureAnswer } from '../packages/semantic-eval/src/single.ts';
 import { birdDatabases, fingerprintSnapshot, snapshotVersion } from '../packages/semantic-eval/src/snapshot.ts';
 import { birdFixture } from './support/bird-evaluation-fixture.mjs';
+
+test('snapshot preflight retries only the timed-out command and reports the final failure', async (t) => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    assert.equal(ms, 8000);
+    return timeout(10);
+  });
+  for (const command of ['info', 'version']) {
+    let calls = 0;
+    const run = async signal => {
+      if (++calls === 1) await delay(1000, undefined, { signal });
+      return 'ready';
+    };
+    const { signal } = new AbortController();
+    assert.equal(await runSnapshotCheck(command, signal, run), 'ready');
+    assert.equal(calls, 2);
+    await assert.rejects(runSnapshotCheck(command, signal, s => delay(1000, '', { signal: s })), e => {
+      assert.equal(e.code, 'snapshot_' + command + '_timeout');
+      assert.equal(e.detail.attempts, 2);
+      assert.equal(e.detail.timed_out, true);
+      assert.equal(e.detail.command, command);
+      assert.ok(e.detail.elapsed_ms > 0);
+      return true;
+    });
+    calls = 0;
+    await assert.rejects(runSnapshotCheck(command, signal, async () => {
+      calls++;
+      throw Object.assign(new Error('private stderr'), { code: 17 });
+    }), e => e.code === 'snapshot_' + command + '_failed' && e.detail.exit_code === 17 && !e.detail.timed_out);
+    assert.equal(calls, 1);
+  }
+});
+
+test('cancelling during the snapshot retry delay prevents the next check', async (t) => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', () => timeout(10));
+  const controller = new AbortController();
+  let calls = 0;
+  await assert.rejects(runSnapshotCheck('info', controller.signal, async signal => {
+    calls++;
+    try { await delay(1000, undefined, { signal }); }
+    finally { setImmediate(() => controller.abort()); }
+  }), { name: 'AbortError' });
+  assert.equal(calls, 1);
+});
 
 test('Docker accepts one complete copy per BIRD snapshot version', {
   skip: process.env.BIRD_TEST_CONTAINER !== '1', timeout: 120_000,
 }, async (t) => {
   const { prepareDockerSnapshot, dockerSnapshotMount, dockerSnapshotSubpath, dockerSnapshotVolumeName } =
     await import('../packages/semantic-eval/src/docker-snapshot.ts');
-  const { dbRoot } = await birdFixture(t);
+  const { dbRoot, dataset, run, model } = await birdFixture(t);
   const database = join(dbRoot, 'db0', 'db0.sqlite');
   function setValue(value) {
     const db = new DatabaseSync(database);
@@ -61,6 +109,26 @@ test('Docker accepts one complete copy per BIRD snapshot version', {
   assert.equal(second.status, 'fulfilled', second.reason?.message);
   assert.equal(first.value.name, second.value.name);
   assert.deepEqual([first.value.reused, second.value.reused].sort(), [false, true]);
+  await t.test('transient preflight timeout reuses the volume and starts one DSH model request', async t => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    let checks = 0;
+    t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 8000 && ++checks === 1 ? 1 : ms));
+    t.after(() => retireAnswerContainer(identity));
+    let requests = 0;
+    async function* stream() {
+      requests++;
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text: 'done' };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'done' } };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    }
+    const captured = await captureAnswer('List the candidate databases.', grading, { dataset, source: dbRoot, score: run },
+      input => answerInContainer(input, model, stream, identity, new AbortController().signal), manifest);
+    assert.equal(checks, 3);
+    assert.equal(requests, 1, JSON.stringify(captured));
+    assert.equal(captured.evidence.snapshot_volume.reused, true);
+    assert.equal(captured.text, 'done');
+  });
   await docker('volume', 'rm', first.value.name);
   // A volume removed between preparation and answer create can be recreated empty by Docker.
   const placeholder = await docker('create', '--mount',

@@ -971,6 +971,10 @@ test('locked DSH opens a registered external batch, refreshes published scores a
     assert.equal(await table.locator('.sw-eval-detail script').count(), 0);
     assert.deepEqual(await table.locator('.sw-eval-comparison pre').allTextContents(), ['SELECT value FROM sample', 'SELECT value FROM sample']);
 
+    await runBatch(path, async () => ({ status: 'host_error', code: 'snapshot_version_timeout', evidence: {} }));
+    await view.getByRole('button', { name: '刷新评测' }).click();
+    await table.getByRole('row').filter({ has: page.getByRole('button', { name: '#1', exact: true }) })
+      .getByText('宿主故障 · Docker 版本检查（docker version）连续两次超时。', { exact: true }).waitFor();
     await runBatch(path, async () => ({ status: 'model_error', code: 'model_http_429', evidence: {} }));
     await view.getByRole('button', { name: '刷新评测' }).click();
     const failureQuestion = table.getByRole('button', { name: '#1', exact: true });

@@ -22,7 +22,19 @@ export function summarizeBatch(items: SummaryItem[]) {
   };
 }
 
+export const snapshotCheckLabels = {
+  snapshot_info_timeout: 'Docker 引擎检查（docker info）连续两次超时。',
+  snapshot_version_timeout: 'Docker 版本检查（docker version）连续两次超时。',
+  snapshot_info_failed: 'Docker 引擎检查（docker info）执行失败。',
+  snapshot_version_failed: 'Docker 版本检查（docker version）执行失败。',
+} as const;
+
+export function isSnapshotCheckCode(code: string): code is keyof typeof snapshotCheckLabels {
+  return Object.hasOwn(snapshotCheckLabels, code);
+}
+
 export const outcomeLabels = {
+  ...snapshotCheckLabels,
   graded: '已判定', correct: '正确', pending: '待答题', awaiting_score: '待评分', infrastructure_failure: '基础设施失败',
   missing_submission: '缺少提交', invalid_submission: '提交无效', abstained: '主动弃答',
   unknown_database: '未知数据库', wrong_database: '选错库', result_mismatch: 'SQL 结果不一致',
@@ -34,6 +46,7 @@ export const outcomeLabels = {
 
 export const publicStageLabels = { prediction: '预测 SQL', reference: '参考 SQL', infrastructure: '基础设施' };
 const knownCodes = new Set([
+  ...Object.keys(snapshotCheckLabels),
   'answer_failed', 'score_failed', 'process_interrupted', 'sql_validation_failed', 'model_invalid_stream',
   'model_max_tokens', 'model_request_failed', 'model_unreachable', 'model_timeout', 'model_empty_response', 'host_timeout',
   'container_failed', 'host_model_unavailable', 'model_tool_limit', 'model_turn_limit', 'invalid_model_json',

@@ -10,7 +10,7 @@ import { isRecord } from './bird.ts';
 import { answerContract, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
 import { observeQueryArguments, submittedAnswer } from './telemetry.ts';
-import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot } from './docker-snapshot.ts';
+import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
 
 export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-dsh-session';
 const timeoutMs = 300_000;
@@ -126,7 +126,11 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   let snapshotVolume;
   try {
     snapshotVolume = await prepareDockerSnapshot(input.snapshot, input.snapshotFiles, identity, parentSignal);
-  } catch {
+  } catch (error) {
+    if (parentSignal.aborted) return { status: 'host_error', code: 'process_interrupted', evidence: {} };
+    if (error instanceof SnapshotCheckError) {
+      return { status: 'host_error', code: error.code, evidence: { snapshot_check: error.detail } };
+    }
     return { status: 'host_error', code: 'snapshot_volume_unavailable', evidence: {} };
   }
   const deadline = AbortSignal.timeout(timeoutMs);

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { isRecord } from './bird.ts';
 import type { AnswerContainerIdentity } from './container.ts';
@@ -7,6 +8,44 @@ import { snapshotVersion, validSnapshotVersion, type SnapshotFile } from './snap
 
 export const snapshotPublicationTimeoutMs = 900_000;
 const label = 'dsh.semantic-eval.snapshot';
+type Check = 'info' | 'version';
+type CheckDetail = { command: Check; attempts: number; elapsed_ms: number; timed_out: boolean;
+  exit_code: number | null; error_code: string | null; exit_signal: string | null };
+
+export class SnapshotCheckError extends Error {
+  readonly code: `snapshot_${Check}_${'timeout' | 'failed'}`;
+  readonly detail: CheckDetail;
+
+  constructor(detail: CheckDetail) {
+    super('Docker snapshot check failed: ' + detail.command);
+    this.detail = detail;
+    this.code = `snapshot_${detail.command}_${detail.timed_out ? 'timeout' : 'failed'}`;
+  }
+}
+
+export async function runSnapshotCheck(command: Check, signal: AbortSignal, run: (signal: AbortSignal) => Promise<string>) {
+  const start = performance.now();
+  for (let attempts = 1; ; attempts++) {
+    signal.throwIfAborted();
+    const deadline = AbortSignal.timeout(8000);
+    try {
+      return await run(AbortSignal.any([signal, deadline]));
+    } catch (error) {
+      signal.throwIfAborted();
+      const failure = isRecord(error) ? error : {};
+      const timedOut = deadline.aborted && failure.cause === deadline.reason;
+      if (timedOut && attempts === 1) {
+        await delay(250, undefined, { signal });
+        continue;
+      }
+      throw new SnapshotCheckError({ command, attempts, elapsed_ms: Math.round(performance.now() - start), timed_out: timedOut,
+        exit_code: typeof failure.code === 'number' ? failure.code : null,
+        error_code: typeof failure.code === 'string' ? failure.code : null,
+        exit_signal: typeof failure.signal === 'string' ? failure.signal : null });
+    }
+  }
+}
+
 export const dockerSnapshotSubpath = 'ready/databases';
 export const dockerSnapshotVolumeName = (version: string) => 'dsh-semantic-bird-v1-' + version;
 
@@ -92,8 +131,10 @@ export async function prepareDockerSnapshot(source: string, files: readonly Snap
       windowsHide: true, timeout, signal: cancel ?? undefined,
     })).stdout.trim();
 
-  if (await docker(['info', '--format', '{{.ID}}']) !== daemon) throw new Error('Wrong Docker daemon for snapshot publication');
-  const [os, client, server] = (await docker(['version', '--format', '{{.Server.Os}} {{.Client.APIVersion}} {{.Server.APIVersion}}'])).split(' ');
+  const check = (command: Check, format: string) => runSnapshotCheck(command, signal,
+    checkSignal => docker([command, '--format', format], 0, checkSignal));
+  if (await check('info', '{{.ID}}') !== daemon) throw new Error('Wrong Docker daemon for snapshot publication');
+  const [os, client, server] = (await check('version', '{{.Server.Os}} {{.Client.APIVersion}} {{.Server.APIVersion}}')).split(' ');
   const supportsSubpaths = (api: string) => {
     const [major, minor] = api.split('.').map(Number);
     return major > 1 || (major === 1 && minor >= 45);

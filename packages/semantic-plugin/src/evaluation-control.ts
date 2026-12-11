@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { verifyBatchSource, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
+import { snapshotCheckLabels } from '../../semantic-eval/src/report.ts';
 import { matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import type { managedEvaluationConfig } from './evaluation-config.ts';
 
@@ -20,6 +21,7 @@ export type BatchState = 'preparing' | 'ready' | 'prepare_failed' | 'queued' | '
   'paused' | 'completed' | 'completed_with_failures' | 'interrupted' | 'blocked';
 
 export const messages = {
+  ...snapshotCheckLabels,
   invalid_request: '评测请求参数无效。',
   invalid_source: '题号无效，或题集与 11 个候选库无法完整读取。请检查输入与宿主配置。',
   unknown_option: '未找到所选数据集或模型配置。',
