@@ -293,7 +293,8 @@ function Report({ report, round, criteria, onFilter, expanded, onExpand, detail,
                 </button></th>
                 <td><code>{row.targetDb}</code>{row.predictedDb && <small>预测 {row.predictedDb}</small>}</td>
                 <td>{row.difficulty}</td>
-                <td data-outcome={row.verdict ?? row.state}><span>{row.reason.label}</span><small>EX {row.ex ?? '—'}</small></td>
+                <td data-outcome={row.verdict ?? row.state}><span>{row.reason.label}</span>
+                  <small>EX {row.ex ?? '—'}{row.ex !== row.birdEx && <> · 原版 BIRD EX {row.birdEx ?? '—'}</>}</small></td>
                 <td>{row.predictionSaved ? '已保存' : '未保存'}</td>
               </tr>
               {open && <tr><td colSpan={5} className="sw-eval-detail">
@@ -328,7 +329,8 @@ function Question({ detail, onReplay }: { detail: EvaluationQuestion; onReplay: 
   return <>
     <h4>题目 #{question.questionId}</h4>
     <p>{question.text}</p>
-    <p>{states[question.state]} · {question.reason.label} · EX {question.ex ?? '—'}</p>
+    <p>{states[question.state]} · {question.reason.label} · EX {question.ex ?? '—'}
+      {question.ex !== question.birdEx && <> · 原版 BIRD EX {question.birdEx ?? '—'}</>}</p>
     {result?.stage && <p>评分阶段 {stages[result.stage]}</p>}
     <div className="sw-eval-comparison">
       <section><h5>预测 SQL</h5><p>预测库 <code>{question.predictedDb ?? missing}</code></p>

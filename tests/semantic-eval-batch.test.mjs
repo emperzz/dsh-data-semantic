@@ -122,6 +122,41 @@ test('batch grading distinguishes verified SQL, invalid submissions and abstenti
   }
 });
 
+test('column projection regrade requires one complete mapping and retains the original BIRD EX', async (t) => {
+  const options = await fixture(t, [37, 1, 2, 3, 4, 5, 6]);
+  const dataset = JSON.parse(await readFile(options.dataset, 'utf8'));
+  const cases = [
+    ["VALUES ('A', 10), ('B', 20)", "VALUES (20, 'B'), (10, 'A')", 0, 1],
+    ["VALUES ('A', 10), ('B', 20)", "VALUES (10, 'x', 'A'), (20, 'y', 'B'), (10, 'z', 'A')", 0, 1],
+    ["VALUES ('A', 10), ('B', 20)", "VALUES (20, 'x', 'A'), (10, 'y', 'B')", 0, 0],
+    ["VALUES ('A'), ('B')", "VALUES ('A', 0), ('B', 0), ('C', 0)", 0, 0],
+    ['SELECT 0, 1 WHERE 0', 'SELECT 0 WHERE 0', 1, 0],
+    ['SELECT 0 WHERE 0', 'SELECT 0, 1 WHERE 0', 1, 1],
+    ["VALUES (9007199254740993, X'21', 'a' || char(0) || 'b', NULL)",
+      "VALUES (NULL, 'a' || char(0) || 'b', X'21', 9007199254740993)", 0, 1],
+  ];
+  await writeFile(options.dataset, JSON.stringify(dataset.map((row, index) => ({ ...row, SQL: cases[index][0] }))));
+  await createBatch(options);
+  const planPath = join(options.run, 'batch.json');
+  const plan = JSON.parse(await readFile(planPath, 'utf8'));
+  assert.equal(plan.scorer.version, 'bird-column-projection-ex-v1');
+  plan.scorer.version = 'bird-dev-set-ex-v1';
+  await writeFile(planPath, JSON.stringify(plan));
+  await runBatch(options.run, async (input) => {
+    const index = Number(/^Question (\d)/u.exec(input.question)[1]);
+    return complete(input, index, cases[index][1]);
+  });
+  const original = readBatch(options.run).items.map(({ result }) => [result.ex, result.bird_ex]);
+  assert.ok(readBatch(options.run).items.every(({ result }) => result.scorer_version === 'bird-column-projection-ex-v1'));
+  assert.deepEqual(original, cases.map((entry) => [entry[3], entry[2]]));
+  const output = join(options.directory, 'projected');
+  await regradeBatch(options.run, output, { scoring: 'bird-column-projection-ex-v1' });
+  const results = JSON.parse(await readFile(join(output, 'results.json'), 'utf8'));
+  assert.deepEqual(results.map(({ ex }) => ex), cases.map((entry) => entry[3]));
+  assert.ok(results.every(({ scorer_version }) => scorer_version === 'bird-column-projection-ex-v1'));
+  assert.deepEqual(readBatch(options.run).items.map(({ result }) => [result.ex, result.bird_ex]), original);
+});
+
 test('a retired answer contract cannot resume model execution', async (t) => {
   const options = await fixture(t, [37]);
   await createBatch(options);

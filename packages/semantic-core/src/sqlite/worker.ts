@@ -152,7 +152,7 @@ function run({ path, snapshot, read }: SQLiteWorkerRequest): SQLiteWorkerResult 
         const encoding = read.kind === 'compare' ? String(db.prepare('PRAGMA encoding').get()?.encoding) : '';
         authorizeQueries(db, relations);
         data = read.kind === 'query' ? readQuery(prepareQuery(db, read.sql), read.maxRows) :
-          compareQueries(db, encoding, (sql) => prepareQuery(db, sql), read, (stage) => process.send?.({ stage }));
+          compareQueries(db, encoding, (sql) => prepareQuery(db, sql), read, (stage, birdEqual) => process.send?.({ stage, birdEqual }));
       }
     } finally {
       db.close();

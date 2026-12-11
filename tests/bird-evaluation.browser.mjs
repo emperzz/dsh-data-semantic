@@ -794,7 +794,8 @@ test('locked DSH switches one round or batch report for results and offline regr
   }));
   const jobs = new EvaluationJobs(config, home, {
     worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
-    dshModels: { async prepare(model) { return { model }; }, async answer(input) { return fixtureAnswer(input); } },
+    dshModels: { async prepare(model) { return { model }; },
+      async answer(input) { return fixtureAnswer(input, { sql: 'SELECT 99, value FROM sample' }); } },
   });
   const batches = [];
   try {
@@ -831,6 +832,7 @@ test('locked DSH switches one round or batch report for results and offline regr
     await endToEnd.getByText('100.0%', { exact: true }).waitFor();
     await button(`#${tailQuestion}`).click();
     await view.getByRole('heading', { name: `题目 #${tailQuestion}`, exact: true }).waitFor();
+    await view.getByText(/正确 · EX 1 · 原版 BIRD EX 0/u).first().waitFor();
     await chooseBatch.selectOption(first);
     await reportProgress.getByText('1 / 1', { exact: true }).waitFor();
     assert.equal(await roundProgress.count(), 0);
@@ -842,6 +844,8 @@ test('locked DSH switches one round or batch report for results and offline regr
     const roundRegrade = region('整轮重评结果');
     await button('发起离线重评').click();
     await batchRegrade.getByText('已重评 1 / 1 题', { exact: true }).waitFor({ timeout: 40_000 });
+    await batchRegrade.getByRole('columnheader', { name: '原版 BIRD EX' }).waitFor();
+    await batchRegrade.getByRole('cell', { name: '列映射' }).waitFor();
     assert.equal(await reportProgress.count(), 0);
     assert.equal(await roundRegrade.count(), 0);
     const regradeId = await view.getByLabel('重评记录').inputValue();

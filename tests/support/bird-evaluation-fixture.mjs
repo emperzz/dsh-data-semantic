@@ -25,8 +25,8 @@ export async function birdFixture(t) {
     image: { tag: 'fixture-image', id: 'sha256:' + 'a'.repeat(64) } };
 }
 
-export function fixtureAnswer({ paths }, { sql = 'SELECT value FROM sample' } = {}) {
-  const args = { database_id: paths.find(({ path }) => path === 'db0/db0.sqlite').id, sql };
+export function fixtureAnswer({ paths }, { sql = 'SELECT value FROM sample', database = 'db0/db0.sqlite' } = {}) {
+  const args = { database_id: paths.find(({ path }) => path === database).id, sql };
   const text = JSON.stringify(args);
   return {
     status: 'completed', text, submission: args,

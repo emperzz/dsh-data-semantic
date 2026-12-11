@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
+import { publishText, snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
 import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
 import { answerContract, canonicalModel, prompt, promptVersion, type DshModelDescriptor } from './model-gateway.ts';
-import { scoreRun, scorer, discoverDatabases, writeJson, type ScoreResult } from './run.ts';
+import { birdScorer, scoreRun, scorer, discoverDatabases, writeJson, type ScoreResult, type ScoringVersion } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
 import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion, stageSnapshot,
   validSnapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
@@ -18,7 +18,7 @@ type Plan = SnapshotLocation & {
   model: DshModelDescriptor;
   image: Image;
   prompt: { version: string; text: string };
-  scorer: typeof scorer;
+  scorer: typeof scorer | typeof birdScorer;
   source: { dataset: string; databases: string };
   snapshot: SnapshotFingerprint;
   questions: Question[];
@@ -358,7 +358,8 @@ export async function runBatch(run: string, answerer: Answerer,
   run = realpathSync.native(run);
   const plan = readPlan(run);
   const contract = answerContract(plan.prompt.version);
-  if (!contract || contract.prompt !== plan.prompt.text || JSON.stringify(plan.scorer) !== JSON.stringify(scorer)) {
+  const planScorer = plan.scorer.version === birdScorer.version ? birdScorer : scorer;
+  if (!contract || contract.prompt !== plan.prompt.text || JSON.stringify(plan.scorer) !== JSON.stringify(planScorer)) {
     throw new BatchExecutionError('runtime_mismatch', '批次指令或评分版本与当前版本不符，请使用创建时的版本续跑。');
   }
   const lock = withWriterLock(run);
@@ -460,7 +461,7 @@ export function savedPredictionIds(run: string, files = batchFiles) {
 }
 
 export async function regradeBatch(from: string, directory: string,
-  { questionIds, files = batchFiles }: { questionIds?: number[]; files?: BatchFiles } = {}) {
+  { questionIds, files = batchFiles, scoring }: { questionIds?: number[]; files?: BatchFiles; scoring?: ScoringVersion } = {}) {
   const run = realpathSync.native(from);
   const plan = readPlan(run, files);
   const fixed = questionIds && new Set(questionIds);
@@ -480,5 +481,72 @@ export async function regradeBatch(from: string, directory: string,
   }
   if (!questions.length) throw new Error('批次中没有可离线重评的预测。');
   const { grading, verifyStable } = await checkedSnapshot(run, plan);
-  return await scoreRun(directory, { ...grading, questions }, JSON.stringify(predictions, null, 2) + '\n', run, verifyStable);
+  return await scoreRun(directory, { ...grading, questions }, JSON.stringify(predictions, null, 2) + '\n', run, verifyStable, scoring);
+}
+
+function canonicalEntry(path: string, directory: boolean) {
+  const stat = lstatSync(path, { bigint: true });
+  if ((directory ? !stat.isDirectory() : !stat.isFile()) || relative(path, realpathSync.native(path))) {
+    throw new Error('修正目标已移动或不是规范路径。');
+  }
+  return stat;
+}
+
+function correctionSourceIdentity(run: string) {
+  const { dev, ino } = canonicalEntry(run, true);
+  return `${dev}:${ino}`;
+}
+
+function scoreFingerprint(path: string) {
+  canonicalEntry(path, false);
+  return createHash('sha256').update(readText(path)).digest('hex');
+}
+
+export function correctionBaseline(run: string, ids: number[]) {
+  const sourceIdentity = correctionSourceIdentity(run);
+  const scores = Object.fromEntries(ids.map((id) => [id, scoreFingerprint(join(itemDirectory(run, id), 'score', 'results.json'))]));
+  return { sourceIdentity, scores };
+}
+
+export function publishRegradeCorrections(run: string, results: ScoreResult[],
+  originalScores: ReturnType<typeof correctionBaseline>, jobId: string) {
+  const checkRun = () => {
+    if (correctionSourceIdentity(run) !== originalScores.sourceIdentity) throw new Error('待修正批次已替换。');
+  };
+  checkRun();
+  const lockPath = join(run, '.writer.sqlite');
+  if (existsSync(lockPath)) canonicalEntry(lockPath, false);
+  const lock = withWriterLock(run);
+  try {
+    const updates = results.flatMap((result) => {
+      if (result.scorer_version !== scorer.version || result.ex === null) return [];
+      checkRun();
+      const directory = join(itemDirectory(run, result.question_id), 'score');
+      const path = join(directory, 'results.json');
+      const archive = join(directory, 'results.bird.json');
+      const currentFingerprint = scoreFingerprint(path);
+      const current = readScore(directory, result.question_id);
+      if (current?.correction_job_id === jobId) return [];
+      if (!current || current.ex !== 0 || current.scorer_version === scorer.version ||
+          currentFingerprint !== originalScores.scores[result.question_id] ||
+          current.target_database_id !== result.target_database_id || current.selected_database_id !== result.selected_database_id) {
+        throw new Error('重评结果与受理时的原版判分或数据库映射不符。');
+      }
+      if (existsSync(archive) && scoreFingerprint(archive) !== currentFingerprint) {
+        throw new Error('原版判分副本与当前记录不符。');
+      }
+      return [{ path, archive, fingerprint: currentFingerprint, result: {
+        ...result, bird_ex: current.bird_ex ?? current.ex, correction_job_id: jobId,
+      } }];
+    });
+    for (const { path, archive, fingerprint, result } of updates) {
+      checkRun();
+      if (scoreFingerprint(path) !== fingerprint) throw new Error('原版判分在修正期间发生变化。');
+      if (!existsSync(archive)) publishText(archive, readText(path), 'create');
+      if (scoreFingerprint(archive) !== fingerprint) throw new Error('原版判分副本与当前记录不符。');
+      publishText(path, JSON.stringify([result], null, 2) + '\n', 'replace');
+    }
+  } finally {
+    lock.close();
+  }
 }

@@ -82,7 +82,9 @@ export function projectReport(items: Item[], databases: Databases, publicOnly = 
       questionId: item.question.question_id, targetDb: item.question.db_id, difficulty: item.question.difficulty,
       predictedDb: predictedDatabase(item, databases), state: item.state,
       verdict: item.result?.ex === 1 ? 'correct' as const : item.result?.ex === 0 ? 'incorrect' as const : null,
-      reason: reportReason(item, publicOnly), ex: item.result?.ex ?? null, predictionSaved: Boolean(item.answer),
+      reason: reportReason(item, publicOnly), ex: item.result?.ex ?? null,
+      birdEx: item.result?.bird_ex === undefined ? item.result?.ex ?? null : item.result.bird_ex,
+      scorerVersion: item.result?.scorer_version, predictionSaved: Boolean(item.answer),
     })),
   };
 }

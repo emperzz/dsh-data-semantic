@@ -24,6 +24,7 @@ export function RegradeReport({ report, round }: {
   report: Pick<EvaluationRegrade, 'summary' | 'rows'>; round?: EvaluationResult;
 }) {
   const { summary, rows } = report;
+  const mixed = new Set(rows.map(({ scorerVersion }) => scorerVersion)).size > 1;
   const title = round ? '整轮重评结果' : '独立重评结果';
   return <section className="sw-index sw-eval-regrade-report" aria-label={title}>
     <h3>{title}</h3>
@@ -34,10 +35,13 @@ export function RegradeReport({ report, round }: {
       <progress value={summary.published} max={summary.planned || 1} aria-label="已重评题数" />
     </div>
     <AccuracyMetrics summary={summary} />
+    {mixed && <p>这份报告包含不同评分口径。</p>}
     {rows.length ? <table className="sw-eval-table" aria-label="逐题重评结果">
-      <thead><tr><th scope="col">题号</th><th scope="col">评分结果</th><th scope="col">EX</th></tr></thead>
+      <thead><tr><th scope="col">题号</th><th scope="col">评分结果</th><th scope="col">重评 EX</th><th scope="col">原版 BIRD EX</th>
+        <th scope="col">评分口径</th></tr></thead>
       <tbody>{rows.map((row) => <tr key={row.questionId}><th scope="row">#{row.questionId}</th>
-        <td>{row.label}</td><td>{row.ex ?? '—'}</td></tr>)}</tbody>
+        <td>{row.label}</td><td>{row.ex ?? '—'}</td><td>{row.birdEx ?? '—'}</td>
+        <td>{row.scorerVersion === 'bird-column-projection-ex-v1' ? '列映射' : '原版 BIRD'}</td></tr>)}</tbody>
     </table> : <p>暂无已发布的重评结果。</p>}
   </section>;
 }

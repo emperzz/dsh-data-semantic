@@ -1,6 +1,7 @@
 import { join, relative } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { verifySourceInventory } from '../../semantic-eval/src/batch.ts';
+import { correctionBaseline, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
+import { scorer } from '../../semantic-eval/src/run.ts';
 import { managedEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verifyPreview, type EvaluationPair, type JobRecord,
   type PreviewData, type PreviewInput } from './evaluation-control.ts';
@@ -220,19 +221,20 @@ export class EvaluationJobs {
     return this.receipt(job);
   }
 
-  regrade(batchId: string, requestId: string, source: () => RegradeInput) {
+  regrade(batchId: string, requestId: string, source: () => Pick<RegradeInput, 'source' | 'ids'>, incorrectOnly?: true) {
     const control = this.store();
-    const input = JSON.stringify(['regrade', batchId]);
+    const input = JSON.stringify(incorrectOnly ? ['regrade', batchId, 'incorrect'] : ['regrade', batchId]);
     const prior = control.replay(requestId, input);
     if (prior) return this.receipt(prior);
     const worker = this.consumer();
     const selected = source();
     if (!selected.ids.length) throw new EvaluationError('no_predictions', 409);
+    const corrections = incorrectOnly ? correctionBaseline(selected.source, selected.ids) : undefined;
     const job = control.transaction(() => {
       const existing = control.replay(requestId, input);
       if (existing) return existing;
       if (control.activeRegrade(batchId)) throw new EvaluationError('conflict', 409);
-      return control.insertJob(batchId, 'regrade', selected, requestId, input);
+      return control.insertJob(batchId, 'regrade', { ...selected, scoring: scorer.version, corrections }, requestId, input);
     });
     worker.postMessage({ kind: 'wake' });
     return this.receipt(job);

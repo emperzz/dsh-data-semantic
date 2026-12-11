@@ -6,11 +6,11 @@ import { BatchExecutionError, batchRuntime, createBatch, inspectBatchSource, ins
   readBatch, regradeBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
-import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
+import { birdScorer, configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
 import { managedEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
 import { evaluationRegistry, registeredFiles } from './evaluation-host.ts';
-import { readPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
+import { finishPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationControl, EvaluationError, verifyPreview, type BatchState, type EvaluationCode, type JobRecord, type JobState,
   type PreviewData } from './evaluation-control.ts';
 import { requestAnswer, resolveDshModel } from './evaluation-answer-rpc.ts';
@@ -241,23 +241,25 @@ export function serveEvaluationWorker({
     });
   }
 
-  function finishRegrade(job: JobRecord) {
-    const { counts } = readPublishedRegrade(root, job.id, job.batch_id, JSON.parse(job.input));
-    control.updateJob(job.id, 'completed', null, counts);
+  function regradeEntry(job: JobRecord, input: RegradeInput) {
+    const entry = control.batch(job.batch_id)
+      ? { id: job.batch_id, path: managedRun(job.batch_id), label: '' }
+      : evaluationRegistry(file).get(job.batch_id);
+    if (!entry || relative(entry.path, input.source) !== '') throw new EvaluationError('batch_unavailable');
+    return entry;
   }
 
   async function runRegrade(job: JobRecord) {
     try {
       const input = JSON.parse(job.input) as RegradeInput;
-      const entry = control.batch(job.batch_id)
-        ? { id: job.batch_id, path: managedRun(job.batch_id), label: '' }
-        : evaluationRegistry(file).get(job.batch_id);
-      if (!entry || relative(entry.path, input.source) !== '') throw new EvaluationError('batch_unavailable');
+      const entry = regradeEntry(job, input);
       const regrades = join(root, 'regrades');
       mkdirSync(regrades, { recursive: true, mode: 0o700 });
       if (relative(regrades, realpathSync.native(regrades)) !== '') throw new EvaluationError('regrade_failed');
-      await regrade(input.source, join(regrades, job.id), { questionIds: input.ids, files: registeredFiles(entry) });
-      finishRegrade(job);
+      await regrade(input.source, join(regrades, job.id), {
+        questionIds: input.ids, files: registeredFiles(entry), scoring: input.scoring ?? birdScorer.version,
+      });
+      finishPublishedRegrade(control, job);
     } catch (error) {
       const code = error instanceof EvaluationError || error instanceof BatchExecutionError ? error.code : 'regrade_failed';
       control.updateJob(job.id, 'failed', code);
@@ -268,7 +270,11 @@ export function serveEvaluationWorker({
     for (const { batch_id } of rounds.unfinishedBatches()) reconcileGrades(batch_id);
     for (const job of control.unsettled()) {
       if (job.action === 'regrade') {
-        try { finishRegrade(job); }
+        try {
+          const input = JSON.parse(job.input) as RegradeInput;
+          if (input.corrections) regradeEntry(job, input);
+          finishPublishedRegrade(control, job);
+        }
         catch { control.updateJob(job.id, 'failed', 'regrade_failed'); }
       } else if (control.batch(job.batch_id)?.state === 'preparing') {
         const sampled = !!rounds.roundId(job.batch_id);

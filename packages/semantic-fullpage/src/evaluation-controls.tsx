@@ -45,7 +45,7 @@ const savedCommand = 'semantic-workbench.evaluation-pending';
 type Command =
   { action: 'create' | 'sample-confirm'; previewId: string } |
   { action: 'start' | 'pause' | 'resume'; batchId: string; expectedRevision: number } |
-  { action: 'regrade'; batchId: string };
+  { action: 'regrade'; batchId: string; incorrectOnly?: true };
 type PendingCommand = Command & { requestId: string };
 
 function pendingCommand(): PendingCommand | undefined {
@@ -175,6 +175,8 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
   const [regradeSelection, setRegradeSelection] = useState<{ batchId: string; jobId: string }>();
   const control = useJob(batch?.latestJobId);
   const regrades = report?.batch.regrades ?? [];
+  const canCorrect = report?.rows.some(({ ex, predictionSaved, scorerVersion }) =>
+    ex === 0 && predictionSaved && scorerVersion === 'bird-dev-set-ex-v1');
   const regradeId = (regradeSelection?.batchId === batch?.batchId && regradeSelection?.jobId) || regrades[0]?.jobId;
   const offline = useJob(screen === 'regrade' ? regradeId : undefined);
   const completedRegradeId = offline.job?.result?.regradeId;
@@ -446,6 +448,9 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
         <Button size="sm" disabled={locked || !batch || !report?.batch.actions?.includes('regrade') ||
           regrades.some(({ state }) => activeJob(state)) || !!(offline.job && activeJob(offline.job.state))}
           onClick={() => batch && submit({ action: 'regrade', batchId: batch.batchId })}>发起离线重评</Button>
+        {canCorrect && <Button size="sm" disabled={locked || !report?.batch.actions?.includes('regrade') ||
+          regrades.some(({ state }) => activeJob(state)) || !!(offline.job && activeJob(offline.job.state))}
+          onClick={() => submit({ action: 'regrade', batchId: batch.batchId, incorrectOnly: true })}>重评并修正历史错题</Button>}
         {!!regrades.length && <label className="sw-field">重评记录<select value={regradeId}
           onChange={(event) => batch && setRegradeSelection({ batchId: batch.batchId, jobId: event.target.value })}>
           {regrades.map(({ jobId, state }) => <option key={jobId} value={jobId}>{jobStates[state]} · {jobId.slice(0, 8)}</option>)}

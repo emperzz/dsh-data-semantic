@@ -78,7 +78,8 @@ function questionDetail(item: Item, databases: ReturnType<typeof readBatch>['pla
     </summary>
     <div class="detail">
       <h3>判定 · ${escape(outcome.label)}</h3>
-      <p><code>${escape(outcome.status)}</code> · EX ${result?.ex ?? '—'}${result && 'stage' in result ? ` · ${escape(result.stage)}` : ''}</p>
+      <p><code>${escape(outcome.status)}</code> · EX ${result?.ex ?? '—'}${result?.bird_ex !== undefined && result.bird_ex !== result.ex
+        ? ` · 原版 BIRD EX ${result.bird_ex ?? '—'}` : ''}${result && 'stage' in result ? ` · ${escape(result.stage)}` : ''}</p>
       ${diagnostic ? `<p>${escape(diagnostic)}</p>` : ''}
       <div class="comparison">
         <section><h4>预测库</h4><p><code>${escape(selected ?? (originalId ? '未知数据库' : '无选库提交'))}</code></p>

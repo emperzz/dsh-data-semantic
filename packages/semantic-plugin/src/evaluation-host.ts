@@ -4,6 +4,7 @@ import { scheduler } from 'node:timers/promises';
 import { batchSnapshotDirectory, datasetDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
   type BatchFiles, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseDataset, parseJson, readText } from '../../semantic-eval/src/bird.ts';
+import { scorer } from '../../semantic-eval/src/run.ts';
 import { projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
@@ -161,6 +162,7 @@ const resultStatuses = new Set([
 ]);
 function checkResult(result: Item['result'], question: Plan['questions'][number]) {
   if (result && (!resultStatuses.has(result.status) || ![0, 1, null].includes(result.ex) ||
+      (result.bird_ex !== undefined && ![0, 1, null].includes(result.bird_ex)) ||
       result.target_db_id !== question.db_id || ('stage' in result && !Object.hasOwn(publicStageLabels, result.stage)))) {
     throw new Error('Invalid result');
   }
@@ -461,7 +463,9 @@ export class EvaluationReader {
         items.push(item);
       }
       rows.push(...projectReport(batchItems, plan.snapshot).rows.map((row) => ({ ...row, batchId: entry.id })));
-      versions.add(JSON.stringify([plan.prompt.version, plan.prompt.text, plan.scorer]));
+      for (const { result } of batchItems) if (result) {
+        versions.add(JSON.stringify([plan.prompt.version, plan.prompt.text, { ...plan.scorer, version: result.scorer_version }]));
+      }
     }
     const summary = summarizeBatch(items);
     if (scope.complete && summary.graded !== scope.total) throw new EvaluationError('batch_unavailable');
@@ -533,7 +537,8 @@ export class EvaluationReader {
           await jobs.ready.catch(() => {});
           return response(jobs.change(action, batchId, expectedRevision, requestId), 202);
         }
-        if (action === 'regrade' && fields('action', 'batchId', 'requestId')) {
+        const incorrectOnly = body.incorrectOnly === true && fields('action', 'batchId', 'requestId', 'incorrectOnly');
+        if (action === 'regrade' && (fields('action', 'batchId', 'requestId') || incorrectOnly)) {
           const jobs = this.backend();
           await jobs.ready.catch(() => {});
           return response(jobs.regrade(batchId, requestId, () => {
@@ -542,9 +547,14 @@ export class EvaluationReader {
             try {
               const files = registeredFiles(entry);
               checkedPlan(entry, files);
-              return { source: realpathSync.native(entry.path), ids: savedPredictionIds(entry.path, files) };
+              const ids = savedPredictionIds(entry.path, files);
+              return { source: realpathSync.native(entry.path), ids: incorrectOnly
+                ? ids.filter((id) => {
+                  const original = readPublishedScore(entry.path, id, files);
+                  return original?.ex === 0 && original.scorer_version !== scorer.version;
+                }) : ids };
             } catch { throw new EvaluationError('batch_unavailable'); }
-          }), 202);
+          }, incorrectOnly || undefined), 202);
         }
       }
       throw new EvaluationError('invalid_request', 400);

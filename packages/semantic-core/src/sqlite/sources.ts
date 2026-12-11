@@ -205,11 +205,11 @@ export class SQLiteSources {
   }
 
   async compare(id: string, prediction: string, reference: string,
-      { timeoutMs = sqliteComparisonLimits.timeoutMs }: { timeoutMs?: number } = {}): Promise<SQLiteComparison> {
+      { timeoutMs = sqliteComparisonLimits.timeoutMs, projectColumns }: { timeoutMs?: number; projectColumns?: boolean } = {}): Promise<SQLiteComparison> {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
       throw new RangeError('SQLite 比较的超时设置无效。');
     }
-    return await this.read(id, { kind: 'compare', prediction, reference }, undefined, timeoutMs) as SQLiteComparison;
+    return await this.read(id, { kind: 'compare', prediction, reference, projectColumns }, undefined, timeoutMs) as SQLiteComparison;
   }
 
   private async read(id: string, read: SQLiteRead, signal?: AbortSignal,
@@ -228,13 +228,17 @@ export class SQLiteSources {
       let response: SQLiteWorkerResult | undefined;
       let failure: unknown;
       let stage: SQLiteComparisonStage = 'infrastructure';
+      let birdEqual: boolean | undefined;
       function stop(error: unknown) {
         failure ??= error;
         worker.kill('SIGKILL');
       }
       signal?.addEventListener('abort', abort, { once: true });
       worker.on('message', (message: SQLiteWorkerMessage) => {
-        if ('stage' in message) stage = message.stage;
+        if ('stage' in message) {
+          stage = message.stage;
+          birdEqual = message.birdEqual;
+        }
         else response = message;
       });
       worker.on('error', () => stop(failed));
@@ -247,7 +251,7 @@ export class SQLiteSources {
             if (request.snapshot !== snapshotIdentity(path)) {
               throw new SQLiteSourceError(409, 'SQLite 数据库在读取期间发生变化，请使用稳定快照。');
             }
-            resolve({ kind: 'timeout', stage, message: timedOut.message });
+            resolve({ kind: 'timeout', stage, message: timedOut.message, ...(birdEqual !== undefined && { birdEqual }) });
           } catch (error) {
             reject(error);
           }

@@ -1,5 +1,6 @@
 import type { projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
+import type { ScoringVersion } from '../../semantic-eval/src/run.ts';
 export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts';
 
 export const evaluationPath = 'api/semantic-workbench.evaluation';
@@ -41,7 +42,9 @@ export type EvaluationJob = {
   code?: EvaluationCode; message?: string; result?: { regradeId: string; counts: EvaluationRegrade['counts'] };
 };
 export type EvaluationRegrade = {
-  jobId: string; batchId: string; rows: { questionId: number; ex: 0 | 1 | null; status: string; label: string }[];
+  jobId: string; batchId: string; rows: {
+    questionId: number; ex: 0 | 1 | null; birdEx: 0 | 1 | null; scorerVersion: ScoringVersion; status: string; label: string;
+  }[];
   counts: { planned: number; scorable: number; correct: number };
   summary: ReturnType<typeof summarizeBatch>;
 };

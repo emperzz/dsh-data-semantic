@@ -139,7 +139,7 @@
 
 ### Requirement: Regrade saved predictions from the web without a model
 
-工作台 SHALL 提供独立的离线重评动作，使用该操作选定的已保存预测和原快照生成来源可追溯的新评分记录。原批次 MUST 保持原样。离线重评 MUST 不访问模型服务、模型凭据或答题容器。
+工作台 SHALL 提供独立的离线重评动作，使用该操作选定的已保存预测和原快照生成来源可追溯的新评分记录。常规重评保留原批次。显式的错题修正使用独立重评结果发布当前判定，并保留预测、快照与原版判分。离线重评 MUST 不访问模型服务、模型凭据或答题容器。
 
 #### Scenario: Regrade a partial batch with the model offline
 
@@ -166,7 +166,7 @@
 
 - **WHEN** 已登记源库内容发生变更，且所有者重新预检并创建批次
 - **THEN** 新批次绑定对应的新快照版本
-- **AND** 历史批次继续使用原版本答题、续跑或重评
+- **AND** 历史批次在答题、续跑和重评时继续使用原数据库快照版本
 
 #### Scenario: Recover shared snapshot preparation
 
@@ -293,4 +293,19 @@
 
 - **WHEN** 一轮的部分批次已有独立重评，其中一批重复重评
 - **THEN** 整轮仅汇总各批最近成功的一次，展示题集覆盖和已重评明细
-- **AND** 选择批次可查看该批各次重评记录，正式判分不变
+- **AND** 选择批次可查看该批各次重评记录，常规离线重评保留当前判定，显式错题修正发布更新后的当前判定
+
+### Requirement: Workbench regrade with column projection
+
+工作台 SHALL 使用列映射口径发布新判定，展示当前判定和原版 BIRD EX。所有者 SHALL 能发起批次错题修正，受理时只选取保存了预测、尚未使用当前评分规则且 EX 为零的题。新版评分可用时，批次、逐题和整轮查询使用修正后的判定。
+
+#### Scenario: Review corrected judgments
+
+- **WHEN** 所有者重评已有正式错题
+- **THEN** 在离线重评页看到独立重评，在查看结果页看到修正后的判定和原版 BIRD EX
+- **AND** 已按当前规则评分的题、已正确题、未评分题和缺少预测的题不进入这次错题重评
+
+#### Scenario: Read regrades with different scoring versions
+
+- **WHEN** 整轮的最新离线重评使用不同评分口径
+- **THEN** 报告提示混合口径并标明各题评分口径

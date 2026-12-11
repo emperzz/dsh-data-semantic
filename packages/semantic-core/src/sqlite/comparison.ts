@@ -40,11 +40,54 @@ function losslessStatement(db: DatabaseSync, original: StatementSync): Statement
   return statement;
 }
 
+function matchesProjection(predicted: Iterable<string>, expected: Set<string>, submittedWidth: number, referenceWidth: number) {
+  if (submittedWidth < referenceWidth) return false;
+  const prediction = Array.from(predicted, (key) => JSON.parse(key) as unknown[]);
+  const reference = Array.from(expected, (key) => JSON.parse(key) as unknown[]);
+  if (!reference.length || !prediction.length) return reference.length === prediction.length;
+  if (prediction.length < reference.length) return false;
+  const project = (rows: unknown[][], columns: number[]) =>
+    new Set(rows.map((row) => JSON.stringify(columns.map((column) => row[column]))));
+  const predictionColumns = Array.from({ length: submittedWidth }, (_, column) => project(prediction, [column]));
+  const referenceColumns = Array.from({ length: referenceWidth }, (_, column) => {
+    const values = project(reference, [column]);
+    return { column, candidates: predictionColumns.flatMap((candidate, index) => equalSets(candidate, values) ? [index] : []) };
+  }).sort((left, right) => left.candidates.length - right.candidates.length);
+  if (referenceColumns.some(({ candidates }) => !candidates.length)) return false;
+  const referenceOrder = referenceColumns.map(({ column }) => column);
+  const selected: number[] = [];
+  const used = new Set<number>();
+  function search(depth: number): boolean {
+    const prefix = project(reference, referenceOrder.slice(0, depth + 1));
+    for (const candidate of referenceColumns[depth].candidates) {
+      if (used.has(candidate)) continue;
+      selected.push(candidate);
+      if (equalSets(project(prediction, selected), prefix)) {
+        if (depth + 1 === referenceWidth) return true;
+        used.add(candidate);
+        if (search(depth + 1)) return true;
+        used.delete(candidate);
+      }
+      selected.pop();
+    }
+    return false;
+  }
+  return search(0);
+}
+
+function equalSets(left: Set<string>, right: Set<string>) {
+  if (left.size !== right.size) return false;
+  for (const key of left) if (!right.has(key)) return false;
+  return true;
+}
+
 export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql: string) => StatementSync,
-    queries: { prediction: string; reference: string },
-    reportStage: (stage: SQLiteComparisonStage) => void): SQLiteComparison {
+    queries: { prediction: string; reference: string; projectColumns?: boolean },
+    reportStage: (stage: SQLiteComparisonStage, birdEqual?: boolean) => void): SQLiteComparison {
   const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
   const prediction = new Map<string, boolean>();
+  const reference = queries.projectColumns ? new Set<string>() : undefined;
+  const widths = { prediction: 0, reference: 0 };
   let unmatched = 0;
   let extra = false;
 
@@ -54,6 +97,7 @@ export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql
       let bytes = 0;
       let rows = 0;
       const statement = losslessStatement(db, prepare(queries[stage]));
+      widths[stage] = statement.columns().length;
       for (const row of statement.iterate() as unknown as Iterable<SQLOutputValue[]>) {
         if (++rows > sqliteComparisonLimits.maxRows) throw new ResultLimit('SQLite 结果超过评分行数上限。');
         const key = rowKey(row, decoder);
@@ -65,11 +109,14 @@ export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql
             prediction.set(key, false);
             unmatched++;
           }
-        } else if (seen === undefined) {
-          extra = true;
-        } else if (!seen) {
-          prediction.set(key, true);
-          unmatched--;
+        } else {
+          reference?.add(key);
+          if (seen === undefined) {
+            extra = true;
+          } else if (!seen) {
+            prediction.set(key, true);
+            unmatched--;
+          }
         }
       }
     } catch (error) {
@@ -89,5 +136,10 @@ export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql
       reportStage('infrastructure');
     }
   }
-  return { equal: !extra && unmatched === 0 };
+  const birdEqual = !extra && unmatched === 0;
+  if (!reference) return { equal: birdEqual };
+  reportStage('infrastructure', birdEqual);
+  const equal = widths.prediction >= widths.reference && (birdEqual ||
+    matchesProjection(prediction.keys(), reference, widths.prediction, widths.reference));
+  return { equal, birdEqual };
 }

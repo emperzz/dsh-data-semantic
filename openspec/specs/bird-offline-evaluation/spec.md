@@ -36,19 +36,19 @@
 
 ### Requirement: Full BIRD execution accuracy
 
-选库正确时评分器 SHALL 复用 SQLite 领域层的只读执行边界，在同一连接和同一稳定快照上执行预测与参考 SQL。EX SHALL 遵循原版 BIRD Dev 的完整结果行集合相等语义。行顺序、重复次数与列别名不参与比较，列位置、空值、文本、BLOB 和精确数值参与比较，其中相等的整数和浮点数视为同值。完整结果等价记 `correct` 和 `ex: 1`，否则记 `result_mismatch` 和 `ex: 0`。交互查询的预览截断 MUST NOT 用于判分。
+选库正确时评分器 SHALL 复用 SQLite 领域层的只读执行边界，在同一连接和同一稳定快照上执行预测与参考 SQL。原版 BIRD EX SHALL 遵循原版 BIRD Dev 的完整结果行集合相等语义。行顺序、重复次数与列别名不参与比较，列位置、空值、文本、BLOB 和精确数值参与比较，其中相等的整数和浮点数视为同值。原版 EX 按结果等价性记录为一或零。新版当前判定按列映射规则产生。交互查询的预览截断 MUST NOT 用于任一判分。
 
 #### Scenario: Compare equivalent and different SQL
 
 - **WHEN** 两条 SQL 的结果只在行顺序或重复次数上有差异
-- **THEN** 判定正确
+- **THEN** 原版 EX 判定正确
 - **WHEN** 交换一行中两个不同值的列位置
-- **THEN** 判定结果不一致
+- **THEN** 原版 EX 判定结果不一致
 
 #### Scenario: Compare beyond the preview
 
 - **WHEN** 两个完整结果有相同的 500 行前缀或相同的交互查询体积前缀，但后续有差异
-- **THEN** 判定结果不一致
+- **THEN** 原版 EX 判定结果不一致
 
 ### Requirement: Execution diagnostics
 
@@ -121,7 +121,7 @@
 
 ### Requirement: Verify managed answers before publication
 
-受限 DSH 的新协议 SHALL 让 Agent 使用 `submit_answer` 引用成功的 `query_sqlite` 调用，或以 `abstain: true` 弃答。成功试查 SHALL 返回由运行器生成的会话内查询引用。提交工具 MUST 拒绝未知、失败或其他会话的引用，同题只接受首次有效提交，并 SHALL 结束答题。调度器 MUST 从匹配的成功调用取得原样 SQL 和发现 ID。预测发布前 MUST 在所选只读候选库的快照上，按完整评分的执行预算实际执行该 SQL 并完成验证。验证 MUST 独立于参考 SQL 和目标库。验证失败的 SQL MUST NOT 进入预测。原始答题文本和诊断 SHALL 留在私有运行记录。操作者提供的离线预测和历史重评 SHALL 继续使用既有评分契约。
+受限 DSH 的新协议 SHALL 让 Agent 使用 `submit_answer` 引用成功的 `query_sqlite` 调用，或以 `abstain: true` 弃答。成功试查 SHALL 返回由运行器生成的会话内查询引用。提交工具 MUST 拒绝未知、失败或其他会话的引用，同题只接受首次有效提交，并 SHALL 结束答题。调度器 MUST 从匹配的成功调用取得原样 SQL 和发现 ID。预测发布前 MUST 在所选只读候选库的快照上，按完整评分的执行预算实际执行该 SQL 并完成验证。验证 MUST 独立于参考 SQL 和目标库。验证失败的 SQL MUST NOT 进入预测。原始答题文本和诊断 SHALL 留在私有运行记录。操作者提供的离线预测和历史重评 SHALL 使用版本化评分规则，并记录原版 BIRD EX。
 
 #### Scenario: Report that no answer is available
 
@@ -147,7 +147,7 @@
 
 ### Requirement: Fixed BIRD batch plan
 
-工作台 SHALL 按非空、唯一且有序的有效题号清单创建固定批次。批次 SHALL 保存所选题的操作者元数据、DSH 模型路由和解析后的调用控制、指令原文及版本、答题镜像标识、评分版本，以及完整 11 库快照的可校验绑定。计划 SHALL 含候选库的数据库映射和文件指纹，并引用宿主发布的不可变共享版本。答题、SQL 验证、评分、续跑和离线重评 MUST 使用批次绑定的同一版本。每次答题 MUST 复用既有受限单题契约，启动独立 DSH 会话。批次凭据和报告文件 MUST 留在答题环境之外。
+工作台 SHALL 按非空、唯一且有序的有效题号清单创建固定批次。批次 SHALL 保存所选题的操作者元数据、DSH 模型路由和解析后的调用控制、指令原文及版本、答题镜像标识、创建时的评分版本，以及完整 11 库快照的可校验绑定。计划 SHALL 含候选库的数据库映射和文件指纹，并引用宿主发布的不可变共享版本。答题、SQL 验证、评分、续跑和离线重评 MUST 使用批次绑定的同一快照版本。历史批次续跑产生的新判分 SHALL 使用当前评分规则，逐题记录实际评分版本。每次答题 MUST 复用既有受限单题契约，启动独立 DSH 会话。批次凭据和报告文件 MUST 留在答题环境之外。
 
 #### Scenario: Plan a fixed selection across databases
 
@@ -235,3 +235,19 @@
 - **WHEN** 批次同时有选错库、选对库且 SQL 错误、基础设施失败和未完成题目
 - **THEN** 报告按指标定义显示分子与分母，基础设施失败可与答错区分
 - **AND** 零分母显示为无可用准确率
+
+### Requirement: Versioned column projection equivalence
+
+新评测与离线重评 SHALL 使用列映射判定。选库正确且两条 SQL 均成功执行时，按 SQLite 返回的列数判断。提交列少于参考列时判定不一致。列数相等时允许整张提交结果统一重排列。提交列更多时允许选取与参考列数相等的一组提交列后重排。每个候选使用固定的一一列映射，按完整行集合比较，沿用原版行顺序、重复次数、列别名和精确值的口径。存在等价候选时判为正确，排除全部候选后才判为不一致。达到资源或时间上限且无法完成比较时 SHALL 给出诊断。
+
+#### Scenario: Compare with a fixed mapping for all rows
+
+- **WHEN** 两边列数相等且统一交换提交列可以使完整行集合相等，或列数更多且存在等价列子集
+- **THEN** 列映射重评判为正确
+- **WHEN** 提交缺列，或所有固定的列映射仍有行值或字段配对差异
+- **THEN** 列映射重评判为不一致
+
+#### Scenario: Preserve the BIRD baseline
+
+- **WHEN** 同一预测在原版 BIRD EX 与列映射重评使用不同的比较规则
+- **THEN** 两种判分分别记录，新判定包含专用评分版本。历史错题得到新版判定时须保留原版判分文件和原预测

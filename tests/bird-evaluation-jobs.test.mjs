@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { createBatch, readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
+import { createBatch, readBatch, readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../packages/semantic-eval/src/container.ts';
 import { isMainThread } from 'node:worker_threads';
 import { managedEvaluationConfig } from '../packages/semantic-plugin/src/evaluation-config.ts';
@@ -16,7 +16,7 @@ import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.
 import { EvaluationReader } from '../packages/semantic-plugin/src/evaluation-host.ts';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
 import { EvaluationRounds, roundScope } from '../packages/semantic-plugin/src/evaluation-rounds.ts';
-import { birdFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
 
 async function fixture(t, synthetic = false) {
   let jobs;
@@ -820,4 +820,35 @@ test('the owner operation regrades an original CLI batch with no configured mode
   assert.equal(result.batchId, 'legacy-fixture');
   assert.deepEqual(result.rows.map(({ questionId, status }) => [questionId, status]), [[37, 'invalid_submission']]);
   assert.doesNotMatch(JSON.stringify(result), /dev\.json|model\.invalid|fixture-image/u);
+});
+
+test('the owner publishes a new column-projection judgment only for saved wrong answers', async (t) => {
+  const f = await fixture(t, true);
+  await createBatch(f);
+  const { scoreAnswer } = await import('../packages/semantic-eval/src/single.ts');
+  await runBatch(f.run, async (input) => {
+    const first = input.question.includes('37');
+    return fixtureAnswer(input, { database: first ? 'db0/db0.sqlite' : 'db1/db1.sqlite',
+      sql: first ? 'SELECT 99, value FROM sample' : 'SELECT value FROM sample' });
+  }, { score: (directory, grading, question, prediction, verify) =>
+    scoreAnswer(directory, grading, question, prediction, verify, 'bird-dev-set-ex-v1') });
+  const score = join(f.run, 'questions', '37', 'score');
+  const original = await readFile(join(score, 'results.json'), 'utf8');
+  assert.deepEqual(readBatch(f.run).items.map(({ result }) => result.status), ['result_mismatch', 'correct']);
+  f.config.legacyBatches.push({ id: 'legacy-fixture', path: f.run, label: 'CLI' });
+  await f.save();
+  const reader = new EvaluationReader(f.file, f.jobs);
+  const url = 'http://localhost/api/semantic-workbench.evaluation';
+  const response = await reader.operate(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'regrade', batchId: 'legacy-fixture', requestId: randomUUID(), incorrectOnly: true }),
+  }));
+  assert.equal(response.status, 202);
+  const { jobId } = await response.json();
+  assert.equal((await settled(f.jobs, jobId)).state, 'completed');
+  const result = await reader.fetch(new Request(url + '?view=regrade&jobId=' + jobId)).json();
+  assert.deepEqual(result.rows.map(({ questionId, ex, scorerVersion }) => [questionId, ex, scorerVersion]),
+    [[37, 1, 'bird-column-projection-ex-v1']]);
+  assert.deepEqual(readBatch(f.run).items.map(({ result }) => result.ex), [1, 1]);
+  assert.equal(readBatch(f.run).items[0].result.bird_ex, 0);
+  assert.equal(await readFile(join(score, 'results.bird.json'), 'utf8'), original);
 });
