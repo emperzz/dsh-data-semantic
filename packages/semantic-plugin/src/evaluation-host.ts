@@ -1,10 +1,14 @@
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, type Stats } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, parse, relative, sep } from 'node:path';
-import { batchSnapshotDirectory, matchesSnapshotMapping, readItem, readPlan, savedPredictionIds,
-  type BatchFiles } from '../../semantic-eval/src/batch.ts';
-import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
-import { outcomeLabels, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason } from '../../semantic-eval/src/report.ts';
-import type { EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport } from './evaluation-api.ts';
+import { scheduler } from 'node:timers/promises';
+import { batchSnapshotDirectory, datasetDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
+  type BatchFiles, type BatchSource } from '../../semantic-eval/src/batch.ts';
+import { isRecord, parseDataset, parseJson, readText } from '../../semantic-eval/src/bird.ts';
+import { outcomeLabels, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
+  summarizeBatch } from '../../semantic-eval/src/report.ts';
+import type { EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
+  EvaluationResult, EvaluationResultReport, EvaluationResults } from './evaluation-api.ts';
+import type { Dataset } from './evaluation-config.ts';
 import { EvaluationError, managedBatchPattern, uuidPattern, type BatchRecord } from './evaluation-control.ts';
 import type { EvaluationJobs } from './evaluation-jobs.ts';
 
@@ -19,7 +23,8 @@ const secretKey = /(?:authorization|credential|api[_-]?key|password|secret|acces
 type Plan = ReturnType<typeof readPlan>;
 type Item = ReturnType<typeof readItem>;
 type Entry = { id: string; label: string; path: string; identity?: Stats; managed?: BatchRecord; roundId?: string };
-type View = { kind: 'batches' } | { kind: 'report'; id: string } | { kind: 'question'; id: string; questionId: number };
+type View = { kind: 'batches' } | { kind: 'results' } | { kind: 'report'; id: string } | { kind: 'result'; id: string } |
+  { kind: 'question'; id: string; questionId: number };
 class LocationMismatch extends Error {}
 
 function response(value: unknown, status = 200) {
@@ -30,7 +35,12 @@ function query(request: Request): View | undefined {
   if (request.method !== 'GET') return undefined;
   const params = new URL(request.url).searchParams;
   const kind = params.get('view');
-  if (kind === 'batches' && params.size === 1) return { kind };
+  if ((kind === 'batches' || kind === 'results') && params.size === 1) return { kind };
+  if (kind === 'result' && params.size === 2) {
+    const id = params.get('resultId');
+    if (id && (uuidPattern.test(id) || validBatchId(id))) return { kind, id };
+    return undefined;
+  }
   const id = params.get('batchId');
   if (!id || !validBatchId(id)) return undefined;
   if (kind === 'report' && params.size === 2) return { kind, id };
@@ -60,13 +70,16 @@ function sameFile(left: Stats, right: Stats) {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-function readJson(path: string, boundary: string) {
+function readJson(path: string, boundary: string, onRead?: (file: Stats) => void) {
   checkParents(path, boundary);
   const before = pathType(path, false);
   const fd = openSync(path, 'r');
   try {
-    if (!sameFile(before, fstatSync(fd)) || !sameFile(before, pathType(path, false))) throw new Error('Record replaced');
-    return parseJson(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(fd)));
+    const file = fstatSync(fd);
+    if (!sameFile(before, file) || !sameFile(before, pathType(path, false))) throw new Error('Record replaced');
+    const value = parseJson(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(fd)));
+    onRead?.(file);
+    return value;
   } finally {
     closeSync(fd);
   }
@@ -104,7 +117,7 @@ export function evaluationRegistry(file: string) {
   return entries;
 }
 
-export function registeredFiles(entry: Entry): BatchFiles {
+export function registeredFiles(entry: Entry, onRead?: (file: Stats) => void): BatchFiles {
   const root = entry.path;
   const checkRoot = () => {
     checkParents(root, parse(root).root);
@@ -120,7 +133,7 @@ export function registeredFiles(entry: Entry): BatchFiles {
   return {
     json: (path) => {
       check(path);
-      const value = readJson(path, root);
+      const value = readJson(path, root, onRead);
       if (path.endsWith('results.json') ? !Array.isArray(value) : !isRecord(value)) throw new Error('Invalid published record');
       checkRoot();
       return value;
@@ -152,19 +165,64 @@ const resultStatuses = new Set([
   'correct', 'missing_submission', 'invalid_submission', 'abstained', 'unknown_database', 'wrong_database', 'result_mismatch',
   'prediction_sql_error', 'reference_sql_error', 'timeout', 'resource_limit', 'infrastructure_error',
 ]);
-function checkedItem(root: string, question: Plan['questions'][number], files: BatchFiles) {
-  const item = readItem(root, question, files);
-  const { result, attempts } = item;
+function checkResult(result: Item['result'], question: Plan['questions'][number]) {
   if (result && (!resultStatuses.has(result.status) || ![0, 1, null].includes(result.ex) ||
       result.target_db_id !== question.db_id || ('stage' in result && !Object.hasOwn(publicStageLabels, result.stage)))) {
     throw new Error('Invalid result');
   }
+}
+
+function checkedItem(root: string, question: Plan['questions'][number], files: BatchFiles) {
+  const item = readItem(root, question, files);
+  const { result, attempts } = item;
+  checkResult(result, question);
   for (const { start, end } of attempts) {
     if (!['answer', 'score'].includes(start.kind) || typeof start.at !== 'string' || !stamp.test(start.at) ||
         (end && (!['scored', 'interrupted', 'model_error', 'host_error'].includes(end.status) ||
         !['answer', 'score'].includes(end.stage) || typeof end.at !== 'string' || !stamp.test(end.at)))) throw new Error('Invalid attempt');
   }
   return item;
+}
+
+function matchingDataset(plan: Plan, datasets: Iterable<Dataset>) {
+  for (const dataset of datasets) {
+    if (relative(dataset.datasetFile, plan.source.dataset) === '') return dataset;
+    try {
+      if (relative(realpathSync.native(dataset.datasetFile), plan.source.dataset) === '') return dataset;
+    } catch { /* A recorded result can outlive its registered dataset file. */ }
+  }
+}
+
+function coversDataset(plan: Plan, creationSource?: BatchSource) {
+  if (plan.sampled) return false;
+  if (plan.dataset_total !== undefined) return plan.questions.length === plan.dataset_total;
+  if (!creationSource || relative(creationSource.dataset, plan.source.dataset) !== '') return false;
+  try {
+    const source = readText(creationSource.dataset);
+    if (datasetDigest(source) !== creationSource.digest) return false;
+    const { questions, prompts } = parseDataset(source);
+    if (plan.questions.length !== questions.length) return false;
+    const frozen = new Map(plan.questions.map((question) => [question.question_id, question]));
+    return questions.every(({ question_id, db_id, SQL, evidence, difficulty }, index) => {
+      const question = frozen.get(question_id);
+      return question?.db_id === db_id && question.SQL === SQL && question.evidence === evidence &&
+        question.difficulty === difficulty && question.question === prompts[index].question;
+    });
+  } catch { return false; }
+}
+
+async function officialScores(entry: Entry, plan: Plan) {
+  let lastPublished = 0;
+  const files = registeredFiles(entry, ({ mtimeMs }) => { lastPublished = Math.max(lastPublished, mtimeMs); });
+  const items: Pick<Item, 'result' | 'state'>[] = [];
+  for (const [index, question] of plan.questions.entries()) {
+    if (index > 0 && index % 64 === 0) await scheduler.yield();
+    const result = readPublishedScore(entry.path, question.question_id, files);
+    checkResult(result, question);
+    if (result?.ex !== 0 && result?.ex !== 1) throw new Error('Official grade unavailable');
+    items.push({ state: 'graded', result });
+  }
+  return { items, completedAt: new Date(lastPublished).toISOString() };
 }
 
 function textProjection(paths: string[], records: unknown[]) {
@@ -275,6 +333,8 @@ export class EvaluationReader {
   private entries?: Map<string, Entry>;
   private readonly configured: boolean;
   private readonly jobs?: EvaluationJobs;
+  private readonly completionTimes = new Map<string, string>();
+  private readonly standaloneResults = new Map<string, EvaluationResult>();
 
   constructor(config?: string, jobs?: EvaluationJobs) {
     this.jobs = jobs;
@@ -294,6 +354,102 @@ export class EvaluationReader {
   private backend() {
     if (!this.jobs || !this.entries) throw new EvaluationError('evaluation_unavailable', 503);
     return this.jobs;
+  }
+
+  private datasets() {
+    try { return this.jobs?.config().datasets ?? new Map<string, Dataset>(); }
+    catch { return new Map<string, Dataset>(); }
+  }
+
+  private async completionTime(entry: Entry, plan: Plan) {
+    const cached = this.completionTimes.get(entry.id);
+    if (cached) return cached;
+    const { completedAt } = await officialScores(entry, plan);
+    this.completionTimes.set(entry.id, completedAt);
+    return completedAt;
+  }
+
+  private coversStandalone(entry: Entry, plan: Plan) {
+    const source = entry.managed && plan.dataset_total === undefined ? this.jobs?.fixedBatchSource(entry.id) : undefined;
+    return coversDataset(plan, source);
+  }
+
+  private async results(managed: Entry[], registered: Map<string, Entry>): Promise<EvaluationResults> {
+    const entries = new Map(managed.map((entry) => [entry.id, entry]));
+    const datasets = this.datasets();
+    const completed: EvaluationResult[] = [];
+    let current: EvaluationResult | undefined;
+    const rounds = this.jobs?.resultRounds() ?? [];
+    for (const round of rounds) {
+      const { roundId, datasetId, modelId, total, graded, batchIds } = round;
+      if (graded !== total && current) continue;
+      const latest = entries.get(batchIds.at(-1) ?? '');
+      const result: EvaluationResult = { resultId: roundId, datasetLabel: datasets.get(datasetId)?.label ?? datasetId,
+        modelLabel: latest?.managed?.model_label ?? modelId, total, graded, batchIds };
+      if (graded !== total) { current = result; continue; }
+      try {
+        if (!latest || batchIds.some((id) => !entries.has(id))) throw new Error('Missing round batch');
+        result.completedAt = await this.completionTime(latest, checkedPlan(latest, registeredFiles(latest)));
+      } catch { result.unavailable = true; }
+      completed.push(result);
+    }
+    for (const entry of [...managed, ...registered.values()]) {
+      if (entry.roundId || preparing(entry) ||
+          (entry.managed && !['completed', 'completed_with_failures'].includes(entry.managed.state))) continue;
+      try {
+        const plan = checkedPlan(entry, registeredFiles(entry));
+        const dataset = matchingDataset(plan, datasets.values());
+        if (!this.coversStandalone(entry, plan)) throw new Error('Dataset coverage cannot be verified');
+        const completedAt = await this.completionTime(entry, plan);
+        const total = plan.questions.length;
+        const result = { resultId: entry.id, datasetLabel: dataset?.label ?? 'BIRD 题集',
+          modelLabel: entry.managed?.model_label ?? (plan.model.protocol === 'dsh' ? plan.model.name : undefined) ?? entry.label,
+          total, graded: total, batchIds: [entry.id], completedAt };
+        this.standaloneResults.set(entry.id, result);
+        completed.push(result);
+      } catch {
+        const known = this.standaloneResults.get(entry.id);
+        if (known) completed.push({ ...known, unavailable: true });
+      }
+    }
+    completed.sort((left, right) => (right.completedAt ?? '').localeCompare(left.completedAt ?? ''));
+    return { completed, current };
+  }
+
+  private async result(id: string, managed: Entry[], registered: Map<string, Entry>) {
+    const entries = new Map(managed.map((entry) => [entry.id, entry]));
+    const round = uuidPattern.test(id) ? this.jobs?.resultRounds().find(({ roundId }) => roundId === id) : undefined;
+    const standalone = !round ? registered.get(id) ?? entries.get(id) : undefined;
+    if (!round && (!standalone || standalone.roundId)) throw new EvaluationError('not_found', 404);
+    if (round && round.graded !== round.total) throw new EvaluationError('not_found', 404);
+    const assignments = round ? this.backend().resultQuestions(id) : undefined;
+    const byBatch = new Map<string, Set<number>>();
+    for (const row of assignments ?? []) {
+      if (!row.graded) throw new EvaluationError('batch_unavailable');
+      const assigned = byBatch.get(row.batchId) ?? new Set<number>();
+      assigned.add(row.questionId);
+      byBatch.set(row.batchId, assigned);
+    }
+    const items: Awaited<ReturnType<typeof officialScores>>['items'] = [];
+    const versions = new Set<string>();
+    for (const batchId of round?.batchIds ?? [id]) {
+      const entry = standalone ?? entries.get(batchId);
+      if (!entry) throw new EvaluationError('batch_unavailable');
+      const plan = checkedPlan(entry, registeredFiles(entry));
+      if (assignments) {
+        const ids = byBatch.get(batchId);
+        if (ids?.size !== plan.questions.length || plan.questions.some(({ question_id }) => !ids.has(question_id))) {
+          throw new EvaluationError('batch_unavailable');
+        }
+      } else if (!this.coversStandalone(entry, plan)) {
+        if (!this.standaloneResults.has(id)) throw new EvaluationError('not_found', 404);
+        throw new EvaluationError('batch_unavailable');
+      }
+      versions.add(JSON.stringify([plan.prompt.version, plan.prompt.text, plan.scorer]));
+      items.push(...(await officialScores(entry, plan)).items);
+    }
+    if (round && items.length !== round.total) throw new EvaluationError('batch_unavailable');
+    return { resultId: id, summary: summarizeBatch(items), mixedVersions: versions.size > 1 } satisfies EvaluationResultReport;
   }
 
   async operate(request: Request) {
@@ -405,6 +561,13 @@ export class EvaluationReader {
     const entries = this.entries;
     if (!entries) return response({ code: 'evaluation_unavailable', message: '无法读取评测配置，请检查配置后重载实例。' }, 503);
     const managed = this.managedEntries();
+    if (view.kind === 'results') {
+      return this.results(managed, entries).then((results) => response(results), operationError);
+    }
+    if (view.kind === 'result') {
+      return this.result(view.id, managed, entries).then((result) => response(result),
+        (error) => operationError(error instanceof EvaluationError ? error : new EvaluationError('batch_unavailable')));
+    }
     if (view.kind === 'batches') {
       const batches: EvaluationBatch[] = [...managed, ...entries.values()].map((entry) => {
         if (preparing(entry)) return metadata(entry);

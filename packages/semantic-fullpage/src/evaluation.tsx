@@ -1,12 +1,15 @@
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
 import { type EvaluationBatch, type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
-  type EvaluationReport, type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
-import { EvaluationControls, EvaluationError, evaluationRequest as request, type EvaluationScreen } from './evaluation-controls.tsx';
+  type EvaluationReport, type EvaluationResultReport, type EvaluationResults, type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
+import { EvaluationControls, EvaluationError, evaluationRequest as request, useEvaluationProgress,
+  type EvaluationScreen } from './evaluation-controls.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
 
 const pollMs = 5_000;
+const completedResultPollMs = 10_000;
+const resultsParams = { view: 'results' };
 const missing = '未取得';
 const verdicts = { correct: '正确', incorrect: '错误', ungraded: '未判定' };
 const states = { pending: '待答题', awaiting_score: '待评分', infrastructure_failure: '基础设施失败', graded: '已判定' };
@@ -107,7 +110,7 @@ function useEvaluation(active: boolean, batchId: string, questionId: number | un
       document.removeEventListener('visibilitychange', read);
     };
   }, [active, batchId, questionId, revision, managed]);
-  return { ...data, retry: () => setRevision((value) => value + 1) };
+  return { ...data, revision, retry: () => setRevision((value) => value + 1) };
 }
 
 const filters = {
@@ -164,6 +167,8 @@ export function EvaluationPane({ active, renderReplay }: {
       data.retry();
     }} onRun={() => { setScreen('model'); setSettingsOpen(false); }} />}
     <div hidden={settingsOpen}>
+    {active && !settingsOpen && screen === 'report' && data.batches?.configured && !data.listError &&
+      <OverallResults batches={data.batches.batches} batchId={batchId} revision={data.revision} onSelect={chooseBatch} />}
     <div className="sw-index sw-eval-selector">
       <label className="sw-field">评测批次
         <select aria-label="评测批次" value={selected?.batchId ?? ''} disabled={!data.batches?.batches.length}
@@ -198,17 +203,102 @@ export function EvaluationPane({ active, renderReplay }: {
   </section>;
 }
 
+function OverallResults({ batches, batchId, revision, onSelect }: {
+  batches: EvaluationBatch[]; batchId: string; revision: number; onSelect: (id: string) => void;
+}) {
+  const [historyId, selectHistory] = useSelection('evaluation-result');
+  const catalog = useEvaluationProgress<EvaluationResults>(resultsParams, revision, pollMs);
+  const completed = catalog?.value?.completed ?? [];
+  const current = catalog?.value?.current;
+  const latest = completed.find((entry) => !entry.unavailable) ?? completed[0];
+  const selected = completed.find(({ resultId }) => resultId === historyId) ?? latest;
+  const selectedId = selected && !selected.unavailable ? selected.resultId : undefined;
+  const params = useMemo(() => selectedId ? { view: 'result', resultId: selectedId } : undefined, [selectedId]);
+  const report = useEvaluationProgress<EvaluationResultReport>(params, revision, completedResultPollMs);
+  const currentBatch = current?.batchIds.at(-1);
+  return <>
+    <section className="sw-index sw-eval-overall" aria-label="整体结果">
+      <header className="sw-eval-action-bar">
+        <h3>整体结果</h3>
+        {completed.length > 1 && <label className="sw-field">完整评测记录
+          <select value={historyId && selected?.resultId === historyId ? historyId : ''} onChange={(event) => {
+            const id = event.target.value;
+            selectHistory(id);
+            const result = completed.find(({ resultId }) => resultId === id) ?? latest;
+            if (batchId && !result?.batchIds.includes(batchId)) onSelect('');
+          }}>
+            <option value="">最近完成</option>
+            {completed.map((entry) => <option key={entry.resultId} value={entry.resultId}>
+              {entry.datasetLabel} · {entry.modelLabel} · {entry.completedAt ? date(entry.completedAt) : '不可用'} · {entry.resultId.slice(0, 8)}
+            </option>)}
+          </select>
+        </label>}
+      </header>
+      {!catalog && <p role="status">正在读取完整评测…</p>}
+      {catalog?.error && <p role="alert" className="sw-error">{catalog.error}</p>}
+      {catalog?.value && !selected && <p>暂无完整评测</p>}
+      {selected && <>
+        <div className="sw-eval-result-meta">
+          <strong>{selected.datasetLabel} · {selected.modelLabel}</strong>
+          <small>{count(selected.total)} 题 · {count(selected.batchIds.length)} 个批次
+            {selected.completedAt && <> · {date(selected.completedAt)} 完成</>}</small>
+        </div>
+        {selected.unavailable && <p role="alert" className="sw-error">完整评测的批次记录不可用。</p>}
+        {selectedId && !report && <p role="status">正在读取整体统计…</p>}
+        {report?.error && <p role="alert" className="sw-error">{report.error}</p>}
+        {report?.value && <>
+          {report.value.mixedVersions && <p>此评测的批次使用了不同版本的答题指令或评分规则。</p>}
+          <AccuracyMetrics summary={report.value.summary} overall />
+        </>}
+        <details key={selected.resultId} className="sw-eval-result-batches">
+          <summary>本次评测的批次</summary>
+          <ul>
+            {selected.batchIds.map((id) => {
+              const batch = batches.find(({ batchId }) => batchId === id);
+              return <li key={id}><Button type="button" size="sm" variant="outline" aria-pressed={batchId === id}
+                disabled={!batch} onClick={() => onSelect(id)}>
+                {batch ? batchOptionLabel(batch) : id.slice(0, 14) + ' · 批次不可用'}
+              </Button></li>;
+            })}
+          </ul>
+        </details>
+      </>}
+    </section>
+    {current && <section className="sw-index sw-eval-progress" aria-label="当前轮进度">
+      <div><h3>当前轮进度</h3><p>已正式判分 {count(current.graded)} / {count(current.total)} 题</p></div>
+      <div>
+        <progress max={current.total} value={current.graded} aria-label="当前轮已正式判分题数" />
+        <p>{current.datasetLabel} · {current.modelLabel}</p>
+      </div>
+      {currentBatch && <Button size="sm" type="button" variant="outline" disabled={batchId === currentBatch}
+        onClick={() => onSelect(currentBatch)}>查看当前轮最近批次</Button>}
+    </section>}
+  </>;
+}
+
+function AccuracyMetrics({ summary, overall = false }: { summary: EvaluationReport['summary']; overall?: boolean }) {
+  const metrics = [
+    ['端到端准确率', summary.endToEnd, 'EX 为 1 / EX 可用'],
+    ['选库准确率', summary.selection, '选对库 / 已发布评分'],
+    ['选对库后的 SQL 准确率', summary.sql, 'EX 为 1 / 选对库且 EX 可用'],
+  ] as const;
+  const ordered = overall ? metrics : [metrics[1], metrics[2], metrics[0]];
+  return <div className="sw-eval-metrics">
+    {ordered.map(([title, metric, rule]) => <section className="sw-index sw-eval-metric" key={title}
+      aria-label={overall ? '整体' + title : title}>
+      <h3>{title}</h3>
+      <strong>{metric.denominator === 0 ? '—' : (100 * metric.numerator / metric.denominator).toFixed(1) + '%'}</strong>
+      <small>{count(metric.numerator)} / {count(metric.denominator)} · {rule}</small>
+    </section>)}
+  </div>;
+}
+
 function Report({ report, criteria, onFilter, expanded, onExpand, detail, detailError, retry, onReplay }: {
   report: EvaluationReport; criteria: typeof emptyFilters; onFilter: (criteria: typeof emptyFilters) => void;
   expanded?: number; onExpand: (id?: number) => void; detail?: EvaluationQuestion; detailError?: string; retry: () => void; onReplay: ReplayAction;
 }) {
   const { rows, summary } = report;
   const visible = rows.filter((row) => filterKeys.every((key) => !criteria[key] || filters[key].value(row) === criteria[key]));
-  const metrics = [
-    ['选库准确率', summary.selection, '选对库 / 已发布评分'],
-    ['选对库后的 SQL 准确率', summary.sql, 'EX 为 1 / 选对库且 EX 可用'],
-    ['端到端准确率', summary.endToEnd, 'EX 为 1 / EX 可用'],
-  ] as const;
   return <>
     <section className="sw-index sw-eval-progress" aria-label="批次进度">
       <div><h3>批次进度</h3><strong>{summary.published} / {summary.planned}</strong> 题已发布评分</div>
@@ -216,13 +306,7 @@ function Report({ report, criteria, onFilter, expanded, onExpand, detail, detail
         <p>有 EX {summary.graded} · 未完成 {summary.incomplete} · 基础设施失败 {summary.infrastructure}</p></div>
       <small>观察时间 {date(report.observedAt)}</small>
     </section>
-    <div className="sw-eval-metrics">
-      {metrics.map(([title, metric, rule]) => <section className="sw-index sw-eval-metric" key={title} aria-label={title}>
-        <h3>{title}</h3>
-        <strong>{metric.denominator === 0 ? '—' : (100 * metric.numerator / metric.denominator).toFixed(1) + '%'}</strong>
-        <small>{metric.numerator} / {metric.denominator} · {rule}</small>
-      </section>)}
-    </div>
+    <AccuracyMetrics summary={summary} />
     <section className="sw-index sw-eval-records" aria-label="逐题记录">
       <header><h3>逐题记录</h3><p role="status">{visible.length} / {rows.length} 题</p></header>
       <div className="sw-eval-filters">

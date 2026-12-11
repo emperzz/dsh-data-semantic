@@ -1,4 +1,4 @@
-import type { projectAttempts, projectEvidence, projectReport } from '../../semantic-eval/src/report.ts';
+import type { projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
 export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts';
 
@@ -45,6 +45,12 @@ export type EvaluationRegrade = {
   counts: { planned: number; scorable: number; correct: number };
 };
 export type EvaluationBatches = { configured: boolean; batches: EvaluationBatch[]; observedAt: string };
+export type EvaluationResult = {
+  resultId: string; datasetLabel: string; modelLabel: string; total: number; graded: number;
+  batchIds: string[]; completedAt?: string; unavailable?: boolean;
+};
+export type EvaluationResults = { completed: EvaluationResult[]; current?: EvaluationResult };
+export type EvaluationResultReport = { resultId: string; summary: ReturnType<typeof summarizeBatch>; mixedVersions: boolean };
 export type EvaluationReport = ReturnType<typeof projectReport> & { batch: EvaluationBatch; observedAt: string };
 export type EvaluationRow = EvaluationReport['rows'][number];
 export type EvaluationUsage = ReturnType<typeof projectEvidence>['usage'];

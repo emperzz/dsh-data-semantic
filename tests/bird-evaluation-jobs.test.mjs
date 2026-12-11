@@ -41,7 +41,7 @@ async function fixture(t, synthetic = false) {
     async answer({ paths, question }, _model, _identity, signal) {
       assert.equal(isMainThread, true);
       if (await exists('model-unavailable')) assert.fail('An offline operation requested the model');
-      const id = question.endsWith('37') ? 37 : 1;
+      const id = Number(question.match(/\d+$/u)[0]);
       await appendFile(join(runRoot, 'entered-' + id), '1');
       if (await exists('exit-during-answer')) {
         if (!signal.aborted) await once(signal, 'abort');
@@ -141,6 +141,99 @@ test('sampled confirmation reserves once, auto-starts, persists counts and requi
   assert.notEqual((await reopened.sampling(pair)).current.roundId, current.roundId);
   assert.equal(reopened.round(current.roundId).graded, 2);
 });
+
+test('complete evaluation results aggregate unequal batches and keep the previous result during the next round', async (t) => {
+  const { jobs, runRoot, dataset, file } = await fixture(t, true);
+  const questions = JSON.parse(await readFile(dataset, 'utf8'));
+  questions.push({ ...questions[1], question_id: 2, question: 'Fixture question 2' });
+  await writeFile(dataset, JSON.stringify(questions));
+  await writeFile(join(runRoot, 'wrong-database-37'), '');
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  const reader = new EvaluationReader(file, jobs);
+  const read = async (query, status = 200) => {
+    const response = await reader.fetch(new Request('http://localhost/evaluation?' + query));
+    assert.equal(response.status, status);
+    const report = await response.json();
+    assert.doesNotMatch(JSON.stringify(report), /private evidence|dev\.json|fixture-image|referenceSql/u);
+    return report;
+  };
+  const run = async (size) => {
+    jobs.setBatchSize(pair, size);
+    const { previewId } = await jobs.samplePreview(pair);
+    const receipt = await jobs.sampleConfirm(previewId, randomUUID());
+    assert.equal((await settled(jobs, receipt.jobId)).state, 'completed');
+    return receipt.batchId;
+  };
+  const first = await run(1);
+  const partial = await read('view=results');
+  assert.deepEqual(partial.completed, []);
+  assert.equal(partial.current.graded, 1);
+  assert.equal(partial.current.total, 3);
+  assert.deepEqual(partial.current.batchIds, [first]);
+  const roundId = partial.current.resultId;
+  const tail = await run(2);
+  const split = (await read('view=results')).completed[0];
+  assert.equal(split.resultId, roundId);
+  assert.deepEqual(split.batchIds, [first, tail]);
+  assert.ok(Number.isFinite(Date.parse(split.completedAt)));
+  const query = 'view=result&resultId=' + roundId;
+  const result = await read(query);
+  assert.deepEqual(result.summary.endToEnd, { numerator: 2, denominator: 3 });
+  assert.deepEqual(result.summary.selection, { numerator: 2, denominator: 3 });
+  assert.deepEqual(result.summary.sql, { numerator: 2, denominator: 2 });
+  assert.equal(result.mixedVersions, false);
+
+  const whole = await run(3);
+  const completed = (await read('view=results')).completed;
+  assert.deepEqual(completed.map(({ batchIds }) => batchIds), [[whole], [first, tail]]);
+  assert.deepEqual((await read('view=result&resultId=' + completed[0].resultId)).summary, result.summary);
+
+  await run(1);
+  const next = await read('view=results');
+  assert.equal(next.completed[0].resultId, completed[0].resultId);
+  assert.equal(next.current.graded, 1);
+
+  questions[0].question = 'Changed question 37';
+  await writeFile(dataset, JSON.stringify(questions));
+  const newerScope = await run(3);
+  const separateScopes = await read('view=results');
+  assert.deepEqual(separateScopes.completed[0].batchIds, [newerScope]);
+  assert.equal(separateScopes.current?.resultId, next.current.resultId);
+
+  const manifest = join(jobs.batchPath(tail), 'batch.json');
+  const plan = JSON.parse(await readFile(manifest, 'utf8'));
+  plan.prompt.version = 'test-previous';
+  await writeFile(manifest, JSON.stringify(plan));
+  assert.equal((await read(query)).mixedVersions, true);
+  const firstQuestion = readPlan(jobs.batchPath(first)).questions[0].question_id;
+  await rm(join(jobs.batchPath(first), 'questions', String(firstQuestion), 'score', 'results.json'));
+  await read(query, 422);
+  await rm(manifest);
+  await read(query, 422);
+  assert.deepEqual((await read('view=results')).completed[0].batchIds, [newerScope]);
+  await read('view=result&resultId=../control.sqlite', 400);
+});
+
+test('a historical managed fixed batch can verify full coverage against its creation digest', async (t) => {
+  const setup = await fixture(t, true);
+  const { jobs, file, dataset } = setup;
+  const batch = await prepared(setup);
+  const started = jobs.change('start', batch.id, batch.revision, randomUUID());
+  assert.equal((await settled(jobs, started.jobId)).state, 'completed');
+  const manifest = join(jobs.batchPath(batch.id), 'batch.json');
+  const plan = readPlan(jobs.batchPath(batch.id));
+  delete plan.dataset_total;
+  await writeFile(manifest, JSON.stringify(plan));
+  const reader = new EvaluationReader(file, jobs);
+  const address = 'http://localhost/evaluation?view=result&resultId=' + batch.id;
+  const response = await reader.fetch(new Request(address));
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).summary.endToEnd, { numerator: 2, denominator: 2 });
+  const questions = JSON.parse(await readFile(dataset, 'utf8'));
+  await writeFile(dataset, JSON.stringify(questions.slice(0, 1)));
+  assert.equal((await reader.fetch(new Request(address))).status, 404);
+});
+
 
 test('sampling opens an existing control database and allocates 1534 question IDs without overlap', async (t) => {
   let control;

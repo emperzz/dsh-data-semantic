@@ -12,6 +12,47 @@ const url = 'http://localhost/api/semantic-workbench.evaluation?';
 const report = 'view=report&batchId=legacy-test';
 const item = 'view=question&batchId=legacy-test&questionId=37';
 
+test('independent results require verifiable full coverage and support older plans', async (t) => {
+  const options = await birdFixture(t);
+  const partial = join(options.directory, 'partial');
+  await createBatch(options);
+  await createBatch({ ...options, run: partial, ids: [37] });
+  await runBatch(options.run, fixtureAnswer);
+  await runBatch(partial, fixtureAnswer);
+  const config = join(options.directory, 'register.json');
+  await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [
+    { id: 'legacy-test', label: 'Full', path: options.run },
+    { id: 'legacy-partial', label: 'Partial', path: partial },
+  ] }));
+  const read = (reader, search) => reader.fetch(new Request(url + search));
+  const catalog = 'view=results';
+  const result = 'view=result&resultId=legacy-test';
+  const reader = new EvaluationReader(config);
+  assert.deepEqual((await (await read(reader, catalog)).json()).completed.map(({ resultId }) => resultId), ['legacy-test']);
+  assert.deepEqual((await (await read(reader, result)).json()).summary.endToEnd, { numerator: 2, denominator: 2 });
+  assert.equal((await read(reader, 'view=result&resultId=legacy-partial')).status, 404);
+
+  const manifest = join(options.run, 'batch.json');
+  const plan = JSON.parse(await readFile(manifest, 'utf8'));
+  delete plan.dataset_total;
+  await writeFile(manifest, JSON.stringify(plan));
+  assert.equal((await (await read(reader, catalog)).json()).completed[0].unavailable, true);
+  assert.equal((await read(reader, result)).status, 422);
+  const withDataset = new EvaluationReader(config, {
+    batches: () => [], resultRounds: () => [],
+    config: () => ({ datasets: new Map([['dev', { label: 'BIRD Dev', datasetFile: options.dataset }]]) }),
+  });
+  assert.deepEqual((await (await read(withDataset, catalog)).json()).completed, []);
+  assert.equal((await read(withDataset, result)).status, 404);
+  const oldPartial = await readFile(join(partial, 'batch.json'), 'utf8').then(JSON.parse);
+  delete oldPartial.dataset_total;
+  await writeFile(join(partial, 'batch.json'), JSON.stringify(oldPartial));
+  const questions = JSON.parse(await readFile(options.dataset, 'utf8'));
+  await writeFile(options.dataset, JSON.stringify(questions.slice(0, 1)));
+  assert.deepEqual((await (await read(withDataset, catalog)).json()).completed, []);
+  assert.equal((await read(withDataset, 'view=result&resultId=legacy-partial')).status, 404);
+});
+
 test('registration isolates missing, incompatible, moved and linked batches and never accepts request paths', async (t) => {
   const options = await birdFixture(t);
   await createBatch(options);

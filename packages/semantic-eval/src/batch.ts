@@ -22,6 +22,7 @@ type Plan = SnapshotLocation & {
   source: { dataset: string; databases: string };
   snapshot: SnapshotFingerprint;
   questions: Question[];
+  dataset_total?: number;
   sampled?: true;
 };
 type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
@@ -44,7 +45,7 @@ type AttemptEnd = {
 };
 type Attempt = { number: number; start: AttemptStart; end?: AttemptEnd };
 
-function datasetDigest(text: string) {
+export function datasetDigest(text: string) {
   return createHash('sha256').update(text).digest('hex');
 }
 
@@ -63,7 +64,7 @@ async function inspectSource(options: SourceOptions) {
     return question;
   });
   const original = await birdDatabases(options.dbRoot, selected.map(({ db_id }) => db_id));
-  return { dataset, digest: datasetDigest(text), selected, original };
+  return { dataset, digest: datasetDigest(text), total: questions.length, selected, original };
 }
 
 function sourceBinding(source: Awaited<ReturnType<typeof inspectSource>>): BatchSource {
@@ -140,7 +141,7 @@ export async function createBatch(options: CreateOptions) {
   const plan: Plan = {
     ...location, created_at: new Date().toISOString(), model, image: { tag, id },
     prompt: { version: promptVersion, text: prompt }, scorer,
-    source: { dataset, databases: original.db_root }, questions: selected, snapshot: manifest,
+    source: { dataset, databases: original.db_root }, questions: selected, snapshot: manifest, dataset_total: source.total,
     ...(options.sampled && { sampled: true }),
   };
   const staging = root ? mkdtempSync(join(dirname(run), '.prepare-')) : run;
@@ -183,6 +184,9 @@ export function readPlan(run: string, files = batchFiles): Plan {
     throw new BatchExecutionError('snapshot_mismatch', '批次 SQLite 共享快照引用或指纹无效。');
   }
   scoringQuestions(value.questions);
+  if (value.dataset_total !== undefined &&
+      (typeof value.dataset_total !== 'number' || !Number.isSafeInteger(value.dataset_total) ||
+        value.dataset_total < value.questions.length)) throw new Error('批次题集规模无效。');
   return value as unknown as Plan;
 }
 
@@ -268,6 +272,10 @@ function readScore(directory: string, id: number, files = batchFiles): ScoreResu
   return results[0];
 }
 
+export function readPublishedScore(run: string, id: number, files = batchFiles) {
+  return readScore(join(itemDirectory(run, id), 'score'), id, files);
+}
+
 function readAnswer(directory: string, id: number, files = batchFiles) {
   const answer = optionalJson<PublishedAnswer & { attempt: number; format_version: number; question_id: number }>(join(directory, 'answer.json'), files);
   if (answer && (answer.format_version !== 1 || answer.question_id !== id ||
@@ -286,7 +294,7 @@ export function readItem(run: string, question: Question, files = batchFiles) {
     const start = optionalJson<AttemptStart>(join(path, 'start.json'), files);
     if (start) attempts.push({ number, start, end: optionalJson<AttemptEnd>(join(path, 'end.json'), files) });
   }
-  const result = readScore(join(directory, 'score'), question.question_id, files);
+  const result = readPublishedScore(run, question.question_id, files);
   const answer = readAnswer(directory, question.question_id, files);
   const last = attempts.findLast(({ end }) => end);
   const failed = last?.end && (last.end.status === 'model_error' || last.end.status === 'host_error');
@@ -302,7 +310,7 @@ export function readBatch(run: string, files = batchFiles) {
 
 export function publishedGrades(run: string) {
   return readPlan(run).questions.filter(({ question_id }) => {
-    const result = readScore(join(itemDirectory(run, question_id), 'score'), question_id);
+    const result = readPublishedScore(run, question_id);
     return result?.ex === 0 || result?.ex === 1;
   }).map(({ question_id }) => question_id);
 }

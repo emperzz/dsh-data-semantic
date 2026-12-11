@@ -8,6 +8,7 @@ type Setting = { batchSize: number; revision: number };
 export type EvaluationRound = { roundId: string; total: number; graded: number; remaining: number;
   latestBatch?: { batchId: string; planned: number; graded: number; state: BatchState } };
 export type EvaluationSampling = { batchSize: number; current?: EvaluationRound; rounds: EvaluationRound[] };
+type ResultRound = { roundId: string; datasetId: string; modelId: string; total: number; graded: number };
 
 export function roundScope({ datasetId, modelId, source, model }: RoundSource) {
   return createHash('sha256').update(JSON.stringify([datasetId, modelId, source.digest, source.snapshotId, model])).digest('hex');
@@ -145,6 +146,21 @@ export class EvaluationRounds {
   roundId(batchId: string) {
     return (this.db.prepare('SELECT round_id FROM sample_batches WHERE batch_id = ?').get(batchId) as
       { round_id: string } | undefined)?.round_id;
+  }
+
+  resultRounds() {
+    const rows = this.db.prepare(`
+      SELECT r.id AS roundId, r.dataset_id AS datasetId, r.model_id AS modelId, r.total,
+        (SELECT COALESCE(SUM(graded), 0) FROM sample_questions WHERE round_id = r.id) AS graded,
+        (SELECT json_group_array(batch_id ORDER BY rowid) FROM sample_batches WHERE round_id = r.id) AS batches
+      FROM sample_rounds r ORDER BY r.rowid DESC`).all() as (ResultRound & { batches: string })[];
+    return rows.map(({ batches, ...round }) => ({ ...round, batchIds: JSON.parse(batches) as string[] }));
+  }
+
+  resultQuestions(roundId: string) {
+    return this.db.prepare(`SELECT batch_id AS batchId, question_id AS questionId, graded
+      FROM sample_questions WHERE round_id = ?`).all(roundId) as
+      { batchId: string; questionId: number; graded: number }[];
   }
 
   grade(batchId: string, questionId: number) {

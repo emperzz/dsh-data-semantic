@@ -5,7 +5,7 @@ type Item = ReturnType<typeof readBatch>['items'][number];
 type Databases = ReturnType<typeof readBatch>['plan']['snapshot'];
 export type Metric = { numerator: number; denominator: number };
 
-export function summarizeBatch(items: Item[]) {
+export function summarizeBatch(items: Pick<Item, 'result' | 'state'>[]) {
   const published = items.flatMap(({ result }) => result ? [result] : []);
   const scored = published.filter(({ ex }) => ex === 0 || ex === 1);
   const matchesTarget = ({ selected_db_id, target_db_id }: typeof published[number]) => selected_db_id === target_db_id;

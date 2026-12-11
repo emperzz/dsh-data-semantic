@@ -89,7 +89,8 @@ function useJob(id?: string) {
   return { job: job?.jobId === id ? job : undefined, error };
 }
 
-function useEvaluationProgress<Value>(params: Record<string, string> | undefined, revision: number) {
+export function useEvaluationProgress<Value>(params: Record<string, string> | undefined, revision: number,
+  interval = 2500) {
   const [result, setResult] = useState<{ params: typeof params; revision: number; value?: Value; error?: string }>();
   useEffect(() => {
     if (!params) return;
@@ -110,7 +111,7 @@ function useEvaluationProgress<Value>(params: Record<string, string> | undefined
         if (failure instanceof EvaluationError && failure.status === 401) again = false;
       } finally {
         fetching = false;
-        if (again && !document.hidden && !signal.aborted) timer = setTimeout(read, 2500);
+        if (again && !document.hidden && !signal.aborted) timer = setTimeout(read, interval);
       }
     }
     void read();
@@ -120,7 +121,7 @@ function useEvaluationProgress<Value>(params: Record<string, string> | undefined
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', read);
     };
-  }, [params, revision]);
+  }, [params, revision, interval]);
   return result?.params === params && result?.revision === revision ? result : undefined;
 }
 

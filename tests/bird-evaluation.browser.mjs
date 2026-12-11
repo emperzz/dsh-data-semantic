@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { access, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { join } from 'node:path';
@@ -729,6 +729,13 @@ test('locked DSH runs sampled batches on confirmation and restores round progres
     assert.deepEqual([...model.counts], finalRequests);
 
     await button('查看结果').click();
+    const overall = view.getByRole('region', { name: '整体结果', exact: true });
+    const overallEx = overall.getByRole('region', { name: '整体端到端准确率', exact: true });
+    await overallEx.getByText('100.0%', { exact: true }).waitFor({ timeout: 35_000 });
+    await overall.getByText(/3 题 · 2 个批次/u).waitFor({ timeout: 35_000 });
+    await overall.getByText('本次评测的批次', { exact: true }).click();
+    await overall.getByRole('button', { name: new RegExp(firstBatch.slice(6, 14), 'u') }).click();
+    assert.equal(await batchSelector.inputValue(), firstBatch);
     const firstOption = await batchSelector.locator(`option[value="${firstBatch}"]`).textContent();
     const tailOption = await batchSelector.locator(`option[value="${tailBatch}"]`).textContent();
     assert.notEqual(firstOption?.trim(), tailOption?.trim(), 'Same-round batches must have distinct visible labels');
@@ -740,6 +747,25 @@ test('locked DSH runs sampled batches on confirmation and restores round progres
     await view.getByRole('heading', { name: `题目 #${firstQuestion}`, exact: true }).waitFor();
     assert.equal(await button(`#${tailIds[0]}`).count(), 0);
     assert.deepEqual([...model.counts], finalRequests);
+    await button('运行模型').click();
+    await preview(1, 3);
+    const nextRound = holdNext();
+    await button('确认抽样运行').click();
+    await arrive(nextRound);
+    await button('查看结果').click();
+    await view.getByRole('region', { name: '当前轮进度', exact: true })
+      .getByText('已正式判分 0 / 3 题', { exact: true }).waitFor({ timeout: 35_000 });
+    await overallEx.getByText('100.0%', { exact: true }).waitFor({ timeout: 35_000 });
+    nextRound.release();
+    const earlyScore = join(batchPath(firstBatch), 'questions', String(firstQuestion), 'score', 'results.json');
+    await rename(earlyScore, earlyScore + '.held');
+    try {
+      await overall.getByRole('alert').filter({ hasText: /批次缺失/u }).waitFor({ timeout: 35_000 });
+      assert.equal(await overallEx.count(), 0);
+    } finally {
+      await rename(earlyScore + '.held', earlyScore);
+    }
+    await overallEx.getByText('100.0%', { exact: true }).waitFor({ timeout: 35_000 });
     t.diagnostic(JSON.stringify({ image, roundId: initial.roundId, firstBatch, tailBatch, assigned, tailIds }));
   } finally {
     gates.forEach(({ release }) => release());
@@ -887,7 +913,8 @@ test('locked DSH opens a registered external batch, refreshes published scores a
     t.diagnostic('At ' + report.observedAt + ': 2 planned, 1 published, 1 EX, 1 infrastructure failure, 0 incomplete');
 
     const guestContext = await browser.newContext();
-    for (const query of ['view=batches', 'view=report&batchId=legacy-browser', 'view=question&batchId=legacy-browser&questionId=37']) {
+    for (const query of ['view=batches', 'view=results', 'view=result&resultId=legacy-browser',
+      'view=report&batchId=legacy-browser', 'view=question&batchId=legacy-browser&questionId=37']) {
       const address = endpoint.href + '?' + query;
       const anonymous = await guestContext.request.get(address, { maxRedirects: 0 });
       assert.ok([302, 401, 403].includes(anonymous.status()), 'anonymous ' + anonymous.status());

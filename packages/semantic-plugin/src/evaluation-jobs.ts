@@ -3,7 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { managedEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verifyPreview, type EvaluationPair, type JobRecord,
-  type PreviewInput } from './evaluation-control.ts';
+  type PreviewData, type PreviewInput } from './evaluation-control.ts';
 import { readPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationRounds, type EvaluationSampling } from './evaluation-rounds.ts';
 
@@ -131,6 +131,13 @@ export class EvaluationJobs {
   sampling(pair: EvaluationPair) { return this.read('sampling', pair); }
   round(id: string) { this.store(); return this.rounds.round(id); }
   roundId(batchId: string) { this.store(); return this.rounds.roundId(batchId); }
+  resultRounds() { return this.control ? this.rounds.resultRounds() : []; }
+  resultQuestions(roundId: string) { this.store(); return this.rounds.resultQuestions(roundId); }
+  fixedBatchSource(batchId: string): PreviewData['source'] | undefined {
+    const job = this.store().db.prepare("SELECT input FROM jobs WHERE batch_id = ? AND action = 'create' LIMIT 1")
+      .get(batchId) as { input: string } | undefined;
+    return job && (JSON.parse(job.input) as PreviewData).source;
+  }
 
   setBatchSize(pair: EvaluationPair, batchSize: number) {
     const config = this.config();
