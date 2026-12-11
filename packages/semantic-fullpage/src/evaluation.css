@@ -13,15 +13,8 @@
 .sw-eval-progress small { grid-column: 1 / -1; }
 .sw-eval-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .sw-eval-metric { display: grid; gap: 6px; align-content: start; }
-.sw-eval-overall { display: grid; gap: 12px; margin-bottom: 12px; }
-.sw-eval-overall .sw-field { max-width: min(100%, 28rem); }
-.sw-eval-overall .sw-eval-metrics { margin-bottom: 0; }
-.sw-eval-overall .sw-eval-metric:first-child { border-color: var(--sw-accent); }
-.sw-eval-result-meta { display: grid; gap: 3px; }
-.sw-eval-result-meta small { color: var(--sw-muted); }
-.sw-eval-result-batches summary { cursor: pointer; }
-.sw-eval-result-batches ul { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 8px 0 0; padding: 0; }
-.sw-eval-result-batches button { height: auto; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+.sw-eval-regrade-report { display: grid; gap: 12px; }
+.sw-eval-regrade-report .sw-eval-progress, .sw-eval-regrade-report .sw-eval-metrics { margin-bottom: 0; }
 .sw-eval-records header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
 .sw-eval-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
 .sw-eval-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 0.875rem; overflow-wrap: anywhere; }
@@ -67,7 +60,6 @@
 .sw-eval-round-progress progress { width: 100%; accent-color: var(--sw-accent); }
 .sw-eval-round-progress small { color: var(--sw-muted); }
 .sw-eval-confirm { display: grid; gap: 8px; background: var(--sw-bg); border-inline-start: 2px solid var(--sw-accent); padding: 10px 12px; }
-.sw-eval-regrade section { display: grid; gap: 6px; }
 @media (max-width: 670px) {
   .sw-evaluation .sw-index { padding: 10px; }
   .sw-eval-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }

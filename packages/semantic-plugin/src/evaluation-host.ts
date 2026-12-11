@@ -7,7 +7,7 @@ import { isRecord, parseDataset, parseJson, readText } from '../../semantic-eval
 import { outcomeLabels, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
-  EvaluationResult, EvaluationResultReport, EvaluationResults } from './evaluation-api.ts';
+  EvaluationResult, EvaluationResultRegrade, EvaluationResultReport, EvaluationResults } from './evaluation-api.ts';
 import type { Dataset } from './evaluation-config.ts';
 import { EvaluationError, managedBatchPattern, uuidPattern, type BatchRecord } from './evaluation-control.ts';
 import type { EvaluationJobs } from './evaluation-jobs.ts';
@@ -24,6 +24,7 @@ type Plan = ReturnType<typeof readPlan>;
 type Item = ReturnType<typeof readItem>;
 type Entry = { id: string; label: string; path: string; identity?: Stats; managed?: BatchRecord; roundId?: string };
 type View = { kind: 'batches' } | { kind: 'results' } | { kind: 'report'; id: string } | { kind: 'result'; id: string } |
+  { kind: 'result-regrade'; id: string } |
   { kind: 'question'; id: string; questionId: number };
 class LocationMismatch extends Error {}
 
@@ -36,7 +37,7 @@ function query(request: Request): View | undefined {
   const params = new URL(request.url).searchParams;
   const kind = params.get('view');
   if ((kind === 'batches' || kind === 'results') && params.size === 1) return { kind };
-  if (kind === 'result' && params.size === 2) {
+  if ((kind === 'result' || kind === 'result-regrade') && params.size === 2) {
     const id = params.get('resultId');
     if (id && (uuidPattern.test(id) || validBatchId(id))) return { kind, id };
     return undefined;
@@ -416,40 +417,90 @@ export class EvaluationReader {
     return { completed, current };
   }
 
-  private async result(id: string, managed: Entry[], registered: Map<string, Entry>) {
+  private resultScope(id: string, managed: Entry[], registered: Map<string, Entry>) {
     const entries = new Map(managed.map((entry) => [entry.id, entry]));
     const round = uuidPattern.test(id) ? this.jobs?.resultRounds().find(({ roundId }) => roundId === id) : undefined;
-    const standalone = !round ? registered.get(id) ?? entries.get(id) : undefined;
-    if (!round && (!standalone || standalone.roundId)) throw new EvaluationError('not_found', 404);
-    if (round && round.graded !== round.total) throw new EvaluationError('not_found', 404);
-    const assignments = round ? this.backend().resultQuestions(id) : undefined;
-    const byBatch = new Map<string, Set<number>>();
-    for (const row of assignments ?? []) {
-      if (!row.graded) throw new EvaluationError('batch_unavailable');
-      const assigned = byBatch.get(row.batchId) ?? new Set<number>();
-      assigned.add(row.questionId);
-      byBatch.set(row.batchId, assigned);
+    if (round) {
+      const byBatch = new Map<string, Map<number, number>>();
+      for (const { batchId, questionId, graded } of this.backend().resultQuestions(id)) {
+        const assigned = byBatch.get(batchId) ?? new Map<number, number>();
+        assigned.set(questionId, graded);
+        byBatch.set(batchId, assigned);
+      }
+      const batches = round.batchIds.map((batchId) => {
+        const entry = entries.get(batchId);
+        if (!entry) throw new EvaluationError('batch_unavailable');
+        return entry;
+      });
+      return { batches, total: round.total, complete: round.graded === round.total, byBatch };
     }
-    const items: Awaited<ReturnType<typeof officialScores>>['items'] = [];
+    const entry = registered.get(id) ?? entries.get(id);
+    if (!entry || entry.roundId) throw new EvaluationError('not_found', 404);
+    const plan = checkedPlan(entry, registeredFiles(entry));
+    if (!this.coversStandalone(entry, plan)) {
+      throw this.standaloneResults.has(id) ? new EvaluationError('batch_unavailable') : new EvaluationError('not_found', 404);
+    }
+    return { batches: [entry], total: plan.questions.length, complete: true, plan };
+  }
+
+  private async result(id: string, managed: Entry[], registered: Map<string, Entry>) {
+    const scope = this.resultScope(id, managed, registered);
+    const items: Item[] = [];
+    const rows: EvaluationResultReport['rows'] = [];
     const versions = new Set<string>();
-    for (const batchId of round?.batchIds ?? [id]) {
-      const entry = standalone ?? entries.get(batchId);
-      if (!entry) throw new EvaluationError('batch_unavailable');
-      const plan = checkedPlan(entry, registeredFiles(entry));
-      if (assignments) {
-        const ids = byBatch.get(batchId);
-        if (ids?.size !== plan.questions.length || plan.questions.some(({ question_id }) => !ids.has(question_id))) {
-          throw new EvaluationError('batch_unavailable');
-        }
-      } else if (!this.coversStandalone(entry, plan)) {
-        if (!this.standaloneResults.has(id)) throw new EvaluationError('not_found', 404);
+    for (const entry of scope.batches) {
+      const assigned = scope.byBatch?.get(entry.id);
+      if (!scope.complete && preparing(entry)) continue;
+      const files = registeredFiles(entry);
+      const plan = scope.plan ?? checkedPlan(entry, files);
+      if (scope.byBatch && (assigned?.size !== plan.questions.length ||
+          plan.questions.some(({ question_id }) => !assigned.has(question_id)))) {
         throw new EvaluationError('batch_unavailable');
       }
+      const batchItems: Item[] = [];
+      for (const [index, question] of plan.questions.entries()) {
+        if (index > 0 && index % 32 === 0) await scheduler.yield();
+        const item = checkedItem(entry.path, question, files);
+        if ((scope.complete || assigned?.get(question.question_id)) && item.state !== 'graded') {
+          throw new EvaluationError('batch_unavailable');
+        }
+        batchItems.push(item);
+        items.push(item);
+      }
+      rows.push(...projectReport(batchItems, plan.snapshot).rows.map((row) => ({ ...row, batchId: entry.id })));
       versions.add(JSON.stringify([plan.prompt.version, plan.prompt.text, plan.scorer]));
-      items.push(...(await officialScores(entry, plan)).items);
     }
-    if (round && items.length !== round.total) throw new EvaluationError('batch_unavailable');
-    return { resultId: id, summary: summarizeBatch(items), mixedVersions: versions.size > 1 } satisfies EvaluationResultReport;
+    const summary = summarizeBatch(items);
+    if (scope.complete && summary.graded !== scope.total) throw new EvaluationError('batch_unavailable');
+    summary.incomplete += scope.total - summary.planned;
+    summary.planned = scope.total;
+    return { resultId: id, summary, rows, observedAt: new Date().toISOString(),
+      mixedVersions: versions.size > 1 } satisfies EvaluationResultReport;
+  }
+
+  private resultRegrade(id: string, managed: Entry[], registered: Map<string, Entry>) {
+    const scope = this.resultScope(id, managed, registered);
+    const summary = summarizeBatch([]);
+    const rows: EvaluationResultRegrade['rows'] = [];
+    for (const entry of scope.batches) {
+      const job = this.jobs?.regrades(entry.id).find(({ state }) => state === 'completed');
+      if (!job) continue;
+      const regrade = this.backend().regradeResult(job.jobId);
+      if (scope.byBatch && regrade.rows.some(({ questionId }) => !scope.byBatch?.get(entry.id)?.has(questionId))) {
+        throw new EvaluationError('regrade_failed');
+      }
+      rows.push(...regrade.rows.map((row) => ({ ...row, batchId: entry.id, jobId: job.jobId })));
+      summary.graded += regrade.summary.graded;
+      summary.published += regrade.summary.published;
+      summary.infrastructure += regrade.summary.infrastructure;
+      for (const metric of ['selection', 'sql', 'endToEnd'] as const) {
+        summary[metric].numerator += regrade.summary[metric].numerator;
+        summary[metric].denominator += regrade.summary[metric].denominator;
+      }
+    }
+    summary.planned = scope.total;
+    summary.incomplete = scope.total - summary.published;
+    return { summary, rows } satisfies EvaluationResultRegrade;
   }
 
   async operate(request: Request) {
@@ -567,6 +618,10 @@ export class EvaluationReader {
     if (view.kind === 'result') {
       return this.result(view.id, managed, entries).then((result) => response(result),
         (error) => operationError(error instanceof EvaluationError ? error : new EvaluationError('batch_unavailable')));
+    }
+    if (view.kind === 'result-regrade') {
+      try { return response(this.resultRegrade(view.id, managed, entries)); }
+      catch (error) { return operationError(error instanceof EvaluationError ? error : new EvaluationError('regrade_failed')); }
     }
     if (view.kind === 'batches') {
       const batches: EvaluationBatch[] = [...managed, ...entries.values()].map((entry) => {

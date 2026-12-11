@@ -14,6 +14,7 @@ import { chromium } from 'playwright';
 import { createBatch, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { localAnswerImage } from '../packages/semantic-eval/src/container.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
+import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
@@ -583,7 +584,7 @@ test('locked DSH continues and pauses managed batches across page and host lifet
   }
 });
 
-test('locked DSH runs sampled batches on confirmation and restores round progress', { timeout: 300_000 }, async (t) => {
+test('locked DSH runs sampled batches on confirmation and restores round progress', { timeout: 360_000 }, async (t) => {
   const image = await localAnswerImage().catch(() => undefined);
   if (!image) return t.skip('Local locked BIRD image unavailable');
   const fixture = await birdFixture(t);
@@ -729,46 +730,140 @@ test('locked DSH runs sampled batches on confirmation and restores round progres
     assert.deepEqual([...model.counts], finalRequests);
 
     await button('查看结果').click();
-    const overall = view.getByRole('region', { name: '整体结果', exact: true });
-    const overallEx = overall.getByRole('region', { name: '整体端到端准确率', exact: true });
-    await overallEx.getByText('100.0%', { exact: true }).waitFor({ timeout: 35_000 });
-    await overall.getByText(/3 题 · 2 个批次/u).waitFor({ timeout: 35_000 });
-    await overall.getByText('本次评测的批次', { exact: true }).click();
-    await overall.getByRole('button', { name: new RegExp(firstBatch.slice(6, 14), 'u') }).click();
-    assert.equal(await batchSelector.inputValue(), firstBatch);
+    const roundProgress = view.getByRole('region', { name: '整轮进度', exact: true });
+    const endToEnd = view.getByRole('region', { name: '端到端准确率', exact: true });
+    await roundProgress.getByText('3 / 3', { exact: true }).waitFor({ timeout: 35_000 });
+    assert.equal(await batchSelector.inputValue(), '');
+    await endToEnd.getByText('100.0%', { exact: true }).waitFor({ timeout: 35_000 });
+    await button(`#${tailIds[0]}`).click();
+    await view.getByRole('heading', { name: `题目 #${tailIds[0]}`, exact: true }).waitFor({ timeout: 35_000 });
+    assert.equal(await view.getByRole('region', { name: '批次进度', exact: true }).count(), 0);
     const firstOption = await batchSelector.locator(`option[value="${firstBatch}"]`).textContent();
     const tailOption = await batchSelector.locator(`option[value="${tailBatch}"]`).textContent();
     assert.notEqual(firstOption?.trim(), tailOption?.trim(), 'Same-round batches must have distinct visible labels');
     await batchSelector.selectOption({ label: firstOption.trim() });
     const reportProgress = view.getByRole('region', { name: '批次进度', exact: true });
     await reportProgress.getByText('2 / 2', { exact: true }).waitFor();
-    await view.getByRole('region', { name: '端到端准确率', exact: true }).getByText('100.0%', { exact: true }).waitFor();
+    assert.equal(await roundProgress.count(), 0);
+    await endToEnd.getByText('100.0%', { exact: true }).waitFor();
     await button(`#${firstQuestion}`).click();
     await view.getByRole('heading', { name: `题目 #${firstQuestion}`, exact: true }).waitFor();
     assert.equal(await button(`#${tailIds[0]}`).count(), 0);
     assert.deepEqual([...model.counts], finalRequests);
+
+    await batchSelector.selectOption('');
     await button('运行模型').click();
     await preview(1, 3);
     const nextRound = holdNext();
     await button('确认抽样运行').click();
     await arrive(nextRound);
     await button('查看结果').click();
-    await view.getByRole('region', { name: '当前轮进度', exact: true })
-      .getByText('已正式判分 0 / 3 题', { exact: true }).waitFor({ timeout: 35_000 });
-    await overallEx.getByText('100.0%', { exact: true }).waitFor({ timeout: 35_000 });
+    await roundProgress.getByText('3 / 3', { exact: true }).waitFor({ timeout: 35_000 });
+    await endToEnd.getByText('100.0%', { exact: true }).waitFor({ timeout: 35_000 });
     nextRound.release();
     const earlyScore = join(batchPath(firstBatch), 'questions', String(firstQuestion), 'score', 'results.json');
     await rename(earlyScore, earlyScore + '.held');
     try {
-      await overall.getByRole('alert').filter({ hasText: /批次缺失/u }).waitFor({ timeout: 35_000 });
-      assert.equal(await overallEx.count(), 0);
+      await view.getByRole('alert').filter({ hasText: /批次缺失/u }).waitFor({ timeout: 35_000 });
+      assert.equal(await endToEnd.count(), 0);
     } finally {
       await rename(earlyScore + '.held', earlyScore);
     }
-    await overallEx.getByText('100.0%', { exact: true }).waitFor({ timeout: 35_000 });
+    await endToEnd.getByText('100.0%', { exact: true }).waitFor({ timeout: 35_000 });
     t.diagnostic(JSON.stringify({ image, roundId: initial.roundId, firstBatch, tailBatch, assigned, tailIds }));
   } finally {
     gates.forEach(({ release }) => release());
+    await browser.close();
+    await host.stop();
+  }
+});
+
+test('locked DSH switches one round or batch report for results and offline regrading', { timeout: 210_000 }, async (t) => {
+  const fixture = await birdFixture(t);
+  const { home, start } = await hostFixture(t);
+  const config = join(await realpath(home), 'evaluation.json');
+  const runRoot = join(fixture.directory, 'managed');
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  await writeFile(config, JSON.stringify({ version: 1, runRoot, legacyBatches: [],
+    datasets: [{ id: pair.datasetId, label: 'BIRD Dev 合成夹具', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
+    models: [{ id: pair.modelId, label: '合成模型', ...fixture.model }],
+  }));
+  const jobs = new EvaluationJobs(config, home, {
+    worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
+    dshModels: { async prepare(model) { return { model }; }, async answer(input) { return fixtureAnswer(input); } },
+  });
+  const batches = [];
+  try {
+    await jobs.ready;
+    jobs.setBatchSize(pair, 1);
+    for (const id of fixture.ids) {
+      const { previewId } = await jobs.samplePreview(pair);
+      const receipt = await jobs.sampleConfirm(previewId, crypto.randomUUID());
+      for (let attempt = 0; attempt < 200 && ['queued', 'running'].includes(jobs.job(receipt.jobId)?.state); attempt++) {
+        await setTimeout(100);
+      }
+      assert.equal(jobs.job(receipt.jobId)?.state, 'completed', 'Publish a synthetic score for sample ' + id);
+      batches.push(receipt.batchId);
+    }
+  } finally { await jobs.close(); }
+
+  const model = await proposalModel(t, {});
+  const host = start(0, { SEMANTIC_EVAL_CONFIG: config, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' });
+  const browser = await launch();
+  try {
+    const view = await openEvaluation(await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } }), await host.ready);
+    const chooseBatch = view.getByLabel('评测批次', { exact: true });
+    const button = (name) => view.getByRole('button', { name, exact: true });
+    const region = (name) => view.getByRole('region', { name, exact: true });
+    const reportProgress = region('批次进度');
+    const roundProgress = region('整轮进度');
+    const endToEnd = region('端到端准确率');
+    const [first, tail] = batches;
+    const firstQuestion = readPlan(join(runRoot, 'batches', first)).questions[0].question_id;
+    const tailQuestion = readPlan(join(runRoot, 'batches', tail)).questions[0].question_id;
+    await roundProgress.getByText('2 / 2', { exact: true }).waitFor({ timeout: 35_000 });
+    assert.equal(await chooseBatch.inputValue(), '');
+    assert.equal(await reportProgress.count(), 0);
+    await endToEnd.getByText('100.0%', { exact: true }).waitFor();
+    await button(`#${tailQuestion}`).click();
+    await view.getByRole('heading', { name: `题目 #${tailQuestion}`, exact: true }).waitFor();
+    await chooseBatch.selectOption(first);
+    await reportProgress.getByText('1 / 1', { exact: true }).waitFor();
+    assert.equal(await roundProgress.count(), 0);
+    await button(`#${firstQuestion}`).waitFor();
+    assert.equal(await button(`#${tailQuestion}`).count(), 0);
+
+    await button('离线重评').click();
+    const batchRegrade = region('独立重评结果');
+    const roundRegrade = region('整轮重评结果');
+    await button('发起离线重评').click();
+    await batchRegrade.getByText('已重评 1 / 1 题', { exact: true }).waitFor({ timeout: 40_000 });
+    assert.equal(await reportProgress.count(), 0);
+    assert.equal(await roundRegrade.count(), 0);
+    const regradeId = await view.getByLabel('重评记录').inputValue();
+    const scoreFile = join(runRoot, 'regrades', regradeId, 'results.json');
+    await rename(scoreFile, scoreFile + '.held');
+    try {
+      await button('刷新评测').click();
+      await view.getByRole('alert').filter({ hasText: /离线重评未完整发布/u }).waitFor({ timeout: 35_000 });
+      assert.equal(await batchRegrade.count(), 0);
+    } finally { await rename(scoreFile + '.held', scoreFile); }
+    await button('刷新评测').click();
+    await batchRegrade.getByText('已重评 1 / 1 题', { exact: true }).waitFor({ timeout: 35_000 });
+    await chooseBatch.selectOption('');
+    await roundRegrade.getByText('已重评 1 / 2 题', { exact: true }).waitFor();
+    await roundRegrade.getByText(/BIRD Dev 合成夹具 · 合成模型/u).waitFor();
+    assert.equal(await batchRegrade.count(), 0);
+    await chooseBatch.selectOption(tail);
+    await button('发起离线重评').click();
+    await batchRegrade.getByText('已重评 1 / 1 题', { exact: true }).waitFor({ timeout: 40_000 });
+    await chooseBatch.selectOption('');
+    await roundRegrade.getByText('已重评 2 / 2 题', { exact: true }).waitFor();
+    await endToEnd.getByText('100.0%', { exact: true }).waitFor();
+    await button('查看结果').click();
+    await roundProgress.getByText('2 / 2', { exact: true }).waitFor();
+    assert.equal(await roundRegrade.count(), 0);
+  } finally {
     await browser.close();
     await host.stop();
   }
@@ -913,7 +1008,7 @@ test('locked DSH opens a registered external batch, refreshes published scores a
     t.diagnostic('At ' + report.observedAt + ': 2 planned, 1 published, 1 EX, 1 infrastructure failure, 0 incomplete');
 
     const guestContext = await browser.newContext();
-    for (const query of ['view=batches', 'view=results', 'view=result&resultId=legacy-browser',
+    for (const query of ['view=batches', 'view=results', 'view=result&resultId=legacy-browser', 'view=result-regrade&resultId=legacy-browser',
       'view=report&batchId=legacy-browser', 'view=question&batchId=legacy-browser&questionId=37']) {
       const address = endpoint.href + '?' + query;
       const anonymous = await guestContext.request.get(address, { maxRedirects: 0 });

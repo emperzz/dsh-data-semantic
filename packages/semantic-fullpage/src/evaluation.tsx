@@ -2,10 +2,12 @@ import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
 import { type EvaluationBatch, type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
-  type EvaluationReport, type EvaluationResultReport, type EvaluationResults, type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
+  type EvaluationReport, type EvaluationResult, type EvaluationResultRegrade, type EvaluationResultReport, type EvaluationResults,
+  type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
 import { EvaluationControls, EvaluationError, evaluationRequest as request, useEvaluationProgress,
   type EvaluationScreen } from './evaluation-controls.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
+import { AccuracyMetrics, RegradeReport, RoundIdentity } from './evaluation-report.tsx';
 
 const pollMs = 5_000;
 const completedResultPollMs = 10_000;
@@ -97,7 +99,7 @@ function useEvaluation(active: boolean, batchId: string, questionId: number | un
       if (current || signal.aborted || document.visibilityState !== 'visible') return;
       current = refresh().finally(() => {
         current = undefined;
-        if (!signal.aborted && batchId && document.visibilityState === 'visible') timer = setTimeout(read, managed ? 2000 : pollMs);
+        if (!signal.aborted && document.visibilityState === 'visible') timer = setTimeout(read, managed ? 2000 : pollMs);
       });
     }
     read();
@@ -133,7 +135,9 @@ export function EvaluationPane({ active, renderReplay }: {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsRevision, setSettingsRevision] = useState(0);
   const [screen, setScreen] = useState<EvaluationScreen>('report');
-  const [batchId, selectBatch] = useSelection('evaluation-batch');
+  const [scopeBatchId, selectScopeBatch] = useState('');
+  const [runBatchId, selectRunBatch] = useSelection('evaluation-batch');
+  const batchId = screen === 'model' ? runBatchId : scopeBatchId;
   const [criteria, setCriteria] = useState(emptyFilters);
   const [expanded, setExpanded] = useState<number>();
   const [replaySession, setReplaySession] = useState<string>();
@@ -141,19 +145,50 @@ export function EvaluationPane({ active, renderReplay }: {
   const selected = data.batches?.batches.find((batch) => batch.batchId === batchId);
   const report = data.report?.batch.batchId === batchId ? data.report : undefined;
   const reportError = data.reportError?.batchId === batchId ? data.reportError.message : undefined;
-  const detail = data.detail?.batchId === batchId && data.detail.question.questionId === expanded ? data.detail : undefined;
-  const detailError = data.detailError?.batchId === batchId && data.detailError.questionId === expanded ? data.detailError.message : undefined;
+  const showRound = active && !settingsOpen && screen !== 'model' && !batchId && !!data.batches?.configured && !data.listError;
+  const catalog = useEvaluationProgress<EvaluationResults>(showRound ? resultsParams : undefined, data.revision, pollMs);
+  const completed = catalog?.value?.completed ?? [];
+  const round = completed.find(({ unavailable }) => !unavailable) ?? catalog?.value?.current ?? completed[0];
+  const roundId = round && !round.unavailable ? round.resultId : undefined;
+  const roundParams = useMemo(() => roundId && screen === 'report' ? { view: 'result', resultId: roundId } : undefined, [roundId, screen]);
+  const regradeParams = useMemo(() => roundId && screen === 'regrade' ?
+    { view: 'result-regrade', resultId: roundId } : undefined, [roundId, screen]);
+  const roundReport = useEvaluationProgress<EvaluationResultReport>(roundParams, data.revision, completedResultPollMs);
+  const regradeReport = useEvaluationProgress<EvaluationResultRegrade>(regradeParams, data.revision, pollMs);
+  const detailBatch = roundReport?.value?.rows.find(({ questionId }) => questionId === expanded)?.batchId;
+  const roundDetailParams = useMemo(() => detailBatch && expanded !== undefined ?
+    { view: 'question', batchId: detailBatch, questionId: String(expanded) } : undefined, [detailBatch, expanded]);
+  const roundDetail = useEvaluationProgress<EvaluationQuestion>(roundDetailParams, data.revision, completedResultPollMs);
+  const detail = batchId ? data.detail?.batchId === batchId && data.detail.question.questionId === expanded ? data.detail : undefined :
+    roundDetail?.value;
+  const detailError = batchId ?
+    data.detailError?.batchId === batchId && data.detailError.questionId === expanded ? data.detailError.message : undefined :
+    roundDetail?.error;
   const replayAvailable = active && !settingsOpen && !!replaySession && (detail?.answer?.sessionId === replaySession ||
     detail?.attempts.some(({ evidence }) => evidence?.sessionId === replaySession));
   useEffect(() => {
     if (!replayAvailable) setReplaySession(undefined);
   }, [replayAvailable]);
-  function chooseBatch(id: string) {
-    if (id === batchId) return;
-    selectBatch(id);
+  function resetReportSelection() {
     setExpanded(undefined);
     setCriteria(emptyFilters);
   }
+
+  function chooseBatch(id: string) {
+    if (screen === 'model') selectRunBatch(id);
+    selectScopeBatch(id);
+    resetReportSelection();
+  }
+
+  function changeScreen(next: EvaluationScreen) {
+    if (next === 'model' && scopeBatchId) selectRunBatch(scopeBatchId);
+    if (next !== screen) resetReportSelection();
+    setScreen(next);
+  }
+
+  const roundQuery = screen === 'regrade' ? regradeReport : roundReport;
+  const visibleReport = screen === 'regrade' ? undefined : batchId ?
+    (selected?.controlState !== 'preparing' ? report : undefined) : roundReport?.value;
 
   return <section className="sw-page sw-evaluation" aria-label="BIRD 评测">
     <header className="sw-page-title sw-eval-action-bar">
@@ -167,13 +202,11 @@ export function EvaluationPane({ active, renderReplay }: {
       data.retry();
     }} onRun={() => { setScreen('model'); setSettingsOpen(false); }} />}
     <div hidden={settingsOpen}>
-    {active && !settingsOpen && screen === 'report' && data.batches?.configured && !data.listError &&
-      <OverallResults batches={data.batches.batches} batchId={batchId} revision={data.revision} onSelect={chooseBatch} />}
     <div className="sw-index sw-eval-selector">
       <label className="sw-field">评测批次
         <select aria-label="评测批次" value={selected?.batchId ?? ''} disabled={!data.batches?.batches.length}
           onChange={(event) => chooseBatch(event.target.value)}>
-          <option value="">选择批次</option>
+          <option value="">{screen === 'model' ? '选择批次' : '整轮'}</option>
           {data.batches?.batches.map((batch) => <option value={batch.batchId} key={batch.batchId}>
             {batchOptionLabel(batch)}{batch.availability === 'unavailable' ? '（不可用）' : ''}
           </option>)}
@@ -183,8 +216,8 @@ export function EvaluationPane({ active, renderReplay }: {
       {selected && <small className="sw-field-description">{selected.origin === 'cli' ? 'CLI 批次' : '工作台批次'} · {selected.createdAt ? date(selected.createdAt) : selected.batchId}</small>}
     </div>
     {active && data.batches?.configured && <EvaluationControls batch={selected} report={report} disabled={!!data.listError}
-      screen={screen} onScreenChange={setScreen} settingsRevision={settingsRevision}
-      onAccepted={(id) => { chooseBatch(id); data.retry(); }} />}
+      screen={screen} onScreenChange={changeScreen} settingsRevision={settingsRevision} reportRevision={data.revision}
+      onAccepted={(id) => { if (screen === 'model') selectRunBatch(id); data.retry(); }} />}
     {!data.batches && !data.listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
     {data.listError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{data.listError}</p>}
     {data.batches && !data.batches.configured && <div className="sw-index sw-eval-empty">
@@ -193,117 +226,39 @@ export function EvaluationPane({ active, renderReplay }: {
     {data.batches?.configured && !data.batches.batches.length && <div className="sw-index sw-eval-empty">
       <h3>没有登记批次</h3><p>选择「运行模型」创建批次。也可以在宿主登记已有 CLI 批次。</p>
     </div>}
-    {Boolean(data.batches?.batches.length) && !selected && <p className="sw-loading">选择一个批次以查看进度和逐题记录。</p>}
+    {showRound && <>
+      {(!catalog || (roundId && !roundQuery)) && <p className="sw-loading" role="status">正在读取整轮报告…</p>}
+      {catalog?.value && !round && !!data.batches?.batches.length && <p className="sw-loading">暂无可查看的整轮评测。</p>}
+      {round?.unavailable && <p className="sw-error" role="alert">整轮评测的批次记录不可用。</p>}
+      {(catalog?.error || roundQuery?.error) && <p className="sw-error" role="alert">{catalog?.error ?? roundQuery?.error}</p>}
+      {screen === 'regrade' && round && regradeReport?.value && <RegradeReport report={regradeReport.value} round={round} />}
+    </>}
     {selected && !report && !(reportError || data.listError) && <p className="sw-loading" role="status">正在读取批次报告…</p>}
     {reportError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{reportError}</p>}
-    {selected && report && selected.controlState !== 'preparing' && <Report report={report} criteria={criteria} onFilter={setCriteria} expanded={expanded}
-      onExpand={setExpanded} detail={detail} detailError={detailError} retry={data.retry} onReplay={setReplaySession} />}
+    {visibleReport && <Report report={visibleReport} round={batchId ? undefined : round} criteria={criteria}
+        onFilter={setCriteria} expanded={expanded} onExpand={setExpanded} detail={detail} detailError={detailError}
+        retry={data.retry} onReplay={setReplaySession} />}
     </div>
     {replayAvailable && renderReplay(replaySession, () => setReplaySession(undefined))}
   </section>;
 }
 
-function OverallResults({ batches, batchId, revision, onSelect }: {
-  batches: EvaluationBatch[]; batchId: string; revision: number; onSelect: (id: string) => void;
-}) {
-  const [historyId, selectHistory] = useSelection('evaluation-result');
-  const catalog = useEvaluationProgress<EvaluationResults>(resultsParams, revision, pollMs);
-  const completed = catalog?.value?.completed ?? [];
-  const current = catalog?.value?.current;
-  const latest = completed.find((entry) => !entry.unavailable) ?? completed[0];
-  const selected = completed.find(({ resultId }) => resultId === historyId) ?? latest;
-  const selectedId = selected && !selected.unavailable ? selected.resultId : undefined;
-  const params = useMemo(() => selectedId ? { view: 'result', resultId: selectedId } : undefined, [selectedId]);
-  const report = useEvaluationProgress<EvaluationResultReport>(params, revision, completedResultPollMs);
-  const currentBatch = current?.batchIds.at(-1);
-  return <>
-    <section className="sw-index sw-eval-overall" aria-label="整体结果">
-      <header className="sw-eval-action-bar">
-        <h3>整体结果</h3>
-        {completed.length > 1 && <label className="sw-field">完整评测记录
-          <select value={historyId && selected?.resultId === historyId ? historyId : ''} onChange={(event) => {
-            const id = event.target.value;
-            selectHistory(id);
-            const result = completed.find(({ resultId }) => resultId === id) ?? latest;
-            if (batchId && !result?.batchIds.includes(batchId)) onSelect('');
-          }}>
-            <option value="">最近完成</option>
-            {completed.map((entry) => <option key={entry.resultId} value={entry.resultId}>
-              {entry.datasetLabel} · {entry.modelLabel} · {entry.completedAt ? date(entry.completedAt) : '不可用'} · {entry.resultId.slice(0, 8)}
-            </option>)}
-          </select>
-        </label>}
-      </header>
-      {!catalog && <p role="status">正在读取完整评测…</p>}
-      {catalog?.error && <p role="alert" className="sw-error">{catalog.error}</p>}
-      {catalog?.value && !selected && <p>暂无完整评测</p>}
-      {selected && <>
-        <div className="sw-eval-result-meta">
-          <strong>{selected.datasetLabel} · {selected.modelLabel}</strong>
-          <small>{count(selected.total)} 题 · {count(selected.batchIds.length)} 个批次
-            {selected.completedAt && <> · {date(selected.completedAt)} 完成</>}</small>
-        </div>
-        {selected.unavailable && <p role="alert" className="sw-error">完整评测的批次记录不可用。</p>}
-        {selectedId && !report && <p role="status">正在读取整体统计…</p>}
-        {report?.error && <p role="alert" className="sw-error">{report.error}</p>}
-        {report?.value && <>
-          {report.value.mixedVersions && <p>此评测的批次使用了不同版本的答题指令或评分规则。</p>}
-          <AccuracyMetrics summary={report.value.summary} overall />
-        </>}
-        <details key={selected.resultId} className="sw-eval-result-batches">
-          <summary>本次评测的批次</summary>
-          <ul>
-            {selected.batchIds.map((id) => {
-              const batch = batches.find(({ batchId }) => batchId === id);
-              return <li key={id}><Button type="button" size="sm" variant="outline" aria-pressed={batchId === id}
-                disabled={!batch} onClick={() => onSelect(id)}>
-                {batch ? batchOptionLabel(batch) : id.slice(0, 14) + ' · 批次不可用'}
-              </Button></li>;
-            })}
-          </ul>
-        </details>
-      </>}
-    </section>
-    {current && <section className="sw-index sw-eval-progress" aria-label="当前轮进度">
-      <div><h3>当前轮进度</h3><p>已正式判分 {count(current.graded)} / {count(current.total)} 题</p></div>
-      <div>
-        <progress max={current.total} value={current.graded} aria-label="当前轮已正式判分题数" />
-        <p>{current.datasetLabel} · {current.modelLabel}</p>
-      </div>
-      {currentBatch && <Button size="sm" type="button" variant="outline" disabled={batchId === currentBatch}
-        onClick={() => onSelect(currentBatch)}>查看当前轮最近批次</Button>}
-    </section>}
-  </>;
-}
-
-function AccuracyMetrics({ summary, overall = false }: { summary: EvaluationReport['summary']; overall?: boolean }) {
-  const metrics = [
-    ['端到端准确率', summary.endToEnd, 'EX 为 1 / EX 可用'],
-    ['选库准确率', summary.selection, '选对库 / 已发布评分'],
-    ['选对库后的 SQL 准确率', summary.sql, 'EX 为 1 / 选对库且 EX 可用'],
-  ] as const;
-  const ordered = overall ? metrics : [metrics[1], metrics[2], metrics[0]];
-  return <div className="sw-eval-metrics">
-    {ordered.map(([title, metric, rule]) => <section className="sw-index sw-eval-metric" key={title}
-      aria-label={overall ? '整体' + title : title}>
-      <h3>{title}</h3>
-      <strong>{metric.denominator === 0 ? '—' : (100 * metric.numerator / metric.denominator).toFixed(1) + '%'}</strong>
-      <small>{count(metric.numerator)} / {count(metric.denominator)} · {rule}</small>
-    </section>)}
-  </div>;
-}
-
-function Report({ report, criteria, onFilter, expanded, onExpand, detail, detailError, retry, onReplay }: {
-  report: EvaluationReport; criteria: typeof emptyFilters; onFilter: (criteria: typeof emptyFilters) => void;
+function Report({ report, round, criteria, onFilter, expanded, onExpand, detail, detailError, retry, onReplay }: {
+  report: EvaluationReport | EvaluationResultReport; round?: EvaluationResult;
+  criteria: typeof emptyFilters; onFilter: (criteria: typeof emptyFilters) => void;
   expanded?: number; onExpand: (id?: number) => void; detail?: EvaluationQuestion; detailError?: string; retry: () => void; onReplay: ReplayAction;
 }) {
   const { rows, summary } = report;
   const visible = rows.filter((row) => filterKeys.every((key) => !criteria[key] || filters[key].value(row) === criteria[key]));
+  const title = round ? '整轮进度' : '批次进度';
+  const published = round ? summary.graded : summary.published;
   return <>
-    <section className="sw-index sw-eval-progress" aria-label="批次进度">
-      <div><h3>批次进度</h3><strong>{summary.published} / {summary.planned}</strong> 题已发布评分</div>
-      <div><progress value={summary.published} max={summary.planned || 1} aria-label="已发布评分题数" />
+    <section className="sw-index sw-eval-progress" aria-label={title}>
+      <div><h3>{title}</h3><strong>{published} / {summary.planned}</strong> {round ? '题已正式判分' : '题已发布评分'}</div>
+      <div><progress value={published} max={summary.planned || 1} aria-label="已发布评分题数" />
         <p>有 EX {summary.graded} · 未完成 {summary.incomplete} · 基础设施失败 {summary.infrastructure}</p></div>
+      {round && <RoundIdentity round={round} />}
+      {'mixedVersions' in report && report.mixedVersions && <small>本轮使用了不同版本的答题指令或评分规则。</small>}
       <small>观察时间 {date(report.observedAt)}</small>
     </section>
     <AccuracyMetrics summary={summary} />

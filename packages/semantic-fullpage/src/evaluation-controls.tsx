@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
+import { RegradeReport } from './evaluation-report.tsx';
 import { evaluationPath, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
   type EvaluationRegrade, type EvaluationReport, type EvaluationRound, type EvaluationSamplePreview,
   type EvaluationSampling } from '../../semantic-plugin/src/evaluation-api.ts';
@@ -151,9 +152,9 @@ function RoundProgress({ round, historical = false, selectedBatch, onSelect, dis
   </div>;
 }
 
-export function EvaluationControls({ batch, report, disabled, screen, onScreenChange, settingsRevision, onAccepted }: {
+export function EvaluationControls({ batch, report, disabled, screen, onScreenChange, settingsRevision, reportRevision, onAccepted }: {
   batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean;
-  screen: EvaluationScreen; onScreenChange: (screen: EvaluationScreen) => void; settingsRevision: number;
+  screen: EvaluationScreen; onScreenChange: (screen: EvaluationScreen) => void; settingsRevision: number; reportRevision: number;
   onAccepted: (id: string) => void;
 }) {
   const [options, setOptions] = useState<EvaluationOptions>();
@@ -172,11 +173,14 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const [regradeSelection, setRegradeSelection] = useState<{ batchId: string; jobId: string }>();
-  const [regraded, setRegraded] = useState<EvaluationRegrade>();
   const control = useJob(batch?.latestJobId);
   const regrades = report?.batch.regrades ?? [];
   const regradeId = (regradeSelection?.batchId === batch?.batchId && regradeSelection?.jobId) || regrades[0]?.jobId;
   const offline = useJob(screen === 'regrade' ? regradeId : undefined);
+  const completedRegradeId = offline.job?.result?.regradeId;
+  const regradeParams = useMemo(() => completedRegradeId ? { view: 'regrade', jobId: completedRegradeId } : undefined,
+    [completedRegradeId]);
+  const regraded = useEvaluationProgress<EvaluationRegrade>(regradeParams, reportRevision, 10_000);
   const predictions = report?.rows.filter(({ predictionSaved }) => predictionSaved).length ?? 0;
   const datasetSelected = options?.datasets.some(({ id }) => id === datasetId);
   const modelSelected = options?.models.some(({ id }) => id === modelId);
@@ -229,14 +233,6 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
   useEffect(() => {
     setConfirm(undefined);
   }, [batch?.batchId]);
-
-  useEffect(() => {
-    if (screen !== 'regrade' || !offline.job?.result) return;
-    const controller = new AbortController();
-    void evaluationRequest<EvaluationRegrade>({ view: 'regrade', jobId: offline.job.jobId }, controller.signal)
-      .then(setRegraded, (failure) => { if (!controller.signal.aborted) setError(errorText(failure)); });
-    return () => controller.abort();
-  }, [offline.job, screen]);
 
   async function run(action: () => Promise<void>) {
     if (inFlight.current) return;
@@ -444,8 +440,8 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
         </form>
       </>}
     </>}
-    {screen === 'regrade' && <div className="sw-eval-regrade">
-      <p>{batch ? '已保存预测 ' + predictions + ' / ' + (report?.rows.length ?? batch.planned ?? 0) + ' 题。重评使用原批次快照。' : '请选择包含已保存预测的批次。'}</p>
+    {screen === 'regrade' && batch && <div className="sw-eval-regrade">
+      <p>已保存预测 {predictions} / {report?.rows.length ?? batch.planned ?? 0} 题。重评使用原批次快照。</p>
       <div className="sw-eval-actions">
         <Button size="sm" disabled={locked || !batch || !report?.batch.actions?.includes('regrade') ||
           regrades.some(({ state }) => activeJob(state)) || !!(offline.job && activeJob(offline.job.state))}
@@ -457,15 +453,9 @@ export function EvaluationControls({ batch, report, disabled, screen, onScreenCh
       </div>
       {offline.job && <p role="status">重评{jobStates[offline.job.state]}{offline.job.message && ' · ' + offline.job.message}</p>}
       {offline.error && <p role="alert" className="sw-error">{offline.error}</p>}
-      {regraded && regraded.jobId === regradeId && <section aria-label="独立重评结果">
-        <h3>独立重评结果</h3>
-        <p>{regraded.counts.planned} 题 · 有 EX {regraded.counts.scorable} · 正确 {regraded.counts.correct}</p>
-        <p>来源批次 <code>{regraded.batchId}</code></p>
-        <table className="sw-eval-table"><thead><tr><th scope="col">题号</th><th scope="col">评分结果</th><th scope="col">EX</th></tr></thead>
-          <tbody>{regraded.rows.map((row) => <tr key={row.questionId}><th scope="row">#{row.questionId}</th>
-            <td>{row.label}</td><td>{row.ex ?? '—'}</td></tr>)}</tbody>
-        </table>
-      </section>}
+      {!regrades.length && <p>暂无已发布的重评结果。</p>}
+      {regraded?.error && <p role="alert" className="sw-error">{regraded.error}</p>}
+      {regraded?.value && <RegradeReport report={regraded.value} />}
     </div>}
   </section>;
 }

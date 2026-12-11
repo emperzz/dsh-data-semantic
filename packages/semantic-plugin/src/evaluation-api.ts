@@ -43,6 +43,10 @@ export type EvaluationJob = {
 export type EvaluationRegrade = {
   jobId: string; batchId: string; rows: { questionId: number; ex: 0 | 1 | null; status: string; label: string }[];
   counts: { planned: number; scorable: number; correct: number };
+  summary: ReturnType<typeof summarizeBatch>;
+};
+export type EvaluationResultRegrade = {
+  summary: EvaluationRegrade['summary']; rows: (EvaluationRegrade['rows'][number] & { batchId: string; jobId: string })[];
 };
 export type EvaluationBatches = { configured: boolean; batches: EvaluationBatch[]; observedAt: string };
 export type EvaluationResult = {
@@ -50,7 +54,8 @@ export type EvaluationResult = {
   batchIds: string[]; completedAt?: string; unavailable?: boolean;
 };
 export type EvaluationResults = { completed: EvaluationResult[]; current?: EvaluationResult };
-export type EvaluationResultReport = { resultId: string; summary: ReturnType<typeof summarizeBatch>; mixedVersions: boolean };
+export type EvaluationResultReport = { resultId: string; summary: EvaluationReport['summary']; mixedVersions: boolean;
+  observedAt: string; rows: (EvaluationRow & { batchId: string })[] };
 export type EvaluationReport = ReturnType<typeof projectReport> & { batch: EvaluationBatch; observedAt: string };
 export type EvaluationRow = EvaluationReport['rows'][number];
 export type EvaluationUsage = ReturnType<typeof projectEvidence>['usage'];

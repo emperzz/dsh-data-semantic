@@ -171,17 +171,41 @@ test('complete evaluation results aggregate unequal batches and keep the previou
   assert.equal(partial.current.total, 3);
   assert.deepEqual(partial.current.batchIds, [first]);
   const roundId = partial.current.resultId;
+  const query = 'view=result&resultId=' + roundId;
+  const provisional = await read(query);
+  assert.equal(provisional.summary.planned, 3);
+  assert.equal(provisional.summary.graded, 1);
+  assert.deepEqual(provisional.rows.map(({ batchId }) => batchId), [first]);
   const tail = await run(2);
   const split = (await read('view=results')).completed[0];
   assert.equal(split.resultId, roundId);
   assert.deepEqual(split.batchIds, [first, tail]);
   assert.ok(Number.isFinite(Date.parse(split.completedAt)));
-  const query = 'view=result&resultId=' + roundId;
   const result = await read(query);
+  assert.deepEqual(result.rows.map(({ batchId }) => batchId), [first, tail, tail]);
   assert.deepEqual(result.summary.endToEnd, { numerator: 2, denominator: 3 });
   assert.deepEqual(result.summary.selection, { numerator: 2, denominator: 3 });
   assert.deepEqual(result.summary.sql, { numerator: 2, denominator: 2 });
   assert.equal(result.mixedVersions, false);
+
+  const regradeQuery = 'view=result-regrade&resultId=' + roundId;
+  const regrade = async (batchId, limit) => {
+    const source = jobs.batchPath(batchId);
+    const receipt = jobs.regrade(batchId, randomUUID(), () => ({ source, ids: savedPredictionIds(source).slice(0, limit) }));
+    assert.equal((await settled(jobs, receipt.jobId)).state, 'completed');
+    return receipt.jobId;
+  };
+  assert.equal((await read(regradeQuery)).summary.published, 0);
+  await regrade(first, 1);
+  const oneRegrade = await read(regradeQuery);
+  assert.equal(oneRegrade.summary.planned, 3);
+  assert.equal(oneRegrade.summary.published, 1);
+  assert.deepEqual(oneRegrade.rows.map(({ batchId }) => batchId), [first]);
+  await regrade(tail, 1);
+  const latestTail = await regrade(tail, 2);
+  const fullRegrade = await read(regradeQuery);
+  assert.deepEqual(fullRegrade.summary, result.summary);
+  assert.equal(fullRegrade.rows.filter(({ jobId }) => jobId === latestTail).length, 2);
 
   const whole = await run(3);
   const completed = (await read('view=results')).completed;
