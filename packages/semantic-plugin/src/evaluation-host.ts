@@ -1,6 +1,7 @@
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, type Stats } from 'node:fs';
 import { dirname, isAbsolute, parse, relative, sep } from 'node:path';
 import { scheduler } from 'node:timers/promises';
+import { Worker } from 'node:worker_threads';
 import { batchSnapshotDirectory, datasetDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
   type BatchFiles, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseDataset, parseJson, readText } from '../../semantic-eval/src/bird.ts';
@@ -23,7 +24,9 @@ const secretKey = /(?:authorization|credential|api[_-]?key|password|secret|acces
 
 type Plan = ReturnType<typeof readPlan>;
 type Item = ReturnType<typeof readItem>;
-type Entry = { id: string; label: string; path: string; identity?: Stats; managed?: BatchRecord; roundId?: string };
+type FileIdentity = Pick<Stats, 'dev' | 'ino'>;
+type BatchLocation = { path: string; identity?: FileIdentity };
+type Entry = BatchLocation & { id: string; label: string; managed?: BatchRecord; roundId?: string };
 type View = { kind: 'batches' } | { kind: 'results' } | { kind: 'report'; id: string } | { kind: 'result'; id: string } |
   { kind: 'result-regrade'; id: string } |
   { kind: 'question'; id: string; questionId: number };
@@ -68,7 +71,7 @@ function checkParents(path: string, boundary: string) {
   }
 }
 
-function sameFile(left: Stats, right: Stats) {
+function sameFile(left: FileIdentity, right: FileIdentity) {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
@@ -112,25 +115,27 @@ export function evaluationRegistry(file: string) {
   return entries;
 }
 
-export function registeredFiles(entry: Entry, onRead?: (file: Stats) => void): BatchFiles {
+function checkBatchRoot(entry: BatchLocation) {
   const root = entry.path;
-  const checkRoot = () => {
-    checkParents(root, parse(root).root);
-    const identity = pathType(root, true);
-    if (entry.identity && !sameFile(identity, entry.identity)) throw new Error('Batch replaced');
-    entry.identity ??= identity;
-  };
+  checkParents(root, parse(root).root);
+  const identity = pathType(root, true);
+  if (entry.identity && !sameFile(identity, entry.identity)) throw new Error('Batch replaced');
+  entry.identity ??= identity;
+}
+
+export function registeredFiles(entry: BatchLocation, onRead?: (file: Stats) => void): BatchFiles {
+  const root = entry.path;
   const check = (path: string) => {
     const inside = relative(root, path);
     if (!inside || inside === '..' || inside.startsWith('..' + sep) || isAbsolute(inside)) throw new Error('Invalid record boundary');
-    checkRoot();
+    checkBatchRoot(entry);
   };
   return {
     json: (path) => {
       check(path);
       const value = readJson(path, root, onRead);
       if (path.endsWith('results.json') ? !Array.isArray(value) : !isRecord(value)) throw new Error('Invalid published record');
-      checkRoot();
+      checkBatchRoot(entry);
       return value;
     },
     attempts: (path) => {
@@ -138,13 +143,13 @@ export function registeredFiles(entry: Entry, onRead?: (file: Stats) => void): B
       checkParents(path, root);
       pathType(path, true);
       const names = readdirSync(path);
-      checkRoot();
+      checkBatchRoot(entry);
       return names;
     },
   };
 }
 
-function checkedPlan(entry: Entry, files: BatchFiles): Plan {
+function checkedPlan(entry: BatchLocation, files: BatchFiles): Plan {
   const plan = readPlan(entry.path, files);
   if (!stamp.test(plan.created_at)) throw new Error('Invalid plan timestamp');
   const snapshot = batchSnapshotDirectory(realpathSync.native(entry.path), plan);
@@ -325,18 +330,82 @@ function operationError(error: unknown) {
   return response({ code: failure.code, message: failure.message }, failure.status);
 }
 
+export type BatchReportInput = { location: BatchLocation; batch: EvaluationBatch; canRegrade: boolean };
+type BatchReportRead = { body: string } | { moved: boolean };
+
+export function readBatchReport({ location, batch, canRegrade }: BatchReportInput): BatchReportRead {
+  try {
+    const files = registeredFiles(location);
+    const plan = checkedPlan(location, files);
+    const items = plan.questions.map((question) => checkedItem(location.path, question, files));
+    Object.assign(batch, { availability: 'available', createdAt: plan.created_at, planned: plan.questions.length });
+    if (canRegrade && items.some(({ answer }) => answer)) (batch.actions ??= []).push('regrade');
+    return { body: JSON.stringify({ batch, ...projectReport(items, plan.snapshot),
+      observedAt: new Date().toISOString() } satisfies EvaluationReport) };
+  } catch (error) {
+    return { moved: error instanceof LocationMismatch };
+  }
+}
+
+function batchUnavailable(locationMismatch = false) {
+  return response({ code: 'batch_unavailable', message: locationMismatch ? moved : unavailable }, 422);
+}
+
+export class BatchReportReader {
+  private readonly worker: URL;
+  private readonly pending = new Map<string, Promise<BatchReportRead>>();
+
+  constructor(worker = new URL('./evaluation-report-worker.ts', import.meta.url)) {
+    this.worker = worker;
+  }
+
+  read(input: BatchReportInput) {
+    const key = JSON.stringify(input);
+    const pending = this.pending.get(key);
+    if (pending) return pending;
+    const read = new Promise<BatchReportRead>((resolve, reject) => {
+      const worker = new Worker(this.worker, { workerData: input });
+      worker.once('message', resolve);
+      worker.once('messageerror', reject);
+      worker.once('error', reject);
+      worker.once('exit', () => reject(new Error('Report worker exited before replying')));
+    }).finally(() => { this.pending.delete(key); });
+    this.pending.set(key, read);
+    return read;
+  }
+}
+
 export class EvaluationReader {
   private entries?: Map<string, Entry>;
   private readonly configured: boolean;
   private readonly jobs?: EvaluationJobs;
   private readonly completionTimes = new Map<string, string>();
   private readonly standaloneResults = new Map<string, EvaluationResult>();
+  private readonly reports: BatchReportReader;
 
-  constructor(config?: string, jobs?: EvaluationJobs) {
+  constructor(config?: string, jobs?: EvaluationJobs, reports = new BatchReportReader()) {
     this.jobs = jobs;
+    this.reports = reports;
     this.configured = config !== undefined && config !== '';
     try { this.entries = this.configured ? evaluationRegistry(config!) : new Map(); }
     catch { /* Keep configuration errors local to the evaluation endpoint. */ }
+  }
+
+  private async report(entry: Entry) {
+    try {
+      // Keep pinning a registered directory when it first becomes accessible after startup.
+      if (!entry.managed && !entry.identity) checkBatchRoot(entry);
+      const identity = entry.identity && { dev: entry.identity.dev, ino: entry.identity.ino };
+      const batch = metadata(entry);
+      if (this.jobs) {
+        try { batch.regrades = this.jobs.regrades(entry.id); } catch { /* Archived report remains available. */ }
+      }
+      const read = await this.reports.read({ location: { path: entry.path, identity }, batch, canRegrade: this.jobs?.available ?? false });
+      if ('moved' in read) return batchUnavailable(read.moved);
+      return new Response(read.body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+    } catch {
+      return batchUnavailable();
+    }
   }
 
   private managedEntries() {
@@ -640,26 +709,19 @@ export class EvaluationReader {
     const entry = entries.get(view.id) ?? managed.find(({ id }) => id === view.id);
     const notFound = () => response({ code: 'not_found', message: '未找到该评测批次或题目。' }, 404);
     if (!entry) return notFound();
-    if (view.kind === 'report' && preparing(entry)) {
-      return response({ batch: metadata(entry), ...projectReport([], []), observedAt: new Date().toISOString() } satisfies EvaluationReport);
+    if (view.kind === 'report') {
+      if (preparing(entry)) {
+        return response({ batch: metadata(entry), ...projectReport([], []), observedAt: new Date().toISOString() } satisfies EvaluationReport);
+      }
+      return this.report(entry);
     }
     try {
       const files = registeredFiles(entry);
       const plan = checkedPlan(entry, files);
-      if (view.kind === 'report') {
-        const items = plan.questions.map((question) => checkedItem(entry.path, question, files));
-        const batch = metadata(entry, plan);
-        if (this.jobs) {
-          try { batch.regrades = this.jobs.regrades(batch.batchId); } catch { /* Archived report remains available. */ }
-          if (this.jobs.available && items.some(({ answer }) => answer)) (batch.actions ??= []).push('regrade');
-        }
-        return response({ batch, ...projectReport(items, plan.snapshot),
-          observedAt: new Date().toISOString() } satisfies EvaluationReport);
-      }
       const question = plan.questions.find(({ question_id }) => question_id === view.questionId);
       return question ? response(questionView(entry, plan, checkedItem(entry.path, question, files))) : notFound();
     } catch (error) {
-      return response({ code: 'batch_unavailable', message: error instanceof LocationMismatch ? moved : unavailable }, 422);
+      return batchUnavailable(error instanceof LocationMismatch);
     }
   }
 }

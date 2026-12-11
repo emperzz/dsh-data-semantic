@@ -602,15 +602,15 @@ test('managed batches share identical databases across sources and keep using th
   assert.equal((await settled(jobs, subsetStart.jobId)).state, 'completed');
   const reader = new EvaluationReader(f.file, jobs);
   const report = (id = first.id) => reader.fetch(new Request(`http://localhost/api?view=report&batchId=${id}`));
-  assert.deepEqual((await report().json()).rows.map(({ questionId, ex }) => [questionId, ex]), [[37, 1], [1, 1]]);
-  assert.deepEqual((await report(subset.id).json()).rows.map(({ questionId, ex }) => [questionId, ex]), [[1, 1]]);
+  assert.deepEqual((await (await report()).json()).rows.map(({ questionId, ex }) => [questionId, ex]), [[37, 1], [1, 1]]);
+  assert.deepEqual((await (await report(subset.id)).json()).rows.map(({ questionId, ex }) => [questionId, ex]), [[1, 1]]);
   const regrade = jobs.regrade(first.id, randomUUID(), () => ({ source: run, ids: [37, 1] }));
   assert.equal((await settled(jobs, regrade.jobId)).state, 'completed');
   assert.deepEqual(jobs.regradeResult(regrade.jobId).rows.map(({ questionId, ex }) => [questionId, ex]), [[37, 1], [1, 1]]);
   await rm(file);
   const failed = jobs.regrade(first.id, randomUUID(), () => ({ source: run, ids: [37, 1] }));
   assert.equal((await settled(jobs, failed.jobId)).code, 'snapshot_mismatch');
-  assert.equal(report().status, 200);
+  assert.equal((await report()).status, 200);
 });
 
 test('one active model job shares the CLI write lock and pause admits no second question', async (t) => {

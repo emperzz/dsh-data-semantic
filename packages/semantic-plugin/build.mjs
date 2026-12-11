@@ -19,7 +19,12 @@ await Promise.all((await readdir('skills')).filter((file) => file.endsWith('.md'
   copyFile(join('skills', file), join('lib', 'skills', file))));
 
 await build({
-  entryPoints: { host: 'src/host.ts', 'evaluation-worker': 'src/evaluation-worker.ts', 'sqlite-worker': join(core, 'src', 'sqlite', 'worker.ts') },
+  entryPoints: {
+    host: 'src/host.ts',
+    'evaluation-worker': 'src/evaluation-worker.ts',
+    'evaluation-report-worker': 'src/evaluation-report-worker.ts',
+    'sqlite-worker': join(core, 'src', 'sqlite', 'worker.ts'),
+  },
   outdir: 'lib',
   bundle: true,
   packages: 'external',

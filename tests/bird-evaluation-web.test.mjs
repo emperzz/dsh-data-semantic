@@ -7,10 +7,55 @@ import { createBatch, runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
 import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
 
-const { EvaluationReader } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
+const { BatchReportReader, EvaluationReader } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
 const url = 'http://localhost/api/semantic-workbench.evaluation?';
 const report = 'view=report&batchId=legacy-test';
 const item = 'view=question&batchId=legacy-test&questionId=37';
+
+test('batch report readers share pending work and start fresh after failure and publication', async (t) => {
+  const options = await birdFixture(t);
+  await createBatch(options);
+  const path = await realpath(options.run);
+  const config = join(options.directory, 'register.json');
+  const countFile = join(options.directory, 'report-reads');
+  await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [{ id: 'legacy-test', label: 'CLI', path }] }));
+  const worker = new URL('data:text/javascript,' + encodeURIComponent(`
+    import { appendFileSync } from 'node:fs';
+    import { parentPort, workerData } from 'node:worker_threads';
+    import { readBatchReport } from ${JSON.stringify(new URL('../packages/semantic-plugin/src/evaluation-host.ts', import.meta.url).href)};
+    appendFileSync(${JSON.stringify(countFile)}, 'read\\n');
+    parentPort.postMessage(readBatchReport(workerData));
+  `));
+  const reports = new BatchReportReader(worker);
+  const reader = new EvaluationReader(config, undefined, reports);
+  const replacement = new EvaluationReader(config, undefined, reports);
+  const get = (signal) => reader.fetch(new Request(url + report, { signal }));
+  const reads = async () => (await readFile(countFile, 'utf8')).trim().split('\n').length;
+  const manifest = join(path, 'batch.json');
+  const plan = await readFile(manifest);
+  await writeFile(manifest, '{');
+  const failed = await Promise.all([get(), get()]);
+  assert.deepEqual(failed.map(({ status }) => status), [422, 422]);
+  assert.equal(await reads(), 1);
+
+  await writeFile(manifest, plan);
+  const controller = new AbortController();
+  const first = get(controller.signal);
+  const second = replacement.fetch(new Request(url + report));
+  controller.abort();
+  const [left, right] = await Promise.all([first, second]);
+  assert.equal(right.status, 200);
+  const pending = await right.json();
+  assert.deepEqual(await left.json(), pending);
+  assert.equal(pending.summary.published, 0);
+  assert.equal(await reads(), 2);
+
+  await runBatch(path, fixtureAnswer, { limit: 1 });
+  const fresh = await get();
+  assert.equal(fresh.headers.get('cache-control'), 'no-store');
+  assert.equal((await fresh.json()).summary.published, 1);
+  assert.equal(await reads(), 3);
+});
 
 test('independent results require verifiable full coverage and support older plans', async (t) => {
   const options = await birdFixture(t);
@@ -109,7 +154,7 @@ test('views follow atomic publishing and project only owner-facing fields, inclu
   await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [{ id: 'legacy-test', label: 'CLI', path: await realpath(options.run) }] }));
   const reader = new EvaluationReader(config);
   const get = async (query) => {
-    const response = reader.fetch(new Request(url + query));
+    const response = await reader.fetch(new Request(url + query));
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     return response.json();
@@ -187,6 +232,6 @@ test('question details link each archived DSH session without serving its events
   assert.equal(details.answer.sessionId, second);
   assert.equal(details.attempts[0].evidence.sessionId, first);
   assert.equal(details.result.ex, 1);
-  assert.doesNotMatch(JSON.stringify(await get(report).json()), /session-/u);
+  assert.doesNotMatch(JSON.stringify(await (await get(report)).json()), /session-/u);
   assert.equal(get('view=history&batchId=legacy-test&questionId=37&attempt=2').status, 400);
 });

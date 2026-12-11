@@ -24,7 +24,7 @@ import { proposalBatchTool } from './proposal-batch-tool.ts';
 import { ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
 import { managedSkillsPath } from './skill-api.ts';
 import { evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
-import { EvaluationReader } from './evaluation-host.ts';
+import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
 import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { EvaluationJobs } from './evaluation-jobs.ts';
 import { BirdEvaluationSettings } from './evaluation-settings.ts';
@@ -566,6 +566,7 @@ export function apply(ctx: Context, config: Config): void {
   const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
   const home = resolveDshHome();
   const sqliteWorker = new URL('./sqlite-worker.js', import.meta.url);
+  const reports = new BatchReportReader(new URL('./evaluation-report-worker.js', import.meta.url));
   configureEvaluationSQLiteWorker(sqliteWorker);
   // The DSH home may use Windows short-path aliases or may not exist in an embedding.
   const registry = config.evaluationConfigFile || join(existsSync(home) ? realpathSync.native(home) : home, 'semantic-evaluation.json');
@@ -583,7 +584,7 @@ export function apply(ctx: Context, config: Config): void {
   let evaluationJobs: EvaluationJobs | undefined;
   let startup: Promise<void> | undefined;
   let stopping = false;
-  let evaluation = new EvaluationReader(config.evaluationConfigFile || undefined);
+  let evaluation = new EvaluationReader(config.evaluationConfigFile || undefined, undefined, reports);
   const activateEvaluation = async () => {
     if (startup) return startup;
     if (evaluationJobs?.available) return;
@@ -593,7 +594,7 @@ export function apply(ctx: Context, config: Config): void {
       evaluationJobs = new EvaluationJobs(registry, home, {
         worker: new URL('./evaluation-worker.js', import.meta.url), sqliteWorker, dshModels,
       });
-      evaluation = new EvaluationReader(registry, evaluationJobs);
+      evaluation = new EvaluationReader(registry, evaluationJobs, reports);
       await evaluationJobs.ready;
     })().finally(() => { startup = undefined; });
     return startup;
