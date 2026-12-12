@@ -6,10 +6,14 @@ const conditions = { strategy: '策略', materialVersion: '原生说明版本', 
 
 export function Conditions({ a, b, preview }: { a?: ExecutionConditions; b?: ExecutionConditions; preview?: boolean }) {
   const keys = Object.keys(conditions) as (keyof typeof conditions)[];
-  if (preview && !a) return <details>
-    <summary>运行条件</summary>
-    <dl>{keys.map(key => <div key={key}><dt>{conditions[key]}</dt><dd>{b?.[key] ?? '未知'}</dd></div>)}</dl>
-  </details>;
+  if (!a || !b) {
+    const source = a ?? b;
+    return <details>
+      <summary>运行条件{!preview && source?.strategy && ' · 策略 ' + source.strategy}</summary>
+      <dl>{keys.map(key => <div key={key}><dt>{conditions[key]}</dt>
+        <dd>{source?.[key] === null ? '无' : source?.[key] ?? '未知'}</dd></div>)}</dl>
+    </details>;
+  }
   const changed = keys.filter(key => a?.[key] !== b?.[key]);
   const unknown = keys.filter(key => a?.[key] === undefined || b?.[key] === undefined);
   const display = (value: string | number | null | undefined) => value === null ? '无' : value ?? '未知';
@@ -47,12 +51,14 @@ export function DescriptionPreview({ value, current }: { value: EvaluationDescri
   </>;
 }
 
-export function DescriptionSummary({ stats }: { stats: NonNullable<EvaluationReport['descriptions']> }) {
+export function DescriptionSummary({ stats, roundTotal }: { stats: NonNullable<EvaluationReport['descriptions']>; roundTotal?: number }) {
   return <div className="sw-eval-access">
     <b>实际查阅 {stats.read} / {stats.assigned}（{!stats.attempted ? '尚未尝试' : !stats.read && stats.unknown ?
       '轨迹不完整' : (100 * stats.read / stats.assigned).toFixed(1) + '%'}）</b>
     <p>已尝试 {stats.attempted} 题 · 调用过 {stats.called} 题 · 未完成 {stats.incomplete} 题 · 轨迹缺失 {stats.unknown} 题</p>
-    <small>分母为全部分配题。模型收到有效说明才计入查阅，同题只计一次。</small>
+    <small>{roundTotal === undefined ? '分母为全部分配题。' :
+      '分母为可读 B 报告中的全部分配题。整轮未纳入查阅统计 ' + (roundTotal - stats.assigned) + ' 题。'}
+      模型收到有效说明才计入查阅，同题只计一次。</small>
   </div>;
 }
 

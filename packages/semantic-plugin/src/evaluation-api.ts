@@ -73,7 +73,17 @@ export type EvaluationResult = {
   resultId: string; strategy?: Strategy; datasetLabel: string; modelLabel: string; total: number; graded: number;
   batchIds: string[]; assigned?: number; unstarted?: boolean; completedAt?: string; unavailable?: boolean; message?: string;
 };
-export type EvaluationResults = { completed: EvaluationResult[]; inProgress: EvaluationResult[]; current?: EvaluationResult };
+export type EvaluationRoundOption = {
+  resultId: string; datasetLabel: string; modelLabel: string; total: number;
+  completedAt?: string; unavailable?: boolean;
+};
+export type EvaluationResults = {
+  completed: EvaluationResult[]; inProgress: EvaluationResult[]; current?: EvaluationResult; rounds: EvaluationRoundOption[];
+};
+export type EvaluationRoundOverview = EvaluationRoundOption & {
+  observedAt: string; assigned: number;
+  batches: { parent: EvaluationBatch; questionIds: number[]; entries: EvaluationOverview['entries'] }[];
+};
 export type EvaluationAllocations = {
   resultId: string; assigned: number; total: number; allocations: { batchId: string; questionIds: number[] }[];
 };

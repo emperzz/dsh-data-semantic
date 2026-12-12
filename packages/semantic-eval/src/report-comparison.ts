@@ -8,7 +8,8 @@ export function comparisonScore(row: Report['rows'][number], basis: ComparisonBa
   return row.scorerVersion && (value === 0 || value === 1) ? value : null;
 }
 
-export function reportTotals(report: Report, basis: ComparisonBasis) {
+type Rows = Pick<Report, 'rows' | 'descriptions'>;
+export function reportTotals(report: Rows, basis: ComparisonBasis) {
   function cost(key: keyof Report['rows'][number]['cost']) {
     const values = report.rows.flatMap(row => row.cost[key] ?? []);
     return { count: values.length, total: values.length ? values.reduce((a, b) => a + b) : null };
@@ -18,24 +19,36 @@ export function reportTotals(report: Report, basis: ComparisonBasis) {
     cost: { input: cost('input'), output: cost('output'), durationMs: cost('durationMs'), tools: cost('tools') } };
 }
 
-export function compareReports(left: Report, right: Report, basis: ComparisonBasis) {
+function matchQuestions(left: Report, right: Report, basis: ComparisonBasis) {
   const byId = new Map(right.rows.map(row => [row.questionId, row]));
-  const counts = { both: 0, leftOnly: 0, rightOnly: 0, neither: 0, unpaired: 0 };
   const rows = left.rows.map(a => {
     const b = byId.get(a.questionId);
     if (!b || !byId.delete(a.questionId)) throw new Error('执行题单不一致。');
     const x = comparisonScore(a, basis), y = comparisonScore(b, basis);
-    const unknownVersion = (!a.scorerVersion && a.ex !== null) || (!b.scorerVersion && b.ex !== null);
+    const unknownVersion = a.unknownScorer || b.unknownScorer ||
+      (!a.scorerVersion && a.ex !== null) || (!b.scorerVersion && b.ex !== null);
     const reason = unknownVersion ? '评分版本未知' :
       x === null || y === null ? (basis === 'bird' ? '缺少原版 EX' : '缺少有效判分') :
       basis === 'current' && a.scorerVersion !== b.scorerVersion ? '评分版本不一致' : undefined;
-    const outcome: keyof typeof counts = reason ? 'unpaired' :
+    const outcome: 'unpaired' | 'both' | 'leftOnly' | 'rightOnly' | 'neither' = reason ? 'unpaired' :
       x ? y ? 'both' : 'leftOnly' : y ? 'rightOnly' : 'neither';
-    counts[outcome]++;
     return { questionId: a.questionId, left: a, right: b, outcome, reason };
   });
   if (byId.size || left.rows.length !== right.rows.length) throw new Error('执行题单不一致。');
-  const paired = rows.length - counts.unpaired;
+  return rows;
+}
+
+export function compareReports(left: Report, right: Report, basis: ComparisonBasis) {
+  const rows = matchQuestions(left, right, basis);
+  return summarizePairs(rows, left, right, basis, rows.length);
+}
+
+// Match only within a frozen batch. A wider scope can have additional questions
+// with no pair of reports, but no additional costs or answers for those gaps.
+export function summarizePairs(rows: ReturnType<typeof matchQuestions>, left: Rows, right: Rows, basis: ComparisonBasis, total: number) {
+  const counts = { both: 0, leftOnly: 0, rightOnly: 0, neither: 0, unpaired: total - rows.length };
+  for (const row of rows) counts[row.outcome]++;
+  const paired = total - counts.unpaired;
   function pairedTotals(key: keyof Report['rows'][number]['cost']) {
     let count = 0, left = 0, right = 0;
     for (const row of rows) {

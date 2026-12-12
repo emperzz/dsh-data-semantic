@@ -108,6 +108,7 @@ export function projectReport(items: Item[], databases: Databases, publicOnly = 
       predictedDb: predictedDatabase(item, databases), state: item.state,
       verdict: item.result?.ex === 1 ? 'correct' as const : item.result?.ex === 0 ? 'incorrect' as const : null,
       reason: reportReason(item, publicOnly), ex: item.result?.ex ?? null,
+      ...(item.result && item.result.scorer_version !== scorer.version && { unknownScorer: true }),
       birdEx: item.result?.scorer_version === scorer.version && (item.result.bird_ex === 0 || item.result.bird_ex === 1)
         ? item.result.bird_ex : null,
       scorerVersion: item.result?.scorer_version === scorer.version

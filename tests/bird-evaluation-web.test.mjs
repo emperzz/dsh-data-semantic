@@ -151,7 +151,7 @@ test('a temporary worker rejection returns a safe 503 and does not hide a later 
   const read = reports.read.bind(reports);
   const reader = new EvaluationReader(config, jobs, reports);
   const get = query => reader.fetch(new Request(url + query));
-  for (const query of ['view=overview&batchId=' + batchId, report]) {
+  for (const query of ['view=overview&batchId=' + batchId, 'view=round-overview&resultId=' + batchId, 'view=results', report]) {
     assert.equal((await get(query)).status, 200);
     reports.read = async () => { throw new Error('SENTINEL-PRIVATE-WORKER-ERROR ' + options.run); };
     const failed = await get(query);
@@ -217,6 +217,16 @@ test('batch report readers share pending work and start fresh after failure and 
   assert.equal(current.entries[0].report.summary.graded, 2);
   assert.doesNotMatch(JSON.stringify(current), /SENTINEL|private evidence|SELECT value FROM sample|\.sqlite|source_digest/u);
   assert.equal(await reads(), 5);
+
+  const round = () => reader.fetch(new Request(url + 'view=round-overview&resultId=' + batchId));
+  const [one, two] = await Promise.all([round(), round()]);
+  const whole = await one.json();
+  assert.deepEqual(await two.json(), whole);
+  assert.deepEqual(whole.batches[0].entries[0].report, current.entries[0].report);
+  assert.doesNotMatch(JSON.stringify(whole), /SENTINEL|private evidence|SELECT value FROM sample|\.sqlite|source_digest|referenceSql/u);
+  assert.equal(await reads(), 6);
+  assert.equal((await round()).status, 200);
+  assert.equal(await reads(), 7);
 });
 
 test('managed queries reject unbound identifiers, paths, duplicate parameters and links', async t => {
@@ -224,6 +234,8 @@ test('managed queries reject unbound identifiers, paths, duplicate parameters an
   const get = (q) => reader.fetch(new Request(url + q));
   assert.equal((await get(report)).status, 200);
   for (const query of [report + '&view=batches', 'view=overview&batchId=../' + batchId,
+    'view=round-overview&resultId=../' + batchId, 'view=round-overview&resultId=' + batchId + '&resultId=' + batchId,
+    'view=round-overview&resultId=' + batchId + '&path=' + encodeURIComponent(options.run),
     'view=overview&batchId=' + batchId + '&path=' + encodeURIComponent(options.run),
     'view=report&batchId=' + batchId, item.replace('questionId=37', 'questionId=01')]) {
     assert.equal((await get(query)).status, 400);
@@ -258,6 +270,8 @@ test('views follow atomic publishing and project only owner-facing fields, inclu
     const pending = await get(report);
     assert.deepEqual(pending.rows.map(({ state, ex, predictionSaved }) => [state, ex, predictionSaved]),
       [['awaiting_score', null, true], ['pending', null, false]]);
+    const round = await get('view=round-overview&resultId=' + pending.batch.batchId);
+    assert.deepEqual(round.batches[0].entries[0].report.rows, pending.rows);
     assert.equal((await get(item)).attempts[0].status, undefined);
     assert.doesNotMatch(JSON.stringify(pending), /SELECT|SENTINEL|<script/u);
   } finally {

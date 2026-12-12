@@ -1,7 +1,8 @@
 import { Fragment, type ReactNode } from 'react';
-import { reportTotals, compareReports, comparisonScore, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
+import { reportTotals, comparisonScore, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { AccessLabel, Conditions, DescriptionSummary } from './evaluation-descriptions.tsx';
+import { batchStrategies, inPairFilter, reasonCounts, unpairedReason, type Drill } from './evaluation-strategies.ts';
 import { states } from './evaluation-controls.tsx';
 
 export function ExecutionSelect({ label, executions, value, onChange }: {
@@ -20,27 +21,18 @@ export function ExecutionSelect({ label, executions, value, onChange }: {
   </label>;
 }
 
-const names = { A: '基础工具', B: '可查原生说明' };
-const labels = { rightOnly: '仅 B 对', leftOnly: '仅 A 对', both: '双方都对', neither: '双方都错', unpaired: '不可比' };
+export const names = { A: '基础工具', B: '可查原生说明' };
+export const labels = { rightOnly: '仅 B 对', leftOnly: '仅 A 对', both: '双方都对', neither: '双方都错', unpaired: '不可比' };
 const metrics = { input: '输入 token', output: '输出 token', durationMs: '耗时（毫秒）', tools: '工具调用' };
 const costKeys = Object.keys(metrics) as (keyof typeof metrics)[];
 const ratio = (n: number, d: number) => !d ? '—' : (100 * n / d).toFixed(1) + '%';
-const rate = ({ numerator, denominator }: { numerator: number; denominator: number }) =>
+export const rate = ({ numerator, denominator }: { numerator: number; denominator: number }) =>
   (denominator ? ratio(numerator, denominator) : '— 无有效题') + '（' + numerator + ' / ' + denominator + '）';
 type Entry = EvaluationOverview['entries'][number];
 type Pair = EvaluationComparison['rows'][number];
-export type Drill = 'A' | 'B' | 'pairs' | 'overview';
-
-export function batchStrategies(overview: EvaluationOverview, basis: ComparisonBasis) {
-  // Failed preparations can be retried. Only the published or pending execution occupies a strategy.
-  const strategy = (id: 'A' | 'B') => {
-    const entries = overview.entries.filter(({ batch }) => batch.conditions?.strategy === id);
-    return entries.find(({ batch }) => batch.controlState !== 'prepare_failed') ?? entries.at(-1);
-  };
-  const A = strategy('A'), B = strategy('B');
-  const comparison = A?.report && B?.report ? { ...compareReports(A.report, B.report, basis),
-    leftBatch: A.batch, rightBatch: B.batch } : undefined;
-  return { A, B, comparison };
+export function Cost({ cost }: { cost: ReturnType<typeof reportTotals>['cost'] }) {
+  return <dl aria-label="累计用量">{costKeys.map(key =>
+    <div key={key}><dt>{metrics[key]}</dt><dd>{cost[key].total?.toLocaleString('zh-CN') ?? '未知'} · {cost[key].count} 题</dd></div>)}</dl>;
 }
 
 function Strategy({ id, entry, planned, open }: {
@@ -68,8 +60,7 @@ function Strategy({ id, entry, planned, open }: {
       <small>已发布评分 {summary.published} · 未完成 {summary.incomplete} · 基础设施失败 {summary.infrastructure}</small>
       <button type="button" className="sw-eval-filter" onClick={open}>查看 {id} 逐题结果</button>
     </>}
-    {cost && <dl aria-label="累计用量">{costKeys.map(key =>
-      <div key={key}><dt>{metrics[key]}</dt><dd>{cost[key].total?.toLocaleString('zh-CN') ?? '未知'} · {cost[key].count} 题</dd></div>)}</dl>}
+    {cost && <Cost cost={cost} />}
     {report?.descriptions && <DescriptionSummary stats={report.descriptions} />}
     {batch?.conditions && report && <details>
       <summary>执行来源与版本</summary>
@@ -81,30 +72,12 @@ function Strategy({ id, entry, planned, open }: {
   </section>;
 }
 
-function unpairedReason(pair: Pair) {
-  if (pair.reason !== '缺少有效判分' && pair.reason !== '缺少原版 EX') return pair.reason;
-  const basis = pair.reason === '缺少原版 EX' ? 'bird' : 'current';
-  const missing = (side: 'A' | 'B', item: Pair['left']) => {
-    if (comparisonScore(item, basis) !== null) return '';
-    return side + ' ' + (item.ex === null ? item.reason.label : pair.reason);
-  };
-  return [missing('A', pair.left), missing('B', pair.right)].filter(Boolean).join('、');
-}
-
-export function inPairFilter(row: Pair, filter: string) {
-  return !filter || row.outcome === filter || (row.outcome === 'unpaired' && unpairedReason(row) === filter);
-}
-
-function Pairs({ report, filter, onFilter, onBasis, drilling }: {
-  report: EvaluationComparison; filter: string; onFilter: (filter: string) => void;
-  onBasis: (basis: ComparisonBasis) => void; drilling: boolean;
+export function Pairs({ report, filter, onFilter, onBasis, drilling, reasons = reasonCounts(report.rows), children }: {
+  report: Omit<EvaluationComparison, 'leftBatch' | 'rightBatch'>; filter: string; onFilter: (filter: string) => void;
+  onBasis: (basis: ComparisonBasis) => void; drilling: boolean; reasons?: Map<string, number>; children?: ReactNode;
 }) {
-  const { rows, counts, paired, left, right, net, basis } = report;
-  const reasons = new Map<string, number>();
-  for (const row of rows) {
-    const reason = unpairedReason(row);
-    if (reason) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
-  }
+  const { counts, paired, left, right, net, basis } = report;
+  const total = paired + counts.unpaired;
   const delta = net === null ? '—' : (net > 0 ? '+' : '') + (100 * net / paired).toFixed(1) + ' 个百分点';
   return <>
     <div className="sw-eval-action-bar">
@@ -115,7 +88,7 @@ function Pairs({ report, filter, onFilter, onBasis, drilling }: {
       </select></label>
     </div>
     <div className="sw-eval-pair-summary">
-      <strong>可比 {paired} / {rows.length} 题 · 净变化 {delta}</strong>
+      <strong>可比 {paired} / {total} 题 · 净变化 {delta}</strong>
       <p>可比题正确率　A {rate({ numerator: left.correct, denominator: paired })} · B {rate({ numerator: right.correct, denominator: paired })}</p>
       <p>各自有效题正确率　A {rate(left.overall)} · B {rate(right.overall)}</p>
       <small>净变化 =（仅 B 对 − 仅 A 对）/ 同口径可比题数{net !== null && ' · ' + net + ' / ' + paired}</small>
@@ -124,7 +97,7 @@ function Pairs({ report, filter, onFilter, onBasis, drilling }: {
       {['', ...Object.keys(labels)].map(key =>
         <button key={key} type="button" className="sw-eval-filter" aria-pressed={drilling && filter === key}
           onClick={() => onFilter(key)}>
-          {key ? labels[key as keyof typeof labels] + ' ' + counts[key as keyof typeof counts] : '全部 ' + rows.length}
+          {key ? labels[key as keyof typeof labels] + ' ' + counts[key as keyof typeof counts] : '全部 ' + total}
         </button>)}
     </div>
     {!!reasons.size && <div className="sw-eval-actions" role="group" aria-label="不可比原因">
@@ -133,7 +106,7 @@ function Pairs({ report, filter, onFilter, onBasis, drilling }: {
         aria-pressed={drilling && filter === reason} onClick={() => onFilter(reason)}>{reason} {count}</button>)}
     </div>}
     {!drilling && <>
-      <Conditions a={report.leftBatch.conditions} b={report.rightBatch.conditions} />
+      {children}
       <details>
         <summary>双方均正确的配对成本 · {counts.both} 题</summary>
         <small>各项仅累加两侧记录都完整的同一批题。</small>
@@ -178,7 +151,9 @@ export function BatchOverview({ parent, overview, strategies, drill, onDrill, fi
         onClick={() => onDrill('pairs')}>同题差异</button>}
     </nav>}
     {comparison && (main || drill === 'pairs') &&
-      <Pairs report={comparison} filter={filter} onFilter={onFilter} onBasis={onBasis} drilling={!main} />}
+      <Pairs report={comparison} filter={filter} onFilter={onFilter} onBasis={onBasis} drilling={!main}>
+        <Conditions a={comparison.leftBatch.conditions} b={comparison.rightBatch.conditions} />
+      </Pairs>}
     {!main && (drill === 'pairs' ? !comparison : !strategies[drill]?.report) &&
       <p role="alert" className="sw-error">所选执行报告暂不可用，请刷新或返回批次总览。</p>}
   </section>;

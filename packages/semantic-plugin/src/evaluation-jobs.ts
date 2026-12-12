@@ -155,6 +155,8 @@ export class EvaluationJobs {
   round(id: string) { this.store(); return this.rounds.round(id); }
   roundId(batchId: string) { this.store(); return this.rounds.roundId(batchId); }
   resultRounds() { return this.control ? this.rounds.resultRounds() : []; }
+  allocations() { return this.control ? this.rounds.allocations() : []; }
+  allocation(id: string) { this.store(); return this.rounds.allocation(id); }
   resultQuestions(roundId: string, strategy: Strategy) { this.store(); return this.rounds.resultQuestions(roundId, strategy); }
   setBatchSize(pair: EvaluationPair, batchSize: number) {
     const config = this.config();

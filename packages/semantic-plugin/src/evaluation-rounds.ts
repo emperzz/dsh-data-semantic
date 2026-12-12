@@ -2,7 +2,9 @@ import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { EvaluationError, type BatchState, type EvaluationControl, type EvaluationPair, type PreviewData, type Strategy } from './evaluation-control.ts';
 
 type RoundSource = Omit<PreviewData, 'sampling'>;
-type RoundRecord = { id: string; scope: string; total: number; question_order: string };
+type RoundRecord = { id: string; scope: string; total: number; question_order: string; dataset_id: string; model_id: string };
+type AllocationRow = { batchId: string; roundId: string; input: string | null; ids: string };
+export type RoundAllocation = { round: RoundRecord; batches: AllocationRow[] };
 type Grades = Record<Strategy, number>;
 type Setting = { batchSize: number; revision: number };
 export type EvaluationRound = { roundId: string; total: number; assigned: number; graded: Grades; remaining: number;
@@ -178,6 +180,31 @@ export class EvaluationRounds {
     return this.db.prepare(`SELECT execution_id AS executionId, question_id AS questionId, graded
       FROM sample_progress WHERE round_id = ? AND strategy = ?`).all(roundId, strategy) as
       { executionId: string; questionId: number; graded: number }[];
+  }
+
+  // Include reservations and frozen batches without an execution. The original
+  // acceptance records bind the allocation to the dataset digest and model.
+  allocations(id?: string) {
+    const args = id ? [id] : [];
+    const rounds = this.db.prepare('SELECT * FROM sample_rounds' + (id ? ' WHERE id = ?' : '')).all(...args) as RoundRecord[];
+    const allocations = new Map<string, RoundAllocation>(rounds.map(round => [round.id, { round, batches: [] }]));
+    const batches = this.db.prepare(`SELECT b.round_id AS roundId, b.batch_id AS batchId, j.input,
+      (SELECT json_group_array(q.question_id ORDER BY q.rowid) FROM sample_questions q
+        WHERE q.batch_id = b.batch_id AND q.round_id = b.round_id) AS ids
+      FROM sample_batches b LEFT JOIN jobs j ON j.batch_id = b.batch_id AND j.action = 'sample-confirm'
+      ${id ? 'WHERE b.round_id = ?' : ''} ORDER BY b.rowid`).all(...args) as AllocationRow[];
+    for (const row of batches) allocations.get(row.roundId)?.batches.push(row);
+    return [...allocations.values()];
+  }
+
+  allocation(id: string) {
+    const [allocation] = this.allocations(id);
+    if (!allocation) throw new EvaluationError('not_found', 404);
+    const grades = this.db.prepare(`SELECT g.execution_id AS executionId, json_group_array(g.question_id) AS ids
+      FROM sample_batches b JOIN execution_links e ON e.batch_id = b.batch_id
+      JOIN sample_grades g ON g.execution_id = e.execution_id WHERE b.round_id = ? GROUP BY g.execution_id`)
+      .all(id) as { executionId: string; ids: string }[];
+    return { ...allocation, grades };
   }
 
   grade(executionId: string, questionId: number) {

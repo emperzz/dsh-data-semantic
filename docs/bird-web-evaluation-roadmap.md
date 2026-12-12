@@ -10,10 +10,10 @@
 | --- | --- |
 | P0 | 先生成批次，按策略独立启动。分配和判分分开，已有报告一次只看一个来源。 |
 | [P1（已归档）](../openspec/changes/archive/2026-12-12-show-bird-batch-strategy-overview/proposal.md) | 批次策略总览、同题差异与逐题证据。只保留冻结题单和独立执行的结果格式。[设计](../openspec/changes/archive/2026-12-12-show-bird-batch-strategy-overview/design.md) · [验收清单](../openspec/changes/archive/2026-12-12-show-bird-batch-strategy-overview/tasks.md) · [验收记录](../openspec/changes/archive/2026-12-12-show-bird-batch-strategy-overview/verification.md) |
-| P2 | 从整轮各策略的总体表现进入批次，支持跨批同题对照。 |
+| [P2（已归档）](../openspec/changes/archive/2026-12-13-show-bird-round-strategy-overview/proposal.md) | 整轮策略覆盖、同题变化、跨批下钻与返回。[设计](../openspec/changes/archive/2026-12-13-show-bird-round-strategy-overview/design.md) · [增量规格](../openspec/changes/archive/2026-12-13-show-bird-round-strategy-overview/specs/bird-web-evaluation/spec.md) · [任务](../openspec/changes/archive/2026-12-13-show-bird-round-strategy-overview/tasks.md) · [整轮验收](../openspec/changes/archive/2026-12-13-show-bird-round-strategy-overview/verification.md) |
 | P3 | 按实际需求扩展策略和分析。 |
 
-P0、P1 已归档。现行行为见[工作台规格](../openspec/specs/bird-web-evaluation/spec.md)和[离线规格](../openspec/specs/bird-offline-evaluation/spec.md)。[批次总览使用说明](../README.md#在工作台浏览-bird-批次)介绍两种评分口径、同题对照与下钻入口。早期的[多执行](../openspec/changes/archive/2026-12-12-compare-bird-batch-executions/verification.md)和[原生文档](../openspec/changes/archive/2026-12-12-evaluate-bird-with-native-descriptions/verification.md)记录仅作开发沿革。
+P0、P1、P2 已归档。现行行为见[工作台规格](../openspec/specs/bird-web-evaluation/spec.md)和[离线规格](../openspec/specs/bird-offline-evaluation/spec.md)。[整轮与批次总览使用说明](../README.md#在工作台浏览-bird-批次)介绍两种评分口径、同题对照与下钻入口。早期的[多执行](../openspec/changes/archive/2026-12-12-compare-bird-batch-executions/verification.md)和[原生文档](../openspec/changes/archive/2026-12-12-evaluate-bird-with-native-descriptions/verification.md)记录仅作开发沿革。
 
 ### 另一台机器从哪里开始
 
