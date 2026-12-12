@@ -10,18 +10,22 @@ import type { managedEvaluationConfig } from './evaluation-config.ts';
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 export const managedBatchPattern = new RegExp('^batch-' + uuidPattern.source.slice(1), 'u');
+export const executionPattern = new RegExp('^exec-' + uuidPattern.source.slice(1), 'u');
+export type ExecutionLink = { execution_id: string; batch_id: string; original: string; source_digest: string; plan_digest: string | null };
 export type EvaluationPair = { datasetId: string; modelId: string };
 export type PreviewInput = EvaluationPair & { questionIds: number[] };
 export type SamplingAllocation = { scope: string; settingsRevision: number; previous: string | null;
   assigned: number; order?: number[] };
 export type PreviewData = PreviewInput & { source: BatchSource; model: DshModelDescriptor; sampling?: SamplingAllocation };
-export type EvaluationAction = 'create' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
+export type EvaluationAction = 'create' | 'add-execution' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
 export type JobState = 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'interrupted';
 export type BatchState = 'preparing' | 'ready' | 'prepare_failed' | 'queued' | 'running' | 'pause_requested' |
   'paused' | 'completed' | 'completed_with_failures' | 'interrupted' | 'blocked';
 
 export const messages = {
   ...snapshotCheckLabels,
+  unverified_execution: '无法核实原批次的题单、策略或运行契约。',
+  execution_model: '没有登记与原执行匹配的 DSH 模型。',
   invalid_request: '评测请求参数无效。',
   invalid_source: '题号无效，或题集与 11 个候选库无法完整读取。请检查输入与宿主配置。',
   unknown_option: '未找到所选数据集或模型配置。',
@@ -102,6 +106,9 @@ export class EvaluationControl {
       'CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, label TEXT NOT NULL, planned INTEGER NOT NULL, ' +
       'model_id TEXT NOT NULL, model_label TEXT NOT NULL, model TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, ' +
       'active_question INTEGER, latest_job TEXT NOT NULL, reason TEXT, retryable INTEGER NOT NULL DEFAULT 1);' +
+      'CREATE TABLE IF NOT EXISTS execution_links (execution_id TEXT PRIMARY KEY REFERENCES batches(id), ' +
+      'batch_id TEXT NOT NULL, original TEXT NOT NULL, source_digest TEXT NOT NULL, plan_digest TEXT);' +
+      'CREATE INDEX IF NOT EXISTS executions_by_batch ON execution_links(batch_id);' +
       'CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, action TEXT NOT NULL, ' +
       'state TEXT NOT NULL, input TEXT NOT NULL, reason TEXT, output TEXT);' +
       'CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, input TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id));' +
@@ -129,7 +136,16 @@ export class EvaluationControl {
   }
 
   batches() {
-    return this.db.prepare('SELECT * FROM batches ORDER BY rowid DESC').all() as BatchRecord[];
+    return this.db.prepare('SELECT * FROM batches WHERE id NOT IN (SELECT execution_id FROM execution_links) ORDER BY rowid DESC').all() as BatchRecord[];
+  }
+
+  execution(id: string) {
+    return this.db.prepare('SELECT * FROM execution_links WHERE execution_id = ?').get(id) as ExecutionLink | undefined;
+  }
+
+  executions(batchId: string) {
+    return this.db.prepare('SELECT b.*, e.* FROM execution_links e JOIN batches b ON b.id = e.execution_id ' +
+      'WHERE e.batch_id = ? ORDER BY b.rowid').all(batchId) as (BatchRecord & ExecutionLink)[];
   }
 
   job(id: string) {

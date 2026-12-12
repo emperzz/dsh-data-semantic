@@ -12,6 +12,59 @@ const url = 'http://localhost/api/semantic-workbench.evaluation?';
 const report = 'view=report&batchId=legacy-test';
 const item = 'view=question&batchId=legacy-test&questionId=37';
 
+test('A/A compares six planned rows by ID with independent coverage, costs, versions and unavailable pairs', async t => {
+  const { compareReports, projectReport } = await import('../packages/semantic-eval/src/report.ts');
+  const { readBatch } = await import('../packages/semantic-eval/src/batch.ts');
+  const f = await birdFixture(t);
+  await createBatch(f);
+  await runBatch(f.run, async () => ({ status: 'model_error', code: 'TIMEOUT', evidence: {
+    usage: { input_tokens: 4, output_tokens: 7 }, tool_calls: [{ call_id: 'same' }],
+  } }), { limit: 1 });
+  await runBatch(f.run, async input => {
+    const answer = fixtureAnswer(input);
+    answer.evidence.usage = { input_tokens: 6, output_tokens: 0, requests_with_usage: 1 };
+    answer.evidence.tool_calls[0].call_id = 'same';
+    return answer;
+  }, { limit: 1 });
+  const { plan, items: [graded, pending] } = readBatch(f.run);
+  graded.attempts[0].end.duration_ms = 20;
+  graded.answer.duration_ms = 30;
+  graded.answer.evidence.tool_calls.push({ call_id: 'same' });
+  function report(scores) {
+    return projectReport(scores.map((ex, index) => {
+      const item = structuredClone(ex === undefined ? pending : graded);
+      item.question.question_id = [37, 1, 3, 6, 7, 0][index];
+      if (item.result) {
+        item.result.ex = ex;
+        item.result.bird_ex = ex;
+        if (index === 1) delete item.answer.evidence.usage;
+        if (ex === null) { item.state = 'infrastructure_failure'; item.result.status = 'infrastructure_error'; }
+      }
+      return item;
+    }), plan.snapshot);
+  }
+  const left = report([1, 1, 0, 0, 1, 1]);
+  const right = report([1, 0, 1, 0, null, undefined]);
+  right.rows.reverse();
+  const comparison = compareReports(left, right, 'current');
+  assert.deepEqual(comparison.rows.map(row => row.questionId), [37, 1, 3, 6, 7, 0]);
+  assert.deepEqual(comparison.counts, { both: 1, leftOnly: 1, rightOnly: 1, neither: 1, unpaired: 2 });
+  assert.deepEqual([comparison.paired, comparison.left.correct, comparison.right.correct, comparison.net], [4, 2, 2, 0]);
+  assert.deepEqual(comparison.left.overall, { numerator: 4, denominator: 6 });
+  assert.deepEqual(comparison.right.overall, { numerator: 2, denominator: 4 });
+  assert.deepEqual(comparison.rows[0].left.cost, { input: 10, output: 7, tools: 3, durationMs: 50 });
+  assert.equal(comparison.rows[1].left.cost.input, undefined);
+  assert.deepEqual(comparison.left.cost.output, { total: 35, count: 5 });
+  assert.deepEqual(comparison.right.cost.tools, { total: 15, count: 5 });
+  right.rows.at(-1).scorerVersion = 'bird-dev-set-ex-v1';
+  assert.equal(compareReports(left, right, 'current').paired, 3);
+  for (const row of right.rows) row.scorerVersion = 'bird-dev-set-ex-v1';
+  assert.equal(compareReports(left, right, 'current').net, null);
+  assert.equal(compareReports(left, right, 'bird').paired, 4);
+  left.rows[0].birdEx = null;
+  assert.equal(compareReports(left, right, 'bird').paired, 3);
+});
+
 test('batch report readers share pending work and start fresh after failure and publication', async (t) => {
   const options = await birdFixture(t);
   await createBatch(options);

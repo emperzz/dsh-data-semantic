@@ -4,23 +4,23 @@
 
 ## A/B 策略评测开发交接
 
-本轮目标是在同一个已生成的批次上比较 A（原始题干、元数据与只读 SQL）和 B（在 A 的基础上可按需查阅随库文档）。最终应能从总览点开改善题或退化题，对照两侧选库、SQL、判分、答题成本，以及 B 当时实际读取的说明。范围止于 B。以下两项是待实施变更，后文的五项是已交付的早期工作台路线。
+本轮目标是在同一个已生成的批次上比较 A（原始题干、元数据与只读 SQL）和 B（在 A 的基础上可按需查阅随库文档）。最终应能从总览点开改善题或退化题，对照两侧选库、SQL、判分、答题成本，以及 B 当时实际读取的说明。范围止于 B。阶段一已通过 A/A 验收，阶段二待实施。后文五项是已交付的早期工作台路线。
 
 | 顺序 | 开发包 | 本阶段完成的标志 |
 | --- | --- | --- |
-| 1 | [同批次多次策略执行提案](../openspec/changes/compare-bird-batch-executions/proposal.md) · [设计与代码入口](../openspec/changes/compare-bird-batch-executions/design.md) · [实施和验收清单](../openspec/changes/compare-bird-batch-executions/tasks.md) | 同一批次两次 A 独立作答、恢复与查看；可逐题比较，既有整轮结果有唯一来源。 |
+| 1 | [同批次多次策略执行（已归档）](../openspec/changes/archive/2026-12-12-compare-bird-batch-executions/proposal.md) · [设计与代码入口](../openspec/changes/archive/2026-12-12-compare-bird-batch-executions/design.md) · [实施和验收清单](../openspec/changes/archive/2026-12-12-compare-bird-batch-executions/tasks.md) · [A/A 验收与夹具](../openspec/changes/archive/2026-12-12-compare-bird-batch-executions/verification.md) | 同一批次的两次 A 可独立作答、恢复、查看和逐题比较，整轮正式结果仍由原执行提供。 |
 | 2 | [原生文档评测提案](../openspec/changes/evaluate-bird-with-native-descriptions/proposal.md) · [设计与数据样本](../openspec/changes/evaluate-bird-with-native-descriptions/design.md) · [实施和验收清单](../openspec/changes/evaluate-bird-with-native-descriptions/tasks.md) | 在阶段一的批次补跑 B，用固定版本的文档回答并对照结果，能核查一次实际查阅的原文。 |
 
 ### 另一台机器从哪里开始
 
-1. 取得包含本节和两个变更目录的同一仓库版本。文档编写时核对的代码基线为 `b6a28dc`。换机从仓库根执行 `openspec list --json`，确认目标变更及其任务状态。若阶段一已归档，从归档与现行规格核对已实现的契约，并更新本表的入口。
+1. 从仓库根执行 `openspec list --json`，确认阶段二的任务状态。阶段一的执行身份、评分来源和对比接口见上表的 A/A 验收记录，当前行为见[离线规格](../openspec/specs/bird-offline-evaluation/spec.md)和[工作台规格](../openspec/specs/bird-web-evaluation/spec.md)。
 2. 遵循 [AGENTS.md](../AGENTS.md)。读本阶段 proposal、design、两份增量 spec 和 tasks；从设计中的相对路径定位代码、相邻测试和真实运行入口。实施前执行 `openspec validate <change> --strict`，将占位符替换为表中相应目录名。
 3. 按[本地开发说明](../README.md#本地开发)安装锁定依赖；[工作台运行和容器验收](../README.md#从工作台运行和重评-bird-批次)给出 DSH 模型登记、Linux 容器引擎、镜像构建和浏览器测试入口。新机器要使用自己的运行目录、登记配置、模型和数据集路径。运行盘、模型凭据和 BIRD 数据集均无需放进 Git。合成夹具用临时目录生成，无需复制原机器的历史运行盘。
 4. 各阶段优先用可控模型复现预期调用与状态，用真实锁版宿主和容器验证端到端边界。真实模型实测单列数据集版本、配置、样本和费用；合成答案只能验证功能。实际验证后勾选任务，归档时更新本表链接和[现行规格](../openspec/specs/bird-web-evaluation/spec.md)。
 
 可直接交给实施者的首条任务：
 
-> 请从阶段一 `compare-bird-batch-executions` 开始，先读本节链接的提案、设计、增量规格和清单，在临时环境复现原 A 入口，再完成 A/A 验收。若阶段一已交付，请从其验收记录重建一批固定题，按 `evaluate-bird-with-native-descriptions` 的任务在同一批次执行 A/B。
+> 请从 `evaluate-bird-with-native-descriptions` 开始，先读本节链接的提案、设计、增量规格和清单。按阶段一的 A/A 验收记录在临时环境重建一批固定题，再在同一批次执行 A/B。
 
 ## 开发顺序
 

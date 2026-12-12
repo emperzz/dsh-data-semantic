@@ -1,4 +1,4 @@
-import type { projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
+import type { compareReports, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
 import type { ScoringVersion } from '../../semantic-eval/src/run.ts';
 export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts';
@@ -13,7 +13,15 @@ export type EvaluationSettings = {
   models: { id: string; label: string }[];
   counts?: { questions: number; databases: number };
 };
+export type ExecutionConditions = {
+  strategy?: 'A'; materialVersion?: null; provider?: string; model?: string; contextWindow?: number; maxTokens?: number;
+  reasoningEffort?: string; retry?: string; settings?: string; image?: string; promptVersion?: string; prompt?: string; scorer?: string;
+};
+export type EvaluationExecutions = { executions: EvaluationBatch[]; issue?: string };
+export type EvaluationComparison = ReturnType<typeof compareReports> & { leftBatch: EvaluationBatch; rightBatch: EvaluationBatch };
 export type EvaluationBatch = {
+  executionId: string;
+  conditions?: ExecutionConditions;
   batchId: string;
   label: string;
   origin: 'cli' | 'web';
@@ -38,11 +46,11 @@ export type EvaluationOptions = {
 export type EvaluationPreview = { previewId: string; planned: number; candidateDatabases: number; expiresAt: string };
 export type EvaluationSamplePreview = EvaluationPreview & { available: number; startsRound: boolean };
 export type EvaluationJob = {
-  jobId: string; batchId: string; action: EvaluationAction; state: JobState; revision: number | null;
+  jobId: string; batchId: string; executionId: string; action: EvaluationAction; state: JobState; revision: number | null;
   code?: EvaluationCode; message?: string; result?: { regradeId: string; counts: EvaluationRegrade['counts'] };
 };
 export type EvaluationRegrade = {
-  jobId: string; batchId: string; rows: {
+  jobId: string; batchId: string; executionId: string; rows: {
     questionId: number; ex: 0 | 1 | null; birdEx: 0 | 1 | null; scorerVersion: ScoringVersion; status: string; label: string;
   }[];
   counts: { planned: number; scorable: number; correct: number };
@@ -68,7 +76,7 @@ export type EvaluationEvidence = {
   sessionId?: string;
 };
 export type EvaluationQuestion = {
-  batchId: string;
+  batchId: string; executionId: string;
   question: EvaluationRow & { text: string; referenceSql: string; targetDiscoveryId?: string };
   attempts: (ReturnType<typeof projectAttempts>[number] & { evidence?: EvaluationEvidence })[];
   answer?: EvaluationEvidence & {

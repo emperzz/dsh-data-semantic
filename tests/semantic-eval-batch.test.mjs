@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { SQLiteSources } from 'dsh-semantic-core';
-import { createBatch, readBatch, regradeBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
+import { createBatch, createExecution, planDigest, readBatch, regradeBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
 import { prompt } from '../packages/semantic-eval/src/model-gateway.ts';
 import { showResult } from '../packages/semantic-eval/src/run.ts';
 
@@ -47,6 +47,40 @@ function complete(input, index, sql = 'SELECT value FROM sample') {
       { name: 'query_sqlite', call_id: `query-${index}`, status: 'completed', arguments: { database_id: database.id, sql } },
     ] } };
 }
+
+for (const shared of [false, true]) test(`A/A binds frozen v${shared ? 2 : 1} inputs without inheriting publications`, async (t) => {
+  const f = await fixture(t);
+  const root = await realpath(f.directory);
+  await mkdir(join(root, 'batches'));
+  const original = shared ? join(root, 'batches', 'original') : f.run;
+  await createBatch({ ...f, run: original, sharedRunRoot: shared ? root : undefined });
+  await runBatch(original, async input => complete(input, 0), { limit: 1 });
+  const saved = () => Promise.all(['batch.json', 'questions/37/answer.json', 'questions/37/score/results.json']
+    .map(path => readFile(join(original, path))));
+  const before = await saved();
+  const plan = readBatch(original).plan;
+  await rm(f.dataset);
+  const run = join(root, 'batches', 'second');
+  await createExecution({ run, original, batchId: 'original', sourceDigest: planDigest(plan), model, image });
+  const second = readBatch(run);
+  assert.deepEqual(second.plan.questions, plan.questions);
+  assert.deepEqual(second.plan.snapshot, plan.snapshot);
+  assert.equal(second.plan.execution.id, 'second');
+  assert.deepEqual(second.items.map(i => [i.state, i.attempts.length]), [['pending', 0], ['pending', 0]]);
+  const seen = [];
+  await runBatch(run, async input => {
+    assert.equal(input.question, plan.questions[seen.length].question);
+    seen.push(input.snapshot);
+    return complete(input, seen.length - 1);
+  });
+  assert.equal(seen.length, 2);
+  await regradeBatch(run, join(root, 'new-grade'));
+  await chmod(join(seen[0], plan.snapshot[0].path), 0o644);
+  await appendFile(join(seen[0], plan.snapshot[0].path), 'damage');
+  await assert.rejects(createExecution({ run: join(root, 'third'), original, batchId: 'original',
+    sourceDigest: planDigest(plan), model, image }), { code: 'snapshot_mismatch' });
+  assert.deepEqual(await saved(), before);
+});
 
 test('a fixed batch stops at a question boundary and resumes without rerunning a published grade', async (t) => {
   const options = await fixture(t);

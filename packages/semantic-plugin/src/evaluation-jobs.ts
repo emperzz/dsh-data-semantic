@@ -1,6 +1,7 @@
 import { join, relative } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { correctionBaseline, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
+import { correctionBaseline, executionIssue, planDigest, type readPlan, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
+import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
 import { managedEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verifyPreview, type EvaluationPair, type JobRecord,
@@ -189,6 +190,38 @@ export class EvaluationJobs {
     return this.receipt(job);
   }
 
+  executions(batchId: string) { return this.store().executions(batchId); }
+
+  executionModel(plan: ReturnType<typeof readPlan>) {
+    return [...this.config().models.values()].find(model => matchesModelReference(model.descriptor, plan.model));
+  }
+
+  addExecution(batchId: string, requestId: string, source: () => { original: string; plan: ReturnType<typeof readPlan> }) {
+    const control = this.store();
+    const input = JSON.stringify(['add-execution', batchId]);
+    const prior = control.replay(requestId, input);
+    if (prior) return this.receipt(prior);
+    const worker = this.consumer();
+    const { original, plan } = source();
+    if (plan.execution || executionIssue(plan)) throw new EvaluationError('unverified_execution');
+    const model = this.executionModel(plan);
+    if (!model) throw new EvaluationError('execution_model');
+    const job = control.transaction(() => {
+      const existing = control.replay(requestId, input);
+      if (existing) return existing;
+      const id = 'exec-' + crypto.randomUUID();
+      const job = control.insertJob(id, 'add-execution', {}, requestId, input);
+      control.db.prepare(
+        "INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job) VALUES (?, ?, ?, ?, ?, ?, 'preparing', 1, ?)",
+      ).run(id, '补跑 A', plan.questions.length, model.id, model.label, JSON.stringify(model.descriptor), job.id);
+      control.db.prepare('INSERT INTO execution_links(execution_id, batch_id, original, source_digest) VALUES (?, ?, ?, ?)')
+        .run(id, batchId, original, planDigest(plan));
+      return job;
+    });
+    worker.postMessage({ kind: 'wake' });
+    return this.receipt(job);
+  }
+
   change(action: 'start' | 'pause' | 'resume', batchId: string, revision: number, requestId: string) {
     const control = this.store();
     const input = JSON.stringify([action, batchId, revision]);
@@ -245,12 +278,18 @@ export class EvaluationJobs {
     const job = control.job(id);
     if (!job || job.action !== 'regrade') throw new EvaluationError('not_found', 404);
     if (job.state !== 'completed') throw new EvaluationError('conflict', 409);
-    try { return readPublishedRegrade(control.root, job.id, job.batch_id, JSON.parse(job.input)); }
+    try {
+      return { ...readPublishedRegrade(control.root, job.id, job.batch_id, JSON.parse(job.input)), ...this.identity(job) };
+    }
     catch { throw new EvaluationError('regrade_failed'); }
   }
 
+  private identity(job: JobRecord) {
+    return { batchId: this.store().execution(job.batch_id)?.batch_id ?? job.batch_id, executionId: job.batch_id };
+  }
+
   receipt(job: JobRecord) {
-    return { jobId: job.id, batchId: job.batch_id, action: job.action, state: job.state,
+    return { jobId: job.id, ...this.identity(job), action: job.action, state: job.state,
       revision: this.store().batch(job.batch_id)?.revision ?? null };
   }
 

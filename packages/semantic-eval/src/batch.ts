@@ -24,6 +24,8 @@ type Plan = SnapshotLocation & {
   questions: Question[];
   dataset_total?: number;
   sampled?: true;
+  execution?: { batch_id: string; id: string; original_run: string; source_digest: string;
+    strategy: 'A'; material_version: null };
 };
 type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
 type CreateOptions = SourceOptions & { ids: number[];
@@ -146,12 +148,7 @@ export async function createBatch(options: CreateOptions) {
   };
   const staging = root ? mkdtempSync(join(dirname(run), '.prepare-')) : run;
   try {
-    mkdirSync(join(staging, 'questions'));
-    for (const { question_id } of selected) {
-      const directory = itemDirectory(staging, question_id);
-      mkdirSync(directory);
-      mkdirSync(join(directory, 'attempts'));
-    }
+    initializeQuestions(staging, selected);
     if (root && binding) await verifySourceInventory(options, binding);
     else if (binding) verifyBatchSource(options, binding);
     verifyStable();
@@ -167,11 +164,66 @@ export async function createBatch(options: CreateOptions) {
   return { run, questions: selected.length, candidate_databases: manifest.length };
 }
 
+function initializeQuestions(staging: string, questions: Question[]) {
+  mkdirSync(join(staging, 'questions'));
+  for (const { question_id } of questions) {
+    const directory = itemDirectory(staging, question_id);
+    mkdirSync(directory);
+    mkdirSync(join(directory, 'attempts'));
+  }
+}
+
+export function planDigest(plan: Plan) {
+  return datasetDigest(JSON.stringify(plan));
+}
+
+export function executionIssue(plan: Plan) {
+  if (!plan.source.dataset || !plan.source.databases) return '原题集或数据库来源记录缺失。';
+  if (!plan.questions.every(q => q.question.trim() && plan.snapshot.some(row => row.db_id === q.db_id))) return '题干或目标库映射缺失。';
+  try { canonicalModel(plan.model); } catch { return '无法核实 DSH 模型与调用设置。'; }
+  if (typeof plan.image.tag !== 'string' || !plan.image.tag || typeof plan.image.id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(plan.image.id)) return '答题镜像身份缺失。';
+  const contract = answerContract(plan.prompt.version);
+  if (typeof plan.prompt.version !== 'string' || !plan.prompt.version || !contract || contract.prompt !== plan.prompt.text) return '无法核实策略 A 的答题指令。';
+  const expected = plan.scorer.version === birdScorer.version ? birdScorer : scorer;
+  if (JSON.stringify(plan.scorer) !== JSON.stringify(expected)) return '评分契约缺失或版本不受支持。';
+}
+
+export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish }: {
+  run: string; original: string; batchId: string; sourceDigest: string; model: DshModelDescriptor; image: Image;
+  files?: BatchFiles; beforePublish?: (plan: Plan) => void;
+}) {
+  original = realpathSync.native(original);
+  const source = readPlan(original, files);
+  if (source.execution || planDigest(source) !== sourceDigest || executionIssue(source)) {
+    throw new BatchExecutionError('runtime_mismatch', '无法验证原执行的冻结输入和运行契约。');
+  }
+  const { verifyStable } = await checkedSnapshot(original, source);
+  const plan: Plan = {
+    ...source, created_at: new Date().toISOString(), model: canonicalModel(model), image,
+    prompt: { version: promptVersion, text: prompt }, scorer,
+    execution: { batch_id: batchId, id: basename(run), original_run: original, source_digest: sourceDigest,
+      strategy: 'A', material_version: null },
+  };
+  if (executionIssue(plan)) throw new BatchExecutionError('runtime_mismatch', '新增执行的运行契约无效。');
+  const staging = mkdtempSync(join(dirname(run), '.prepare-'));
+  try {
+    initializeQuestions(staging, plan.questions);
+    writeJson(join(staging, 'batch.json'), plan);
+    verifyStable();
+    if (planDigest(readPlan(original, files)) !== sourceDigest || existsSync(run)) throw new Error('执行发布条件已变化。');
+    beforePublish?.(plan);
+    renameSync(staging, run);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 export function readPlan(run: string, files = batchFiles): Plan {
   const value = files.json(join(run, 'batch.json'));
   if (!isRecord(value) || (value.format_version !== 1 && value.format_version !== 2) || typeof value.created_at !== 'string' ||
-      !isRecord(value.model) || !isRecord(value.image) || !isRecord(value.prompt) || !isRecord(value.scorer) ||
-      !isRecord(value.source) || typeof value.source.dataset !== 'string' || typeof value.source.databases !== 'string' ||
+      [value.model, value.image, value.prompt, value.scorer].some(field => field !== undefined && !isRecord(field)) ||
+      (value.source !== undefined && (!isRecord(value.source) || [value.source.dataset, value.source.databases]
+        .some(field => field !== undefined && typeof field !== 'string'))) ||
       !Array.isArray(value.snapshot) || value.snapshot.length !== 11 || !Array.isArray(value.questions) ||
       !value.questions.length || !value.questions.every((q: unknown) => isRecord(q) && typeof q.question === 'string')) {
     throw new Error('批次计划无效或版本不受支持。');
@@ -183,6 +235,14 @@ export function readPlan(run: string, files = batchFiles): Plan {
       new Set(value.snapshot.map(({ path }) => path)).size !== value.snapshot.length)) {
     throw new BatchExecutionError('snapshot_mismatch', '批次 SQLite 共享快照引用或指纹无效。');
   }
+  // Older reports may lack runtime metadata. Reading them must not rewrite the plan or imply a valid contract.
+  for (const key of ['model', 'image', 'prompt', 'scorer']) value[key] ??= {};
+  value.source = { dataset: '', databases: '', ...value.source };
+  const execution = value.execution;
+  if (execution !== undefined && (!isRecord(execution) || execution.id !== basename(run) ||
+      typeof execution.batch_id !== 'string' || typeof execution.original_run !== 'string' ||
+      resolve(execution.original_run) !== execution.original_run || !validSnapshotVersion(execution.source_digest) ||
+      execution.strategy !== 'A' || execution.material_version !== null)) throw new Error('独立执行绑定无效。');
   scoringQuestions(value.questions);
   if (value.dataset_total !== undefined &&
       (typeof value.dataset_total !== 'number' || !Number.isSafeInteger(value.dataset_total) ||
@@ -210,6 +270,8 @@ function validDatabaseMapping(row: Record<string, unknown>) {
 }
 
 export function batchSnapshotDirectory(run: string, plan: Plan) {
+  // Discovery IDs include the canonical original directory, including for registered external batches.
+  run = plan.execution?.original_run ?? run;
   if (plan.format_version === 1) return join(run, 'snapshot');
   // CLI callers infer the store from the canonical managed batch layout. The plan supplies only the content ID.
   const batches = dirname(run);
@@ -223,6 +285,14 @@ export function matchesSnapshotMapping(directory: string, plan: Plan) {
 }
 
 async function checkedSnapshot(run: string, plan: Plan) {
+  if (plan.execution) {
+    const original = readPlan(plan.execution.original_run);
+    if (original.execution || planDigest(original) !== plan.execution.source_digest ||
+        JSON.stringify(original.questions) !== JSON.stringify(plan.questions) ||
+        JSON.stringify(original.snapshot) !== JSON.stringify(plan.snapshot)) {
+      throw new BatchExecutionError('runtime_mismatch', '独立执行的题单或快照绑定与原批次不一致。');
+    }
+  }
   try {
     const directory = batchSnapshotDirectory(realpathSync.native(run), plan);
     if (plan.format_version === 2) {
@@ -357,9 +427,7 @@ export async function runBatch(run: string, answerer: Answerer,
   if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('处理上限须为正整数。');
   run = realpathSync.native(run);
   const plan = readPlan(run);
-  const contract = answerContract(plan.prompt.version);
-  const planScorer = plan.scorer.version === birdScorer.version ? birdScorer : scorer;
-  if (!contract || contract.prompt !== plan.prompt.text || JSON.stringify(plan.scorer) !== JSON.stringify(planScorer)) {
+  if (executionIssue(plan)) {
     throw new BatchExecutionError('runtime_mismatch', '批次指令或评分版本与当前版本不符，请使用创建时的版本续跑。');
   }
   const lock = withWriterLock(run);

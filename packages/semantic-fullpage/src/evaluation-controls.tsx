@@ -30,7 +30,7 @@ export async function evaluationRequest<Value>(params: Record<string, string>, s
   return response.json();
 }
 
-const states = {
+export const states = {
   preparing: '正在准备批次', ready: '待启动', prepare_failed: '批次准备失败',
   queued: '已排队', running: '正在运行', pause_requested: '当前题收尾后暂停', paused: '已暂停',
   completed: '已完成', completed_with_failures: '已结束，有基础设施失败', interrupted: '宿主已中断', blocked: '运行受阻',
@@ -44,8 +44,9 @@ const savedCommand = 'semantic-workbench.evaluation-pending';
 
 type Command =
   { action: 'create' | 'sample-confirm'; previewId: string } |
-  { action: 'start' | 'pause' | 'resume'; batchId: string; expectedRevision: number } |
-  { action: 'regrade'; batchId: string; incorrectOnly?: true };
+  { action: 'add-execution'; batchId: string } |
+  { action: 'start' | 'pause' | 'resume'; batchId: string; executionId: string; expectedRevision: number } |
+  { action: 'regrade'; batchId: string; executionId: string; incorrectOnly?: true };
 type PendingCommand = Command & { requestId: string };
 
 function pendingCommand(): PendingCommand | undefined {
@@ -154,10 +155,11 @@ function RoundProgress({ round, historical = false, selectedBatch, onSelect, dis
   </div>;
 }
 
-export function EvaluationControls({ active, batch, report, disabled, screen, onScreenChange, settingsRevision, reportRevision, onAccepted }: {
+export function EvaluationControls({ active, batch, report, disabled, executionIssue, canAdd, screen, onScreenChange, settingsRevision, reportRevision, onAccepted }: {
   active: boolean; batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean;
   screen: EvaluationScreen; onScreenChange: (screen: EvaluationScreen) => void; settingsRevision: number; reportRevision: number;
-  onAccepted: (id: string) => void;
+  executionIssue?: string; canAdd: boolean;
+  onAccepted: (id: string, executionId?: string) => void;
 }) {
   const [options, setOptions] = useState<EvaluationOptions>();
   const [optionsError, setOptionsError] = useState<string>();
@@ -169,17 +171,17 @@ export function EvaluationControls({ active, batch, report, disabled, screen, on
   const [samplingRevision, setSamplingRevision] = useState(0);
   const [batchSizeDraft, setBatchSizeDraft] = useState<string>();
   const [historyRoundId, setHistoryRoundId] = useState('');
-  const [confirm, setConfirm] = useState<'start' | 'resume'>();
+  const [confirm, setConfirm] = useState<'start' | 'resume' | 'add-execution'>();
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(pendingCommand);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
-  const [regradeSelection, setRegradeSelection] = useState<{ batchId: string; jobId: string }>();
+  const [regradeSelection, setRegradeSelection] = useState<{ executionId: string; jobId: string }>();
   const control = useJob(active ? batch?.latestJobId : undefined);
   const regrades = report?.batch.regrades ?? [];
   const canCorrect = report?.rows.some(({ ex, predictionSaved, scorerVersion }) =>
     ex === 0 && predictionSaved && scorerVersion === 'bird-dev-set-ex-v1');
-  const regradeId = (regradeSelection?.batchId === batch?.batchId && regradeSelection?.jobId) || regrades[0]?.jobId;
+  const regradeId = (regradeSelection?.executionId === batch?.executionId && regradeSelection?.jobId) || regrades[0]?.jobId;
   const offline = useJob(active && screen === 'regrade' ? regradeId : undefined);
   const completedRegradeId = offline.job?.result?.regradeId;
   const regradeParams = useMemo(() => completedRegradeId ? { view: 'regrade', jobId: completedRegradeId } : undefined,
@@ -237,7 +239,11 @@ export function EvaluationControls({ active, batch, report, disabled, screen, on
 
   useEffect(() => {
     setConfirm(undefined);
-  }, [batch?.batchId]);
+    setError(undefined);
+  }, [batch?.executionId, screen]);
+
+  const scope = useRef(batch?.executionId);
+  scope.current = batch?.executionId;
 
   async function run(action: () => Promise<void>) {
     if (inFlight.current) return;
@@ -266,6 +272,7 @@ export function EvaluationControls({ active, batch, report, disabled, screen, on
 
   function submit(command: Command | PendingCommand) {
     void run(async () => {
+      const initial = scope.current;
       const submission = 'requestId' in command ? command : { ...command, requestId: crypto.randomUUID() };
       function clear() {
         setPending(undefined);
@@ -276,14 +283,15 @@ export function EvaluationControls({ active, batch, report, disabled, screen, on
       try {
         const receipt = await evaluationRequest<EvaluationJob>({}, undefined, submission);
         clear();
+        if (scope.current !== initial) return;
         setConfirm(undefined);
         if (receipt.action === 'create') setPreview(undefined);
         if (receipt.action === 'sample-confirm') {
           setSamplePreview(undefined);
           setSamplingRevision((value) => value + 1);
         }
-        if (receipt.action === 'regrade') setRegradeSelection({ batchId: receipt.batchId, jobId: receipt.jobId });
-        onAccepted(receipt.batchId);
+        if (receipt.action === 'regrade') setRegradeSelection({ executionId: receipt.executionId, jobId: receipt.jobId });
+        onAccepted(receipt.batchId, receipt.executionId);
       } catch (failure) {
         if (failure instanceof EvaluationError && failure.status !== 401 && failure.status < 500) {
           clear();
@@ -292,15 +300,15 @@ export function EvaluationControls({ active, batch, report, disabled, screen, on
             setSamplePreview(undefined);
             setSamplingRevision((value) => value + 1);
           }
-          if ('batchId' in submission && failure.status === 409) onAccepted(submission.batchId);
+          if ('batchId' in submission && failure.status === 409 && initial === scope.current) onAccepted(submission.batchId, initial);
         }
-        throw failure;
+        if (initial === scope.current) throw failure;
       }
     });
   }
 
   function issue(action: 'start' | 'pause' | 'resume') {
-    if (batch?.revision !== undefined) submit({ action, batchId: batch.batchId, expectedRevision: batch.revision });
+    if (batch?.revision !== undefined) submit({ action, batchId: batch.batchId, executionId: batch.executionId, expectedRevision: batch.revision });
   }
 
   function saveBatchSize(event: FormEvent) {
@@ -339,12 +347,23 @@ export function EvaluationControls({ active, batch, report, disabled, screen, on
           {screens[mode]}
         </Button>)}
       </div>
+      {canAdd && batch && screen !== 'regrade' && !executionIssue && batch.controlState !== 'preparing' &&
+        <Button size="sm" variant="outline" disabled={locked || batch.availability !== 'available'}
+          onClick={() => setConfirm('add-execution')}>新增执行 A</Button>}
       {batch?.controlState && <p className="sw-eval-control-state" role="status">
         <strong>{states[batch.controlState]}</strong>
         {batch.activeQuestionId !== undefined && <> · 题目 #{batch.activeQuestionId}</>}
         {batch.controlState === 'preparing' && <> · {batch.planned} 题</>}
       </p>}
     </div>
+    {executionIssue && screen !== 'regrade' && <small className="sw-field-description">暂不能新增执行。{executionIssue}</small>}
+    {canAdd && confirm === 'add-execution' && batch && !executionIssue && <div className="sw-eval-confirm">
+      <p>复用原批次的 {batch.planned} 道题和 11 个候选库，使用原模型路由的当前设置。创建后需单独启动，不影响整轮成绩。</p>
+      <div className="sw-eval-actions">
+        <Button size="sm" disabled={locked} onClick={() => submit({ action: 'add-execution', batchId: batch.batchId })}>确认新增</Button>
+        <Button size="sm" variant="outline" onClick={() => setConfirm(undefined)}>取消</Button>
+      </div>
+    </div>}
     {control.job?.message && <p className="sw-error" role="alert">{control.job.message}</p>}
     {(error || control.error) && <p className="sw-error" role="alert">{error ?? control.error}</p>}
     {pending && <div className="sw-eval-actions">
@@ -362,7 +381,7 @@ export function EvaluationControls({ active, batch, report, disabled, screen, on
           {actions.includes('pause') && <Button size="sm" disabled={locked} onClick={() => issue('pause')}>暂停</Button>}
           {actions.includes('resume') && <Button size="sm" disabled={locked} onClick={() => setConfirm('resume')}>继续运行</Button>}
         </div>
-        {confirm && actions.includes(confirm) && <div className="sw-eval-confirm">
+        {confirm && confirm !== 'add-execution' && actions.includes(confirm) && <div className="sw-eval-confirm">
           <p>{confirm === 'start' ? '启动后，宿主将使用所选模型答题，页面关闭后仍会继续。' :
             '继续会处理尚未完成的题目。中断前已发送请求且未保存预测的题目，可能再次请求模型。'}</p>
           <div className="sw-eval-actions">
@@ -450,12 +469,12 @@ export function EvaluationControls({ active, batch, report, disabled, screen, on
       <div className="sw-eval-actions">
         <Button size="sm" disabled={locked || !batch || !report?.batch.actions?.includes('regrade') ||
           regrades.some(({ state }) => activeJob(state)) || !!(offline.job && activeJob(offline.job.state))}
-          onClick={() => batch && submit({ action: 'regrade', batchId: batch.batchId })}>发起离线重评</Button>
+          onClick={() => batch && submit({ action: 'regrade', batchId: batch.batchId, executionId: batch.executionId })}>发起离线重评</Button>
         {canCorrect && <Button size="sm" disabled={locked || !report?.batch.actions?.includes('regrade') ||
           regrades.some(({ state }) => activeJob(state)) || !!(offline.job && activeJob(offline.job.state))}
-          onClick={() => submit({ action: 'regrade', batchId: batch.batchId, incorrectOnly: true })}>重评并修正历史错题</Button>}
+          onClick={() => submit({ action: 'regrade', batchId: batch.batchId, executionId: batch.executionId, incorrectOnly: true })}>重评并修正历史错题</Button>}
         {!!regrades.length && <label className="sw-field">重评记录<select value={regradeId}
-          onChange={(event) => batch && setRegradeSelection({ batchId: batch.batchId, jobId: event.target.value })}>
+          onChange={(event) => batch && setRegradeSelection({ executionId: batch.executionId, jobId: event.target.value })}>
           {regrades.map(({ jobId, state }) => <option key={jobId} value={jobId}>{jobStates[state]} · {jobId.slice(0, 8)}</option>)}
         </select></label>}
       </div>

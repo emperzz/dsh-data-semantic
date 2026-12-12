@@ -1,11 +1,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
-import { type EvaluationBatch, type EvaluationBatches, type EvaluationEvidence, type EvaluationQuestion,
+import { type EvaluationBatch, type EvaluationBatches, type EvaluationComparison, type EvaluationExecutions, type EvaluationEvidence, type EvaluationQuestion,
   type EvaluationReport, type EvaluationResult, type EvaluationResultRegrade, type EvaluationResultReport, type EvaluationResults,
   type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
 import { EvaluationControls, EvaluationError, evaluationRequest as request,
   type EvaluationScreen } from './evaluation-controls.tsx';
+import { Comparison, ExecutionSelect } from './evaluation-comparison.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
 import { AccuracyMetrics, RegradeReport, RoundIdentity } from './evaluation-report.tsx';
 
@@ -131,6 +132,10 @@ export function EvaluationPane({ active, renderReplay }: {
   const [scopeBatchId, selectScopeBatch] = useState('');
   const [runBatchId, selectRunBatch] = useSelection('evaluation-batch');
   const batchId = screen === 'model' ? runBatchId : scopeBatchId;
+  const [executionKey, saveExecution] = useSelection('evaluation-execution');
+  const executionId = executionKey.startsWith(batchId + '/') ? executionKey.slice(batchId.length + 1) : batchId;
+  const [otherId, setOther] = useState('');
+  const [basis, setBasis] = useState<EvaluationComparison['basis']>('current');
   const [criteria, setCriteria] = useState(emptyFilters);
   const [expanded, setExpanded] = useState<number>();
   const [replaySession, setReplaySession] = useState<string>();
@@ -144,10 +149,23 @@ export function EvaluationPane({ active, renderReplay }: {
   const list = useEvaluationRead<EvaluationBatches>(batchesParams, readActive, revision, listInterval, access);
   const batches = list?.value;
   const listError = access.state.error ?? list?.error;
-  const selected = batches?.batches.find((batch) => batch.batchId === batchId);
-  const selectedId = selected?.batchId;
-  const batchParams = useMemo(() => selectedId ? { view: 'report', batchId: selectedId } : undefined, [selectedId]);
-  const batchPoll = selected && running(selected) ? runningPollMs : pollMs;
+  const parent = batches?.batches.find(batch => batch.batchId === batchId);
+  const selectedId = parent?.batchId;
+  const executionsParams = useMemo(() => selectedId ? { view: 'executions', batchId: selectedId } : undefined, [selectedId]);
+  const executionsPoll = useCallback((value?: EvaluationExecutions) =>
+    value?.executions.some(e => running(e)) ? runningPollMs : pollMs, []);
+  const executionQuery = useEvaluationRead<EvaluationExecutions>(executionsParams, readActive, revision, executionsPoll, access, true);
+  const executions = executionQuery?.value?.executions ?? [];
+  const selected = executionId === batchId ? parent : executions.find(e => e.executionId === executionId);
+  const comparing = !!otherId && !!selectedId && screen === 'report';
+  const alternative = executions.find(e => e.executionId !== executionId && e.availability === 'available' && e.controlState !== 'preparing');
+  const batchParams = useMemo(() => selectedId && !comparing ? { view: 'report', batchId: selectedId,
+    ...(executionId !== selectedId && { executionId }) } : undefined, [selectedId, executionId, comparing]);
+  const batchPoll = (selected && running(selected)) || executions.some(e => e.executionId === otherId && running(e))
+    ? runningPollMs : pollMs;
+  const comparisonParams = useMemo(() => comparing ? { view: 'compare', batchId, left: executionId, right: otherId, basis }
+    : undefined, [comparing, batchId, executionId, otherId, basis]);
+  const comparison = useEvaluationRead<EvaluationComparison>(comparisonParams, readActive, revision, batchPoll, access);
   const batchQuery = useEvaluationRead<EvaluationReport>(batchParams, readActive, revision, batchPoll, access, true);
   const report = batchQuery?.value;
   const reportError = batchQuery?.error;
@@ -163,24 +181,38 @@ export function EvaluationPane({ active, renderReplay }: {
   const regradeReport = useEvaluationRead<EvaluationResultRegrade>(regradeParams, readActive, revision, pollMs, access);
   const visibleReport = screen === 'regrade' ? undefined : batchId ?
     (selected?.controlState !== 'preparing' ? report : undefined) : roundReport?.value;
-  const detailBatch = batchId ? visibleReport && batchId :
+  const detailBatch = batchId ? (visibleReport || comparison?.value) && batchId :
     roundReport?.value?.rows.find(({ questionId }) => questionId === expanded)?.batchId;
   const detailParams = useMemo(() => detailBatch && expanded !== undefined ?
-    { view: 'question', batchId: detailBatch, questionId: String(expanded) } : undefined, [detailBatch, expanded]);
+    { view: 'question', batchId: detailBatch, questionId: String(expanded),
+      ...(batchId && executionId !== batchId && { executionId }) } : undefined, [detailBatch, expanded, executionId, batchId]);
+  const otherParams = useMemo(() => detailParams && comparing ? { ...detailParams, executionId: otherId } : undefined,
+    [detailParams, comparing, otherId]);
+  const otherDetail = useEvaluationRead<EvaluationQuestion>(otherParams, readActive, revision, batchPoll, access);
   const detailQuery = useEvaluationRead<EvaluationQuestion>(detailParams, readActive, revision + detailRevision,
     batchId ? batchPoll : completedResultPollMs, access, !!batchId);
   const detail = detailQuery?.value;
-  const replayAvailable = readActive && !!replaySession && (detail?.answer?.sessionId === replaySession ||
-    detail?.attempts.some(({ evidence }) => evidence?.sessionId === replaySession));
+  const replayAvailable = readActive && !!replaySession && [detail, otherDetail?.value].some(item =>
+    item?.answer?.sessionId === replaySession || item?.attempts.some(({ evidence }) => evidence?.sessionId === replaySession));
   useEffect(() => {
     if (!replayAvailable) setReplaySession(undefined);
   }, [replayAvailable]);
   function resetReportSelection() {
+    setReplaySession(undefined);
     setExpanded(undefined);
     setCriteria(emptyFilters);
   }
 
+  function selectExecution(id: string, other = '') {
+    saveExecution(batchId + '/' + id);
+    setOther(other);
+    if (screen === 'model') selectScopeBatch(batchId);
+    resetReportSelection();
+  }
+
   function chooseBatch(id: string) {
+    setOther('');
+    saveExecution('');
     if (screen === 'model') selectRunBatch(id);
     selectScopeBatch(id);
     resetReportSelection();
@@ -188,6 +220,7 @@ export function EvaluationPane({ active, renderReplay }: {
 
   function changeScreen(next: EvaluationScreen) {
     if (next === screen) return;
+    setOther('');
     if (next === 'model' && scopeBatchId) selectRunBatch(scopeBatchId);
     resetReportSelection();
     setScreen(next);
@@ -209,7 +242,7 @@ export function EvaluationPane({ active, renderReplay }: {
     <div hidden={settingsOpen}>
     <div className="sw-index sw-eval-selector">
       <label className="sw-field">评测批次
-        <select aria-label="评测批次" value={selected?.batchId ?? ''} disabled={!batches?.batches.length}
+        <select aria-label="评测批次" value={selectedId ?? ''} disabled={!batches?.batches.length}
           onChange={(event) => chooseBatch(event.target.value)}>
           <option value="">{screen === 'model' ? '选择批次' : '整轮'}</option>
           {batches?.batches.map((batch) => <option value={batch.batchId} key={batch.batchId}>
@@ -218,11 +251,40 @@ export function EvaluationPane({ active, renderReplay }: {
         </select>
       </label>
       <Button size="sm" type="button" variant="outline" onClick={refresh}>刷新评测</Button>
-      {selected && <small className="sw-field-description">{selected.origin === 'cli' ? 'CLI 批次' : '工作台批次'} · {selected.createdAt ? date(selected.createdAt) : selected.batchId}</small>}
+      {parent && <small className="sw-field-description">{parent.origin === 'cli' ? 'CLI 批次' : '工作台批次'} · {parent.createdAt ? date(parent.createdAt) : parent.batchId}</small>}
     </div>
-    {active && batches?.configured && <EvaluationControls active={readActive} batch={selected} report={report} disabled={!!listError}
+    {executionQuery?.error && <p className="sw-error" role="alert">{executionQuery.error}</p>}
+    {selectedId && !!executions.length && <section className="sw-index sw-eval-executions" aria-label="批次执行">
+      <ExecutionSelect label={comparing ? '左侧执行' : '评测执行'} executions={executions} value={executionId}
+        onChange={id => selectExecution(id, id === otherId ? executionId : otherId)} />
+      {comparing && <>
+        <ExecutionSelect label="右侧执行" executions={executions} value={otherId}
+          onChange={id => selectExecution(id === executionId ? otherId : executionId, id)} />
+        <label className="sw-field">比较口径<select value={basis}
+          onChange={event => setBasis(event.target.value === 'bird' ? 'bird' : 'current')}>
+          <option value="current">当前 EX（同版本）</option><option value="bird">原版 BIRD EX</option>
+        </select></label>
+      </>}
+      {screen === 'report' && executions.length > 1 && <Button size="sm" variant="outline" onClick={() => {
+        selectExecution(executionId, comparing ? '' : alternative?.executionId);
+      }} disabled={!comparing && (!alternative || selected?.availability !== 'available' || selected.controlState === 'preparing')}>
+        {comparing ? '退出比较' : '比较执行'}</Button>}
+    </section>}
+    {active && batches?.configured && <EvaluationControls active={readActive} batch={selected} report={report} disabled={!!listError || !!executionQuery?.error}
+      executionIssue={executionQuery?.value?.issue} canAdd={!!executionQuery?.value && !comparing}
       screen={screen} onScreenChange={changeScreen} settingsRevision={settingsRevision} reportRevision={revision}
-      onAccepted={(id) => { if (screen === 'model') selectRunBatch(id); refresh(); }} />}
+      onAccepted={(id, execution) => {
+        const child = execution && execution !== id;
+        if (screen === 'model' || child) selectRunBatch(id);
+        if (child) selectScopeBatch(id);
+        if (id !== batchId || (execution ?? id) !== executionId) {
+          resetReportSelection();
+          setOther('');
+          saveExecution(child ? id + '/' + execution : '');
+          if (child) setScreen('model');
+        }
+        refresh();
+      }} />}
     {!batches && !listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
     {listError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{listError}</p>}
     {batches && !batches.configured && <div className="sw-index sw-eval-empty">
@@ -238,7 +300,14 @@ export function EvaluationPane({ active, renderReplay }: {
       {(catalog?.error || roundQuery?.error) && <p className="sw-error" role="alert">{catalog?.error ?? roundQuery?.error}</p>}
       {screen === 'regrade' && round && regradeReport?.value && <RegradeReport report={regradeReport.value} round={round} />}
     </>}
-    {selected && !report && !(reportError || listError) && <p className="sw-loading" role="status">正在读取批次报告…</p>}
+    {comparing && (comparison?.error ? <p role="alert" className="sw-error">{comparison.error}</p> :
+      comparison?.value ? <Comparison key={executionId + '/' + otherId} report={comparison.value} expanded={expanded} onExpand={setExpanded}
+        renderDetail={side => {
+          const query = side === 'left' ? detailQuery : otherDetail;
+          return query?.error ? <p className="sw-error" role="alert">{query.error}</p> :
+            query?.value ? <Question detail={query.value} onReplay={setReplaySession} /> : <p>正在读取详情…</p>;
+        }} /> : <p role="status">正在比较执行…</p>)}
+    {!comparing && selected && !report && !(reportError || listError) && <p className="sw-loading" role="status">正在读取批次报告…</p>}
     {reportError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{reportError}</p>}
     {visibleReport && <Report report={visibleReport} round={batchId ? undefined : round} criteria={criteria}
         onFilter={setCriteria} expanded={expanded} onExpand={setExpanded} detail={detail} detailError={detailQuery?.error}
@@ -345,6 +414,7 @@ function Question({ detail, onReplay }: { detail: EvaluationQuestion; onReplay: 
         <pre>{question.referenceSql}</pre></section>
     </div>
     <h5>答题过程与用量</h5>
+    <p>含重试合计 · 输入 {count(question.cost.input)} · 输出 {count(question.cost.output)} · 工具 {count(question.cost.tools)} 次 · {elapsed(question.cost.durationMs)}</p>
     <p>答题耗时 {elapsed(answer?.durationMs)}{answer?.startedAt && <> · {date(answer.startedAt)} → {date(answer.endedAt)}</>}</p>
     {answer ? <Evidence evidence={answer} onReplay={onReplay} /> : <p>预测尚未保存。</p>}
     <h5>尝试记录</h5>

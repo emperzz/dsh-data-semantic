@@ -1,6 +1,6 @@
 ## Context
 
-本变更是 BIRD A/B 评测的第一阶段。A 的输入是单条原始题干；模型自行从全部 11 个候选库选库，可查看 SQLite schema、查询真实数据并提交最终查询引用。宿主独立评分。产品入口为 DSH「语义工作台 → 评测」。开发环境、数据准备和验证命令以[仓库 README](../../../README.md)为准。现行规格见[离线](../../specs/bird-offline-evaluation/spec.md)和[工作台](../../specs/bird-web-evaluation/spec.md)。
+本变更是 BIRD A/B 评测的第一阶段。A 的输入是单条原始题干；模型自行从全部 11 个候选库选库，可查看 SQLite schema、查询真实数据并提交最终查询引用。宿主独立评分。产品入口为 DSH「语义工作台 → 评测」。开发环境、数据准备和验证命令以[仓库 README](../../../../README.md)为准。现行规格见[离线](../../../specs/bird-offline-evaluation/spec.md)和[工作台](../../../specs/bird-web-evaluation/spec.md)。
 
 ### 从代码读起
 

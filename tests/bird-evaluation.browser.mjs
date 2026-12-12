@@ -349,6 +349,119 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
   }
 });
 
+test('locked DSH A/A adds a frozen execution, compares both sessions and restores the selected run', { timeout: 240_000 }, async t => {
+  const image = await localAnswerImage().catch(() => undefined);
+  if (!image) return t.skip('Local locked BIRD image unavailable');
+  const f = await birdFixture(t);
+  const questions = JSON.parse(await readFile(f.dataset, 'utf8'));
+  questions[1].db_id = 'db1';
+  const { start, model, runRoot } = await managedBirdHost(t, f, questions);
+  const host = start(0);
+  const browser = await launch();
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 960 } });
+  const url = await host.ready;
+  let view = await openEvaluation(page, url);
+  const button = name => view.getByRole('button', { name, exact: true });
+  const launchModel = async () => {
+    await button('启动模型答题').click();
+    await button('确认启动').click();
+    await view.getByText('已完成', { exact: true }).waitFor({ timeout: 75_000 });
+  };
+  try {
+    await button('运行模型').click();
+    await view.getByLabel('数据集', { exact: true }).selectOption('dev');
+    await view.getByLabel('模型', { exact: true }).selectOption('synthetic');
+    await view.getByLabel('题号', { exact: true }).fill('37,1');
+    await button('预检').click();
+    await button('创建批次').click();
+    await launchModel();
+    const batchId = await view.getByLabel('评测批次').inputValue();
+    await button('查看结果').click();
+    await view.getByLabel('评测批次').selectOption(batchId);
+    await button('新增执行 A').click();
+    await button('确认新增').click();
+    await view.getByText('待启动', { exact: true }).waitFor();
+    const executionId = await view.getByLabel('评测执行').inputValue();
+    assert.match(executionId, /^exec-/u);
+    assert.deepEqual([...model.counts], [[37, 3], [1, 3]]);
+    await launchModel();
+    await button('查看结果').click();
+    await view.getByLabel('评测执行').selectOption(batchId);
+    await button('比较执行').click();
+    await view.getByText(/可比 2 \/ 2 题 · 配对净变化 0 \/ 2/u).waitFor();
+    const table = view.getByRole('table', { name: '逐题比较' });
+    await table.getByRole('button', { name: /#37/u }).click();
+    const sessions = new Set();
+    for (const [name, id] of [['左侧', batchId], ['右侧', executionId]]) {
+      const section = view.getByRole('region', { name: name + '详情' });
+      await section.getByText('SELECT DISTINCT value FROM sample', { exact: true }).waitFor();
+      await section.getByText(/含重试合计.*工具 3 次/u).waitFor();
+      const answer = JSON.parse(await readFile(join(runRoot, 'batches', id, 'questions', '37', 'answer.json'), 'utf8'));
+      sessions.add(answer.evidence.session_id);
+      await section.getByRole('button', { name: '打开原生会话' }).click();
+      const dialog = page.getByRole('dialog', { name: 'DSH 答题会话' });
+      await dialog.getByText(/Compare .*37/u).first().waitFor();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+    }
+    assert.equal(sessions.size, 2);
+    if (process.env.SEMANTIC_EVAL_EVIDENCE_DIR) {
+      await mkdir(process.env.SEMANTIC_EVAL_EVIDENCE_DIR, { recursive: true });
+      await page.setViewportSize({ width: 1440, height: 2000 });
+      await view.getByRole('region', { name: '执行比较' }).screenshot({
+        path: join(process.env.SEMANTIC_EVAL_EVIDENCE_DIR, 'bird-aa.png'), animations: 'disabled',
+      });
+    }
+    await page.setViewportSize({ width: 390, height: 850 });
+    await page.waitForFunction(() => {
+      const pane = document.querySelector('.sw-evaluation').closest('.sw-pane');
+      return pane.scrollWidth <= pane.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+    });
+    await page.setViewportSize({ width: 1440, height: 960 });
+    // Delay the previous pair across a swap. Its late reply must not restore the original orientation.
+    const held = Promise.withResolvers(), release = Promise.withResolvers();
+    const delayed = '**/' + api + '?view=compare&batchId=' + batchId + '&left=' + batchId + '&right=' + executionId + '&basis=bird';
+    await page.route(delayed, async route => {
+      const response = await route.fetch();
+      held.resolve();
+      await release.promise;
+      await route.fulfill({ response }).catch(() => {});
+    }, { times: 1 });
+    try {
+      await view.getByLabel('比较口径').selectOption('bird');
+      await Promise.race([held.promise, setTimeout(10_000, undefined, { ref: false }).then(() => assert.fail('Missing comparison request'))]);
+      await view.getByLabel('左侧执行').selectOption(executionId);
+      await view.getByRole('heading', { name: /左侧 · 补跑/u }).waitFor();
+    } finally { release.resolve(); }
+    await page.unrouteAll({ behavior: 'wait' });
+    await view.getByRole('heading', { name: /左侧 · 补跑/u }).waitFor();
+    await view.getByText(/可比 2 \/ 2 题/u).waitFor();
+    assert.equal(await view.getByLabel('右侧执行').inputValue(), batchId);
+    assert.equal(await view.getByRole('region', { name: '左侧详情' }).count(), 0);
+    const guest = await browser.newContext();
+    const endpoint = new URL(api, url);
+    for (const query of ['view=executions&batchId=' + batchId, 'view=compare&batchId=' + batchId +
+      '&left=' + batchId + '&right=' + executionId + '&basis=bird']) {
+      assert.ok([302, 401, 403].includes((await guest.request.get(endpoint.href + '?' + query, { maxRedirects: 0 })).status()));
+    }
+    assert.ok([302, 401, 403].includes((await guest.request.post(endpoint.href, { maxRedirects: 0,
+      data: { action: 'add-execution', batchId, requestId: crypto.randomUUID() },
+    })).status()));
+    await guest.close();
+    view = await openEvaluation(page, url, false);
+    await button('运行模型').click();
+    await view.getByText('已完成', { exact: true }).waitFor();
+    assert.equal(await view.getByLabel('评测执行').inputValue(), executionId);
+    assert.deepEqual([...model.counts], [[37, 6], [1, 6]]);
+    assert.deepEqual(model.errors, []);
+  } catch (error) {
+    throw new Error(String(error) + '\n' + await view.innerText() + '\n' + model.errors.map(String).join('\n'), { cause: error });
+  } finally {
+    await browser.close();
+    await host.stop();
+  }
+});
+
 test('locked DSH continues and pauses managed batches across page and host lifetimes', { timeout: 420_000 }, async (t) => {
   const image = await localAnswerImage().catch(() => undefined);
   if (!image) return t.skip('Local locked BIRD image unavailable');
@@ -1080,7 +1193,7 @@ test('locked DSH refreshes BIRD reports independently of question clicks and set
     const polled = page.waitForResponse(reportResponse);
     await page.clock.runFor(5001);
     await polled;
-    assert.deepEqual(takeRequests(), ['batches', 'report'], 'Visible automatic poll');
+    assert.deepEqual(takeRequests(), ['batches', 'executions', 'report'], 'Visible automatic poll');
 
     await button('#1').press('Enter');
     await heading(1).waitFor();
@@ -1088,19 +1201,19 @@ test('locked DSH refreshes BIRD reports independently of question clicks and set
     await view.getByRole('region', { name: '评测设置' }).waitFor();
     takeRequests(); // The settings panel owns its own reads.
     await page.clock.runFor(20_000);
-    assert.deepEqual(takeRequests().filter((kind) => /^(batches|report|question)/u.test(kind)), [], 'Hidden evaluation poll');
+    assert.deepEqual(takeRequests().filter((kind) => /^(batches|executions|report|question)/u.test(kind)), [], 'Hidden evaluation poll');
     const resumed = page.waitForResponse(reportResponse);
     const expandedAgain = page.waitForResponse((response) => response.ok() &&
       new URL(response.url()).searchParams.get('questionId') === '1');
     await button('返回评测').press('Enter');
     await Promise.all([resumed, expandedAgain]);
-    assert.deepEqual(takeRequests(), ['batches', 'question:1', 'report'], 'Immediate return with the clock frozen');
+    assert.deepEqual(takeRequests(), ['batches', 'executions', 'question:1', 'report'], 'Immediate return with the clock frozen');
 
-    const manuallyRefreshed = Promise.all(['batches', 'report', 'question'].map((kind) =>
+    const manuallyRefreshed = Promise.all(['batches', 'executions', 'report', 'question'].map((kind) =>
       page.waitForResponse((response) => response.ok() && new URL(response.url()).searchParams.get('view') === kind)));
     await button('刷新评测').press('Enter');
     await manuallyRefreshed;
-    assert.deepEqual(takeRequests(), ['batches', 'question:1', 'report'], 'Manual refresh');
+    assert.deepEqual(takeRequests(), ['batches', 'executions', 'question:1', 'report'], 'Manual refresh');
 
     await page.route(firstDetail, (route) => route.fulfill({ status: 503, json: { message: '验收模拟详情故障' } }), { times: 1 });
     await button('#37').press('Enter');
