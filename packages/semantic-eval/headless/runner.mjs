@@ -6,6 +6,7 @@ import { networkInterfaces } from 'node:os';
 import { createInterface } from 'node:readline';
 import { SQLiteSources } from 'dsh-semantic-core';
 import { profile } from './profile.mjs';
+import { descriptionMount, descriptionTool, loadDescriptions } from './descriptions.ts';
 
 const home = '/state/home';
 const work = '/state/work';
@@ -40,7 +41,7 @@ async function blocked(path, flags, codes) {
   }
 }
 
-async function probe(privatePaths) {
+async function probe(privatePaths, descriptions) {
   const uid = process.getuid();
   const gid = process.getgid();
   const loopbackOnly = Object.keys(networkInterfaces()).every((name) => name === 'lo');
@@ -62,6 +63,13 @@ async function probe(privatePaths) {
   }
 
   const unreadable = {};
+  if (descriptions) {
+    const material = loadDescriptions(descriptions);
+    if (descriptions.file !== descriptionMount || !await blocked(descriptionMount, 'r+', ['EROFS', 'EACCES', 'EPERM']) ||
+        material.databases.length !== databases.length || !databases.every(db => material.databases.some(d => d.id === db.id))) {
+      throw new Error('description_layout_or_write');
+    }
+  }
   for (const [kind, paths] of Object.entries(privatePaths)) {
     for (const path of paths) {
       if (!(await blocked(path, 'r', ['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR']))) throw new Error('private_path_readable');
@@ -69,13 +77,14 @@ async function probe(privatePaths) {
     unreadable[kind] = paths.length;
   }
   emit({ type: 'probe', uid, gid, workspace_writable: true, runtime_read_only: true, home_fresh: true,
+    ...(descriptions && { descriptions_read_only: true, material_version: descriptions.version }),
     loopback_only: loopbackOnly, network_namespace: await readlink('/proc/self/ns/net'), snapshot_read_only: true, unreadable, databases });
 }
 
 const incoming = createInterface({ input: process.stdin, crlfDelay: Infinity })[Symbol.asyncIterator]();
 
 async function start(config) {
-  await probe(config.privatePaths);
+  await probe(config.privatePaths, config.descriptions);
   let busy = false;
   const relay = createServer(async (request, response) => {
     if (request.method !== 'POST' || request.url !== '/dsh' || busy) {
@@ -145,6 +154,7 @@ async function start(config) {
   child.stderr.resume();
   const exit = once(child, 'close');
   let sessionId;
+  const reads = new Set();
   for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
     let event;
     try { event = JSON.parse(line); } catch { continue; }
@@ -157,9 +167,13 @@ async function start(config) {
       emit({ type: 'final', sessionId: event.sessionId, reason: event.reason?.kind,
         code: typeof code === 'string' && /^[A-Z_0-9]{1,64}$/u.test(code) ? code : undefined, text: event.text });
     }
-    if (event?.type === 'tool_call') emit({ type: 'tool_call', name: event.tool, callId: event.callId,
-      ...(event.tool === 'submit_answer' && { input: event.input }) });
-    if (event?.type === 'tool_result') emit({ type: 'tool_result', callId: event.callId, status: event.status });
+    if (event?.type === 'tool_call') {
+      if (event.tool === descriptionTool) reads.add(event.callId);
+      emit({ type: 'tool_call', name: event.tool, callId: event.callId,
+        ...((event.tool === 'submit_answer' || event.tool === descriptionTool) && { input: event.input }) });
+    }
+    if (event?.type === 'tool_result') emit({ type: 'tool_result', callId: event.callId, status: event.status,
+      ...(reads.delete(event.callId) && event.status === 'completed' && { description: event.result }) });
   }
   const [code] = await exit;
   relay.closeAllConnections();

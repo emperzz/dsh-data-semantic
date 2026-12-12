@@ -119,6 +119,56 @@ function executionApi(f, jobs = f.jobs) {
   };
 }
 
+test('B preflight and confirmation bind a registered source, reject stale versions and preserve the original round', async t => {
+  const f = await fixture(t, true);
+  const { jobs, dbRoot, runRoot } = f;
+  const { get, post } = executionApi(f);
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  const sample = await jobs.sampleConfirm((await jobs.samplePreview(pair)).previewId, randomUUID());
+  const { batchId } = sample;
+  assert.equal((await settled(jobs, sample.jobId)).state, 'completed');
+  const before = (await jobs.sampling(pair)).current;
+  const inspect = { action: 'preview-descriptions', batchId, requestId: undefined };
+  const add = previewId => ({ action: 'add-execution', batchId, strategy: 'B', previewId });
+  await post({ ...inspect, dbRoot }, 400);
+  await post({ ...add('bad'), path: dbRoot }, 400);
+  const empty = await post(inspect, 200);
+  assert.deepEqual(empty.coverage.columns, [0, 11]);
+  assert.equal((await post(add(empty.previewId), 422)).code, 'material_empty');
+  await post({ action: 'create', previewId: empty.previewId }, 400);
+  const source = join(dbRoot, 'db0', 'database_description');
+  await mkdir(source);
+  const csv = text => writeFile(join(source, 'sample.csv'),
+    'original_column_name,column_name,column_description,data_format,value_description\nvalue,,' + text + ',,');
+  await csv('first');
+  const old = await post(inspect, 200);
+  await csv('second');
+  assert.equal((await post(add(old.previewId), 409)).code, 'material_stale');
+  assert.equal(jobs.executions(batchId).length, 0);
+  const current = await post(inspect, 200);
+  assert.notEqual(current.version, old.version);
+  assert.deepEqual(current.coverage.columns, [1, 11]);
+  assert.equal(current.conditions.strategy, 'B');
+  const command = { ...add(current.previewId), requestId: randomUUID() };
+  const created = await post(command);
+  assert.equal((await settled(jobs, created.jobId)).state, 'completed');
+  await csv('third');
+  const restarted = await f.restart();
+  const api = executionApi(f, restarted);
+  assert.equal((await api.post(command)).jobId, created.jobId);
+  const list = (await api.get({ view: 'executions', batchId })).executions;
+  assert.deepEqual(list.map(e => e.conditions.materialVersion), [null, current.version]);
+  assert.equal(list[1].controlState, 'ready');
+  assert.equal(await readFile(join(runRoot, 'entered-37'), 'utf8'), '1');
+  const material = join(runRoot, 'descriptions', current.version, 'material.json');
+  await chmod(material, 0o600);
+  await writeFile(material, '{}');
+  const started = await api.post({ action: 'start', batchId, executionId: created.executionId, expectedRevision: list[1].revision });
+  assert.equal((await settled(restarted, started.jobId)).code, 'material_mismatch');
+  assert.equal(await readFile(join(runRoot, 'entered-37'), 'utf8'), '1');
+  assert.deepEqual((await restarted.sampling(pair)).current, before);
+});
+
 test('A/A replays creation and keeps sampled grades, jobs, reports and regrades on their own execution', async t => {
   const f = await fixture(t, true);
   const { jobs, runRoot } = f;

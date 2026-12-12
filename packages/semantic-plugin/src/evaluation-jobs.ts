@@ -11,9 +11,12 @@ import { EvaluationRounds, type EvaluationSampling } from './evaluation-rounds.t
 
 import type { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import type { EvaluationHostRequest } from './evaluation-answer-rpc.ts';
+import type { EvaluationDescriptionPreview } from './evaluation-api.ts';
 
 type WorkerOptions = { worker?: URL; sqliteWorker?: URL; dshModels?: Pick<DshEvaluationModels, 'prepare' | 'answer'> };
 type Reads = {
+  'preview-descriptions': { input: { batchId: string; original: string }; output: EvaluationDescriptionPreview };
+  'publish-descriptions': { input: { batchId: string; original: string; previewId: string }; output: { version: string } };
   preview: { input: PreviewInput; output: ReturnType<EvaluationControl['issuePreview']> };
   'sample-preview': { input: EvaluationPair; output: ReturnType<EvaluationRounds['preview']> };
   sampling: { input: EvaluationPair; output: EvaluationSampling };
@@ -129,6 +132,9 @@ export class EvaluationJobs {
   }
 
   preview(input: PreviewInput) { return this.read('preview', input); }
+  previewDescriptions(batchId: string, original: string) {
+    return this.read('preview-descriptions', { batchId, original });
+  }
   samplePreview(pair: EvaluationPair) { return this.read('sample-preview', pair); }
   sampling(pair: EvaluationPair) { return this.read('sampling', pair); }
   round(id: string) { this.store(); return this.rounds.round(id); }
@@ -196,9 +202,10 @@ export class EvaluationJobs {
     return [...this.config().models.values()].find(model => matchesModelReference(model.descriptor, plan.model));
   }
 
-  addExecution(batchId: string, requestId: string, source: () => { original: string; plan: ReturnType<typeof readPlan> }) {
+  async addExecution(batchId: string, requestId: string, source: () => { original: string; plan: ReturnType<typeof readPlan> },
+    previewId?: string) {
     const control = this.store();
-    const input = JSON.stringify(['add-execution', batchId]);
+    const input = JSON.stringify(['add-execution', batchId, ...(previewId ? ['B', previewId] : [])]);
     const prior = control.replay(requestId, input);
     if (prior) return this.receipt(prior);
     const worker = this.consumer();
@@ -206,14 +213,16 @@ export class EvaluationJobs {
     if (plan.execution || executionIssue(plan)) throw new EvaluationError('unverified_execution');
     const model = this.executionModel(plan);
     if (!model) throw new EvaluationError('execution_model');
+    const ticket = previewId ? control.descriptionTicket(previewId, batchId, planDigest(plan)) : undefined;
+    if (previewId) await this.read('publish-descriptions', { batchId, original, previewId });
     const job = control.transaction(() => {
       const existing = control.replay(requestId, input);
       if (existing) return existing;
       const id = 'exec-' + crypto.randomUUID();
-      const job = control.insertJob(id, 'add-execution', {}, requestId, input);
+      const job = control.insertJob(id, 'add-execution', ticket ?? {}, requestId, input);
       control.db.prepare(
         "INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job) VALUES (?, ?, ?, ?, ?, ?, 'preparing', 1, ?)",
-      ).run(id, '补跑 A', plan.questions.length, model.id, model.label, JSON.stringify(model.descriptor), job.id);
+      ).run(id, ticket ? '补跑 B' : '补跑 A', plan.questions.length, model.id, model.label, JSON.stringify(model.descriptor), job.id);
       control.db.prepare('INSERT INTO execution_links(execution_id, batch_id, original, source_digest) VALUES (?, ?, ?, ?)')
         .run(id, batchId, original, planDigest(plan));
       return job;

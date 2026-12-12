@@ -1,6 +1,7 @@
-import type { compareReports, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
+import type { compareReports, descriptionTrace, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
 import type { ScoringVersion } from '../../semantic-eval/src/run.ts';
+import type { DescriptionPreview } from '../../semantic-eval/src/descriptions.ts';
 export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts';
 
 export const evaluationPath = 'api/semantic-workbench.evaluation';
@@ -14,7 +15,7 @@ export type EvaluationSettings = {
   counts?: { questions: number; databases: number };
 };
 export type ExecutionConditions = {
-  strategy?: 'A'; materialVersion?: null; provider?: string; model?: string; contextWindow?: number; maxTokens?: number;
+  strategy?: 'A' | 'B'; materialVersion?: string | null; provider?: string; model?: string; contextWindow?: number; maxTokens?: number;
   reasoningEffort?: string; retry?: string; settings?: string; image?: string; promptVersion?: string; prompt?: string; scorer?: string;
 };
 export type EvaluationExecutions = { executions: EvaluationBatch[]; issue?: string };
@@ -44,6 +45,9 @@ export type EvaluationOptions = {
   models: { id: string; label: string }[];
 };
 export type EvaluationPreview = { previewId: string; planned: number; candidateDatabases: number; expiresAt: string };
+export type EvaluationDescriptionPreview = DescriptionPreview & {
+  previewId: string; expiresAt: string; conditions: ExecutionConditions;
+};
 export type EvaluationSamplePreview = EvaluationPreview & { available: number; startsRound: boolean };
 export type EvaluationJob = {
   jobId: string; batchId: string; executionId: string; action: EvaluationAction; state: JobState; revision: number | null;
@@ -71,6 +75,7 @@ export type EvaluationReport = ReturnType<typeof projectReport> & { batch: Evalu
 export type EvaluationRow = EvaluationReport['rows'][number];
 export type EvaluationUsage = ReturnType<typeof projectEvidence>['usage'];
 export type EvaluationEvidence = {
+  descriptions?: ReturnType<typeof descriptionTrace>;
   usage: EvaluationUsage;
   diagnostic?: string;
   sessionId?: string;
@@ -80,6 +85,7 @@ export type EvaluationQuestion = {
   question: EvaluationRow & { text: string; referenceSql: string; targetDiscoveryId?: string };
   attempts: (ReturnType<typeof projectAttempts>[number] & { evidence?: EvaluationEvidence })[];
   answer?: EvaluationEvidence & {
+    attempt?: number;
     sql?: string; discoveryId?: string; startedAt?: string; endedAt?: string; durationMs?: number;
   };
   result?: { status: EvaluationRow['reason']['status']; ex: 0 | 1 | null; stage?: string; diagnostic: string };

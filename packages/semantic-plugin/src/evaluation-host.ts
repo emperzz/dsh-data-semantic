@@ -2,12 +2,12 @@ import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, r
 import { dirname, isAbsolute, parse, relative, sep } from 'node:path';
 import { scheduler } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
-import { batchSnapshotDirectory, datasetDigest, executionIssue, planDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
+import { batchSnapshotDirectory, checkedDescriptions, datasetDigest, executionIssue, planDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
   type BatchFiles, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseDataset, parseJson, readText } from '../../semantic-eval/src/bird.ts';
-import { answerContract, canonicalModel } from '../../semantic-eval/src/model-gateway.ts';
+import { answerContract, canonicalModel, nativePrompt, nativePromptVersion } from '../../semantic-eval/src/model-gateway.ts';
 import { birdScorer, scorer } from '../../semantic-eval/src/run.ts';
-import { compareReports, type ComparisonBasis, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
+import { compareReports, type ComparisonBasis, descriptionTrace, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { EvaluationComparison, EvaluationExecutions, ExecutionConditions, EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
   EvaluationResult, EvaluationResultRegrade, EvaluationResultReport, EvaluationResults } from './evaluation-api.ts';
@@ -278,6 +278,7 @@ function textProjection(paths: string[], records: unknown[]) {
 
 function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion {
   const { question, answer, result, attempts } = item;
+  const version = plan.execution?.material_version;
   const redact = textProjection([entry.path, plan.source.dataset, plan.source.databases],
     [answer, ...attempts.map(({ end }) => end)]);
   const allowedId = (value: unknown) => typeof value === 'string' && discoveryId.test(value) ? value : undefined;
@@ -293,11 +294,12 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
       ['resource_limit', '预测 SQL 验证超过资源上限。'],
     ]).get(validation) : undefined;
     const sessionId = value?.session_id;
-    return { usage, diagnostic, ...(value?.dsh_session_archived === true && typeof sessionId === 'string' &&
+    return { usage, diagnostic, ...(version && { descriptions: descriptionTrace(value, version, redact) }),
+      ...(value?.dsh_session_archived === true && typeof sessionId === 'string' &&
       sessionId.startsWith('session-') && uuidPattern.test(sessionId.slice(8)) && { sessionId }) };
   }
 
-  const [row] = projectReport([item], plan.snapshot).rows;
+  const [row] = projectReport([item], plan.snapshot, true, version).rows;
   const predicted = answer?.submission;
   const target = plan.snapshot.find(({ db_id }) => db_id === question.db_id);
   return {
@@ -310,7 +312,7 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
       return { ...attempt, ...(end?.evidence && { evidence: evidence(end.evidence) }) };
     }),
     answer: answer && {
-      ...evidence(answer.evidence),
+      ...evidence(answer.evidence), attempt: Number.isSafeInteger(answer.attempt) ? answer.attempt : undefined,
       sql: predicted && 'sql' in predicted ? redact(predicted.sql, true) : undefined,
       discoveryId: predicted && 'database_id' in predicted ? allowedId(predicted.database_id) : undefined,
       startedAt: typeof answer.started_at === 'string' && stamp.test(answer.started_at) ? answer.started_at : undefined,
@@ -332,7 +334,7 @@ function conditions(plan: Plan): ExecutionConditions {
   const contract = typeof plan.prompt.version === 'string' && answerContract(plan.prompt.version);
   const known = contract && contract.prompt === plan.prompt.text;
   const fields: ExecutionConditions = {
-    ...(!executionIssue(plan) && { strategy: 'A', materialVersion: null }),
+    ...(!executionIssue(plan) && { strategy: plan.execution?.strategy ?? 'A', materialVersion: plan.execution?.material_version ?? null }),
     image: typeof plan.image.id === 'string' && /^sha256:[a-f0-9]{64}$/u.test(plan.image.id) ? plan.image.id : undefined,
     promptVersion: known ? plan.prompt.version : undefined, prompt: known ? contract.prompt : undefined,
     scorer: [birdScorer.version, scorer.version].includes(plan.scorer.version) ? plan.scorer.version : undefined,
@@ -346,6 +348,11 @@ function conditions(plan: Plan): ExecutionConditions {
         ? (policy.mode === 'always' ? '持续重试' : '最多 ' + Number(policy.maxRetries) + ' 次') +
           ' · ' + datasetDigest(JSON.stringify(policy)) : undefined };
   } catch { return fields; }
+}
+
+export function descriptionConditions(plan: Plan, model: Plan['model'], image: Plan['image'], version: string): ExecutionConditions {
+  return { ...conditions({ ...plan, image, model, scorer }), strategy: 'B', materialVersion: version,
+    promptVersion: nativePromptVersion, prompt: nativePrompt };
 }
 
 function metadata(entry: Entry, plan?: Plan): EvaluationBatch {
@@ -377,10 +384,12 @@ type BatchReportRead = { body: string } | { moved: boolean };
 function reportSide({ location, batch, canRegrade }: ReportSide) {
   const files = registeredFiles(location);
   const plan = checkedPlan(location, files);
+  try { checkedDescriptions(location.path, plan); }
+  catch { batch.message = messages.material_mismatch; }
   const items = plan.questions.map((question) => checkedItem(location.path, question, files));
   Object.assign(batch, { availability: 'available', createdAt: plan.created_at, planned: plan.questions.length });
   if (canRegrade && items.some(({ answer }) => answer)) (batch.actions ??= []).push('regrade');
-  return { plan, report: projectReport(items, plan.snapshot) };
+  return { plan, report: projectReport(items, plan.snapshot, true, plan.execution?.material_version) };
 }
 
 export function readBatchReport(input: BatchReportInput): BatchReportRead {
@@ -678,6 +687,11 @@ export class EvaluationReader {
           return response(this.backend().setBatchSize({ datasetId, modelId }, batchSize));
         }
       }
+      if (action === 'preview-descriptions' && fields('action', 'batchId') && typeof batchId === 'string' && validBatchId(batchId)) {
+        const parent = this.entries?.get(batchId) ?? this.managedEntries().find(entry => entry.id === batchId);
+        if (!parent) throw new EvaluationError('not_found', 404);
+        return response(await this.backend().previewDescriptions(batchId, parent.path));
+      }
       if (typeof requestId !== 'string' || !uuidPattern.test(requestId)) throw new EvaluationError('invalid_request', 400);
       if ((action === 'create' || action === 'sample-confirm') && fields('action', 'previewId', 'requestId') &&
           typeof previewId === 'string' && uuidPattern.test(previewId)) {
@@ -689,15 +703,17 @@ export class EvaluationReader {
       if (typeof batchId === 'string' && validBatchId(batchId)) {
         const parent = this.entries?.get(batchId) ?? this.managedEntries().find(entry => entry.id === batchId);
         if (!parent) throw new EvaluationError('not_found', 404);
-        if (action === 'add-execution' && fields('action', 'batchId', 'requestId')) {
+        const native = body.strategy === 'B' && typeof previewId === 'string' && uuidPattern.test(previewId) &&
+          fields('action', 'batchId', 'requestId', 'strategy', 'previewId');
+        if (action === 'add-execution' && (native || fields('action', 'batchId', 'requestId'))) {
           const jobs = this.backend();
           await jobs.ready;
-          return response(jobs.addExecution(batchId, requestId, () => {
+          return response(await jobs.addExecution(batchId, requestId, () => {
             try {
               const plan = checkedPlan(parent, registeredFiles(parent));
               return { plan, original: realpathSync.native(parent.path) };
             } catch { throw new EvaluationError('batch_unavailable'); }
-          }), 202);
+          }, native ? previewId : undefined), 202);
         }
         const extra = Object.hasOwn(body, 'executionId') ? ['executionId'] : [];
         if (extra.length && (typeof body.executionId !== 'string' ||

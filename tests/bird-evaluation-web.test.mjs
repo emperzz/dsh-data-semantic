@@ -12,6 +12,56 @@ const url = 'http://localhost/api/semantic-workbench.evaluation?';
 const report = 'view=report&batchId=legacy-test';
 const item = 'view=question&batchId=legacy-test&questionId=37';
 
+test('A/B counts actual delivery across retries over all four assignments and pairs costs only on double successes', async t => {
+  const { compareReports, projectReport } = await import('../packages/semantic-eval/src/report.ts');
+  const { readBatch } = await import('../packages/semantic-eval/src/batch.ts');
+  const f = await birdFixture(t);
+  await createBatch(f);
+  await runBatch(f.run, async input => fixtureAnswer(input), { limit: 1 });
+  const { plan, items: [graded, pending] } = readBatch(f.run);
+  const version = 'e'.repeat(64);
+  const doc = (call_id, text) => ({
+    name: 'read_database_description', call_id, status: 'completed', delivered: true,
+    arguments: { database_id: 'db0', table: 'sample' },
+    description: JSON.stringify({ version, status: text ? 'ok' : 'empty', next_cursor: null, truncated: false,
+      records: [{ source: 'db0/database_description/sample.csv', record: 2, column: 'value', original_column_name: 'value',
+        column_name: '', column_description: text, data_format: '', value_description: '' }] }),
+  });
+  function item(id, ex, calls) {
+    const row = structuredClone(ex === null ? pending : graded);
+    row.question.question_id = id;
+    if (ex !== null) {
+      row.result.ex = ex;
+      row.answer.duration_ms = 30;
+      row.answer.evidence = { model_requests: 1, material_version: version, tool_calls: calls,
+        usage: { input_tokens: 6, output_tokens: 4, requests_with_usage: 1 } };
+    }
+    return row;
+  }
+  const query = { name: 'query_sqlite', call_id: 'q1' };
+  const left = projectReport([item(1, 1, [query]), item(2, 0, [query]), item(3, 1, [query]), item(4, 0, [])], plan.snapshot);
+  const first = item(1, 1, [doc('read', 'green'), doc('read', 'green'), doc('read2', 'green'), query, { ...query, call_id: 'q2' }]);
+  first.answer.attempt = first.attempts[0].number = 2;
+  first.attempts.unshift({ number: 1, start: { kind: 'answer' }, end: { stage: 'answer', status: 'model_error', duration_ms: 12,
+    evidence: { material_version: version, model_requests: 1, usage: { input_tokens: 3, requests_with_usage: 0,
+      requests_with_input: 1 }, tool_calls: [doc('read', '')] } } });
+  const items = [first, item(2, 1, [doc('empty', '')]), item(3, 0, [query]), item(4, null)];
+  const right = () => projectReport(items, plan.snapshot, true, version);
+  const report = compareReports(left, right(), 'current');
+  assert.deepEqual(report.right.descriptions, { assigned: 4, attempted: 3, incomplete: 1, called: 2, read: 1, unknown: 0 });
+  assert.deepEqual(report.right.overall, { numerator: 2, denominator: 3 });
+  assert.deepEqual(report.counts, { both: 1, leftOnly: 1, rightOnly: 1, neither: 0, unpaired: 1 });
+  assert.deepEqual(report.pairedCost, { input: { left: 6, right: 9, count: 1 }, output: { left: null, right: null, count: 0 },
+    durationMs: { left: 30, right: 42, count: 1 }, tools: { left: 1, right: 5, count: 1 } });
+  delete items[2].answer.evidence.tool_calls;
+  items[1].answer.evidence.tool_calls = [{ ...doc('not-seen', 'green'), delivered: false }];
+  assert.equal(right().descriptions.unknown, 1);
+  assert.equal(right().descriptions.read, 1);
+  first.answer.evidence.material_version = 'a'.repeat(64);
+  assert.equal(right().descriptions.read, 0);
+  assert.equal(right().descriptions.unknown, 2);
+});
+
 test('A/A compares six planned rows by ID with independent coverage, costs, versions and unavailable pairs', async t => {
   const { compareReports, projectReport } = await import('../packages/semantic-eval/src/report.ts');
   const { readBatch } = await import('../packages/semantic-eval/src/batch.ts');

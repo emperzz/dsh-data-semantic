@@ -49,6 +49,17 @@ test('native DSH relay binds the route and accepts only the BIRD prompt, questio
   assert.match(prompt, /When it succeeds, immediately call submit_answer/u);
   assert.deepEqual(checkDshModelRequest(valid, route, 'session-1', question, true).tools.map(({ name }) => name), tools);
   const v4 = answerContract('bird-sqlite-v4');
+  const b = answerContract('bird-sqlite-v5-native-v1');
+  assert.equal(b.prompt.startsWith(prompt + '\n'), true);
+  assert.deepEqual(b.toolNames, [...tools, 'read_database_description'].sort());
+  const withDocs = { ...valid, messages: [{ role: 'system', content: text(b.prompt) }, valid.messages[1]],
+    tools: [...valid.tools, { name: 'read_database_description', description: 'CSV', parameters: {} }] };
+  assert.doesNotThrow(() => checkDshModelRequest(withDocs, route, 'session-1', question, true, b));
+  assert.throws(() => checkDshModelRequest(withDocs, route, 'session-1', question, true));
+  assert.throws(() => checkDshModelRequest({ ...withDocs, tools: valid.tools }, route, 'session-1', question, true, b));
+  const doc = { name: 'read_database_description', status: 'completed', call_id: 'docs' };
+  assert.equal(submittedAnswer([doc, { name: 'submit_answer', status: 'completed', call_id: 's',
+    arguments: { query_ref: queryReference('key', 'docs') } }], 'key'), null);
   assert.equal(createHash('sha256').update(v4.prompt).digest('hex'),
     'c0c340f9ca5678762eda1f6d57eb330d2f0e982205f5aa3acf2c6afc7006345b', 'Saved v4 batches bind the exact system prompt');
   const v4Request = { ...valid, messages: [{ role: 'system', content: text(v4.prompt) }, valid.messages[1]] };

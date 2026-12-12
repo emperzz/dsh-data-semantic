@@ -1,6 +1,9 @@
 import type { readBatch } from './batch.ts';
 import { birdScorer, scorer } from './run.ts';
 import { isRecord } from './bird.ts';
+import { descriptionTool, hasDescription } from '../headless/descriptions.ts';
+import type { DescriptionRecord } from './descriptions.ts';
+import { descriptionScope } from './telemetry.ts';
 
 type Item = ReturnType<typeof readBatch>['items'][number];
 type Databases = ReturnType<typeof readBatch>['plan']['snapshot'];
@@ -89,10 +92,18 @@ export function predictedDatabase(item: Item, databases: Databases) {
   return databases.find(({ db_id }) => db_id !== null && db_id === selected)?.db_id ?? undefined;
 }
 
-export function projectReport(items: Item[], databases: Databases, publicOnly = true) {
+export function projectReport(items: Item[], databases: Databases, publicOnly = true, materialVersion?: string | null) {
+  const access = materialVersion ? items.map(item => descriptionAccess(item, materialVersion)) : undefined;
   return {
     summary: summarizeBatch(items),
-    rows: items.map((item) => ({
+    ...(access && { descriptions: {
+      assigned: items.length, attempted: access.filter(a => a.attempted).length,
+      incomplete: items.filter(item => item.result?.ex == null).length,
+      called: access.filter(a => a.called).length, read: access.filter(a => a.read).length,
+      unknown: access.filter(a => a.unknown).length,
+    } }),
+    rows: items.map((item, i) => ({
+      ...(access && { descriptionAccess: access[i] }),
       questionId: item.question.question_id, targetDb: item.question.db_id, difficulty: item.question.difficulty,
       predictedDb: predictedDatabase(item, databases), state: item.state,
       verdict: item.result?.ex === 1 ? 'correct' as const : item.result?.ex === 0 ? 'incorrect' as const : null,
@@ -124,15 +135,78 @@ export function projectEvidence(evidence: Record<string, unknown> | undefined) {
   };
 }
 
-function answerCost({ attempts, answer }: Item) {
-  const parts = attempts.filter(a => a.start.kind === 'answer').map(({ number, end }) => {
+function answerAttempts({ attempts, answer }: Item) {
+  return attempts.filter(a => a.start.kind === 'answer').map(({ number, end }) => {
     // A saved answer owns its attempt even when scoring was interrupted or retried separately.
-    const record = answer?.attempt === number ? answer : end?.stage === 'answer' ? end : undefined;
+    return answer?.attempt === number ? answer : end?.stage === 'answer' ? end : undefined;
+  });
+}
+
+function returnedPage(value: unknown, version: string) {
+  if (typeof value !== 'string' || value.length > 16384) return;
+  try {
+    const page: unknown = JSON.parse(value);
+    const fields = ['source', 'column', 'original_column_name', 'column_name', 'column_description', 'data_format', 'value_description'];
+    if (!isRecord(page) || page.version !== version || typeof page.status !== 'string' ||
+        Object.keys(page).some(key => !['version', 'status', 'records', 'truncated', 'next_cursor'].includes(key)) ||
+        !['ok', 'empty', 'not_found', 'invalid', 'unavailable', 'read_error'].includes(page.status) ||
+        (page.truncated === true ? !Number.isSafeInteger(page.next_cursor) : page.truncated !== false || page.next_cursor !== null) ||
+        !Array.isArray(page.records) || page.records.length > 8 ||
+        !page.records.every(r => isRecord(r) && Number.isSafeInteger(r.record) && fields.every(key => typeof r[key] === 'string') &&
+          Object.keys(r).every(key => fields.includes(key) || ['record', 'part', 'parts'].includes(key) && Number.isSafeInteger(r[key])))) return;
+    const records = page.records as (DescriptionRecord & { part?: number; parts?: number })[];
+    const useful = page.status === 'ok' && records.some(hasDescription);
+    return { text: value, records, status: page.status, truncated: page.truncated === true, useful };
+  } catch { return; }
+}
+
+export function descriptionTrace(evidence: Record<string, unknown> | undefined, version: string,
+  redact: (text: string) => string | undefined = text => text) {
+  const calls = evidence?.tool_calls;
+  const trusted = evidence?.material_version === version && Array.isArray(calls);
+  let unknown = !trusted;
+  const seen = new Set<string>();
+  const reads = (trusted ? calls : []).flatMap(call => {
+    if (!isRecord(call) || typeof call.name !== 'string' || typeof call.call_id !== 'string' || !call.call_id) {
+      unknown = true;
+      return [];
+    }
+    if (call.name !== descriptionTool || seen.has(call.call_id)) return [];
+    seen.add(call.call_id);
+    const page = call.status === 'completed' ? returnedPage(call.description, version) : undefined;
+    if (call.status !== 'error' && (!page || typeof call.delivered !== 'boolean')) unknown = true;
+    const scope = descriptionScope(call.arguments);
+    return [{ id: redact(call.call_id), scope: redact(JSON.stringify(scope)),
+      table: typeof scope.table === 'string' ? redact(scope.table) : undefined,
+      column: typeof scope.column === 'string' ? redact(scope.column) : undefined,
+      records: page?.records.map(row => ({
+        column: redact(row.column), source: redact(row.source), record: row.record, part: row.part, parts: row.parts,
+        name: redact(row.column_name), description: redact(row.column_description), format: redact(row.data_format),
+        values: redact(row.value_description),
+      })),
+      status: page?.status ?? (call.status === 'error' ? 'error' : 'unknown'), text: page && redact(page.text),
+      delivered: call.delivered === true, useful: Boolean(page?.useful && call.delivered), truncated: page?.truncated }];
+  });
+  return { version, reads, unknown };
+}
+
+function descriptionAccess(item: Item, version: string) {
+  const traces = answerAttempts(item).map(record => descriptionTrace(record?.evidence, version));
+  const attempted = traces.length > 0 || !!item.answer || !!item.result;
+  return { attempted, called: traces.some(t => t.reads.length > 0), read: traces.some(t => t.reads.some(r => r.useful)),
+    unknown: attempted && (!traces.length || traces.some(t => t.unknown)) };
+}
+
+function answerCost(item: Item) {
+  const parts = answerAttempts(item).map(record => {
     const { usage } = projectEvidence(record?.evidence);
     const calls = record?.evidence?.tool_calls;
-    const complete = usage.requests === undefined || usage.requests === usage.requestsWithUsage;
+    const totals = record?.evidence?.usage;
+    const complete = (key: string) => usage.requests === undefined ||
+      usage.requests === ((isRecord(totals) ? numberField(totals[key]) : undefined) ?? usage.requestsWithUsage);
     return {
-      input: complete ? usage.input : undefined, output: complete ? usage.output : undefined,
+      input: complete('requests_with_input') ? usage.input : undefined,
+      output: complete('requests_with_output') ? usage.output : undefined,
       durationMs: numberField(record?.duration_ms),
       tools: Array.isArray(calls) && calls.every(c => isRecord(c) && typeof c.call_id === 'string' && c.call_id)
         ? new Set(calls.map(c => c.call_id)).size : undefined,
@@ -173,10 +247,23 @@ export function compareReports(left: Report, right: Report, basis: ComparisonBas
       return { count: values.length, total: values.length ? values.reduce((a, b) => a + b) : null };
     }
     const valid = report.rows.flatMap(row => (basis === 'bird' ? row.birdEx : row.ex) ?? []);
-    return { correct, overall: { numerator: valid.filter(Boolean).length, denominator: valid.length },
+    return { correct, descriptions: report.descriptions, overall: { numerator: valid.filter(Boolean).length, denominator: valid.length },
       cost: { input: cost('input'), output: cost('output'), durationMs: cost('durationMs'), tools: cost('tools') } };
   }
-  return { basis, rows, counts, paired, net: paired ? counts.rightOnly - counts.leftOnly : null,
+  function pairedTotals(key: keyof ReturnType<typeof answerCost>) {
+    let count = 0, left = 0, right = 0;
+    for (const row of rows) {
+      const a = row.left.cost[key], b = row.right.cost[key];
+      if (row.outcome !== 'both' || a === undefined || b === undefined) continue;
+      count++;
+      left += a;
+      right += b;
+    }
+    return { count, left: count ? left : null, right: count ? right : null };
+  }
+  const pairedCost = { input: pairedTotals('input'), output: pairedTotals('output'),
+    durationMs: pairedTotals('durationMs'), tools: pairedTotals('tools') };
+  return { basis, rows, counts, paired, pairedCost, net: paired ? counts.rightOnly - counts.leftOnly : null,
     left: side(left, counts.both + counts.leftOnly), right: side(right, counts.both + counts.rightOnly) };
 }
 

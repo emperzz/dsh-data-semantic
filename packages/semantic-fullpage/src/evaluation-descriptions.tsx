@@ -1,0 +1,82 @@
+import type { EvaluationDescriptionPreview, EvaluationEvidence, EvaluationReport, EvaluationRow, ExecutionConditions } from '../../semantic-plugin/src/evaluation-api.ts';
+
+const conditions = { strategy: '策略', materialVersion: '原生说明版本', provider: '提供商', model: '模型',
+  maxTokens: '输出上限', contextWindow: '上下文', reasoningEffort: '推理强度', retry: '重试与策略指纹',
+  settings: '配置指纹', image: '镜像', promptVersion: '指令版本', prompt: '指令原文', scorer: '创建时评分版本' };
+
+export function Conditions({ a, b, preview }: { a?: ExecutionConditions; b?: ExecutionConditions; preview?: boolean }) {
+  const keys = Object.keys(conditions) as (keyof typeof conditions)[];
+  const changed = keys.filter(key => a?.[key] !== b?.[key]);
+  const unknown = keys.filter(key => a?.[key] === undefined || b?.[key] === undefined);
+  const display = (value: string | number | null | undefined) => value === null ? '无' : value ?? '未知';
+  return <details>
+    <summary>运行条件{changed.length > 0 && ' · 差异项 ' + changed.map(key => conditions[key]).join('、')}
+      {unknown.length > 0 && ' · 未知项 ' + unknown.map(key => conditions[key]).join('、')}
+      {changed.length || unknown.length ? ' · 仅供描述性比较' : ' · 两侧一致'}</summary>
+    <table className="sw-eval-table"><thead><tr><th>运行条件</th><th>{preview ? '当前执行' : '左侧'}</th>
+      <th>{preview ? '拟新增 B' : '右侧'}</th></tr></thead>
+      <tbody>{keys.map(key => <tr key={key}>
+        <th scope="row">{conditions[key]}{changed.includes(key) && '（不同）'}</th>
+        <td>{display(a?.[key])}</td><td>{display(b?.[key])}</td>
+      </tr>)}</tbody></table>
+  </details>;
+}
+
+const issues = { missing_file: '缺少说明文件', unknown_table: '未知表', ambiguous_table: '表名歧义',
+  duplicate_table: '重复表文件', invalid_csv: 'CSV 格式异常，已排除', encoding: '按 Windows-1252 解码',
+  unknown_column: '未知列', ambiguous_column: '列名歧义', duplicate_column: '重复列', missing_column: '缺少列记录',
+  empty: '空说明', replacement_character: '源文件含替换字符' };
+
+export function DescriptionPreview({ value, current }: { value: EvaluationDescriptionPreview; current?: ExecutionConditions }) {
+  const { version, diagnostics, coverage: { databases, tables, columns } } = value;
+  return <>
+    <h4>执行 B · 可选读原生说明</h4>
+    <p>有效覆盖 · 库 {databases.join(' / ')} · 表 {tables.join(' / ')} · 列 {columns.join(' / ')}</p>
+    <small>资料版本 <code>{version}</code></small>
+    {diagnostics.length > 0 && <details><summary>导入诊断（{diagnostics.length}）</summary>
+      <ul className="sw-eval-diagnostics">{diagnostics.map((d, i) => <li key={i}>{issues[d.code]} · {d.source}
+        {d.record && ' · 记录 ' + d.record}{d.column && ' · ' + d.column}</li>)}</ul>
+    </details>}
+    <Conditions a={current} b={value.conditions} preview />
+    {!columns[0] ? <p role="alert">没有有效说明，无法新增 B。请核对登记目录后重新预检。</p> :
+      <p>{columns[0] < columns[1] && '仅部分列有说明。'}确认后冻结本版资料，复用原题单和数据库快照。另行启动才会调用模型。</p>}
+  </>;
+}
+
+export function DescriptionSummary({ stats }: { stats: NonNullable<EvaluationReport['descriptions']> }) {
+  return <div className="sw-eval-access">
+    <b>实际查阅 {stats.read} / {stats.assigned}（{(100 * stats.read / stats.assigned).toFixed(1)}%）</b>
+    <p>已尝试 {stats.attempted} 题 · 调用过 {stats.called} 题 · 未完成 {stats.incomplete} 题 · 轨迹缺失 {stats.unknown} 题</p>
+    <small>分母为全部分配题。模型收到有效说明才计入查阅，同题只计一次。</small>
+  </div>;
+}
+
+export function AccessLabel({ row }: { row: EvaluationRow }) {
+  const a = row.descriptionAccess;
+  if (!a) return null;
+  return <small>{a.read ? '已查阅说明' : a.unknown ? '查阅未知' : a.called ? '调用后未读到有效说明' :
+    a.attempted ? '未查阅' : '尚未运行'}</small>;
+}
+
+const statuses: Record<string, string> = { ok: '有效说明', empty: '空说明', unavailable: '无说明', invalid: '参数无效',
+  not_found: '未匹配表或列', read_error: '读取失败', error: '工具失败', unknown: '结果未知' };
+
+export function DescriptionReads({ trace }: { trace: NonNullable<EvaluationEvidence['descriptions']> }) {
+  return <div className="sw-eval-access">
+    <h5>原生说明 · {trace.reads.length} 次调用</h5>
+    <small>版本 <code>{trace.version}</code></small>
+    {trace.unknown && <p>轨迹不完整，无法核实全部查阅情况。</p>}
+    {trace.reads.map((read, i) => <details key={read.id} open={i === trace.reads.length - 1}>
+      <summary>{i + 1} · {read.table}{read.column && '.' + read.column} · {statuses[read.status]}{read.truncated && ' · 有后续页'}
+        {!read.delivered && ' · 未确认模型收到'}</summary>
+      <small>调用 {read.id} · {read.scope}</small>
+      {read.records?.map((row, n) => <div key={n} className="sw-eval-description">
+        <b>{row.column}{row.name && ' · ' + row.name}</b>{row.format && <code>{row.format}</code>}
+        {row.description && <p>{row.description}</p>}
+        {row.values && <p>{row.values}</p>}
+        <small>{row.source} · 记录 {row.record}{row.parts && ' · 片段 ' + row.part + ' / ' + row.parts}</small>
+      </div>)}
+      {read.text && <details><summary>完整返回文本</summary><pre>{read.text}</pre></details>}
+    </details>)}
+  </div>;
+}

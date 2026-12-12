@@ -9,10 +9,11 @@ import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session/types';
 import { isRecord } from './bird.ts';
 import { answerContract, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
-import { observeQueryArguments, submittedAnswer } from './telemetry.ts';
+import { descriptionScope, observeQueryArguments, submittedAnswer } from './telemetry.ts';
+import { descriptionMount, descriptionTool } from '../headless/descriptions.ts';
 import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
 
-export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-dsh-session';
+export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-native-v1';
 const timeoutMs = 300_000;
 const maxRequests = 24;
 const maxSessionBytes = 16 * 1024 * 1024;
@@ -33,7 +34,7 @@ function dockerAliases(path: string): string[] {
   return [`/run/desktop/mnt/host/${suffix}`, `/host_mnt/${suffix}`, `/mnt/${suffix}`];
 }
 
-function privateProbes({ privatePaths, paths }: AnswerInput) {
+function privateProbes({ privatePaths, paths, descriptions }: AnswerInput) {
   const { dataset, source, score, ordinary_home, batch } = privatePaths;
   const atScore = (name: string) => dockerAliases(join(score, name));
   return {
@@ -42,6 +43,7 @@ function privateProbes({ privatePaths, paths }: AnswerInput) {
     csv_descriptions: [...paths.flatMap(({ path }) => [`${snapshotMount}/${dirname(path)}/database_description`,
       ...dockerAliases(join(source, dirname(path), 'database_description'))])],
     original_databases: dockerAliases(source),
+    ...(!descriptions && { native_descriptions: [descriptionMount] }),
     scoring_files: ['/operator/score', ...dockerAliases(score), ...atScore('answer.json'), ...atScore('score/run.json'),
       ...(batch ? [...dockerAliases(batch), ...dockerAliases(join(batch, 'batch.json'))] : [])],
     ordinary_sessions: ['/root/.dsh/sessions', '/home/node/.dsh/sessions',
@@ -55,6 +57,7 @@ function validateProbe(event: Record<string, unknown>, input: AnswerInput, priva
   const found = event.databases;
   const unreadable = event.unreadable;
   return event.uid === 65532 && event.gid === 65532 && event.workspace_writable === true && event.runtime_read_only === true &&
+    (!input.descriptions || event.descriptions_read_only === true && event.material_version === input.descriptions.version) &&
     event.home_fresh === true && event.loopback_only === true && event.snapshot_read_only === true && isRecord(unreadable) &&
     Object.entries(privatePaths).every(([kind, paths]) => unreadable[kind] === paths.length) &&
     Array.isArray(found) && found.length === input.paths.length && input.paths.every(({ path, id }) =>
@@ -120,6 +123,10 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   const contract = answerContract(input.promptVersion);
   if (!contract) return { status: 'host_error', code: 'model_system_prompt', evidence: {} };
   const declaredTools = contract.toolNames;
+  const material = input.descriptions;
+  if (declaredTools.includes(descriptionTool) !== Boolean(material)) {
+    return { status: 'host_error', code: 'material_mismatch', evidence: {} };
+  }
   const queryRefKey = randomBytes(32).toString('hex');
   const { name, image, token, target: { args, daemon } } = identity;
   const privatePaths = privateProbes(input);
@@ -142,7 +149,9 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     '--security-opt=no-new-privileges', '--user=65532:65532', '--pids-limit=128', '--memory=1g',
     '--tmpfs', '/state:rw,nosuid,nodev,noexec,uid=65532,gid=65532,mode=0700,size=256m',
     '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m',
-    '--mount', `${dockerSnapshotMount(snapshotVolume, snapshotMount)},volume-subpath=${dockerSnapshotSubpath},readonly`, image,
+    '--mount', `${dockerSnapshotMount(snapshotVolume, snapshotMount)},volume-subpath=${dockerSnapshotSubpath},readonly`,
+    ...(material ? ['--mount', 'type=bind,"source=' + material.file.replaceAll('"', '""') + '",target=' + descriptionMount + ',readonly'] : []),
+    image,
   ];
   let id;
   try {
@@ -180,6 +189,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     input_tokens: number | null; output_tokens: number | null; requests_with_usage: number;
     cache_creation_input_tokens?: number; cache_read_input_tokens?: number;
   } = { input_tokens: null, output_tokens: null, requests_with_usage: 0 };
+  let withInput = 0, withOutput = 0;
   let forwarded = 0;
   let session: string | undefined;
   let nativeSession: AnswerSession | undefined;
@@ -193,8 +203,8 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   function recordUsage({ input, output, cacheCreation, cacheRead }: {
     input?: number; output?: number; cacheCreation?: number; cacheRead?: number;
   }) {
-    if (input !== undefined) usage.input_tokens = (usage.input_tokens ?? 0) + input;
-    if (output !== undefined) usage.output_tokens = (usage.output_tokens ?? 0) + output;
+    if (input !== undefined) { withInput++; usage.input_tokens = (usage.input_tokens ?? 0) + input; }
+    if (output !== undefined) { withOutput++; usage.output_tokens = (usage.output_tokens ?? 0) + output; }
     if (input !== undefined && output !== undefined) usage.requests_with_usage++;
     if (cacheCreation !== undefined) usage.cache_creation_input_tokens = (usage.cache_creation_input_tokens ?? 0) + cacheCreation;
     if (cacheRead !== undefined) usage.cache_read_input_tokens = (usage.cache_read_input_tokens ?? 0) + cacheRead;
@@ -208,12 +218,15 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
 
   async function relayDsh(request: DshModelRequest) {
     let latest: TokenUsage | undefined;
+    let responded = false;
     dshModelFailure = undefined;
     modelError = undefined;
     try {
       await send({ status: 200 });
       let bytes = 0;
       for await (const chunk of stream(request, AbortSignal.any([signal, streamClosed.signal]))) {
+        if (chunk.type.endsWith('-delta') || chunk.type === 'block-end' ||
+            (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted')) responded = true;
         const data = Buffer.from(JSON.stringify(chunk) + '\n');
         bytes += data.byteLength;
         if (bytes > maxResponseBytes) throw new Error('response_limit');
@@ -232,6 +245,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
       if (latest) recordUsage({ input: latest.inputTokens, output: latest.outputTokens,
         cacheCreation: latest.cacheWriteTokens, cacheRead: latest.cacheReadTokens });
     }
+    return responded;
   }
 
   async function relay(body: string) {
@@ -257,11 +271,22 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
       return;
     }
     forwarded++;
-    await relayDsh(nativeRequest);
+    const responded = await relayDsh(nativeRequest);
+    // A locally assembled request can still fail before reaching the model.
+    if (material && responded) {
+      for (const message of nativeRequest.messages) {
+        if (message.role !== 'tool') continue;
+        const call = calls.find(c => c.name === descriptionTool && c.call_id === message.toolCallId);
+        if (call?.description && message.content.some(block => block.type === 'text' && block.text === call.description)) {
+          call.delivered = true;
+        }
+      }
+    }
   }
 
   try {
     await send({ question: input.question, model: model.name, provider: model.provider, prompt: contract.prompt, privatePaths, queryRefKey,
+      ...(material && { descriptions: { ...material, file: descriptionMount } }),
       contextWindow: model.contextWindow, retryPolicy: model.retryPolicy });
     for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
       const event: unknown = JSON.parse(line);
@@ -293,11 +318,14 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
           const args = event.name === 'submit_answer' && submitted && Object.keys(submitted).length === 1
             ? (typeof submitted.query_ref === 'string' && submitted.query_ref.length <= 1024 ? { query_ref: submitted.query_ref } :
               submitted.abstain === true ? { abstain: true } : undefined) : undefined;
-          calls.push({ name: event.name, call_id: event.callId, ...(args && { arguments: args }) });
+          calls.push({ name: event.name, call_id: event.callId, ...(args && { arguments: args }),
+            ...(event.name === descriptionTool && { arguments: descriptionScope(event.input), delivered: false }) });
           break;
         case 'tool_result': {
           const call = calls.find(({ call_id }) => call_id === event.callId);
           if (call && (event.status === 'completed' || event.status === 'error')) call.status = event.status;
+          if (call?.name === descriptionTool && typeof event.description === 'string' &&
+              Buffer.byteLength(event.description) <= 16384) call.description = event.description;
           break;
         }
         case 'final':
@@ -327,7 +355,9 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   const dshCode = typeof completion?.code === 'string' ? completion.code : undefined;
   Object.assign(evidence, { session_id: session ?? null, model_requests: forwarded, docker_exit: code,
     dsh_exit: reportedExit ?? null, dsh_reason: completion?.reason ?? null, dsh_error_code: dshCode ?? null });
-  evidence.usage = usage;
+  evidence.usage = { ...usage,
+    ...(withInput !== usage.requests_with_usage && { requests_with_input: withInput }),
+    ...(withOutput !== usage.requests_with_usage && { requests_with_output: withOutput }) };
   if (nativeSession && archiveSession && !signal.aborted) {
     try {
       await archiveSession(nativeSession);
@@ -336,6 +366,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   }
   const observedCalls = calls.map((call) => ({ ...call, arguments: call.arguments ?? argumentsByCall.get(call.call_id) }));
   evidence.tool_calls = observedCalls;
+  if (material) evidence.material_version = material.version;
   if (timedOut) return { status: 'host_error', code: 'run_timeout', evidence };
   if (processError === 'ENOENT') return { status: 'host_error', code: 'docker_executable_missing', evidence };
   if (code !== 0 && missingVolumeContents && !evidence.access) {

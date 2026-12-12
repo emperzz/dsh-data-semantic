@@ -34,7 +34,7 @@ function birdId(path: string): string | null {
   return !rest.length && directory && filename === `${directory}.sqlite` ? directory : null;
 }
 
-async function withSQLite<T>(action: (sources: SQLiteSources) => Promise<T>): Promise<T> {
+export async function withSQLite<T>(action: (sources: SQLiteSources) => Promise<T>): Promise<T> {
   const temporary = mkdtempSync(join(realpathSync.native(tmpdir()), 'semantic-eval-source-'));
   try {
     return await action(new SQLiteSources(join(temporary, 'source.json'), sqliteWorker));

@@ -7,6 +7,7 @@ import { type EvaluationBatch, type EvaluationBatches, type EvaluationComparison
 import { EvaluationControls, EvaluationError, evaluationRequest as request,
   type EvaluationScreen } from './evaluation-controls.tsx';
 import { Comparison, ExecutionSelect } from './evaluation-comparison.tsx';
+import { AccessLabel, DescriptionReads, DescriptionSummary } from './evaluation-descriptions.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
 import { AccuracyMetrics, RegradeReport, RoundIdentity } from './evaluation-report.tsx';
 
@@ -156,7 +157,8 @@ export function EvaluationPane({ active, renderReplay }: {
     value?.executions.some(e => running(e)) ? runningPollMs : pollMs, []);
   const executionQuery = useEvaluationRead<EvaluationExecutions>(executionsParams, readActive, revision, executionsPoll, access, true);
   const executions = executionQuery?.value?.executions ?? [];
-  const selected = executionId === batchId ? parent : executions.find(e => e.executionId === executionId);
+  const selected = executionId === batchId && parent ? { ...parent, conditions: executions[0]?.conditions } :
+    executions.find(e => e.executionId === executionId);
   const comparing = !!otherId && !!selectedId && screen === 'report';
   const alternative = executions.find(e => e.executionId !== executionId && e.availability === 'available' && e.controlState !== 'preparing');
   const batchParams = useMemo(() => selectedId && !comparing ? { view: 'report', batchId: selectedId,
@@ -332,6 +334,8 @@ function Report({ report, round, criteria, onFilter, expanded, onExpand, detail,
       <div><progress value={published} max={summary.planned || 1} aria-label="已发布评分题数" />
         <p>有 EX {summary.graded} · 未完成 {summary.incomplete} · 基础设施失败 {summary.infrastructure}</p></div>
       {round && <RoundIdentity round={round} />}
+      {'descriptions' in report && report.descriptions && <DescriptionSummary stats={report.descriptions} />}
+      {'batch' in report && report.batch.message && <small role="alert">{report.batch.message}</small>}
       {'mixedVersions' in report && report.mixedVersions && <small>本轮使用了不同版本的答题指令或评分规则。</small>}
       <small>观察时间 {date(report.observedAt)}</small>
     </section>
@@ -368,7 +372,7 @@ function Report({ report, round, criteria, onFilter, expanded, onExpand, detail,
                 <td>{row.difficulty}</td>
                 <td data-outcome={row.verdict ?? row.state}><span>{row.reason.label}</span>
                   <small>EX {row.ex ?? '—'}{row.ex !== row.birdEx && <> · 原版 BIRD EX {row.birdEx ?? '—'}</>}</small></td>
-                <td>{row.predictionSaved ? '已保存' : '未保存'}</td>
+                <td>{row.predictionSaved ? '已保存' : '未保存'}<AccessLabel row={row} /></td>
               </tr>
               {open && <tr><td colSpan={5} className="sw-eval-detail">
                 <div id={detailId}>
@@ -389,6 +393,7 @@ function Evidence({ evidence, onReplay }: { evidence: EvaluationEvidence; onRepl
   const { usage, diagnostic, sessionId } = evidence;
   return <>
     {diagnostic && <p>{diagnostic}</p>}
+    {evidence.descriptions && <DescriptionReads trace={evidence.descriptions} />}
     <p>Token 输入 {count(usage.input)} · 输出 {count(usage.output)}
       {usage.cacheApplicable && <> · 缓存创建 {count(usage.cacheCreation)} · 缓存读取 {count(usage.cacheRead)}</>}</p>
     <p>用量上报 {count(usage.requestsWithUsage)} / {count(usage.requests)} 次请求</p>
@@ -416,6 +421,7 @@ function Question({ detail, onReplay }: { detail: EvaluationQuestion; onReplay: 
     <h5>答题过程与用量</h5>
     <p>含重试合计 · 输入 {count(question.cost.input)} · 输出 {count(question.cost.output)} · 工具 {count(question.cost.tools)} 次 · {elapsed(question.cost.durationMs)}</p>
     <p>答题耗时 {elapsed(answer?.durationMs)}{answer?.startedAt && <> · {date(answer.startedAt)} → {date(answer.endedAt)}</>}</p>
+    {answer?.descriptions && <p>已保存预测 · 尝试 {answer.attempt ?? '未知'}</p>}
     {answer ? <Evidence evidence={answer} onReplay={onReplay} /> : <p>预测尚未保存。</p>}
     <h5>尝试记录</h5>
     {attempts.length ? <ol className="sw-eval-attempts">{attempts.map((attempt) => <li key={attempt.number}>

@@ -4,7 +4,8 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { publishText, snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
 import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
-import { answerContract, canonicalModel, prompt, promptVersion, type DshModelDescriptor } from './model-gateway.ts';
+import { answerContract, canonicalModel, nativePrompt, nativePromptVersion, prompt, promptVersion, type DshModelDescriptor } from './model-gateway.ts';
+import { descriptionBinding } from './descriptions.ts';
 import { birdScorer, scoreRun, scorer, discoverDatabases, writeJson, type ScoreResult, type ScoringVersion } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
 import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion, stageSnapshot,
@@ -24,8 +25,8 @@ type Plan = SnapshotLocation & {
   questions: Question[];
   dataset_total?: number;
   sampled?: true;
-  execution?: { batch_id: string; id: string; original_run: string; source_digest: string;
-    strategy: 'A'; material_version: null };
+  execution?: { batch_id: string; id: string; original_run: string; source_digest: string } &
+    ({ strategy: 'A'; material_version: null } | { strategy: 'B'; material_version: string });
 };
 type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
 type CreateOptions = SourceOptions & { ids: number[];
@@ -183,14 +184,16 @@ export function executionIssue(plan: Plan) {
   try { canonicalModel(plan.model); } catch { return '无法核实 DSH 模型与调用设置。'; }
   if (typeof plan.image.tag !== 'string' || !plan.image.tag || typeof plan.image.id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(plan.image.id)) return '答题镜像身份缺失。';
   const contract = answerContract(plan.prompt.version);
-  if (typeof plan.prompt.version !== 'string' || !plan.prompt.version || !contract || contract.prompt !== plan.prompt.text) return '无法核实策略 A 的答题指令。';
+  const native = plan.execution?.strategy === 'B';
+  if (typeof plan.prompt.version !== 'string' || !plan.prompt.version || !contract || contract.prompt !== plan.prompt.text ||
+      native !== (plan.prompt.version === nativePromptVersion)) return native ? '无法核实策略 B 的答题指令。' : '无法核实策略 A 的答题指令。';
   const expected = plan.scorer.version === birdScorer.version ? birdScorer : scorer;
   if (JSON.stringify(plan.scorer) !== JSON.stringify(expected)) return '评分契约缺失或版本不受支持。';
 }
 
-export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish }: {
+export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, materialVersion }: {
   run: string; original: string; batchId: string; sourceDigest: string; model: DshModelDescriptor; image: Image;
-  files?: BatchFiles; beforePublish?: (plan: Plan) => void;
+  files?: BatchFiles; beforePublish?: (plan: Plan) => void; materialVersion?: string;
 }) {
   original = realpathSync.native(original);
   const source = readPlan(original, files);
@@ -198,12 +201,14 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
     throw new BatchExecutionError('runtime_mismatch', '无法验证原执行的冻结输入和运行契约。');
   }
   const { verifyStable } = await checkedSnapshot(original, source);
+  const native = materialVersion !== undefined;
   const plan: Plan = {
     ...source, created_at: new Date().toISOString(), model: canonicalModel(model), image,
-    prompt: { version: promptVersion, text: prompt }, scorer,
+    prompt: native ? { version: nativePromptVersion, text: nativePrompt } : { version: promptVersion, text: prompt }, scorer,
     execution: { batch_id: batchId, id: basename(run), original_run: original, source_digest: sourceDigest,
-      strategy: 'A', material_version: null },
+      ...(native ? { strategy: 'B', material_version: materialVersion } : { strategy: 'A', material_version: null }) },
   };
+  checkedDescriptions(run, plan);
   if (executionIssue(plan)) throw new BatchExecutionError('runtime_mismatch', '新增执行的运行契约无效。');
   const staging = mkdtempSync(join(dirname(run), '.prepare-'));
   try {
@@ -242,7 +247,8 @@ export function readPlan(run: string, files = batchFiles): Plan {
   if (execution !== undefined && (!isRecord(execution) || execution.id !== basename(run) ||
       typeof execution.batch_id !== 'string' || typeof execution.original_run !== 'string' ||
       resolve(execution.original_run) !== execution.original_run || !validSnapshotVersion(execution.source_digest) ||
-      execution.strategy !== 'A' || execution.material_version !== null)) throw new Error('独立执行绑定无效。');
+      !(execution.strategy === 'A' && execution.material_version === null ||
+        execution.strategy === 'B' && validSnapshotVersion(execution.material_version)))) throw new Error('独立执行绑定无效。');
   scoringQuestions(value.questions);
   if (value.dataset_total !== undefined &&
       (typeof value.dataset_total !== 'number' || !Number.isSafeInteger(value.dataset_total) ||
@@ -257,7 +263,7 @@ export function batchRuntime(run: string) {
 }
 
 export class BatchExecutionError extends Error {
-  readonly code: 'writer_busy' | 'runtime_mismatch' | 'snapshot_mismatch';
+  readonly code: 'writer_busy' | 'runtime_mismatch' | 'snapshot_mismatch' | 'material_mismatch';
   constructor(code: BatchExecutionError['code'], message: string, cause?: unknown) {
     super(message, { cause });
     this.code = code;
@@ -308,8 +314,20 @@ async function checkedSnapshot(run: string, plan: Plan) {
   }
 }
 
+export function checkedDescriptions(run: string, plan: Plan) {
+  if (plan.execution?.strategy !== 'B') return;
+  try {
+    if (basename(dirname(run)) !== 'batches') throw new Error('B 执行目录无效。');
+    return descriptionBinding(dirname(dirname(run)), plan.snapshot, plan.execution.material_version);
+  } catch (error) {
+    throw new BatchExecutionError('material_mismatch', '执行绑定的原生说明缺失或已损坏。', error);
+  }
+}
+
 export async function verifyBatchSnapshot(run: string) {
-  await checkedSnapshot(run, readPlan(run));
+  const plan = readPlan(run);
+  await checkedSnapshot(run, plan);
+  checkedDescriptions(run, plan);
 }
 
 function itemDirectory(run: string, id: number) {
@@ -463,6 +481,7 @@ export async function runBatch(run: string, answerer: Answerer,
         }
       }
       if (result) continue;
+      const descriptions = answer ? undefined : checkedDescriptions(run, plan);
       processed++;
       const path = attemptDirectory(directory, next);
       mkdirSync(path);
@@ -478,7 +497,7 @@ export async function runBatch(run: string, answerer: Answerer,
           const captured = await captureAnswer(question.question, grading, {
             dataset: plan.source.dataset, source: plan.source.databases, score: directory, batch: run,
             ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
-          }, answerer, plan.snapshot, plan.prompt.version);
+          }, answerer, plan.snapshot, plan.prompt.version, descriptions);
           if (!('scoring_submission' in captured)) {
             const { status, code, evidence } = captured;
             const text = 'text' in captured ? captured.text : undefined;

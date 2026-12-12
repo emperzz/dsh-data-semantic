@@ -23,8 +23,9 @@ const cli = async (...args) => JSON.parse((await promisify(execFile)(process.exe
 const api = 'api/semantic-workbench.evaluation';
 const launch = () => chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
 
-async function controlledBirdModel(questions, { outputLimit, truncateId } = {}) {
+async function controlledBirdModel(questions, { outputLimit, truncateId, compareNative } = {}) {
   const counts = new Map();
+  const first = [], pages = [];
   const databases = new Map(questions.map(({ question_id, db_id }) => [question_id, db_id]));
   const errors = [];
   let gate;
@@ -35,14 +36,21 @@ async function controlledBirdModel(questions, { outputLimit, truncateId } = {}) 
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const raw = Buffer.concat(chunks).toString();
-      assert.doesNotMatch(raw, /private evidence|reference SQL|SELECT value FROM sample/u);
+      assert.doesNotMatch(raw, /private evidence|SCORE_ONLY|reference SQL|SELECT value FROM sample/u);
       const { messages, tools, max_tokens, max_completion_tokens } = JSON.parse(raw);
       if (outputLimit) assert.equal(max_tokens ?? max_completion_tokens, outputLimit);
-      assert.deepEqual(tools.map(({ function: tool }) => tool.name).sort(),
-        ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite', 'submit_answer']);
+      const names = tools.map(({ function: tool }) => tool.name).sort();
+      const native = compareNative && names.includes('read_database_description');
+      assert.deepEqual(names, ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite',
+        ...(native ? ['read_database_description'] : []), 'submit_answer']);
       const questionId = Number(messages[1].content.split(' ').at(-1));
       counts.set(questionId, (counts.get(questionId) ?? 0) + 1);
       const step = (messages.length - 2) / 2;
+      if (compareNative && !step) {
+        first.push({ names, system: messages[0].content, user: messages[1].content });
+        assert.doesNotMatch(raw, /ONLY_IN_CSV|wrong-source|SCORE_ONLY/);
+      }
+      if (!native) assert.doesNotMatch(raw, /ONLY_IN_CSV|SCORE_ONLY/);
       if (step === 0 && gate && (gate.questionId === undefined || gate.questionId === questionId)) {
         const waiting = gate;
         gate = undefined;
@@ -60,19 +68,39 @@ async function controlledBirdModel(questions, { outputLimit, truncateId } = {}) 
         function: { name, arguments: JSON.stringify(args) } }] });
       const db = databases.get(questionId);
       assert.ok(db);
-      const sql = 'SELECT DISTINCT value FROM sample';
+      const wrong = compareNative && (native ? questionId === 1 : questionId === 37);
+      const sql = wrong ? 'SELECT DISTINCT value + 7 FROM sample' : 'SELECT DISTINCT value FROM sample';
       let delta;
       if (step === 0) delta = tool('list_sqlite_databases', {});
-      if (step === 1) {
-        const latest = JSON.parse(messages.at(-1).content);
-        assert.equal(latest.databases.length, 11);
-        const database = latest.databases.find(({ path }) => path === db + '/' + db + '.sqlite');
-        delta = tool('query_sqlite', { database_id: database.id, sql });
-      }
-      if (step === 2) {
-        const latest = JSON.parse(messages.at(-1).content);
-        assert.deepEqual(latest.rows, [[Number(db.slice(2))]]);
-        delta = tool('submit_answer', { query_ref: latest.query_ref });
+      if (step > 0) {
+        const listed = JSON.parse(messages[3].content);
+        assert.equal(listed.databases.length, 11);
+        const id = name => listed.databases.find(({ path }) => path === name + '/' + name + '.sqlite').id;
+        const scopes = !native || questionId === 2 ? [] : questionId === 37 ? [
+          [{ database_id: 'unknown', table: 'sample' }, 'invalid'],
+          [{ database_id: id('db1'), table: 'sample', column: 'value' }, 'ok'],
+          [{ database_id: id('db0'), table: 'samples' }, 'ok'],
+          [{ database_id: id('db0'), table: 'samples', cursor: 8 }, 'ok'],
+          [{ database_id: id('db0'), table: 'sample', column: 'value' }, 'ok'],
+        ] : [[{ database_id: id('db10'), table: 'sample' }, 'unavailable']];
+        if (step > 1 && step <= scopes.length + 1) {
+          const page = JSON.parse(messages.at(-1).content);
+          assert.equal(page.status, scopes[step - 2][1]);
+          if (questionId === 37 && step === 4) assert.equal(page.next_cursor, 8);
+          pages.push(page);
+        }
+        const tryDocumentRef = native && questionId === 37;
+        const queryStep = scopes.length + (tryDocumentRef ? 2 : 1);
+        if (step <= scopes.length) delta = tool('read_database_description', scopes[step - 1][0]);
+        else if (step < queryStep) delta = tool('submit_answer', { query_ref: 'synthetic-' + scopes.length });
+        else if (step === queryStep) {
+          if (tryDocumentRef) assert.match(messages.at(-1).content, /successful query_ref/);
+          delta = tool('query_sqlite', { database_id: id(db), sql });
+        } else if (step === queryStep + 1) {
+          const latest = JSON.parse(messages.at(-1).content);
+          assert.deepEqual(latest.rows, [[Number(db.slice(2)) + (wrong ? 7 : 0)]]);
+          delta = tool('submit_answer', { query_ref: latest.query_ref });
+        }
       }
       assert.ok(delta);
       const event = (data, finish_reason) => JSON.stringify({ id: 'synthetic-turn', model: 'synthetic',
@@ -88,7 +116,7 @@ async function controlledBirdModel(questions, { outputLimit, truncateId } = {}) 
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  return { baseURL: 'http://127.0.0.1:' + server.address().port, counts, errors,
+  return { baseURL: 'http://127.0.0.1:' + server.address().port, counts, errors, first, pages,
     hold(questionId) {
       const arrived = Promise.withResolvers();
       const release = Promise.withResolvers();
@@ -145,9 +173,9 @@ async function configureBirdModel(home, { baseURL }, maxTokens = 8192) {
   await writeFile(join(home, '.credentials.yaml'), 'version: 1\nrefs:\n  BIRD_FIXTURE_API_KEY: locked-bird-test-key\n');
 }
 
-async function managedBirdHost(t, fixture, questions) {
+async function managedBirdHost(t, fixture, questions, options) {
   await writeFile(fixture.dataset, JSON.stringify(questions));
-  const model = await controlledBirdModel(questions);
+  const model = await controlledBirdModel(questions, options);
   t.after(() => model.stop());
   const { home, start } = await hostFixture(t);
   await configureBirdModel(home, model);
@@ -456,6 +484,166 @@ test('locked DSH A/A adds a frozen execution, compares both sessions and restore
     assert.deepEqual(model.errors, []);
   } catch (error) {
     throw new Error(String(error) + '\n' + await view.innerText() + '\n' + model.errors.map(String).join('\n'), { cause: error });
+  } finally {
+    await browser.close();
+    await host.stop();
+  }
+});
+
+test('locked DSH A/B previews native CSV, isolates both contracts and replays visible descriptions after refresh', { timeout: 300_000 }, async t => {
+  const image = await localAnswerImage().catch(() => undefined);
+  if (!image) return t.skip('Local locked BIRD image unavailable');
+  const f = await birdFixture(t);
+  const questions = JSON.parse(await readFile(f.dataset, 'utf8'));
+  questions[0].evidence = 'private evidence SCORE_ONLY';
+  questions[1].db_id = 'db1';
+  questions.push({ ...questions[1], question_id: 2, question: 'Direct answer for 2', db_id: 'db2' });
+  const cols = Array.from({ length: 10 }, (_, i) => 'c' + i);
+  const db = new DatabaseSync(join(f.dbRoot, 'db0', 'db0.sqlite'));
+  db.exec('CREATE TABLE samples (' + cols.join(',') + ')');
+  db.close();
+  const csv = async (name, table, data) => {
+    const dir = join(f.dbRoot, name, 'database_description');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, table + '.csv'), 'original_column_name,column_name,column_description,data_format,value_description\n' + data);
+  };
+  const { start, model, runRoot } = await managedBirdHost(t, f, questions, { compareNative: true });
+  const host = start(0);
+  const browser = await launch();
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 1000 } });
+  const url = await host.ready;
+  let view = await openEvaluation(page, url);
+  const button = name => view.getByRole('button', { name, exact: true });
+  const launchModel = async () => {
+    await button('启动模型答题').click();
+    await button('确认启动').click();
+    await view.getByText(/^(已完成|已结束，有基础设施失败|运行受阻)$/u).first().waitFor({ timeout: 100_000 });
+    assert.equal(model.errors.length, 0, model.errors.map(String).join('\n'));
+    assert.ok(await view.getByText('已完成', { exact: true }).isVisible());
+  };
+  try {
+    await button('运行模型').click();
+    await view.getByLabel('数据集', { exact: true }).selectOption('dev');
+    await view.getByLabel('模型', { exact: true }).selectOption('synthetic');
+    await view.getByLabel('题号', { exact: true }).fill('37,1,2');
+    await button('预检').click();
+    await button('创建批次').click();
+    await launchModel();
+    const batchId = await view.getByLabel('评测批次').inputValue();
+    await button('查看结果').click();
+    await view.getByLabel('评测批次').selectOption(batchId);
+    await button('预检执行 B').click();
+    const preview = view.getByRole('region', { name: 'B 执行预检' });
+    await preview.getByText(/没有有效说明/).waitFor({ timeout: 25000 });
+    assert.equal(await button('确认新增 B').isDisabled(), true);
+    await csv('db0', 'sample', 'value,,code,integer,0 means GREEN_ONLY_IN_CSV');
+    await csv('db1', 'sample', 'value,,code,integer,1 means RED_ONLY_IN_CSV');
+    await csv('db0', 'samples', cols.map(c => c + ',,a number,,').join('\n'));
+    await button('预检执行 B').click();
+    await view.getByText(/库 2 \/ 11.*表 3 \/ 12.*列 12 \/ 21/).waitFor({ timeout: 25000 });
+    await preview.getByText(/导入诊断/).click();
+    await preview.getByText(/缺少说明文件/).first().waitFor();
+    const evidence = process.env.SEMANTIC_EVAL_EVIDENCE_DIR;
+    if (evidence) {
+      await mkdir(evidence, { recursive: true });
+      await preview.screenshot({ path: join(evidence, 'bird-ab-preview.png'), animations: 'disabled' });
+    }
+    await preview.getByText(/运行条件 · 差异项/).click();
+    await preview.getByRole('cell', { name: 'bird-sqlite-v5-native-v1', exact: true }).waitFor();
+    await button('确认新增 B').click();
+    await view.getByText('待启动', { exact: true }).waitFor({ timeout: 25000 });
+    const executionId = await view.getByLabel('评测执行').inputValue();
+    assert.match(executionId, /^exec-/);
+    assert.deepEqual([...model.counts], [[37, 3], [1, 3], [2, 3]]);
+    await csv('db0', 'sample', 'value,,wrong-source,,');
+    await launchModel();
+    assert.equal(model.first.length, 6);
+    for (let i = 0; i < 3; i++) {
+      const [a, b] = [model.first[i], model.first[i + 3]];
+      assert.equal(a.user, questions[i].question);
+      assert.equal(b.user, a.user);
+      assert.ok(b.system.startsWith(a.system + '\n'));
+      assert.deepEqual(b.names, [...a.names, 'read_database_description'].sort());
+    }
+    const answer = async id => JSON.parse(await readFile(join(runRoot, 'batches', id, 'questions', '37', 'answer.json'), 'utf8'));
+    const a = await answer(batchId), b = await answer(executionId);
+    assert.equal(a.evidence.access.unreadable.native_descriptions, 1);
+    assert.equal(b.evidence.access.descriptions_read_only, true);
+    for (const data of [a, b]) {
+      const { unreadable } = data.evidence.access;
+      assert.ok(unreadable.csv_descriptions >= 11 && unreadable.dataset && unreadable.reference_sql && unreadable.scoring_files);
+      assert.equal(data.evidence.dsh_session_archived, true);
+    }
+    const reads = b.evidence.tool_calls.filter(c => c.name === 'read_database_description');
+    assert.deepEqual(b.evidence.tool_calls.filter(c => c.name === 'submit_answer').map(c => c.status), ['error', 'completed']);
+    assert.equal(reads.length, 5);
+    assert.deepEqual(reads.map(c => JSON.parse(c.description)), model.pages.slice(0, 5));
+    assert.ok(reads.every(c => c.delivered), JSON.stringify(reads));
+    assert.match(reads[1].description, /RED_ONLY_IN_CSV/);
+    assert.match(reads[4].description, /GREEN_ONLY_IN_CSV/);
+    await button('查看结果').click();
+    await view.getByLabel('评测执行').selectOption(batchId);
+    await button('比较执行').click();
+    const table = view.getByRole('table', { name: '逐题比较' });
+    const right = view.getByRole('region', { name: '右侧详情' });
+    await view.getByText(/实际查阅 1 \/ 3/).waitFor();
+    const costs = view.getByRole('table', { name: '配对成本' });
+    assert.deepEqual(await costs.getByRole('row', { name: /工具调用/ }).getByRole('cell').allTextContents(), ['3', '3', '1']);
+    await button('仅左对 1').click();
+    await table.getByRole('button', { name: /#1$/ }).click();
+    await right.getByText(/无说明/).first().waitFor();
+    await button('仅右对 1').click();
+    await table.getByRole('button', { name: /#37/ }).click();
+    await right.getByText('0 means GREEN_ONLY_IN_CSV', { exact: true }).waitFor();
+    await right.getByText('db0/database_description/sample.csv · 记录 2', { exact: true }).waitFor();
+    await right.getByRole('button', { name: '打开原生会话' }).click();
+    const dialog = page.getByRole('dialog', { name: 'DSH 答题会话' });
+    await dialog.getByRole('tab', { name: '轨迹' }).click();
+    const trajectory = dialog.getByRole('tabpanel', { name: '轨迹' });
+    const toolRows = trajectory.getByRole('row', { name: /read_database_description/ });
+    await toolRows.first().waitFor();
+    const results = [];
+    for (const row of await toolRows.all()) {
+      await row.click();
+      await trajectory.getByRole('tab', { name: 'Result', exact: true }).click();
+      const result = trajectory.getByRole('tabpanel', { name: 'Result' });
+      await result.getByText(/version/).first().waitFor();
+      if ((await result.innerText()).includes('sample.csv')) {
+        // DSH renders a collapsed array, then a collapsed record inside it.
+        for (let level = 0; level < 2; level++) {
+          const expand = result.locator('[data-json-expander][aria-expanded="false"]').first();
+          if (await expand.count()) await expand.click();
+        }
+      }
+      results.push(await result.innerText());
+    }
+    assert.match(results.join('\n'), /GREEN_ONLY_IN_CSV/);
+    assert.match(results.join('\n'), /RED_ONLY_IN_CSV/);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    if (evidence) {
+      await page.setViewportSize({ width: 1440, height: 3400 });
+      await view.getByRole('region', { name: '执行比较' }).screenshot({ path: join(evidence, 'bird-ab.png'), animations: 'disabled' });
+    }
+    await page.setViewportSize({ width: 390, height: 850 });
+    await page.waitForFunction(() => {
+      const pane = document.querySelector('.sw-evaluation').closest('.sw-pane');
+      return pane.scrollWidth <= pane.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+    });
+    await page.setViewportSize({ width: 1440, height: 960 });
+    view = await openEvaluation(page, url, false);
+    await button('查看结果').click();
+    await view.getByLabel('评测批次').selectOption(batchId);
+    await view.getByLabel('评测执行').selectOption(executionId);
+    await view.getByRole('table', { name: '逐题结果' }).getByRole('button', { name: /#37/ }).click();
+    await view.getByText('0 means GREEN_ONLY_IN_CSV', { exact: true }).waitFor();
+    assert.doesNotMatch(await view.innerText(), /wrong-source|SCORE_ONLY/);
+    t.diagnostic(JSON.stringify({ image: image.id, material: b.evidence.material_version, counts: [...model.counts],
+      evidence: JSON.parse(reads.at(-1).description), sessions: [a.evidence.session_id, b.evidence.session_id] }));
+  } catch (error) {
+    const dialog = page.getByRole('dialog', { name: 'DSH 答题会话' });
+    const visible = await dialog.isVisible() ? dialog : view;
+    throw new Error(String(error) + '\n' + await visible.innerText() + '\n' + model.errors.map(String).join('\n'), { cause: error });
   } finally {
     await browser.close();
     await host.stop();

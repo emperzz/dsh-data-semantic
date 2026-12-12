@@ -66,9 +66,20 @@
 .sw-eval-pairs { display: grid; gap: 12px; font-variant-numeric: tabular-nums; }
 .sw-eval-pairs > *, .sw-eval-comparison > section { min-width: 0; }
 .sw-eval-pairs summary { cursor: pointer; color: var(--sw-accent); }
+.sw-eval-confirm, .sw-eval-access { min-width: 0; overflow-wrap: anywhere; }
+.sw-eval-confirm summary, .sw-eval-access summary { cursor: pointer; color: var(--sw-accent); }
+.sw-eval-confirm .sw-eval-table th { width: auto; }
+.sw-eval-diagnostics { max-height: 13rem; overflow: auto; padding-inline-start: 1.25rem; }
+.sw-eval-access { border-top: 1px solid var(--sw-border); padding-top: 8px; margin-block: 6px; }
+.sw-eval-progress .sw-eval-access { grid-column: 1 / -1; }
+.sw-eval-access pre { max-height: 18rem; overflow: auto; }
+.sw-eval-access small { color: var(--sw-muted); }
+.sw-eval-description { padding: 8px 10px; margin-top: 6px; border-inline-start: 2px solid var(--sw-accent); }
+.sw-eval-description code { margin-left: 8px; color: var(--sw-muted); }
+.sw-eval-description p { white-space: pre-wrap; }
 .sw-eval-pairs .sw-eval-table th:is(:nth-child(3), :last-child) { width: auto; }
 .sw-eval-pairs .sw-eval-detail .sw-eval-comparison .sw-eval-comparison { grid-template-columns: minmax(0, 1fr); }
-.sw-eval-side { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--sw-border); border-radius: var(--sw-radius-sm); }
+.sw-eval-side { display: grid; gap: 6px; align-content: start; padding: 12px; border: 1px solid var(--sw-border); border-radius: var(--sw-radius-sm); }
 .sw-eval-side h4 { overflow-wrap: anywhere; }
 .sw-eval-side small, .sw-eval-side dt { color: var(--sw-muted); }
 .sw-eval-side dl { margin: 4px 0 0; font-size: .875rem; }

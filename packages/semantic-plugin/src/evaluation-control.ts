@@ -17,6 +17,10 @@ export type PreviewInput = EvaluationPair & { questionIds: number[] };
 export type SamplingAllocation = { scope: string; settingsRevision: number; previous: string | null;
   assigned: number; order?: number[] };
 export type PreviewData = PreviewInput & { source: BatchSource; model: DshModelDescriptor; sampling?: SamplingAllocation };
+export type DescriptionTicket = {
+  batchId: string; sourceDigest: string; version: string; usable: boolean;
+  model: DshModelDescriptor; image: { id: string; tag: string };
+};
 export type EvaluationAction = 'create' | 'add-execution' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
 export type JobState = 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'interrupted';
 export type BatchState = 'preparing' | 'ready' | 'prepare_failed' | 'queued' | 'running' | 'pause_requested' |
@@ -42,6 +46,11 @@ export const messages = {
   writer_busy: 'CLI 或另一进程正在写入此批次。等待写入结束后继续。',
   runtime_mismatch: '当前模型、指令或评分版本与批次计划不符。请恢复原配置和版本后继续。',
   snapshot_mismatch: '批次 SQLite 快照缺失或与计划不符。请恢复原位快照。',
+  material_mismatch: '执行绑定的原生说明缺失或已损坏，请恢复原版本后继续。',
+  material_source: '请核对已登记的候选库、批次快照和原生说明目录，确保数据库内容与批次一致。',
+  material_publish: '原生说明发布或校验失败，请检查运行目录中的资料版本与写入权限。',
+  material_stale: '原生说明、候选库或运行条件已变化，请重新预检 B。',
+  material_empty: '没有可用的原生说明，无法新增 B。',
   snapshot_volume_unavailable: '无法准备 Docker 本地答题快照。请检查 Docker Linux 引擎、卷和剩余空间后继续。',
   model_unavailable: '所选模型凭据不可用，请检查该模型的宿主凭据配置。',
   orphan_unconfirmed: '无法确认原答题容器已停止，请检查宿主 Docker 后继续。',
@@ -169,6 +178,10 @@ export class EvaluationControl {
   }
 
   issuePreview(data: PreviewData) {
+    return { ...this.savePreview(data), planned: data.questionIds.length, candidateDatabases: data.source.files.length };
+  }
+
+  savePreview(data: PreviewData | DescriptionTicket) {
     const previewId = randomUUID();
     const now = Date.now();
     const expires = now + 10 * 60 * 1000;
@@ -176,13 +189,28 @@ export class EvaluationControl {
       this.db.prepare('DELETE FROM previews WHERE expires <= ?').run(now);
       this.db.prepare('INSERT INTO previews VALUES (?, ?, ?)').run(previewId, JSON.stringify(data), expires);
     });
-    return { previewId, planned: data.questionIds.length, candidateDatabases: data.source.files.length, expiresAt: new Date(expires).toISOString() };
+    return { previewId, expiresAt: new Date(expires).toISOString() };
+  }
+
+  private storedPreview(id: string): PreviewData | DescriptionTicket {
+    const row = this.db.prepare('SELECT * FROM previews WHERE id = ?').get(id) as PreviewRecord | undefined;
+    if (!row || row.expires <= Date.now()) throw new EvaluationError('preview_expired', 409);
+    return JSON.parse(row.data);
   }
 
   preview(id: string) {
-    const row = this.db.prepare('SELECT * FROM previews WHERE id = ?').get(id) as PreviewRecord | undefined;
-    if (!row || row.expires <= Date.now()) throw new EvaluationError('preview_expired', 409);
-    return JSON.parse(row.data) as PreviewData;
+    const data = this.storedPreview(id);
+    if (!('questionIds' in data)) throw new EvaluationError('invalid_request', 400);
+    return data;
+  }
+
+  descriptionTicket(id: string, batchId: string, sourceDigest: string) {
+    const data = this.storedPreview(id);
+    if (!('version' in data) || data.batchId !== batchId || data.sourceDigest !== sourceDigest) {
+      throw new EvaluationError('material_stale', 409);
+    }
+    if (!data.usable) throw new EvaluationError('material_empty');
+    return data;
   }
 
   replay(requestId: string, input: string) {

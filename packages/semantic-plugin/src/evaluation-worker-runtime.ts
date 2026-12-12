@@ -3,17 +3,18 @@ import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import { BatchExecutionError, batchRuntime, createBatch, createExecution, planDigest, inspectBatchSource, inspectRoundSource, publishedGrades, readPlan, reconcilePublishedAttempts,
-  readBatch, regradeBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
+  executionIssue, readBatch, regradeBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
+import { DescriptionSourceChanged, inspectDescriptions, publishDescriptions } from '../../semantic-eval/src/descriptions.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { birdScorer, configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { isSnapshotCheckCode } from '../../semantic-eval/src/report.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
 import { managedEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
-import { checkedPlan, evaluationRegistry, registeredFiles } from './evaluation-host.ts';
+import { checkedPlan, descriptionConditions, evaluationRegistry, registeredFiles } from './evaluation-host.ts';
 import { finishPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationControl, EvaluationError, verifyPreview, type BatchState, type EvaluationCode, type JobRecord, type JobState,
-  type PreviewData } from './evaluation-control.ts';
+  type DescriptionTicket, type PreviewData } from './evaluation-control.ts';
 import { requestAnswer, resolveDshModel } from './evaluation-answer-rpc.ts';
 import type { EvaluationReadRequest } from './evaluation-jobs.ts';
 import { EvaluationRounds, roundScope } from './evaluation-rounds.ts';
@@ -63,8 +64,42 @@ export function serveEvaluationWorker({
     });
   }
 
+  async function descriptions({ batchId, original, previewId }: { batchId: string; original: string; previewId?: string }) {
+    const current = config();
+    const entry = originalEntry(batchId, original);
+    const plan = checkedPlan(entry, registeredFiles(entry));
+    if (executionIssue(plan)) throw new EvaluationError('unverified_execution');
+    const sourceDigest = planDigest(plan);
+    const dataset = [...current.datasets.values()].find(d => relative(d.dbRoot, plan.source.databases) === '');
+    if (!dataset) throw new EvaluationError('material_source');
+    const reference = [...current.models.values()].find(m => matchesModelReference(m.descriptor, plan.model));
+    if (!reference) throw new EvaluationError('execution_model');
+    const model = await resolveModel(reference);
+    const local = await image().catch(() => { throw new EvaluationError('image_unavailable'); });
+    if (previewId) {
+      const ticket = control.descriptionTicket(previewId, batchId, sourceDigest);
+      if (JSON.stringify(ticket.model) !== JSON.stringify(model) || ticket.image.id !== local.id) {
+        throw new EvaluationError('material_stale', 409);
+      }
+      await publishDescriptions(root, dataset.dbRoot, plan.snapshot, ticket.version).catch(error => {
+        if (error instanceof DescriptionSourceChanged) throw new EvaluationError('material_stale', 409);
+        throw new EvaluationError('material_publish');
+      });
+      return { version: ticket.version };
+    }
+    await verifyBatchSnapshot(entry.path).catch(() => { throw new EvaluationError('snapshot_mismatch'); });
+    const { preview } = await inspectDescriptions(dataset.dbRoot, plan.snapshot)
+      .catch(() => { throw new EvaluationError('material_source'); });
+    const ticket = control.savePreview({ batchId, sourceDigest, version: preview.version,
+      usable: preview.coverage.columns[0] > 0, model, image: local });
+    return { ...preview, ...ticket, conditions: descriptionConditions(plan, model, local, preview.version) };
+  }
+
   async function read({ id, input, kind }: EvaluationReadRequest) {
     try {
+      if (kind === 'preview-descriptions' || kind === 'publish-descriptions') {
+        return port.postMessage({ kind: 'read', id, data: await descriptions(input) });
+      }
       const current = config();
       const dataset = current.datasets.get(input.datasetId);
       const model = current.models.get(input.modelId);
@@ -108,7 +143,6 @@ export function serveEvaluationWorker({
   }
 
   async function prepare(job: JobRecord) {
-    let data = JSON.parse(job.input) as PreviewData;
     const localImage = await image().catch(() => { throw new EvaluationError('image_unavailable'); });
     const current = config();
     const parent = join(root, 'batches');
@@ -121,7 +155,13 @@ export function serveEvaluationWorker({
       const model = current.models.get(batch.model_id);
       if (!model || !matchesModelReference(model.descriptor, JSON.parse(batch.model))) throw new EvaluationError('runtime_mismatch');
       const descriptor = await resolveModel(model);
+      const ticket = JSON.parse(job.input) as Partial<DescriptionTicket>;
+      if (ticket.version && (ticket.batchId !== link.batch_id || ticket.sourceDigest !== link.source_digest ||
+          ticket.image?.id !== localImage.id || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
+        throw new EvaluationError('material_stale');
+      }
       await createExecution({ run: join(parent, batch.id), original: entry.path, batchId: link.batch_id,
+        materialVersion: ticket.version,
         sourceDigest: link.source_digest, model: descriptor, image: localImage, files: registeredFiles(entry),
         beforePublish: plan => control.transaction(() => {
           control.db.prepare('UPDATE batches SET model = ? WHERE id = ?').run(JSON.stringify(plan.model), batch.id);
@@ -130,6 +170,7 @@ export function serveEvaluationWorker({
       });
       return;
     }
+    let data = JSON.parse(job.input) as PreviewData;
     if (data.sampling) {
       const dataset = current.datasets.get(data.datasetId);
       const model = current.models.get(data.modelId);
@@ -241,7 +282,7 @@ export function serveEvaluationWorker({
           return { status: 'host_error', code: blocked, evidence: {} };
         }
         if (outcome.status === 'host_error' && (outcome.code === 'runtime_mismatch' || outcome.code === 'model_unavailable' ||
-            outcome.code === 'snapshot_volume_unavailable' || isSnapshotCheckCode(outcome.code))) {
+            outcome.code === 'snapshot_volume_unavailable' || outcome.code === 'material_mismatch' || isSnapshotCheckCode(outcome.code))) {
           blocked = outcome.code;
         }
         if (outcome.status === 'model_error' && ['AUTH', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID'].includes(outcome.code)) {

@@ -3,24 +3,26 @@ import type { ScoringQuestion, Submission } from './bird.ts';
 import { promptVersion } from './model-gateway.ts';
 import { scoreRun, validateAnswerSql, type Discovery } from './run.ts';
 import type { SnapshotFile } from './snapshot.ts';
+import type { DescriptionBinding } from '../headless/descriptions.ts';
 import { observedSuccessfulQuery } from './telemetry.ts';
 
 export const snapshotMount = '/databases';
 export type Candidate = { id: string; path: string };
 export type AnswerInput = { question: string; snapshot: string; snapshotFiles: readonly SnapshotFile[]; paths: Candidate[];
-  privatePaths: Record<string, string>; promptVersion?: string };
+  privatePaths: Record<string, string>; promptVersion?: string; descriptions?: DescriptionBinding };
 export type AnswerOutcome = { evidence: Record<string, unknown> } & (
   { status: 'completed'; text: string; submission?: Submission | null } | { status: 'host_error' | 'model_error'; code: string }
 );
 export type Answerer = (input: AnswerInput) => Promise<AnswerOutcome>;
 
 export async function captureAnswer(question: string, grading: Discovery, privatePaths: AnswerInput['privatePaths'], answer: Answerer,
-  snapshotFiles: readonly SnapshotFile[], version = promptVersion) {
+  snapshotFiles: readonly SnapshotFile[], version = promptVersion, descriptions?: DescriptionBinding) {
   const mapping = grading.databases.map(({ path, database_id }) => ({ path, scoring_database_id: database_id,
     answer_database_id: sqliteDiscoveryId({ kind: 'directory', path: snapshotMount }, path) }));
   const started_at = new Date().toISOString();
   const start = performance.now();
   const outcome = await answer({ question, snapshot: grading.db_root, snapshotFiles, privatePaths, promptVersion: version,
+    ...(descriptions && { descriptions }),
     paths: mapping.map(({ path, answer_database_id }) => ({ path, id: answer_database_id })) });
   const record = () => ({ started_at, ended_at: new Date().toISOString(), duration_ms: Math.round(performance.now() - start),
     prompt_version: version, mapping });

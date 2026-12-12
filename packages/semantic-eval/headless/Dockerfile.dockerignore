@@ -9,4 +9,5 @@
 !packages/semantic-plugin/src/sqlite-host.ts
 !packages/semantic-eval/headless/*.mjs
 !packages/semantic-eval/headless/sqlite.ts
+!packages/semantic-eval/headless/descriptions.ts
 !packages/semantic-eval/headless/query-reference.ts

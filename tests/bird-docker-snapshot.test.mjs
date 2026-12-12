@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -10,6 +10,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runSnapshotCheck } from '../packages/semantic-eval/src/docker-snapshot.ts';
 import { answerInContainer, identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../packages/semantic-eval/src/container.ts';
 import { captureAnswer } from '../packages/semantic-eval/src/single.ts';
+import { DshModelBindingError } from '../packages/semantic-eval/src/dsh-model.ts';
+import { inspectDescriptions, publishDescriptions } from '../packages/semantic-eval/src/descriptions.ts';
+import { nativePromptVersion } from '../packages/semantic-eval/src/model-gateway.ts';
 import { birdDatabases, fingerprintSnapshot, snapshotVersion } from '../packages/semantic-eval/src/snapshot.ts';
 import { birdFixture } from './support/bird-evaluation-fixture.mjs';
 
@@ -63,7 +66,7 @@ test('Docker accepts one complete copy per BIRD snapshot version', {
 }, async (t) => {
   const { prepareDockerSnapshot, dockerSnapshotMount, dockerSnapshotSubpath, dockerSnapshotVolumeName } =
     await import('../packages/semantic-eval/src/docker-snapshot.ts');
-  const { dbRoot, dataset, run, model } = await birdFixture(t);
+  const { dbRoot, dataset, run, model, directory } = await birdFixture(t);
   const database = join(dbRoot, 'db0', 'db0.sqlite');
   function setValue(value) {
     const db = new DatabaseSync(database);
@@ -128,6 +131,31 @@ test('Docker accepts one complete copy per BIRD snapshot version', {
     assert.equal(requests, 1, JSON.stringify(captured));
     assert.equal(captured.evidence.snapshot_volume.reused, true);
     assert.equal(captured.text, 'done');
+  });
+  await t.test('a successful document lookup stays undelivered if the next DSH route fails before sending', async t => {
+    const source = join(dbRoot, 'db0', 'database_description');
+    await mkdir(source);
+    await writeFile(join(source, 'sample.csv'),
+      'original_column_name,column_name,column_description,data_format,value_description\nvalue,,color,,');
+    const { preview, material } = await inspectDescriptions(dbRoot, manifest);
+    const binding = await publishDescriptions(directory, dbRoot, manifest, preview.version);
+    const args = JSON.stringify({ database_id: material.databases[0].id, table: 'sample' });
+    async function* stream({ messages }) {
+      if (messages.some(m => m.role === 'tool')) throw new DshModelBindingError('model_unavailable');
+      const call = { id: 'read-1', name: 'read_database_description' };
+      yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+      yield { type: 'tool-call-delta', index: 0, ...call, argumentsDelta: args };
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', ...call, arguments: args } };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    }
+    const target = await identifyAnswerContainer(image.id);
+    t.after(() => retireAnswerContainer(target));
+    const result = await captureAnswer('Read the sample description.', grading, { dataset, source: dbRoot, score: run },
+      input => answerInContainer(input, model, stream, target, new AbortController().signal), manifest, nativePromptVersion, binding);
+    assert.equal(result.code, 'model_unavailable');
+    const [call] = result.evidence.tool_calls;
+    assert.equal(JSON.parse(call.description).status, 'ok');
+    assert.equal(call.delivered, false);
   });
   await docker('volume', 'rm', first.value.name);
   // A volume removed between preparation and answer create can be recreated empty by Docker.

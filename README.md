@@ -112,7 +112,7 @@ npm run dev
 从仓库根目录构建答题镜像。需要 Docker 26.0 或更新版本的 CLI 和 Linux 容器引擎，用于挂载[命名卷子路径](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)。Windows 可使用 Docker Desktop 的 Linux 容器模式。
 
 ~~~powershell
-docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-dsh-session -f packages/semantic-eval/headless/Dockerfile .
+docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v1 -f packages/semantic-eval/headless/Dockerfile .
 ~~~
 
 评测运行目录使用操作者私有的本地磁盘，宿主重启后继续使用原目录。每个已发布的候选库内容版本占用一套 11 个 SQLite 文件，位于 `snapshots/<版本 ID>/databases/`。同一版本的管理批次共用这套文件，更新源库后创建的批次会引用新版本。
@@ -125,9 +125,20 @@ docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-dsh-session -f packages/semant
 
 选择已有批次后，在「查看结果」或「运行模型」点击「新增执行 A」并确认。补跑复用原题单与快照，按原模型路由的当前设置创建。选中补跑并确认启动后才会答题。通过「评测执行」切换要控制或重评的执行。回到「查看结果」点击「比较执行」，选择左右两次执行与评分口径，按「仅左对」或「仅右对」筛选并展开题目，可查看各自的 SQL、用量与原生会话。整轮报告仍使用原执行。补跑的 CLI 输入目录为 `runRoot/batches/<执行 ID>`，需保留对应的原批次目录。
 
+#### 在已有批次对照原生说明
+
+1. 在已登记的候选库目录中保留 `<db_id>/database_description/<table>.csv`，确认 SQLite 文件仍与批次相同。上面的镜像同时支持 A 和 B。旧批次续跑需保留其原镜像。要控制镜像差异，可用新镜像新增一次 A。
+2. 在「查看结果」选择具体批次和要比较的 A，点击「预检执行 B」。核对有效覆盖、导入诊断和运行条件。有有效说明时可「确认新增 B」。预检过期或源文件有变化时重新预检。
+3. 等待 B 显示「待启动」，选择「启动模型答题」并确认。模型可以按需调用 `read_database_description`，也可以直接查询。预检和创建不会发起答题请求。
+4. 回到「查看结果」，选中 A 后点击「比较执行」，右侧选 B。用「仅右对」找改善题，用「仅左对」找退化题。展开题号查看本次尝试的说明原文、来源和分页，或「打开原生会话」查看轨迹。在「双方均正确的配对成本」中核对两侧都答对的题目用量。
+
+宿主将资料单独保存到 `runRoot/descriptions/<版本 ID>/`。Docker Linux 引擎须能只读挂载其中的 `material.json`。原始 CSV 不进容器。已绑定版本损坏时从备份恢复该版本，后续源文件变更可通过重新预检创建新的 B。
+
+#### 离线重评与备份
+
 进入「离线重评」可使用当次受理时已保存的预测及批次绑定的快照，查看独立结果。选择「重评并修正历史错题」可将新版判定发布到查看结果，原版 BIRD EX 和原判分文件供核对。该操作可用于管理批次及已登记的外部批次。工作台管理批次的 CLI 输入路径为 `runRoot/batches/<批次 ID>`。[离线查看、导出和重评 BIRD 批次](#离线查看导出和重评-bird-批次)
 
-备份评测时先停止宿主，再备份登记文件及整个 `runRoot`。其中 `batches/` 保存批次与逐题记录，`snapshots/` 保存共享清单及数据库，`regrades/` 保存独立重评，`control.sqlite` 保存每批题数、轮次和题目归属、作业与回执。SQLite 发现 ID 绑定规范路径，恢复时使用原来的绝对路径。单独登记的外部批次需备份各自的原始目录，包括自带的 `snapshot/`。
+备份评测时先停止宿主，再备份登记文件及整个 `runRoot`。其中 `batches/` 保存批次与逐题记录，`snapshots/` 保存共享清单及数据库，`descriptions/` 保存 B 的冻结资料，`regrades/` 保存独立重评，`control.sqlite` 保存每批题数、轮次和题目归属、作业与回执。SQLite 发现 ID 绑定规范路径，恢复时使用原来的绝对路径。单独登记的外部批次需备份各自的原始目录，包括自带的 `snapshot/`。
 
 答题容器使用独立的 DSH home、工作区和只读候选库。首次答题时，宿主把批次绑定的快照发布到当前 Docker 引擎的本地卷，准备时间随快照大小和存储速度变化。同版本的后续题目与批次复用该卷。离线评分和备份使用宿主快照。Docker 卷被清理后，下次答题会从原宿主快照重新发布。宿主使用 DSH 模型设置解析每次调用的上限与其他控制。凭据保存在宿主。逐题的 `answer.json` 记录会话、隔离检查、成功查询引用与评分 ID，`score/` 保存离线评分。达到输出上限时保留 `max-tokens` 诊断，可从原批次继续。
 

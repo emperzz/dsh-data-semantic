@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { RegradeReport } from './evaluation-report.tsx';
+import { DescriptionPreview } from './evaluation-descriptions.tsx';
+import type { EvaluationDescriptionPreview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { evaluationPath, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
   type EvaluationRegrade, type EvaluationReport, type EvaluationRound, type EvaluationSamplePreview,
   type EvaluationSampling } from '../../semantic-plugin/src/evaluation-api.ts';
@@ -45,6 +47,7 @@ const savedCommand = 'semantic-workbench.evaluation-pending';
 type Command =
   { action: 'create' | 'sample-confirm'; previewId: string } |
   { action: 'add-execution'; batchId: string } |
+  { action: 'add-execution'; batchId: string; strategy: 'B'; previewId: string } |
   { action: 'start' | 'pause' | 'resume'; batchId: string; executionId: string; expectedRevision: number } |
   { action: 'regrade'; batchId: string; executionId: string; incorrectOnly?: true };
 type PendingCommand = Command & { requestId: string };
@@ -167,6 +170,9 @@ export function EvaluationControls({ active, batch, report, disabled, executionI
   const [modelId, setModel] = useSelection('evaluation-model');
   const [ids, setIds] = useState('');
   const [preview, setPreview] = useState<EvaluationPreview>();
+  const [native, setNative] = useState<EvaluationDescriptionPreview>();
+  const nativeRequest = useRef<AbortController | undefined>(undefined);
+  const [inspecting, setInspecting] = useState(false);
   const [samplePreview, setSamplePreview] = useState<EvaluationSamplePreview>();
   const [samplingRevision, setSamplingRevision] = useState(0);
   const [batchSizeDraft, setBatchSizeDraft] = useState<string>();
@@ -239,8 +245,10 @@ export function EvaluationControls({ active, batch, report, disabled, executionI
 
   useEffect(() => {
     setConfirm(undefined);
+    setNative(undefined);
     setError(undefined);
-  }, [batch?.executionId, screen]);
+    return () => nativeRequest.current?.abort();
+  }, [batch?.executionId, screen, settingsRevision, canAdd]);
 
   const scope = useRef(batch?.executionId);
   scope.current = batch?.executionId;
@@ -270,6 +278,27 @@ export function EvaluationControls({ active, batch, report, disabled, executionI
     });
   }
 
+  function previewNative(selected: EvaluationBatch) {
+    void run(async () => {
+      setConfirm(undefined);
+      setNative(undefined);
+      setInspecting(true);
+      const controller = new AbortController();
+      nativeRequest.current = controller;
+      try {
+        const value = await evaluationRequest<EvaluationDescriptionPreview>({}, controller.signal, {
+          action: 'preview-descriptions', batchId: selected.batchId,
+        });
+        if (!controller.signal.aborted && scope.current === selected.executionId) setNative(value);
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+      } finally {
+        nativeRequest.current = undefined;
+        setInspecting(false);
+      }
+    });
+  }
+
   function submit(command: Command | PendingCommand) {
     void run(async () => {
       const initial = scope.current;
@@ -285,6 +314,7 @@ export function EvaluationControls({ active, batch, report, disabled, executionI
         clear();
         if (scope.current !== initial) return;
         setConfirm(undefined);
+        setNative(undefined);
         if (receipt.action === 'create') setPreview(undefined);
         if (receipt.action === 'sample-confirm') {
           setSamplePreview(undefined);
@@ -295,6 +325,7 @@ export function EvaluationControls({ active, batch, report, disabled, executionI
       } catch (failure) {
         if (failure instanceof EvaluationError && failure.status !== 401 && failure.status < 500) {
           clear();
+          if (submission.action === 'add-execution') setNative(undefined);
           if (submission.action === 'create') setPreview(undefined);
           if (submission.action === 'sample-confirm') {
             setSamplePreview(undefined);
@@ -348,8 +379,12 @@ export function EvaluationControls({ active, batch, report, disabled, executionI
         </Button>)}
       </div>
       {canAdd && batch && screen !== 'regrade' && !executionIssue && batch.controlState !== 'preparing' &&
-        <Button size="sm" variant="outline" disabled={locked || batch.availability !== 'available'}
-          onClick={() => setConfirm('add-execution')}>新增执行 A</Button>}
+        <div className="sw-eval-actions">
+          <Button size="sm" variant="outline" disabled={locked || batch.availability !== 'available'}
+            onClick={() => { setNative(undefined); setConfirm('add-execution'); }}>新增执行 A</Button>
+          <Button size="sm" variant="outline" disabled={locked || batch.availability !== 'available'}
+            onClick={() => previewNative(batch)}>{inspecting ? '正在核验原生说明…' : '预检执行 B'}</Button>
+        </div>}
       {batch?.controlState && <p className="sw-eval-control-state" role="status">
         <strong>{states[batch.controlState]}</strong>
         {batch.activeQuestionId !== undefined && <> · 题目 #{batch.activeQuestionId}</>}
@@ -357,6 +392,14 @@ export function EvaluationControls({ active, batch, report, disabled, executionI
       </p>}
     </div>
     {executionIssue && screen !== 'regrade' && <small className="sw-field-description">暂不能新增执行。{executionIssue}</small>}
+    {canAdd && native && batch && !executionIssue && screen !== 'regrade' && <section className="sw-eval-confirm" aria-label="B 执行预检">
+      <DescriptionPreview value={native} current={batch.conditions} />
+      <div className="sw-eval-actions">
+        <Button size="sm" disabled={locked || !native.coverage.columns[0]} onClick={() =>
+          submit({ action: 'add-execution', strategy: 'B', batchId: batch.batchId, previewId: native.previewId })}>确认新增 B</Button>
+        <Button size="sm" variant="outline" disabled={locked} onClick={() => setNative(undefined)}>取消</Button>
+      </div>
+    </section>}
     {canAdd && confirm === 'add-execution' && batch && !executionIssue && <div className="sw-eval-confirm">
       <p>复用原批次的 {batch.planned} 道题和 11 个候选库，使用原模型路由的当前设置。创建后需单独启动，不影响整轮成绩。</p>
       <div className="sw-eval-actions">
@@ -377,9 +420,9 @@ export function EvaluationControls({ active, batch, report, disabled, executionI
         {selectedRound && <RoundProgress round={selectedRound} historical selectedBatch={batch.batchId}
           onSelect={onAccepted} disabled={locked} />}
         <div className="sw-eval-actions">
-          {actions.includes('start') && <Button size="sm" disabled={locked} onClick={() => setConfirm('start')}>启动模型答题</Button>}
+          {actions.includes('start') && <Button size="sm" disabled={locked || !!native} onClick={() => setConfirm('start')}>启动模型答题</Button>}
           {actions.includes('pause') && <Button size="sm" disabled={locked} onClick={() => issue('pause')}>暂停</Button>}
-          {actions.includes('resume') && <Button size="sm" disabled={locked} onClick={() => setConfirm('resume')}>继续运行</Button>}
+          {actions.includes('resume') && <Button size="sm" disabled={locked || !!native} onClick={() => setConfirm('resume')}>继续运行</Button>}
         </div>
         {confirm && confirm !== 'add-execution' && actions.includes(confirm) && <div className="sw-eval-confirm">
           <p>{confirm === 'start' ? '启动后，宿主将使用所选模型答题，页面关闭后仍会继续。' :
