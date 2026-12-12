@@ -14,25 +14,29 @@ import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSn
 type Question = ScoringQuestion & { question: string };
 type Image = { tag: string; id: string };
 type SnapshotLocation = { format_version: 1 } | { format_version: 2; snapshot_id: string };
-type Plan = SnapshotLocation & {
+type BatchInputs = SnapshotLocation & {
   created_at: string;
   model: DshModelDescriptor;
-  image: Image;
-  prompt: { version: string; text: string };
-  scorer: typeof scorer | typeof birdScorer;
   source: { dataset: string; databases: string };
   snapshot: SnapshotFingerprint;
   questions: Question[];
   dataset_total?: number;
   sampled?: true;
+};
+type RunPlan = BatchInputs & {
+  kind?: never;
+  image: Image;
+  prompt: { version: string; text: string };
+  scorer: typeof scorer | typeof birdScorer;
   execution?: { batch_id: string; id: string; original_run: string; source_digest: string } &
     ({ strategy: 'A'; material_version: null } | { strategy: 'B'; material_version: string });
 };
+type Plan = RunPlan | (BatchInputs & { kind: 'batch'; execution?: never });
 type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
 type CreateOptions = SourceOptions & { ids: number[];
-  run: string; model: DshModelDescriptor; image: Image; expectedSource?: BatchSource; beforePublish?: () => void;
+  run: string; model: DshModelDescriptor; expectedSource?: BatchSource; beforePublish?: (plan: Plan) => void;
   sharedRunRoot?: string; sampled?: true;
-};
+} & ({ kind: 'batch'; sharedRunRoot: string } | { kind?: never; image: Image });
 export type BatchSource = { dataset: string; digest: string; dbRoot: string; files: { path: string; identity: string }[];
   snapshotId?: string };
 type AttemptStart = { kind: 'answer' | 'score'; at: string };
@@ -115,8 +119,9 @@ export async function createBatch(options: CreateOptions) {
   const { dataset, selected, original } = source;
   const expected = options.expectedSource;
   const model = canonicalModel(options.model);
-  const { tag, id } = options.image;
-  if (!tag || !/^sha256:[a-f0-9]{64}$/u.test(id)) throw new Error('答题镜像标识无效。');
+  if (!options.kind && (!options.image.tag || !/^sha256:[a-f0-9]{64}$/u.test(options.image.id))) {
+    throw new Error('答题镜像标识无效。');
+  }
   const run = resolve(options.run);
   const root = options.sharedRunRoot;
   const binding = root || expected ? sourceBinding(source) : undefined;
@@ -141,19 +146,22 @@ export async function createBatch(options: CreateOptions) {
     snapshot = await fingerprintSnapshot(grading);
   }
   const { manifest, verifyStable } = snapshot;
-  const plan: Plan = {
-    ...location, created_at: new Date().toISOString(), model, image: { tag, id },
-    prompt: { version: promptVersion, text: prompt }, scorer,
+  const inputs: BatchInputs = {
+    ...location, created_at: new Date().toISOString(), model,
     source: { dataset, databases: original.db_root }, questions: selected, snapshot: manifest, dataset_total: source.total,
     ...(options.sampled && { sampled: true }),
   };
+  const plan: Plan = options.kind === 'batch' ? { ...inputs, kind: 'batch' } : {
+    ...inputs, image: { tag: options.image.tag, id: options.image.id },
+    prompt: { version: promptVersion, text: prompt }, scorer,
+  };
   const staging = root ? mkdtempSync(join(dirname(run), '.prepare-')) : run;
   try {
-    initializeQuestions(staging, selected);
+    if (!plan.kind) initializeQuestions(staging, selected);
     if (root && binding) await verifySourceInventory(options, binding);
     else if (binding) verifyBatchSource(options, binding);
     verifyStable();
-    options.beforePublish?.();
+    options.beforePublish?.(plan);
     writeJson(join(staging, 'batch.json'), plan);
     if (root) {
       if (existsSync(run)) throw new Error('管理批次目录已存在。');
@@ -182,6 +190,7 @@ export function executionIssue(plan: Plan) {
   if (!plan.source.dataset || !plan.source.databases) return '原题集或数据库来源记录缺失。';
   if (!plan.questions.every(q => q.question.trim() && plan.snapshot.some(row => row.db_id === q.db_id))) return '题干或目标库映射缺失。';
   try { canonicalModel(plan.model); } catch { return '无法核实 DSH 模型与调用设置。'; }
+  if (plan.kind === 'batch') return;
   if (typeof plan.image.tag !== 'string' || !plan.image.tag || typeof plan.image.id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(plan.image.id)) return '答题镜像身份缺失。';
   const contract = answerContract(plan.prompt.version);
   const native = plan.execution?.strategy === 'B';
@@ -193,17 +202,21 @@ export function executionIssue(plan: Plan) {
 
 export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, materialVersion }: {
   run: string; original: string; batchId: string; sourceDigest: string; model: DshModelDescriptor; image: Image;
-  files?: BatchFiles; beforePublish?: (plan: Plan) => void; materialVersion?: string;
+  files?: BatchFiles; beforePublish?: (plan: Plan) => void | Promise<void>; materialVersion?: string;
 }) {
   original = realpathSync.native(original);
   const source = readPlan(original, files);
   if (source.execution || planDigest(source) !== sourceDigest || executionIssue(source)) {
     throw new BatchExecutionError('runtime_mismatch', '无法验证原执行的冻结输入和运行契约。');
   }
+  if (source.kind && source.sampled && JSON.stringify(source.model) !== JSON.stringify(canonicalModel(model))) {
+    throw new BatchExecutionError('round_model_mismatch', '执行模型与抽样轮次的模型配置不符。');
+  }
   const { verifyStable } = await checkedSnapshot(original, source);
   const native = materialVersion !== undefined;
-  const plan: Plan = {
-    ...source, created_at: new Date().toISOString(), model: canonicalModel(model), image,
+  const { kind: _kind, ...inputs } = source;
+  const plan: RunPlan = {
+    ...inputs, created_at: new Date().toISOString(), model: canonicalModel(model), image,
     prompt: native ? { version: nativePromptVersion, text: nativePrompt } : { version: promptVersion, text: prompt }, scorer,
     execution: { batch_id: batchId, id: basename(run), original_run: original, source_digest: sourceDigest,
       ...(native ? { strategy: 'B', material_version: materialVersion } : { strategy: 'A', material_version: null }) },
@@ -216,7 +229,9 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
     writeJson(join(staging, 'batch.json'), plan);
     verifyStable();
     if (planDigest(readPlan(original, files)) !== sourceDigest || existsSync(run)) throw new Error('执行发布条件已变化。');
-    beforePublish?.(plan);
+    await beforePublish?.(plan);
+    verifyStable();
+    if (planDigest(readPlan(original, files)) !== sourceDigest) throw new Error('执行发布条件已变化。');
     renameSync(staging, run);
   } finally {
     rmSync(staging, { recursive: true, force: true });
@@ -241,7 +256,12 @@ export function readPlan(run: string, files = batchFiles): Plan {
     throw new BatchExecutionError('snapshot_mismatch', '批次 SQLite 共享快照引用或指纹无效。');
   }
   // Older reports may lack runtime metadata. Reading them must not rewrite the plan or imply a valid contract.
-  for (const key of ['model', 'image', 'prompt', 'scorer']) value[key] ??= {};
+  if (value.kind !== undefined) {
+    if (value.kind !== 'batch' || value.format_version !== 2 || !value.model ||
+        ['execution', 'image', 'prompt', 'scorer'].some(key => key in value)) throw new Error('冻结题单格式无效。');
+  } else {
+    for (const key of ['model', 'image', 'prompt', 'scorer']) value[key] ??= {};
+  }
   value.source = { dataset: '', databases: '', ...value.source };
   const execution = value.execution;
   if (execution !== undefined && (!isRecord(execution) || execution.id !== basename(run) ||
@@ -256,14 +276,20 @@ export function readPlan(run: string, files = batchFiles): Plan {
   return value as unknown as Plan;
 }
 
+function runPlan(run: string, files = batchFiles): RunPlan {
+  const plan = readPlan(run, files);
+  if (plan.kind === 'batch') throw new BatchExecutionError('runtime_mismatch', '请先选择策略执行，批次题单不可直接运行。');
+  return plan;
+}
+
 export function batchRuntime(run: string) {
-  const { model, image } = readPlan(run);
+  const { model, image } = runPlan(run);
   if (typeof image.id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(image.id)) throw new Error('答题镜像标识无效。');
   return { model: canonicalModel(model), image };
 }
 
 export class BatchExecutionError extends Error {
-  readonly code: 'writer_busy' | 'runtime_mismatch' | 'snapshot_mismatch' | 'material_mismatch';
+  readonly code: 'writer_busy' | 'round_model_mismatch' | 'runtime_mismatch' | 'snapshot_mismatch' | 'material_mismatch';
   constructor(code: BatchExecutionError['code'], message: string, cause?: unknown) {
     super(message, { cause });
     this.code = code;
@@ -392,7 +418,7 @@ export function readItem(run: string, question: Question, files = batchFiles) {
 }
 
 export function readBatch(run: string, files = batchFiles) {
-  const plan = readPlan(run, files);
+  const plan = runPlan(run, files);
   return { plan, items: plan.questions.map((question) => readItem(run, question, files)) };
 }
 
@@ -444,7 +470,7 @@ export async function runBatch(run: string, answerer: Answerer,
   } = {}) {
   if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('处理上限须为正整数。');
   run = realpathSync.native(run);
-  const plan = readPlan(run);
+  const plan = runPlan(run);
   if (executionIssue(plan)) {
     throw new BatchExecutionError('runtime_mismatch', '批次指令或评分版本与当前版本不符，请使用创建时的版本续跑。');
   }
@@ -543,14 +569,14 @@ export function isBatch(run: string): boolean {
 }
 
 export function savedPredictionIds(run: string, files = batchFiles) {
-  return readPlan(run, files).questions.flatMap(({ question_id }) =>
+  return runPlan(run, files).questions.flatMap(({ question_id }) =>
     readAnswer(itemDirectory(run, question_id), question_id, files) ? [question_id] : []);
 }
 
 export async function regradeBatch(from: string, directory: string,
   { questionIds, files = batchFiles, scoring }: { questionIds?: number[]; files?: BatchFiles; scoring?: ScoringVersion } = {}) {
   const run = realpathSync.native(from);
-  const plan = readPlan(run, files);
+  const plan = runPlan(run, files);
   const fixed = questionIds && new Set(questionIds);
   const questions: ScoringQuestion[] = [];
   const predictions: Record<string, Submission | null> = {};

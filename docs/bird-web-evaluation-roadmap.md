@@ -2,6 +2,19 @@
 
 这里记录 DSH「语义工作台 → 评测」的分阶段交付。续做时先读 [AGENTS.md](../AGENTS.md)，在仓库根目录运行 `openspec list --json`，再进入该阶段的文档。
 
+## 批次与策略解耦
+
+[P0 提案（已归档）](../openspec/changes/archive/2026-12-12-decouple-bird-batches-from-strategies/proposal.md) · [设计](../openspec/changes/archive/2026-12-12-decouple-bird-batches-from-strategies/design.md) · [验收清单](../openspec/changes/archive/2026-12-12-decouple-bird-batches-from-strategies/tasks.md) · [验收记录](../openspec/changes/archive/2026-12-12-decouple-bird-batches-from-strategies/verification.md) · [使用说明](../README.md#从工作台运行和重评-bird-批次)
+
+| 阶段 | 交付边界 |
+| --- | --- |
+| P0 | 先生成批次，按策略独立启动。分配和判分分开，已有报告一次只看一个来源。 |
+| P1 | 以批次内各策略的总体表现为入口，再下钻到题目和执行证据。 |
+| P2 | 从整轮各策略的总体表现进入批次，支持跨批同题对照。 |
+| P3 | 按实际需求扩展策略和分析。 |
+
+下表的 A/A 与 A/B 为重构前的历史基线。P0 已归档，现行行为见[工作台规格](../openspec/specs/bird-web-evaluation/spec.md)和[离线规格](../openspec/specs/bird-offline-evaluation/spec.md)。
+
 ## A/B 策略评测开发交接
 
 同一个批次可以比较 A（原始题干、元数据与只读 SQL）和 B（可按需查阅随库文档）。阶段一已通过 A/A 验收，阶段二已用合成模型走通 A/B，并核验一份真实 Dev 发布的说明覆盖。实测范围和限制见下表的验收记录。后文五项是已交付的早期工作台路线。
@@ -18,7 +31,7 @@
 3. 按[本地开发说明](../README.md#本地开发)安装锁定依赖；[工作台运行和容器验收](../README.md#从工作台运行和重评-bird-批次)给出 DSH 模型登记、Linux 容器引擎、镜像构建和浏览器测试入口。新机器要使用自己的运行目录、登记配置、模型和数据集路径。运行盘、模型凭据和 BIRD 数据集均无需放进 Git。合成夹具用临时目录生成，无需复制原机器的历史运行盘。
 4. 各阶段优先用可控模型复现预期调用与状态，用真实锁版宿主和容器验证端到端边界。真实模型实测单列数据集版本、配置、样本和费用；合成答案只能验证功能。实际验证后勾选任务，归档时更新本表链接和[现行规格](../openspec/specs/bird-web-evaluation/spec.md)。
 
-复验时按 [README 的原生说明对照步骤](../README.md#在已有批次对照原生说明)从已有批次补跑 B。合成模型的用例和界面截图见上表的 A/B 验收记录。
+复验时按 [README 的原生说明对照步骤](../README.md#在已有批次对照原生说明)选择 B。合成模型的用例和界面截图见上表的 A/B 验收记录。
 
 ## 开发顺序
 

@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
@@ -20,7 +20,7 @@ import type { EvaluationReadRequest } from './evaluation-jobs.ts';
 import { EvaluationRounds, roundScope } from './evaluation-rounds.ts';
 
 export function serveEvaluationWorker({
-  image = localAnswerImage, score = scoreAnswer, recoverContainer = retireAnswerContainer, regrade = regradeBatch,
+  prepareBatch = createBatch, image = localAnswerImage, score = scoreAnswer, recoverContainer = retireAnswerContainer, regrade = regradeBatch,
   identifyContainer = identifyAnswerContainer,
 } = {}) {
   type Request = { kind: 'wake' | 'stop' } | EvaluationReadRequest;
@@ -48,20 +48,22 @@ export function serveEvaluationWorker({
     return current;
   }
 
-  async function resolveModel({ descriptor }: EvaluationModel) {
-    try { return await resolveDshModel(port, descriptor); }
-    catch { throw new EvaluationError('model_unavailable'); }
+  async function resolveModel({ descriptor }: EvaluationModel, expected?: PreviewData['model']) {
+    const model = await resolveDshModel(port, descriptor).catch(() => { throw new EvaluationError('model_unavailable'); });
+    if (expected && JSON.stringify(model) !== JSON.stringify(expected)) throw new EvaluationError('round_model_mismatch', 409);
+    return model;
   }
 
-  function reconcileGrades(batchId: string) {
+  // Only records that could not be inspected at startup need another read on subsequent polls.
+  const pendingGrades = new Set<string>();
+  function reconcileGrades(executionId: string) {
     let grades: number[];
-    try { grades = publishedGrades(managedRun(batchId)); }
+    try { grades = publishedGrades(checkedRun(executionId)); }
     catch { return false; }
-    return control.transaction(() => {
-      let changed = false;
-      for (const id of grades) if (rounds.grade(batchId, id)) changed = true;
-      return changed;
+    control.transaction(() => {
+      for (const id of grades) rounds.grade(executionId, id);
     });
+    return true;
   }
 
   async function descriptions({ batchId, original, previewId }: { batchId: string; original: string; previewId?: string }) {
@@ -70,11 +72,12 @@ export function serveEvaluationWorker({
     const plan = checkedPlan(entry, registeredFiles(entry));
     if (executionIssue(plan)) throw new EvaluationError('unverified_execution');
     const sourceDigest = planDigest(plan);
+    if (plan.kind && control.batch(batchId)?.state !== 'frozen') throw new EvaluationError('unverified_execution');
     const dataset = [...current.datasets.values()].find(d => relative(d.dbRoot, plan.source.databases) === '');
     if (!dataset) throw new EvaluationError('material_source');
     const reference = [...current.models.values()].find(m => matchesModelReference(m.descriptor, plan.model));
     if (!reference) throw new EvaluationError('execution_model');
-    const model = await resolveModel(reference);
+    const model = await resolveModel(reference, plan.kind && plan.sampled ? plan.model : undefined);
     const local = await image().catch(() => { throw new EvaluationError('image_unavailable'); });
     if (previewId) {
       const ticket = control.descriptionTicket(previewId, batchId, sourceDigest);
@@ -97,6 +100,18 @@ export function serveEvaluationWorker({
 
   async function read({ id, input, kind }: EvaluationReadRequest) {
     try {
+      if (kind === 'retry-grades') {
+        for (const executionId of pendingGrades) {
+          if (reconcileGrades(executionId)) pendingGrades.delete(executionId);
+        }
+        return port.postMessage({ kind: 'read', id, data: { pending: pendingGrades.size > 0 } });
+      }
+      if (kind === 'check-round-model') {
+        const model = config().models.get(input.modelId);
+        if (!model) throw new EvaluationError('execution_model');
+        await resolveModel(model, input.expected);
+        return port.postMessage({ kind: 'read', id, data: { matched: true } });
+      }
       if (kind === 'preview-descriptions' || kind === 'publish-descriptions') {
         return port.postMessage({ kind: 'read', id, data: await descriptions(input) });
       }
@@ -130,11 +145,7 @@ export function serveEvaluationWorker({
         }
       }
       const scope = binding && roundScope(binding);
-      const sampling = rounds.sampling(input, scope);
-      const latest = sampling.current?.latestBatch;
-      const reconciled = latest && latest.graded < latest.planned &&
-        ['paused', 'interrupted', 'completed_with_failures', 'blocked'].includes(latest.state) && reconcileGrades(latest.batchId);
-      const data = kind === 'sampling' ? (reconciled ? rounds.sampling(input, scope) : sampling) : rounds.preview(binding!);
+      const data = kind === 'sampling' ? rounds.sampling(input, scope) : rounds.preview(binding!);
       port.postMessage({ kind: 'read', id, data });
     } catch (error) {
       const failure = error instanceof EvaluationError ? error : new EvaluationError('evaluation_unavailable', 503);
@@ -143,31 +154,48 @@ export function serveEvaluationWorker({
   }
 
   async function prepare(job: JobRecord) {
-    const localImage = await image().catch(() => { throw new EvaluationError('image_unavailable'); });
+    const localImage = () => image().catch(() => { throw new EvaluationError('image_unavailable'); });
     const current = config();
     const parent = join(root, 'batches');
     mkdirSync(parent, { mode: 0o700, recursive: true });
     if (relative(parent, realpathSync.native(parent)) !== '') throw new EvaluationError('prepare_failed');
     if (job.action === 'add-execution') {
+      const answerImage = await localImage();
       const link = control.execution(job.batch_id)!;
       const batch = control.batch(job.batch_id)!;
       const entry = originalEntry(link.batch_id, link.original);
       const model = current.models.get(batch.model_id);
       if (!model || !matchesModelReference(model.descriptor, JSON.parse(batch.model))) throw new EvaluationError('runtime_mismatch');
-      const descriptor = await resolveModel(model);
+      const source = checkedPlan(entry, registeredFiles(entry));
+      const expected = source.kind && source.sampled ? source.model : undefined;
+      const descriptor = await resolveModel(model, expected);
       const ticket = JSON.parse(job.input) as Partial<DescriptionTicket>;
+      if (link.strategy && link.strategy !== (ticket.version ? 'B' : 'A')) throw new EvaluationError('material_stale');
       if (ticket.version && (ticket.batchId !== link.batch_id || ticket.sourceDigest !== link.source_digest ||
-          ticket.image?.id !== localImage.id || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
+          ticket.image?.id !== answerImage.id || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
         throw new EvaluationError('material_stale');
       }
       await createExecution({ run: join(parent, batch.id), original: entry.path, batchId: link.batch_id,
         materialVersion: ticket.version,
-        sourceDigest: link.source_digest, model: descriptor, image: localImage, files: registeredFiles(entry),
-        beforePublish: plan => control.transaction(() => {
-          control.db.prepare('UPDATE batches SET model = ? WHERE id = ?').run(JSON.stringify(plan.model), batch.id);
-          control.db.prepare('UPDATE execution_links SET plan_digest = ? WHERE execution_id = ?').run(planDigest(plan), batch.id);
-        }),
+        sourceDigest: link.source_digest, model: descriptor, image: answerImage, files: registeredFiles(entry),
+        beforePublish: async plan => {
+          if (expected) {
+            const currentModel = config().models.get(batch.model_id);
+            if (!currentModel) throw new EvaluationError('execution_model');
+            await resolveModel(currentModel, expected);
+          }
+          control.transaction(() => {
+            control.db.prepare('UPDATE batches SET model = ? WHERE id = ?').run(JSON.stringify(plan.model), batch.id);
+            control.db.prepare('UPDATE execution_links SET plan_digest = ? WHERE execution_id = ?').run(planDigest(plan), batch.id);
+          });
+        },
       });
+      return;
+    }
+    // A published directory can survive a crash while its snapshot is temporarily unavailable.
+    // Retrying must recheck that publication, never overwrite its pinned digest or allocate again.
+    if (job.action === 'resume' && existsSync(join(parent, job.batch_id))) {
+      await verifyPreparation(job);
       return;
     }
     let data = JSON.parse(job.input) as PreviewData;
@@ -185,10 +213,15 @@ export function serveEvaluationWorker({
     }
     const { dataset, model } = verifyPreview(current, data);
     if (JSON.stringify(await resolveModel(model)) !== JSON.stringify(data.model)) throw new EvaluationError('preview_stale');
-    await createBatch({ run: join(parent, job.batch_id), dataset: dataset.datasetFile, dbRoot: dataset.dbRoot,
-      ids: data.questionIds, model: data.model, image: localImage, expectedSource: data.source, sharedRunRoot: root,
+    const frozen = control.batch(job.batch_id)!.frozen_digest !== null;
+    await prepareBatch({ run: join(parent, job.batch_id), dataset: dataset.datasetFile, dbRoot: dataset.dbRoot,
+      ids: data.questionIds, model: data.model, ...(frozen ? { kind: 'batch' as const } : { image: await localImage() }),
+      expectedSource: data.source, sharedRunRoot: root,
       sampled: data.sampling && true,
-      beforePublish: () => { verifyPreview(config(), data); },
+      beforePublish: plan => {
+        verifyPreview(config(), data);
+        if (frozen) control.db.prepare('UPDATE batches SET frozen_digest = ? WHERE id = ?').run(planDigest(plan), job.batch_id);
+      },
     });
   }
 
@@ -199,7 +232,8 @@ export function serveEvaluationWorker({
   }
 
   function originalEntry(id: string, original: string) {
-    const entry = control.batch(id) ? { path: managedRun(id) } : evaluationRegistry(file).get(id);
+    const managed = control.batch(id);
+    const entry = managed ? { path: managedRun(id), managed } : evaluationRegistry(file).get(id);
     if (!entry || relative(entry.path, original) !== '') throw new EvaluationError('batch_unavailable');
     return entry;
   }
@@ -209,8 +243,12 @@ export function serveEvaluationWorker({
     const link = control.execution(id);
     if (link) {
       const source = originalEntry(link.batch_id, link.original);
-      if (planDigest(readPlan(source.path, registeredFiles(source))) !== link.source_digest) throw new EvaluationError('unverified_execution');
-      checkedPlan({ path, link }, registeredFiles({ path }));
+      const parent = checkedPlan(source, registeredFiles(source));
+      if (planDigest(parent) !== link.source_digest) throw new EvaluationError('unverified_execution');
+      const plan = checkedPlan({ path, link }, registeredFiles({ path }));
+      if (parent.kind && parent.sampled && JSON.stringify(parent.model) !== JSON.stringify(plan.model)) {
+        throw new EvaluationError('round_model_mismatch');
+      }
     } else if (readPlan(path).execution) throw new EvaluationError('unverified_execution');
     return path;
   }
@@ -242,7 +280,9 @@ export function serveEvaluationWorker({
 
   async function runModel(job: JobRecord) {
     const batch = control.batch(job.batch_id)!;
-    const sampled = !!rounds.roundId(batch.id);
+    const link = control.execution(batch.id);
+    const sampled = !!rounds.roundId(link?.batch_id ?? batch.id);
+    const boundToRound = sampled && link && control.batch(link.batch_id)?.frozen_digest != null;
     let blocked: EvaluationCode | undefined;
     try {
       const run = checkedRun(batch.id);
@@ -268,6 +308,14 @@ export function serveEvaluationWorker({
         if (!identity) {
           blocked = 'image_unavailable';
           return { status: 'host_error', code: blocked, evidence: {} };
+        }
+        // Only an actual answer needs live settings. Saved predictions can still be graded offline.
+        if (boundToRound) {
+          try { await resolveModel(current, runtime.model); }
+          catch (error) {
+            blocked = error instanceof EvaluationError ? error.code : 'model_unavailable';
+            return { status: 'host_error', code: blocked, evidence: {} };
+          }
         }
         control.rememberContainer(batch.id, identity);
         let outcome;
@@ -309,7 +357,9 @@ export function serveEvaluationWorker({
     }
   }
 
-  function finishPreparation(job: JobRecord, reason: EvaluationCode | null, batchState: BatchState = reason ? 'prepare_failed' : 'ready') {
+  function finishPreparation(job: JobRecord, reason: EvaluationCode | null) {
+    const frozen = control.batch(job.batch_id)!.frozen_digest !== null;
+    const batchState = reason ? 'prepare_failed' : frozen ? 'frozen' : 'ready';
     control.transaction(() => {
       control.updateJob(job.id, reason ? 'failed' : 'completed', reason);
       control.updateBatch(job.batch_id, batchState, reason);
@@ -341,8 +391,35 @@ export function serveEvaluationWorker({
     }
   }
 
+  async function verifyPreparation(job: JobRecord) {
+    const run = checkedRun(job.batch_id);
+    if (job.action === 'add-execution') return verifyBatchSnapshot(run);
+    const sampled = !!rounds.roundId(job.batch_id);
+    const data = JSON.parse(job.input) as PreviewData;
+    const plan = readPlan(run);
+    const digest = control.batch(job.batch_id)!.frozen_digest;
+    if (plan.kind ? planDigest(plan) !== digest : digest !== null) throw new Error();
+    if (JSON.stringify(plan.kind ? plan.model : batchRuntime(run).model) !== JSON.stringify(data.model) || !!plan.sampled !== sampled ||
+        (!sampled && (plan.source.dataset !== data.source.dataset || plan.source.databases !== data.source.dbRoot)) ||
+        (data.source.snapshotId && (plan.format_version !== 2 || plan.snapshot_id !== data.source.snapshotId)) ||
+        JSON.stringify(plan.questions.map(({ question_id }) => question_id)) !== JSON.stringify(data.questionIds)) throw new Error();
+    await verifyBatchSnapshot(run);
+  }
+
+  function unpublishedExecution(id: string) {
+    // The digest is written before the atomic directory rename. A missing parent batch alone
+    // says nothing about whether the execution was published.
+    try {
+      const parent = join(root, 'batches');
+      if (relative(parent, realpathSync.native(parent)) !== '') return false;
+      return !lstatSync(join(parent, id), { throwIfNoEntry: false });
+    } catch { return false; }
+  }
+
   async function recover() {
-    for (const { batch_id } of rounds.unfinishedBatches()) reconcileGrades(batch_id);
+    for (const { executionId } of rounds.unfinishedExecutions()) {
+      if (!reconcileGrades(executionId)) pendingGrades.add(executionId);
+    }
     for (const job of control.unsettled()) {
       if (job.action === 'regrade') {
         try {
@@ -354,24 +431,15 @@ export function serveEvaluationWorker({
       } else if (control.batch(job.batch_id)?.state === 'preparing') {
         const sampled = !!rounds.roundId(job.batch_id);
         try {
-          const run = checkedRun(job.batch_id);
-          if (job.action === 'add-execution') {
-            await verifyBatchSnapshot(run);
-            finishPreparation(job, null);
-            continue;
-          }
-          const data = JSON.parse(job.input) as PreviewData;
-          const plan = readPlan(run);
-          const runtime = batchRuntime(run);
-          if (JSON.stringify(runtime.model) !== JSON.stringify(data.model) || !!plan.sampled !== sampled ||
-              (!sampled && (plan.source.dataset !== data.source.dataset || plan.source.databases !== data.source.dbRoot)) ||
-              (data.source.snapshotId && (plan.format_version !== 2 || plan.snapshot_id !== data.source.snapshotId)) ||
-              JSON.stringify(plan.questions.map(({ question_id }) => question_id)) !== JSON.stringify(data.questionIds)) throw new Error();
-          await verifyBatchSnapshot(run);
-          if (sampled) finishModel(job, 'interrupted', 'interrupted', 'process_interrupted');
+          await verifyPreparation(job);
+          if (sampled && control.batch(job.batch_id)!.frozen_digest === null) finishModel(job, 'interrupted', 'interrupted', 'process_interrupted');
           else finishPreparation(job, null);
-        } catch {
-          finishPreparation(job, sampled ? 'sampling_prepare_failed' : 'prepare_failed');
+        } catch (error) {
+          if (job.action === 'add-execution' && !unpublishedExecution(job.batch_id)) {
+            finishModel(job, 'blocked', 'failed', error instanceof BatchExecutionError ? error.code : 'execution_unavailable');
+          } else {
+            finishPreparation(job, sampled ? 'sampling_prepare_failed' : 'prepare_failed');
+          }
         }
       } else {
         let scored: ReturnType<typeof reconcilePublishedAttempts>;
@@ -407,12 +475,7 @@ export function serveEvaluationWorker({
           finishPreparation(job, reason);
           continue;
         }
-        if (!sampled) finishPreparation(job, null);
-        else if (stopping) finishModel(job, 'interrupted', 'interrupted', 'process_interrupted');
-        else {
-          control.updateBatch(job.batch_id, 'queued');
-          await runModel(job);
-        }
+        finishPreparation(job, null);
       }
     } finally {
       pumping = false;
@@ -444,6 +507,6 @@ export function serveEvaluationWorker({
   void recover().then(() => {
     initializing = false;
     if (stopping) finish();
-    else port.postMessage({ kind: 'ready' });
+    else port.postMessage({ kind: 'ready', pendingGrades: pendingGrades.size > 0 });
   });
 }

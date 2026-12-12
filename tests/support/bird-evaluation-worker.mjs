@@ -3,12 +3,19 @@ import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { workerData } from 'node:worker_threads';
 import { serveEvaluationWorker } from '../../packages/semantic-plugin/src/evaluation-worker-runtime.ts';
-import { regradeBatch } from '../../packages/semantic-eval/src/batch.ts';
+import { createBatch, regradeBatch } from '../../packages/semantic-eval/src/batch.ts';
 import { scoreAnswer } from '../../packages/semantic-eval/src/single.ts';
 
 const { root } = workerData;
 const exists = (name) => access(join(root, name)).then(() => true, () => false);
 serveEvaluationWorker({
+  prepareBatch: async options => {
+    if (await exists('exit-before-prepare')) {
+      await writeFile(join(root, 'prep-exited'), '');
+      process.exit(81);
+    }
+    return createBatch(options);
+  },
   image: async () => {
     if (await exists('exit-before-prepare')) {
       await writeFile(join(root, 'prep-exited'), '');

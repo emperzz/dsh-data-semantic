@@ -6,6 +6,10 @@ const conditions = { strategy: '策略', materialVersion: '原生说明版本', 
 
 export function Conditions({ a, b, preview }: { a?: ExecutionConditions; b?: ExecutionConditions; preview?: boolean }) {
   const keys = Object.keys(conditions) as (keyof typeof conditions)[];
+  if (preview && !a) return <details>
+    <summary>运行条件</summary>
+    <dl>{keys.map(key => <div key={key}><dt>{conditions[key]}</dt><dd>{b?.[key] ?? '未知'}</dd></div>)}</dl>
+  </details>;
   const changed = keys.filter(key => a?.[key] !== b?.[key]);
   const unknown = keys.filter(key => a?.[key] === undefined || b?.[key] === undefined);
   const display = (value: string | number | null | undefined) => value === null ? '无' : value ?? '未知';

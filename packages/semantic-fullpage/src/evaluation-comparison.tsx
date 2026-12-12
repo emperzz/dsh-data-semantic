@@ -8,8 +8,9 @@ export function ExecutionSelect({ label, executions, value, onChange }: {
 }) {
   return <label className="sw-field">{label}
     <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
-      {executions.map((entry, i) => <option key={entry.executionId} value={entry.executionId}>
-        {i ? '补跑 ' + i : '原执行 · 正式'} · {entry.conditions?.strategy ?? '策略未知'}
+      {executions.map(entry => <option key={entry.executionId} value={entry.executionId}>
+        {entry.conditions?.strategy ? '策略 ' + entry.conditions.strategy : '策略未知'}
+        {entry.executionId === entry.batchId ? ' · 历史原执行' : ' · ' + entry.executionId?.slice(5, 13)}
         {entry.controlState ? ' · ' + states[entry.controlState] : ''}
         {entry.createdAt && ' · ' + new Date(entry.createdAt).toLocaleString('zh-CN')}
         {entry.availability === 'unavailable' && ' · 不可用'}
@@ -26,7 +27,7 @@ function Side({ title, side, batch, paired }: {
   title: string; side: EvaluationComparison['left']; batch: EvaluationBatch; paired: number;
 }) {
   return <section className="sw-eval-side">
-    <h4>{title} · {batch.executionId === batch.batchId ? '原执行' : '补跑'} · {batch.conditions?.strategy ?? '策略未知'} · {batch.conditions?.model ?? '模型未知'}</h4>
+    <h4>{title} · 策略 {batch.conditions?.strategy ?? '未知'} · {batch.conditions?.model ?? '模型未知'}</h4>
     <small>{batch.executionId}</small>
     {batch.message && <p role="alert">{batch.message}</p>}
     <p>可比题正确 <strong>{ratio(side.correct, paired)}</strong></p>

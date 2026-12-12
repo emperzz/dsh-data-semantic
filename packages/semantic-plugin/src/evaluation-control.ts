@@ -11,7 +11,8 @@ import type { managedEvaluationConfig } from './evaluation-config.ts';
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 export const managedBatchPattern = new RegExp('^batch-' + uuidPattern.source.slice(1), 'u');
 export const executionPattern = new RegExp('^exec-' + uuidPattern.source.slice(1), 'u');
-export type ExecutionLink = { execution_id: string; batch_id: string; original: string; source_digest: string; plan_digest: string | null };
+export type Strategy = 'A' | 'B';
+export type ExecutionLink = { strategy: Strategy | null; execution_id: string; batch_id: string; original: string; source_digest: string; plan_digest: string | null };
 export type EvaluationPair = { datasetId: string; modelId: string };
 export type PreviewInput = EvaluationPair & { questionIds: number[] };
 export type SamplingAllocation = { scope: string; settingsRevision: number; previous: string | null;
@@ -23,20 +24,22 @@ export type DescriptionTicket = {
 };
 export type EvaluationAction = 'create' | 'add-execution' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
 export type JobState = 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'interrupted';
-export type BatchState = 'preparing' | 'ready' | 'prepare_failed' | 'queued' | 'running' | 'pause_requested' |
+export type BatchState = 'frozen' | 'preparing' | 'ready' | 'prepare_failed' | 'queued' | 'running' | 'pause_requested' |
   'paused' | 'completed' | 'completed_with_failures' | 'interrupted' | 'blocked';
 
 export const messages = {
   ...snapshotCheckLabels,
   unverified_execution: '无法核实原批次的题单、策略或运行契约。',
-  execution_model: '没有登记与原执行匹配的 DSH 模型。',
+  execution_model: '没有登记与该批次匹配的 DSH 模型。',
+  strategy_exists: '该批次已有此策略，请选择已有执行。',
+  execution_required: '请先选择批次中的策略执行。',
   invalid_request: '评测请求参数无效。',
   invalid_source: '题号无效，或题集与 11 个候选库无法完整读取。请检查输入与宿主配置。',
   unknown_option: '未找到所选数据集或模型配置。',
   preview_expired: '预检已过期，请重新预检。',
   preview_stale: '题集、候选库或模型配置已发生变化，请重新预检。',
   sampling_stale: '抽样设置或轮次进度已发生变化，请重新预检。',
-  sampling_pending: '本轮仍有题目未判分，请继续原批次。',
+  sampling_pending: '上一批题单尚未冻结，请先完成批次准备。',
   sampling_prepare_failed: '抽样批次尚未完整发布。请检查原配置和磁盘，再继续原批次。',
   evaluation_unavailable: '评测后台不可用，请检查宿主配置和运行目录。',
   not_found: '未找到该评测批次或作业。',
@@ -44,6 +47,8 @@ export const messages = {
   image_unavailable: '本地缺少此批次锁定的答题镜像。',
   prepare_failed: '批次尚未完整发布。请检查配置和磁盘，重新预检并创建。',
   writer_busy: 'CLI 或另一进程正在写入此批次。等待写入结束后继续。',
+  round_model_mismatch: '当前 DSH 模型配置与抽样轮次不符。请恢复该轮次的模型设置后重试，或按新设置生成新轮次。',
+  execution_unavailable: '执行已保留，暂时无法核实所属批次或执行记录。请恢复原目录后继续此执行。',
   runtime_mismatch: '当前模型、指令或评分版本与批次计划不符。请恢复原配置和版本后继续。',
   snapshot_mismatch: '批次 SQLite 快照缺失或与计划不符。请恢复原位快照。',
   material_mismatch: '执行绑定的原生说明缺失或已损坏，请恢复原版本后继续。',
@@ -73,6 +78,8 @@ export class EvaluationError extends Error {
 }
 
 export type BatchRecord = {
+  // NULL denotes a legacy run or an execution. An empty digest reserves a new, unpublished plan.
+  frozen_digest: string | null;
   id: string; label: string; state: BatchState; revision: number; planned: number;
   model_id: string; model_label: string; model: string;
   active_question: number | null; latest_job: string; reason: EvaluationCode | null; retryable: number;
@@ -126,6 +133,15 @@ export class EvaluationControl {
       "CREATE UNIQUE INDEX IF NOT EXISTS active_sample_job ON jobs(batch_id) WHERE action IN ('sample-confirm', 'start', 'resume') AND state IN ('queued', 'running');" +
       "CREATE UNIQUE INDEX IF NOT EXISTS active_regrade_job ON jobs(batch_id) WHERE action = 'regrade' AND state IN ('queued', 'running');",
     );
+    this.transaction(() => {
+      // NULL preserves historical originals and supplementary runs without rewriting their files or receipts.
+      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('batches') WHERE name = 'frozen_digest'").get()) {
+        this.db.exec('ALTER TABLE batches ADD COLUMN frozen_digest TEXT');
+      }
+      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('execution_links') WHERE name = 'strategy'").get()) {
+        this.db.exec("ALTER TABLE execution_links ADD COLUMN strategy TEXT CHECK (strategy IN ('A', 'B'))");
+      }
+    });
   }
 
   transaction<T>(action: () => T) {
@@ -155,6 +171,14 @@ export class EvaluationControl {
   executions(batchId: string) {
     return this.db.prepare('SELECT b.*, e.* FROM execution_links e JOIN batches b ON b.id = e.execution_id ' +
       'WHERE e.batch_id = ? ORDER BY b.rowid').all(batchId) as (BatchRecord & ExecutionLink)[];
+  }
+
+  hasStrategy(batchId: string, strategy: Strategy) {
+    // Historical add-execution jobs stored a description ticket for B and an empty object for A.
+    return !!this.db.prepare(`SELECT 1 FROM execution_links e JOIN batches b ON b.id = e.execution_id
+      LEFT JOIN jobs j ON j.batch_id = b.id AND j.action = 'add-execution'
+      WHERE e.batch_id = ? AND b.state <> 'prepare_failed' AND COALESCE(e.strategy,
+        CASE WHEN json_extract(j.input, '$.version') IS NOT NULL THEN 'B' ELSE 'A' END) = ? LIMIT 1`).get(batchId, strategy);
   }
 
   job(id: string) {

@@ -1,5 +1,5 @@
 import type { compareReports, descriptionTrace, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
-import type { BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
+import type { Strategy, BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
 import type { ScoringVersion } from '../../semantic-eval/src/run.ts';
 import type { DescriptionPreview } from '../../semantic-eval/src/descriptions.ts';
 export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts';
@@ -18,10 +18,10 @@ export type ExecutionConditions = {
   strategy?: 'A' | 'B'; materialVersion?: string | null; provider?: string; model?: string; contextWindow?: number; maxTokens?: number;
   reasoningEffort?: string; retry?: string; settings?: string; image?: string; promptVersion?: string; prompt?: string; scorer?: string;
 };
-export type EvaluationExecutions = { executions: EvaluationBatch[]; issue?: string };
+export type EvaluationExecutions = { executions: EvaluationBatch[]; availableStrategies: Strategy[]; issue?: string };
 export type EvaluationComparison = ReturnType<typeof compareReports> & { leftBatch: EvaluationBatch; rightBatch: EvaluationBatch };
 export type EvaluationBatch = {
-  executionId: string;
+  executionId?: string;
   conditions?: ExecutionConditions;
   batchId: string;
   label: string;
@@ -50,7 +50,7 @@ export type EvaluationDescriptionPreview = DescriptionPreview & {
 };
 export type EvaluationSamplePreview = EvaluationPreview & { available: number; startsRound: boolean };
 export type EvaluationJob = {
-  jobId: string; batchId: string; executionId: string; action: EvaluationAction; state: JobState; revision: number | null;
+  jobId: string; batchId: string; executionId?: string; action: EvaluationAction; state: JobState; revision: number | null;
   code?: EvaluationCode; message?: string; result?: { regradeId: string; counts: EvaluationRegrade['counts'] };
 };
 export type EvaluationRegrade = {
@@ -61,16 +61,20 @@ export type EvaluationRegrade = {
   summary: ReturnType<typeof summarizeBatch>;
 };
 export type EvaluationResultRegrade = {
-  summary: EvaluationRegrade['summary']; rows: (EvaluationRegrade['rows'][number] & { batchId: string; jobId: string })[];
+  strategy?: Strategy;
+  summary: EvaluationRegrade['summary']; rows: (EvaluationRegrade['rows'][number] & { batchId: string; executionId: string; jobId: string })[];
 };
 export type EvaluationBatches = { configured: boolean; batches: EvaluationBatch[]; observedAt: string };
 export type EvaluationResult = {
-  resultId: string; datasetLabel: string; modelLabel: string; total: number; graded: number;
-  batchIds: string[]; completedAt?: string; unavailable?: boolean;
+  resultId: string; strategy?: Strategy; datasetLabel: string; modelLabel: string; total: number; graded: number;
+  batchIds: string[]; assigned?: number; unstarted?: boolean; historicalOriginal?: boolean; completedAt?: string; unavailable?: boolean;
 };
-export type EvaluationResults = { completed: EvaluationResult[]; current?: EvaluationResult };
-export type EvaluationResultReport = { resultId: string; summary: EvaluationReport['summary']; mixedVersions: boolean;
-  observedAt: string; rows: (EvaluationRow & { batchId: string })[] };
+export type EvaluationResults = { completed: EvaluationResult[]; inProgress: EvaluationResult[]; current?: EvaluationResult };
+export type EvaluationAllocations = {
+  resultId: string; assigned: number; total: number; allocations: { batchId: string; questionIds: number[] }[];
+};
+export type EvaluationResultReport = { resultId: string; strategy?: Strategy; summary: EvaluationReport['summary']; mixedVersions: boolean;
+  observedAt: string; rows: (EvaluationRow & { batchId: string; executionId: string })[] };
 export type EvaluationReport = ReturnType<typeof projectReport> & { batch: EvaluationBatch; observedAt: string };
 export type EvaluationRow = EvaluationReport['rows'][number];
 export type EvaluationUsage = ReturnType<typeof projectEvidence>['usage'];

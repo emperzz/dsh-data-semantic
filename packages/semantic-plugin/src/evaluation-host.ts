@@ -9,10 +9,10 @@ import { answerContract, canonicalModel, nativePrompt, nativePromptVersion } fro
 import { birdScorer, scorer } from '../../semantic-eval/src/run.ts';
 import { compareReports, type ComparisonBasis, descriptionTrace, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
-import type { EvaluationComparison, EvaluationExecutions, ExecutionConditions, EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
+import type { EvaluationAllocations, EvaluationComparison, EvaluationExecutions, ExecutionConditions, EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
   EvaluationResult, EvaluationResultRegrade, EvaluationResultReport, EvaluationResults } from './evaluation-api.ts';
 import { evaluationLocalPath, type Dataset } from './evaluation-config.ts';
-import { EvaluationError, executionPattern, managedBatchPattern, messages, uuidPattern, type BatchRecord, type ExecutionLink } from './evaluation-control.ts';
+import { EvaluationError, executionPattern, managedBatchPattern, messages, uuidPattern, type Strategy, type BatchRecord, type ExecutionLink } from './evaluation-control.ts';
 import type { EvaluationJobs } from './evaluation-jobs.ts';
 
 const batchIdPattern = /^legacy-[a-z0-9]+(?:-[a-z0-9]+)*$/u;
@@ -26,12 +26,12 @@ const secretKey = /(?:authorization|credential|api[_-]?key|password|secret|acces
 type Plan = ReturnType<typeof readPlan>;
 type Item = ReturnType<typeof readItem>;
 type FileIdentity = Pick<Stats, 'dev' | 'ino'>;
-type BatchLocation = { path: string; link?: ExecutionLink; identity?: FileIdentity };
-type Entry = BatchLocation & { id: string; label: string; managed?: BatchRecord; roundId?: string };
+type BatchLocation = { path: string; managed?: BatchRecord; link?: ExecutionLink; identity?: FileIdentity };
+type Entry = BatchLocation & { id: string; label: string; roundId?: string };
 type View = { kind: 'batches' } | { kind: 'results' } | { kind: 'executions'; id: string } |
   { kind: 'compare'; id: string; left: string; right: string; basis: ComparisonBasis } |
-  { kind: 'report'; id: string; executionId?: string } | { kind: 'result'; id: string } |
-  { kind: 'result-regrade'; id: string } |
+  { kind: 'report'; id: string; executionId?: string } | { kind: 'result'; id: string; strategy?: Strategy } |
+  { kind: 'result-regrade'; id: string; strategy?: Strategy } |
   { kind: 'question'; id: string; executionId?: string; questionId: number };
 class LocationMismatch extends Error {}
 
@@ -44,10 +44,14 @@ function query(request: Request): View | undefined {
   const params = new URL(request.url).searchParams;
   const kind = params.get('view');
   if ((kind === 'batches' || kind === 'results') && params.size === 1) return { kind };
-  if ((kind === 'result' || kind === 'result-regrade') && params.size === 2) {
+  if (kind === 'result' || kind === 'result-regrade') {
     const id = params.get('resultId');
-    if (id && (uuidPattern.test(id) || validBatchId(id))) return { kind, id };
-    return undefined;
+    const strategy = params.get('strategy') ?? undefined;
+    if (strategy !== undefined && strategy !== 'A' && strategy !== 'B') return;
+    if (id && params.size === (strategy ? 3 : 2) && (uuidPattern.test(id) || validBatchId(id) || executionPattern.test(id))) {
+      return { kind, id, strategy };
+    }
+    return;
   }
   const id = params.get('batchId');
   if (!id || !validBatchId(id)) return undefined;
@@ -166,8 +170,11 @@ export function registeredFiles(entry: BatchLocation, onRead?: (file: Stats) => 
 export function checkedPlan(entry: BatchLocation, files: BatchFiles): Plan {
   const plan = readPlan(entry.path, files);
   const { link } = entry;
+  if (entry.managed && (plan.kind ? entry.managed.frozen_digest !== planDigest(plan) : entry.managed.frozen_digest != null)) {
+    throw new EvaluationError('unverified_execution');
+  }
   if (link ? planDigest(plan) !== link.plan_digest || plan.execution?.id !== link.execution_id ||
-      plan.execution.batch_id !== link.batch_id || plan.execution.original_run !== link.original ||
+      (link.strategy && plan.execution.strategy !== link.strategy) || plan.execution.batch_id !== link.batch_id || plan.execution.original_run !== link.original ||
       plan.execution.source_digest !== link.source_digest : !!plan.execution) throw new EvaluationError('unverified_execution');
   if (!stamp.test(plan.created_at)) throw new Error('Invalid plan timestamp');
   const snapshot = batchSnapshotDirectory(realpathSync.native(entry.path), plan);
@@ -326,10 +333,11 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
 }
 
 function preparing(entry: Entry) {
-  return entry.managed?.state === 'preparing' || (!!entry.roundId && entry.managed?.state === 'prepare_failed');
+  return entry.managed?.state === 'preparing' || ((!!entry.roundId && !entry.link || entry.managed?.frozen_digest != null) && entry.managed?.state === 'prepare_failed');
 }
 
 function conditions(plan: Plan): ExecutionConditions {
+  if (plan.kind) return {};
   const redact = textProjection([plan.source.dataset, plan.source.databases], [plan.model]);
   const contract = typeof plan.prompt.version === 'string' && answerContract(plan.prompt.version);
   const known = contract && contract.prompt === plan.prompt.text;
@@ -350,14 +358,16 @@ function conditions(plan: Plan): ExecutionConditions {
   } catch { return fields; }
 }
 
-export function descriptionConditions(plan: Plan, model: Plan['model'], image: Plan['image'], version: string): ExecutionConditions {
-  return { ...conditions({ ...plan, image, model, scorer }), strategy: 'B', materialVersion: version,
+export function descriptionConditions(plan: Plan, model: Plan['model'], image: { id: string; tag: string }, version: string): ExecutionConditions {
+  return { ...conditions({ ...plan, kind: undefined, image, model, scorer,
+    prompt: { version: nativePromptVersion, text: nativePrompt } }), strategy: 'B', materialVersion: version,
     promptVersion: nativePromptVersion, prompt: nativePrompt };
 }
 
 function metadata(entry: Entry, plan?: Plan): EvaluationBatch {
   const batch = entry.managed;
-  const value: EvaluationBatch = { batchId: entry.link?.batch_id ?? entry.id, executionId: entry.id, label: entry.label, origin: batch ? 'web' : 'cli',
+  const value: EvaluationBatch = { batchId: entry.link?.batch_id ?? entry.id, ...(batch?.frozen_digest == null && { executionId: entry.id }),
+    ...(entry.link?.strategy && { conditions: { strategy: entry.link.strategy } }), label: entry.label, origin: batch ? 'web' : 'cli',
     availability: plan || preparing(entry) ? 'available' : 'unavailable',
     createdAt: plan?.created_at, planned: plan?.questions.length ?? batch?.planned, roundId: entry.roundId };
   if (batch) {
@@ -365,7 +375,7 @@ function metadata(entry: Entry, plan?: Plan): EvaluationBatch {
     if (batch.state === 'ready') actions.push('start');
     if (batch.state === 'queued' || batch.state === 'running') actions.push('pause');
     if (batch.retryable && ['paused', 'interrupted', 'blocked', 'completed_with_failures'].includes(batch.state)) actions.push('resume');
-    if (entry.roundId && batch.state === 'prepare_failed' && batch.retryable) actions.push('resume');
+    if ((entry.roundId && !entry.link || batch.frozen_digest !== null) && batch.state === 'prepare_failed' && batch.retryable) actions.push('resume');
     Object.assign(value, { controlState: batch.state, revision: batch.revision, actions, modelLabel: batch.model_label,
       activeQuestionId: batch.active_question ?? undefined, latestJobId: batch.latest_job });
   }
@@ -384,6 +394,8 @@ type BatchReportRead = { body: string } | { moved: boolean };
 function reportSide({ location, batch, canRegrade }: ReportSide) {
   const files = registeredFiles(location);
   const plan = checkedPlan(location, files);
+  if (plan.kind) throw new EvaluationError('execution_required');
+  batch.conditions = conditions(plan);
   try { checkedDescriptions(location.path, plan); }
   catch { batch.message = messages.material_mismatch; }
   const items = plan.questions.map((question) => checkedItem(location.path, question, files));
@@ -475,34 +487,41 @@ export class EvaluationReader {
   }
 
   private executions(parent: Entry) {
-    const entries = [parent];
+    const entries: Entry[] = parent.managed?.frozen_digest != null ? [] : [parent];
     for (const row of this.jobs?.executions(parent.id) ?? []) {
-      const { execution_id, batch_id, original, source_digest, plan_digest } = row;
+      const { execution_id, batch_id, original, source_digest, plan_digest, strategy } = row;
       if (!executionPattern.test(execution_id) || relative(parent.path, original) !== '') continue;
       entries.push({ id: execution_id, path: this.jobs!.batchPath(execution_id), label: row.label, managed: row,
-        link: { execution_id, batch_id, original, source_digest, plan_digest } });
+        roundId: parent.roundId, link: { execution_id, batch_id, original, source_digest, plan_digest, strategy } });
     }
     return entries;
   }
 
-  private executionList(entries: Entry[]): EvaluationExecutions {
+  private executionList(parent: Entry): EvaluationExecutions {
     let issue: string | undefined;
-    const executions = entries.map(entry => {
-      if (preparing(entry)) return metadata(entry);
+    const availableStrategies: Strategy[] = [];
+    if (!preparing(parent)) {
+      try {
+        const plan = checkedPlan(parent, registeredFiles(parent));
+        issue = executionIssue(plan);
+        if (!issue && !this.jobs?.available) issue = messages.evaluation_unavailable;
+        if (!issue && !this.jobs?.executionModel(plan)) issue = messages.execution_model;
+        if (!issue && this.jobs) {
+          if (plan.kind && !this.jobs.hasStrategy(parent.id, 'A')) availableStrategies.push('A');
+          if (!this.jobs.hasStrategy(parent.id, 'B')) availableStrategies.push('B');
+        }
+      } catch { issue = unavailable; }
+    }
+    const executions = this.executions(parent).map(entry => {
+      if (entry.managed?.state === 'preparing') return metadata(entry);
       try {
         const plan = checkedPlan(entry, registeredFiles(entry));
-        if (!entry.link) {
-          issue = executionIssue(plan);
-          if (!issue && !this.jobs?.available) issue = messages.evaluation_unavailable;
-          if (!issue && !this.jobs?.executionModel(plan)) issue = messages.execution_model;
-        }
         return { ...metadata(entry, plan), conditions: conditions(plan) };
       } catch {
-        if (!entry.link) issue = unavailable;
         return { ...metadata(entry), message: entry.managed?.reason ? messages[entry.managed.reason] : unavailable };
       }
     });
-    return { executions, issue };
+    return { executions, availableStrategies, issue };
   }
 
   private managedEntries() {
@@ -536,37 +555,53 @@ export class EvaluationReader {
     return coversDataset(plan, source);
   }
 
+  private standaloneEntries(managed: Entry[], registered: Map<string, Entry>) {
+    return [...managed, ...registered.values()].filter(entry => !entry.roundId).flatMap(parent =>
+      this.executions(parent).filter(entry => !entry.link || entry.link.strategy));
+  }
+
+  private roundEntries(parents: Map<string, Entry>, runs: { batchId: string; executionId: string }[]) {
+    return runs.map(({ batchId, executionId }) => {
+      const parent = parents.get(batchId);
+      const entry = parent && this.executions(parent).find(item => item.id === executionId);
+      if (!entry) throw new EvaluationError('batch_unavailable');
+      return entry;
+    });
+  }
+
   private async results(managed: Entry[], registered: Map<string, Entry>): Promise<EvaluationResults> {
-    const entries = new Map(managed.map((entry) => [entry.id, entry]));
+    const entries = new Map(managed.map(entry => [entry.id, entry]));
     const datasets = this.datasets();
+    if (this.jobs?.available) await this.jobs.retryGrades();
     const completed: EvaluationResult[] = [];
-    let current: EvaluationResult | undefined;
-    const rounds = this.jobs?.resultRounds() ?? [];
-    for (const round of rounds) {
-      const { roundId, datasetId, modelId, total, graded, batchIds } = round;
-      if (graded !== total && current) continue;
+    const inProgress: EvaluationResult[] = [];
+    for (const round of this.jobs?.resultRounds() ?? []) {
+      const { roundId, datasetId, modelId, total, graded, runs, strategy, batchIds, assigned } = round;
       const latest = entries.get(batchIds.at(-1) ?? '');
-      const result: EvaluationResult = { resultId: roundId, datasetLabel: datasets.get(datasetId)?.label ?? datasetId,
-        modelLabel: latest?.managed?.model_label ?? modelId, total, graded, batchIds };
-      if (graded !== total) { current = result; continue; }
+      const result: EvaluationResult = { resultId: roundId, assigned, datasetLabel: datasets.get(datasetId)?.label ?? datasetId,
+        modelLabel: latest?.managed?.model_label ?? modelId, total, graded, batchIds,
+        ...(strategy ? { strategy, historicalOriginal: runs.some(run => run.batchId === run.executionId) } : { unstarted: true }) };
+      if (graded !== total) { inProgress.push(result); continue; }
       try {
-        if (!latest || batchIds.some((id) => !entries.has(id))) throw new Error('Missing round batch');
-        result.completedAt = await this.completionTime(latest, checkedPlan(latest, registeredFiles(latest)));
+        // Strategies can finish batches in a different order from allocation.
+        // Cache only completion times. A plan can disappear or change between catalog reads.
+        const times = await Promise.all(this.roundEntries(entries, runs).map(async entry =>
+          this.completionTime(entry, checkedPlan(entry, registeredFiles(entry)))));
+        result.completedAt = times.sort().at(-1);
       } catch { result.unavailable = true; }
       completed.push(result);
     }
-    for (const entry of [...managed, ...registered.values()]) {
-      if (entry.roundId || preparing(entry) ||
-          (entry.managed && !['completed', 'completed_with_failures'].includes(entry.managed.state))) continue;
+    for (const entry of this.standaloneEntries(managed, registered)) {
+      if (preparing(entry) || (entry.managed && !['completed', 'completed_with_failures'].includes(entry.managed.state))) continue;
       try {
         const plan = checkedPlan(entry, registeredFiles(entry));
         const dataset = matchingDataset(plan, datasets.values());
         if (!this.coversStandalone(entry, plan)) throw new Error('Dataset coverage cannot be verified');
         const completedAt = await this.completionTime(entry, plan);
         const total = plan.questions.length;
-        const result = { resultId: entry.id, datasetLabel: dataset?.label ?? 'BIRD 题集',
+        const result = { resultId: entry.id, strategy: conditions(plan).strategy, datasetLabel: dataset?.label ?? 'BIRD 题集',
           modelLabel: entry.managed?.model_label ?? (plan.model.protocol === 'dsh' ? plan.model.name : undefined) ?? entry.label,
-          total, graded: total, batchIds: [entry.id], completedAt };
+          total, graded: total, batchIds: [entry.link?.batch_id ?? entry.id], historicalOriginal: !entry.link, completedAt };
         this.standaloneResults.set(entry.id, result);
         completed.push(result);
       } catch {
@@ -575,46 +610,63 @@ export class EvaluationReader {
       }
     }
     completed.sort((left, right) => (right.completedAt ?? '').localeCompare(left.completedAt ?? ''));
-    return { completed, current };
+    return { completed, inProgress, current: inProgress[0] };
   }
 
-  private resultScope(id: string, managed: Entry[], registered: Map<string, Entry>) {
-    const entries = new Map(managed.map((entry) => [entry.id, entry]));
-    const round = uuidPattern.test(id) ? this.jobs?.resultRounds().find(({ roundId }) => roundId === id) : undefined;
-    if (round) {
-      const byBatch = new Map<string, Map<number, number>>();
-      for (const { batchId, questionId, graded } of this.backend().resultQuestions(id)) {
-        const assigned = byBatch.get(batchId) ?? new Map<number, number>();
-        assigned.set(questionId, graded);
-        byBatch.set(batchId, assigned);
+  private resultScope(id: string, managed: Entry[], registered: Map<string, Entry>, strategy?: Strategy) {
+    if (uuidPattern.test(id)) {
+      const matches = this.backend().resultRounds().filter(row => row.roundId === id && (!strategy || row.strategy === strategy));
+      // Old report links did not carry a strategy. Only their original, unambiguous source can answer them.
+      const candidates = matches.length > 1 && !strategy
+        ? matches.filter(row => row.strategy === 'A' && row.runs.some(run => run.batchId === run.executionId)) : matches;
+      if (!matches.length) throw new EvaluationError('not_found', 404);
+      if (candidates.length !== 1) throw new EvaluationError('invalid_request', 400);
+      const [round] = candidates;
+      const parents = new Map(managed.map(entry => [entry.id, entry]));
+      if (!round.strategy) {
+        const allocations: EvaluationAllocations['allocations'] = [];
+        for (const batchId of round.batchIds) {
+          const entry = parents.get(batchId);
+          if (!entry) throw new EvaluationError('batch_unavailable');
+          if (preparing(entry)) continue;
+          const plan = checkedPlan(entry, registeredFiles(entry));
+          allocations.push({ batchId, questionIds: plan.questions.map(q => q.question_id) });
+        }
+        return { unstarted: { resultId: id, total: round.total, assigned: round.assigned, allocations } satisfies EvaluationAllocations };
       }
-      const batches = round.batchIds.map((batchId) => {
-        const entry = entries.get(batchId);
-        if (!entry) throw new EvaluationError('batch_unavailable');
-        return entry;
-      });
-      return { batches, total: round.total, complete: round.graded === round.total, byBatch };
+      const byExecution = new Map<string, Map<number, number>>();
+      for (const row of this.backend().resultQuestions(id, round.strategy)) {
+        const assigned = byExecution.get(row.executionId) ?? new Map<number, number>();
+        assigned.set(row.questionId, row.graded);
+        byExecution.set(row.executionId, assigned);
+      }
+      const batches = this.roundEntries(parents, round.runs);
+      return { batches, strategy: round.strategy, total: round.total, complete: round.graded === round.total, byExecution };
     }
-    const entry = registered.get(id) ?? entries.get(id);
-    if (!entry || entry.roundId) throw new EvaluationError('not_found', 404);
+    const entry = this.standaloneEntries(managed, registered).find(item => item.id === id);
+    if (!entry) throw new EvaluationError('not_found', 404);
     const plan = checkedPlan(entry, registeredFiles(entry));
-    if (!this.coversStandalone(entry, plan)) {
+    const source = conditions(plan).strategy;
+    if ((strategy && source !== strategy) || !this.coversStandalone(entry, plan)) {
       throw this.standaloneResults.has(id) ? new EvaluationError('batch_unavailable') : new EvaluationError('not_found', 404);
     }
-    return { batches: [entry], total: plan.questions.length, complete: true, plan };
+    return { batches: [entry], strategy: source, total: plan.questions.length, complete: true, plan };
   }
 
-  private async result(id: string, managed: Entry[], registered: Map<string, Entry>) {
-    const scope = this.resultScope(id, managed, registered);
+  private async result(id: string, managed: Entry[], registered: Map<string, Entry>, strategy?: Strategy) {
+    if (this.jobs?.available) await this.jobs.retryGrades();
+    const scope = this.resultScope(id, managed, registered, strategy);
+    if (scope.unstarted) return scope.unstarted;
     const items: Item[] = [];
     const rows: EvaluationResultReport['rows'] = [];
     const versions = new Set<string>();
     for (const entry of scope.batches) {
-      const assigned = scope.byBatch?.get(entry.id);
+      const assigned = scope.byExecution?.get(entry.id);
       if (!scope.complete && preparing(entry)) continue;
       const files = registeredFiles(entry);
       const plan = scope.plan ?? checkedPlan(entry, files);
-      if (scope.byBatch && (assigned?.size !== plan.questions.length ||
+      if (plan.kind) throw new EvaluationError('execution_required');
+      if (scope.byExecution && (assigned?.size !== plan.questions.length ||
           plan.questions.some(({ question_id }) => !assigned.has(question_id)))) {
         throw new EvaluationError('batch_unavailable');
       }
@@ -628,31 +680,35 @@ export class EvaluationReader {
         batchItems.push(item);
         items.push(item);
       }
-      rows.push(...projectReport(batchItems, plan.snapshot).rows.map((row) => ({ ...row, batchId: entry.id })));
+      rows.push(...projectReport(batchItems, plan.snapshot, true, plan.execution?.material_version).rows.map(row => ({
+        ...row, batchId: entry.link?.batch_id ?? entry.id, executionId: entry.id,
+      })));
       for (const { result } of batchItems) if (result) {
-        versions.add(JSON.stringify([plan.prompt.version, plan.prompt.text, { ...plan.scorer, version: result.scorer_version }]));
+        versions.add(JSON.stringify([plan.model, plan.image.id, plan.execution?.material_version, plan.prompt.version,
+          plan.prompt.text, { ...plan.scorer, version: result.scorer_version }]));
       }
     }
     const summary = summarizeBatch(items);
     if (scope.complete && summary.graded !== scope.total) throw new EvaluationError('batch_unavailable');
     summary.incomplete += scope.total - summary.planned;
     summary.planned = scope.total;
-    return { resultId: id, summary, rows, observedAt: new Date().toISOString(),
+    return { resultId: id, strategy: scope.strategy, summary, rows, observedAt: new Date().toISOString(),
       mixedVersions: versions.size > 1 } satisfies EvaluationResultReport;
   }
 
-  private resultRegrade(id: string, managed: Entry[], registered: Map<string, Entry>) {
-    const scope = this.resultScope(id, managed, registered);
+  private resultRegrade(id: string, managed: Entry[], registered: Map<string, Entry>, strategy?: Strategy) {
+    const scope = this.resultScope(id, managed, registered, strategy);
+    if (scope.unstarted) return scope.unstarted;
     const summary = summarizeBatch([]);
     const rows: EvaluationResultRegrade['rows'] = [];
     for (const entry of scope.batches) {
       const job = this.jobs?.regrades(entry.id).find(({ state }) => state === 'completed');
       if (!job) continue;
       const regrade = this.backend().regradeResult(job.jobId);
-      if (scope.byBatch && regrade.rows.some(({ questionId }) => !scope.byBatch?.get(entry.id)?.has(questionId))) {
+      if (scope.byExecution && regrade.rows.some(({ questionId }) => !scope.byExecution?.get(entry.id)?.has(questionId))) {
         throw new EvaluationError('regrade_failed');
       }
-      rows.push(...regrade.rows.map((row) => ({ ...row, batchId: entry.id, jobId: job.jobId })));
+      rows.push(...regrade.rows.map((row) => ({ ...row, batchId: entry.link?.batch_id ?? entry.id, executionId: entry.id, jobId: job.jobId })));
       summary.graded += regrade.summary.graded;
       summary.published += regrade.summary.published;
       summary.infrastructure += regrade.summary.infrastructure;
@@ -663,7 +719,7 @@ export class EvaluationReader {
     }
     summary.planned = scope.total;
     summary.incomplete = scope.total - summary.published;
-    return { summary, rows } satisfies EvaluationResultRegrade;
+    return { strategy: scope.strategy, summary, rows } satisfies EvaluationResultRegrade;
   }
 
   async operate(request: Request) {
@@ -705,7 +761,8 @@ export class EvaluationReader {
         if (!parent) throw new EvaluationError('not_found', 404);
         const native = body.strategy === 'B' && typeof previewId === 'string' && uuidPattern.test(previewId) &&
           fields('action', 'batchId', 'requestId', 'strategy', 'previewId');
-        if (action === 'add-execution' && (native || fields('action', 'batchId', 'requestId'))) {
+        const basic = body.strategy === 'A' && fields('action', 'batchId', 'requestId', 'strategy');
+        if (action === 'add-execution' && (native || basic)) {
           const jobs = this.backend();
           await jobs.ready;
           return response(await jobs.addExecution(batchId, requestId, () => {
@@ -713,7 +770,7 @@ export class EvaluationReader {
               const plan = checkedPlan(parent, registeredFiles(parent));
               return { plan, original: realpathSync.native(parent.path) };
             } catch { throw new EvaluationError('batch_unavailable'); }
-          }, native ? previewId : undefined), 202);
+          }, native ? { strategy: 'B', previewId } : { strategy: 'A' }), 202);
         }
         const extra = Object.hasOwn(body, 'executionId') ? ['executionId'] : [];
         if (extra.length && (typeof body.executionId !== 'string' ||
@@ -772,7 +829,8 @@ export class EvaluationReader {
       if (kind === 'round') {
         const id = params.get('roundId');
         if (params.size !== 2 || !id || !uuidPattern.test(id)) throw new EvaluationError('invalid_request', 400);
-        return response(this.backend().round(id));
+        const jobs = this.backend();
+        return jobs.retryGrades().then(() => response(jobs.round(id))).catch(operationError);
       }
       if (kind === 'job' || kind === 'regrade') {
         const id = params.get('jobId');
@@ -807,11 +865,11 @@ export class EvaluationReader {
       return this.results(managed, entries).then((results) => response(results), operationError);
     }
     if (view.kind === 'result') {
-      return this.result(view.id, managed, entries).then((result) => response(result),
+      return this.result(view.id, managed, entries, view.strategy).then((result) => response(result),
         (error) => operationError(error instanceof EvaluationError ? error : new EvaluationError('batch_unavailable')));
     }
     if (view.kind === 'result-regrade') {
-      try { return response(this.resultRegrade(view.id, managed, entries)); }
+      try { return response(this.resultRegrade(view.id, managed, entries, view.strategy)); }
       catch (error) { return operationError(error instanceof EvaluationError ? error : new EvaluationError('regrade_failed')); }
     }
     if (view.kind === 'batches') {
@@ -828,7 +886,7 @@ export class EvaluationReader {
     const parent = entries.get(view.id) ?? managed.find(({ id }) => id === view.id);
     const notFound = () => response({ code: 'not_found', message: '未找到该评测批次或题目。' }, 404);
     if (!parent) return notFound();
-    if (view.kind === 'executions') return response(this.executionList(this.executions(parent)));
+    if (view.kind === 'executions') return response(this.executionList(parent));
     if (view.kind === 'compare') {
       const options = this.executions(parent);
       const left = options.find(e => e.id === view.left), right = options.find(e => e.id === view.right);
@@ -837,6 +895,7 @@ export class EvaluationReader {
     }
     const entry = view.executionId ? this.executions(parent).find(e => e.id === view.executionId) : parent;
     if (!entry) return notFound();
+    if (entry.managed?.frozen_digest != null) return operationError(new EvaluationError('execution_required', 409));
     if (view.kind === 'report') {
       if (preparing(entry)) {
         return response({ batch: metadata(entry), ...projectReport([], []), observedAt: new Date().toISOString() } satisfies EvaluationReport);

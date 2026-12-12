@@ -4,6 +4,8 @@
 .sw-evaluation :is(p, small, code) { overflow-wrap: anywhere; }
 .sw-eval-selector, .sw-eval-progress, .sw-eval-records, .sw-eval-metrics { margin-bottom: 12px; }
 .sw-eval-selector { display: grid; grid-template-columns: minmax(0, 32rem) auto; justify-content: start; gap: 8px 12px; align-items: end; }
+.sw-eval-selector:has(.sw-eval-source) { grid-template-columns: minmax(0, 24rem) minmax(0, 32rem) auto; }
+.sw-eval-selector > label { min-width: 0; }
 .sw-eval-selector > small { grid-column: 1 / -1; }
 .sw-eval-empty p { margin-top: 8px; }
 .sw-eval-progress { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); align-items: center; gap: 8px 16px; }
@@ -88,6 +90,7 @@
 .sw-eval-filter { color: inherit; background: transparent; border: 1px solid var(--sw-border); border-radius: var(--sw-radius-sm); padding: 5px 8px; cursor: pointer; }
 .sw-eval-filter[aria-pressed=true] { color: var(--sw-accent); border-color: currentColor; }
 @media (max-width: 670px) {
+  .sw-eval-selector:has(.sw-eval-source) { grid-template-columns: minmax(0, 1fr); }
   .sw-evaluation .sw-index { padding: 10px; }
   .sw-eval-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sw-eval-comparison, .sw-eval-progress { grid-template-columns: minmax(0, 1fr); }

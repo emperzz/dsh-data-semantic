@@ -187,7 +187,7 @@ test('independent results require verifiable full coverage and support older pla
   assert.equal((await (await read(reader, catalog)).json()).completed[0].unavailable, true);
   assert.equal((await read(reader, result)).status, 422);
   const withDataset = new EvaluationReader(config, {
-    batches: () => [], resultRounds: () => [],
+    batches: () => [], executions: () => [], resultRounds: () => [],
     config: () => ({ datasets: new Map([['dev', { label: 'BIRD Dev', datasetFile: options.dataset }]]) }),
   });
   assert.deepEqual((await (await read(withDataset, catalog)).json()).completed, []);
