@@ -30,40 +30,12 @@ export class EvaluationRounds {
   constructor(control: EvaluationControl) {
     this.control = control;
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS sample_settings (
-        dataset_id TEXT NOT NULL, model_id TEXT NOT NULL, batch_size INTEGER NOT NULL CHECK(batch_size > 0),
-        revision INTEGER NOT NULL, PRIMARY KEY (dataset_id, model_id)
-      );
-      CREATE TABLE IF NOT EXISTS sample_rounds (
-        id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL, model_id TEXT NOT NULL, scope TEXT NOT NULL,
-        total INTEGER NOT NULL CHECK(total > 0), question_order TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS sample_round_pair ON sample_rounds(dataset_id, model_id);
-      CREATE INDEX IF NOT EXISTS sample_round_scope ON sample_rounds(scope);
-      CREATE TABLE IF NOT EXISTS sample_batches (
-        batch_id TEXT PRIMARY KEY REFERENCES batches(id), round_id TEXT NOT NULL REFERENCES sample_rounds(id)
-      );
-      CREATE INDEX IF NOT EXISTS sample_batch_round ON sample_batches(round_id);
-      CREATE TABLE IF NOT EXISTS sample_questions (
-        round_id TEXT NOT NULL REFERENCES sample_rounds(id), question_id INTEGER NOT NULL,
-        batch_id TEXT NOT NULL REFERENCES sample_batches(batch_id), graded INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (round_id, question_id)
-      );
-      CREATE INDEX IF NOT EXISTS sample_question_batch ON sample_questions(batch_id);
-      CREATE TABLE IF NOT EXISTS sample_grades (
-        execution_id TEXT NOT NULL REFERENCES execution_links(execution_id), question_id INTEGER NOT NULL,
-        PRIMARY KEY (execution_id, question_id)
-      );
-      -- Old rounds retain their original source. Historical supplementary runs stay in the batch browser.
       CREATE TEMP VIEW IF NOT EXISTS sample_progress AS
-        SELECT q.round_id, q.batch_id, q.question_id, q.batch_id AS execution_id, 'A' AS strategy, q.graded
-        FROM sample_questions q JOIN batches b ON b.id = q.batch_id WHERE b.frozen_digest IS NULL
-        UNION ALL
-        SELECT q.round_id, q.batch_id, q.question_id, e.execution_id, e.strategy, g.question_id IS NOT NULL
+        SELECT q.round_id, q.batch_id, q.question_id, e.execution_id, e.strategy, g.question_id IS NOT NULL AS graded
         FROM sample_questions q JOIN execution_links e ON e.batch_id = q.batch_id
         JOIN batches b ON b.id = e.execution_id
         LEFT JOIN sample_grades g ON g.execution_id = e.execution_id AND g.question_id = q.question_id
-        WHERE e.strategy IS NOT NULL AND b.state <> 'prepare_failed';
+        WHERE b.state <> 'prepare_failed';
     `);
   }
 
@@ -209,16 +181,9 @@ export class EvaluationRounds {
   }
 
   grade(executionId: string, questionId: number) {
-    const link = this.control.execution(executionId);
-    if (link) {
-      if (!link.strategy) return false;
-      return this.db.prepare(`INSERT OR IGNORE INTO sample_grades
-        SELECT ?, question_id FROM sample_questions WHERE batch_id = ? AND question_id = ?`)
-        .run(executionId, link.batch_id, questionId).changes !== 0;
-    }
-    return this.db.prepare(`UPDATE sample_questions SET graded = 1 WHERE batch_id = ? AND question_id = ? AND graded = 0
-      AND EXISTS (SELECT 1 FROM batches WHERE id = batch_id AND frozen_digest IS NULL)`)
-      .run(executionId, questionId).changes !== 0;
+    return this.db.prepare(`INSERT OR IGNORE INTO sample_grades
+      SELECT e.execution_id, q.question_id FROM execution_links e JOIN sample_questions q ON q.batch_id = e.batch_id
+      WHERE e.execution_id = ? AND q.question_id = ?`).run(executionId, questionId).changes !== 0;
   }
 
   unfinishedExecutions() {

@@ -1,6 +1,6 @@
 import { join, relative } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { correctionBaseline, executionIssue, planDigest, type readPlan, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
+import { executionIssue, planDigest, type readPlan, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
 import { managedEvaluationConfig } from './evaluation-config.ts';
@@ -35,6 +35,7 @@ export class EvaluationJobs {
   private pending = new Map<number, PromiseWithResolvers<ReadResult>>();
   private online = false;
   private pendingGrades = false;
+  readonly startupError?: EvaluationError;
   readonly ready: Promise<void>;
   private readonly file: string;
   private readonly home: string;
@@ -83,8 +84,9 @@ export class EvaluationJobs {
         }
         if (!this.pending.size && this.worker === worker) worker.unref();
       });
-    } catch {
-      ready.reject(new EvaluationError('evaluation_unavailable', 503));
+    } catch (error) {
+      this.startupError = error instanceof EvaluationError ? error : new EvaluationError('evaluation_unavailable', 503);
+      ready.reject(this.startupError);
     }
   }
 
@@ -154,12 +156,6 @@ export class EvaluationJobs {
   roundId(batchId: string) { this.store(); return this.rounds.roundId(batchId); }
   resultRounds() { return this.control ? this.rounds.resultRounds() : []; }
   resultQuestions(roundId: string, strategy: Strategy) { this.store(); return this.rounds.resultQuestions(roundId, strategy); }
-  fixedBatchSource(batchId: string): PreviewData['source'] | undefined {
-    const job = this.store().db.prepare("SELECT input FROM jobs WHERE batch_id = ? AND action = 'create' LIMIT 1")
-      .get(batchId) as { input: string } | undefined;
-    return job && (JSON.parse(job.input) as PreviewData).source;
-  }
-
   setBatchSize(pair: EvaluationPair, batchSize: number) {
     const config = this.config();
     if (!config.datasets.has(pair.datasetId) || !config.models.has(pair.modelId)) throw new EvaluationError('unknown_option', 404);
@@ -230,19 +226,19 @@ export class EvaluationJobs {
     if (prior) return this.receipt(prior);
     const worker = this.consumer();
     const { original, plan } = source();
-    if (plan.execution || executionIssue(plan)) throw new EvaluationError('unverified_execution');
+    if (plan.kind !== 'batch' || executionIssue(plan)) throw new EvaluationError('unverified_execution');
     const parent = control.batch(batchId);
-    if (plan.kind === 'batch' && (parent?.state !== 'frozen' || parent.frozen_digest !== planDigest(plan))) {
+    if (parent?.state !== 'frozen' || parent.frozen_digest !== planDigest(plan)) {
       throw new EvaluationError('unverified_execution');
     }
-    if ((!plan.kind && strategy === 'A') || control.hasStrategy(batchId, strategy)) {
+    if (control.hasStrategy(batchId, strategy)) {
       throw new EvaluationError('strategy_exists', 409);
     }
     const model = this.executionModel(plan);
     if (!model) throw new EvaluationError('execution_model');
     const ticket = previewId ? control.descriptionTicket(previewId, batchId, planDigest(plan)) : undefined;
     if (previewId) await this.read('publish-descriptions', { batchId, original, previewId });
-    else if (plan.kind && plan.sampled) await this.read('check-round-model', { modelId: model.id, expected: plan.model });
+    else if (plan.sampled) await this.read('check-round-model', { modelId: model.id, expected: plan.model });
     const job = control.transaction(() => {
       const existing = control.replay(requestId, input);
       if (existing) return existing;
@@ -270,8 +266,7 @@ export class EvaluationJobs {
       const batch = control.batch(batchId);
       if (!batch) throw new EvaluationError('not_found', 404);
       if (batch.revision !== revision) throw new EvaluationError('conflict', 409);
-      const retryPreparation = action === 'resume' && batch.state === 'prepare_failed' &&
-        (batch.frozen_digest !== null || !!this.rounds.roundId(batchId));
+      const retryPreparation = action === 'resume' && batch.state === 'prepare_failed' && batch.frozen_digest !== null;
       if (batch.frozen_digest !== null && !retryPreparation) throw new EvaluationError('execution_required', 409);
       const active = control.activeModel(batchId);
       if (action === 'pause') {
@@ -295,21 +290,20 @@ export class EvaluationJobs {
     return this.receipt(job);
   }
 
-  regrade(batchId: string, requestId: string, source: () => Pick<RegradeInput, 'source' | 'ids'>, incorrectOnly?: true) {
+  regrade(batchId: string, requestId: string, source: () => Pick<RegradeInput, 'source' | 'ids'>) {
     const control = this.store();
-    const input = JSON.stringify(incorrectOnly ? ['regrade', batchId, 'incorrect'] : ['regrade', batchId]);
+    const input = JSON.stringify(['regrade', batchId]);
     const prior = control.replay(requestId, input);
     if (prior) return this.receipt(prior);
     const worker = this.consumer();
-    if (control.batch(batchId)?.frozen_digest != null) throw new EvaluationError('execution_required', 409);
+    if (!control.execution(batchId)) throw new EvaluationError('execution_required', 409);
     const selected = source();
     if (!selected.ids.length) throw new EvaluationError('no_predictions', 409);
-    const corrections = incorrectOnly ? correctionBaseline(selected.source, selected.ids) : undefined;
     const job = control.transaction(() => {
       const existing = control.replay(requestId, input);
       if (existing) return existing;
       if (control.activeRegrade(batchId)) throw new EvaluationError('conflict', 409);
-      return control.insertJob(batchId, 'regrade', { ...selected, scoring: scorer.version, corrections }, requestId, input);
+      return control.insertJob(batchId, 'regrade', { ...selected, scoring: scorer.version }, requestId, input);
     });
     worker.postMessage({ kind: 'wake' });
     return this.receipt(job);
@@ -328,8 +322,7 @@ export class EvaluationJobs {
 
   private identity(job: JobRecord) {
     const link = this.store().execution(job.batch_id);
-    if (!link && this.store().batch(job.batch_id)?.frozen_digest != null) return { batchId: job.batch_id };
-    return { batchId: link?.batch_id ?? job.batch_id, executionId: job.batch_id };
+    return link ? { batchId: link.batch_id, executionId: job.batch_id } : { batchId: job.batch_id };
   }
 
   receipt(job: JobRecord) {

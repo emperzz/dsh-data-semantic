@@ -9,7 +9,7 @@ import { birdDatabases } from '../../semantic-eval/src/snapshot.ts';
 import type { EvaluationSettings } from './evaluation-api.ts';
 import { evaluationLocalPath, parseManagedEvaluationConfig, readEvaluationConfig } from './evaluation-config.ts';
 import type { DshEvaluationModels } from './evaluation-dsh-models.ts';
-import { openEvaluationRoot } from './evaluation-control.ts';
+import { checkEvaluationStore, EvaluationError, openEvaluationRoot } from './evaluation-control.ts';
 
 const fields = ['revision', 'datasetFile', 'dbRoot', 'modelId'] as const;
 type Draft = Pick<EvaluationSettings, typeof fields[number]>;
@@ -42,7 +42,7 @@ export class BirdEvaluationSettings {
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       exists = false;
-      raw = { version: 1, legacyBatches: [] };
+      raw = { version: 1 };
     }
     const config = parseManagedEvaluationConfig(raw, this.home);
     const revision = createHash('sha256').update(exists ? JSON.stringify(raw) : '').digest('hex');
@@ -90,6 +90,7 @@ export class BirdEvaluationSettings {
     expectRevision(this.registry().revision, draft.revision);
     try { openEvaluationRoot(config.runRoot); }
     catch { throw new SettingsError(503, '评测运行目录不可用，请检查宿主路径和写入权限后重试。'); }
+    checkEvaluationStore(config.runRoot);
 
     const saved = isRecord(raw.webSettings) ? raw.webSettings : undefined;
     const previousDataset = typeof saved?.datasetId === 'string' ? config.datasets.get(saved.datasetId) :
@@ -130,7 +131,7 @@ export class BirdEvaluationSettings {
       if (!isDraft(body)) throw new SettingsError(400, '评测设置请求无效。');
       return response(await this.save(body));
     } catch (error) {
-      if (error instanceof SettingsError) return response({ message: error.message }, error.status);
+      if (error instanceof SettingsError || error instanceof EvaluationError) return response({ message: error.message }, error.status);
       return response({ message: '无法读取或保存评测设置，请检查宿主的登记文件和目录权限。' }, 503);
     }
   }

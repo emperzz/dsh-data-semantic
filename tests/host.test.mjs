@@ -19,15 +19,13 @@ import addFormats from 'ajv-formats';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
 import { atomic, branded, brand, condition, group, id, seedMetrics } from './support/metric-discovery.mjs';
 import { birdFixture } from './support/bird-evaluation-fixture.mjs';
-import { createBatch } from '../packages/semantic-eval/src/batch.ts';
 
 test('only the owner can add BIRD settings while preserving an existing registry', async (t) => {
   const { connection, shared, mount, root } = await setup(t);
   const fixture = await birdFixture(t);
-  await createBatch(fixture);
   const file = join(await realpath(fixture.directory), 'evaluation.json');
   const registry = { version: 1, runRoot: join(fixture.directory, 'managed'),
-    legacyBatches: [{ id: 'legacy-original', label: 'Original', path: fixture.run }],
+    legacyBatches: [],
     datasets: [{ id: 'bird-dev-web', label: 'Existing', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
     models: [{ id: 'registered', label: 'Registered', protocol: 'openai', name: 'old-model',
       endpoint: 'https://old.invalid/v1', credential: { kind: 'env', variable: 'OLD_KEY_SENTINEL' } }],
@@ -48,12 +46,6 @@ test('only the owner can add BIRD settings while preserving an existing registry
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }), peer);
   const guest = connection.createPeer({ principal: { kind: 'guest' } });
-  const readLegacy = async () => {
-    const report = await shared.fetch(new Request(
-      'http://127.0.0.1/api/semantic-workbench.evaluation?view=report&batchId=legacy-original'), connection.browserPeer);
-    assert.equal(report.status, 200);
-    return (await report.json()).rows.map(({ questionId }) => questionId);
-  };
   const get = await request();
   assert.equal(get.status, 200);
   const original = await get.json();
@@ -73,10 +65,9 @@ test('only the owner can add BIRD settings while preserving an existing registry
   assert.equal(await readFile(file, 'utf8'), JSON.stringify(registry));
   await unlink(registry.runRoot);
   await mkdir(registry.runRoot);
-  const control = new DatabaseSync(join(registry.runRoot, 'control.sqlite'));
-  control.exec(`CREATE TABLE sample_settings (dataset_id TEXT NOT NULL, model_id TEXT NOT NULL,
-    batch_size INTEGER NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY (dataset_id, model_id));
-    INSERT INTO sample_settings VALUES ('bird-dev-web', 'registered', 10, 1);`);
+  const { EvaluationControl } = await import('../packages/semantic-plugin/src/evaluation-control.ts');
+  const { db: control } = new EvaluationControl(registry.runRoot);
+  control.exec("INSERT INTO sample_settings VALUES ('bird-dev-web', 'registered', 10, 1)");
   control.close();
   const attempts = await Promise.all([request(input), request(input)]);
   assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 409]);
@@ -95,7 +86,6 @@ test('only the owner can add BIRD settings while preserving an existing registry
     'http://127.0.0.1/api/semantic-workbench.evaluation?view=sampling&datasetId=bird-dev-web&modelId=registered'), connection.browserPeer);
   assert.equal(sampling.status, 200);
   assert.equal((await sampling.json()).batchSize, 10);
-  assert.deepEqual(await readLegacy(), [37, 1]);
   assert.equal((await request(input)).status, 409);
 });
 

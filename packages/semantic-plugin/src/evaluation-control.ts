@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import { evaluationSchema, supportsEvaluationSchema } from './evaluation-schema.ts';
 import { verifyBatchSource, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
 import { snapshotCheckLabels } from '../../semantic-eval/src/report.ts';
@@ -12,7 +14,7 @@ export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 export const managedBatchPattern = new RegExp('^batch-' + uuidPattern.source.slice(1), 'u');
 export const executionPattern = new RegExp('^exec-' + uuidPattern.source.slice(1), 'u');
 export type Strategy = 'A' | 'B';
-export type ExecutionLink = { strategy: Strategy | null; execution_id: string; batch_id: string; original: string; source_digest: string; plan_digest: string | null };
+export type ExecutionLink = { strategy: Strategy; execution_id: string; batch_id: string; original: string; source_digest: string; plan_digest: string | null };
 export type EvaluationPair = { datasetId: string; modelId: string };
 export type PreviewInput = EvaluationPair & { questionIds: number[] };
 export type SamplingAllocation = { scope: string; settingsRevision: number; previous: string | null;
@@ -29,6 +31,7 @@ export type BatchState = 'frozen' | 'preparing' | 'ready' | 'prepare_failed' | '
 
 export const messages = {
   ...snapshotCheckLabels,
+  unsupported_store: '不支持旧版评测记录。请使用仅含冻结批次与独立策略执行的运行目录，或配置新的空目录。',
   unverified_execution: '无法核实原批次的题单、策略或运行契约。',
   execution_model: '没有登记与该批次匹配的 DSH 模型。',
   strategy_exists: '该批次已有此策略，请选择已有执行。',
@@ -42,6 +45,7 @@ export const messages = {
   sampling_pending: '上一批题单尚未冻结，请先完成批次准备。',
   sampling_prepare_failed: '抽样批次尚未完整发布。请检查原配置和磁盘，再继续原批次。',
   evaluation_unavailable: '评测后台不可用，请检查宿主配置和运行目录。',
+  report_unavailable: '评测报告服务暂时不可用，请稍后刷新。',
   not_found: '未找到该评测批次或作业。',
   conflict: '该操作已提交，或批次状态已变化。请刷新后重试。',
   image_unavailable: '本地缺少此批次锁定的答题镜像。',
@@ -63,6 +67,7 @@ export const messages = {
   run_failed: '部分题目遇到基础设施故障，详情见逐题尝试。',
   no_predictions: '批次中没有已保存的预测。',
   batch_unavailable: '批次缺失、尚未发布，或记录格式不受支持。',
+  frozen_batch_unavailable: '无法核验所属批次的冻结题单，请恢复原题单后刷新。',
   regrade_failed: '离线重评未完整发布，请检查原批次和宿主磁盘后重新发起。',
 } as const;
 export type EvaluationCode = keyof typeof messages;
@@ -78,8 +83,9 @@ export class EvaluationError extends Error {
 }
 
 export type BatchRecord = {
-  // NULL denotes a legacy run or an execution. An empty digest reserves a new, unpublished plan.
+  // NULL denotes an execution. An empty digest reserves a new, unpublished plan.
   frozen_digest: string | null;
+  has_active_execution?: number;
   id: string; label: string; state: BatchState; revision: number; planned: number;
   model_id: string; model_label: string; model: string;
   active_question: number | null; latest_job: string; reason: EvaluationCode | null; retryable: number;
@@ -109,39 +115,46 @@ export function verifyPreview(config: ReturnType<typeof managedEvaluationConfig>
   }
 }
 
+// Check before enabling WAL, installing tables, or starting recovery. Never migrate a result store.
+export function checkEvaluationStore(root: string) {
+  const file = join(root, 'control.sqlite');
+  function checkEmpty() {
+    if (existsSync(join(root, 'batch.json')) || ['batches', 'regrades'].some(name =>
+      existsSync(join(root, name)) && readdirSync(join(root, name)).length)) throw new EvaluationError('unsupported_store');
+  }
+  if (!existsSync(file)) return checkEmpty();
+  // A clean WAL-mode database opened read-only may still create sidecars.
+  // Use the live SQLite reader when a journal exists so committed WAL frames are visible.
+  const uri = pathToFileURL(file);
+  if (!existsSync(file + '-wal') && !existsSync(file + '-journal')) uri.search = 'mode=ro&immutable=1';
+  const db = new DatabaseSync(uri.href, { readOnly: true });
+  try {
+    if (!db.prepare('SELECT 1 FROM main.sqlite_schema LIMIT 1').get()) return checkEmpty();
+    if (!supportsEvaluationSchema(db)) throw new EvaluationError('unsupported_store');
+    const unbound = db.prepare(`SELECT 1 FROM batches b LEFT JOIN execution_links e ON b.id = e.execution_id
+      LEFT JOIN batches parent ON parent.id = e.batch_id
+      WHERE (b.frozen_digest IS NULL AND (e.strategy IS NULL OR e.strategy NOT IN ('A','B')
+        OR parent.frozen_digest IS NULL OR parent.frozen_digest != e.source_digest))
+        OR (b.frozen_digest IS NOT NULL AND e.execution_id IS NOT NULL) LIMIT 1`).get();
+    const repeated = db.prepare(`SELECT 1 FROM execution_links e JOIN batches b ON b.id = e.execution_id
+      WHERE b.state != 'prepare_failed' GROUP BY e.batch_id, e.strategy HAVING COUNT(*) > 1 LIMIT 1`).get();
+    if (unbound || repeated) throw new EvaluationError('unsupported_store');
+  } catch (error) {
+    if ((error as { errcode?: number }).errcode === 1) throw new EvaluationError('unsupported_store');
+    throw error;
+  } finally { db.close(); }
+}
+
 export class EvaluationControl {
   readonly db: DatabaseSync;
   readonly root: string;
 
   constructor(root: string) {
     this.root = root;
+    checkEvaluationStore(root);
     this.db = new DatabaseSync(join(root, 'control.sqlite'));
     this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON');
-    this.db.exec(
-      'CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, data TEXT NOT NULL, expires INTEGER NOT NULL);' +
-      'CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, label TEXT NOT NULL, planned INTEGER NOT NULL, ' +
-      'model_id TEXT NOT NULL, model_label TEXT NOT NULL, model TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, ' +
-      'active_question INTEGER, latest_job TEXT NOT NULL, reason TEXT, retryable INTEGER NOT NULL DEFAULT 1);' +
-      'CREATE TABLE IF NOT EXISTS execution_links (execution_id TEXT PRIMARY KEY REFERENCES batches(id), ' +
-      'batch_id TEXT NOT NULL, original TEXT NOT NULL, source_digest TEXT NOT NULL, plan_digest TEXT);' +
-      'CREATE INDEX IF NOT EXISTS executions_by_batch ON execution_links(batch_id);' +
-      'CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, action TEXT NOT NULL, ' +
-      'state TEXT NOT NULL, input TEXT NOT NULL, reason TEXT, output TEXT);' +
-      'CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, input TEXT NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id));' +
-      'CREATE TABLE IF NOT EXISTS containers (batch_id TEXT PRIMARY KEY REFERENCES batches(id), data TEXT NOT NULL);' +
-      "CREATE UNIQUE INDEX IF NOT EXISTS active_model_job ON jobs(batch_id) WHERE action IN ('start', 'resume') AND state IN ('queued', 'running');" +
-      "CREATE UNIQUE INDEX IF NOT EXISTS active_sample_job ON jobs(batch_id) WHERE action IN ('sample-confirm', 'start', 'resume') AND state IN ('queued', 'running');" +
-      "CREATE UNIQUE INDEX IF NOT EXISTS active_regrade_job ON jobs(batch_id) WHERE action = 'regrade' AND state IN ('queued', 'running');",
-    );
-    this.transaction(() => {
-      // NULL preserves historical originals and supplementary runs without rewriting their files or receipts.
-      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('batches') WHERE name = 'frozen_digest'").get()) {
-        this.db.exec('ALTER TABLE batches ADD COLUMN frozen_digest TEXT');
-      }
-      if (!this.db.prepare("SELECT 1 FROM pragma_table_info('execution_links') WHERE name = 'strategy'").get()) {
-        this.db.exec("ALTER TABLE execution_links ADD COLUMN strategy TEXT CHECK (strategy IN ('A', 'B'))");
-      }
-    });
+    this.transaction(() => this.db.exec(evaluationSchema));
   }
 
   transaction<T>(action: () => T) {
@@ -161,7 +174,11 @@ export class EvaluationControl {
   }
 
   batches() {
-    return this.db.prepare('SELECT * FROM batches WHERE id NOT IN (SELECT execution_id FROM execution_links) ORDER BY rowid DESC').all() as BatchRecord[];
+    return this.db.prepare(`SELECT b.*, b.id IN (
+      SELECT e.batch_id FROM execution_links e JOIN batches child ON child.id = e.execution_id
+      WHERE child.state IN ('preparing', 'queued', 'running', 'pause_requested')
+    ) AS has_active_execution FROM batches b
+      WHERE b.id NOT IN (SELECT execution_id FROM execution_links) ORDER BY b.rowid DESC`).all() as BatchRecord[];
   }
 
   execution(id: string) {
@@ -174,11 +191,8 @@ export class EvaluationControl {
   }
 
   hasStrategy(batchId: string, strategy: Strategy) {
-    // Historical add-execution jobs stored a description ticket for B and an empty object for A.
     return !!this.db.prepare(`SELECT 1 FROM execution_links e JOIN batches b ON b.id = e.execution_id
-      LEFT JOIN jobs j ON j.batch_id = b.id AND j.action = 'add-execution'
-      WHERE e.batch_id = ? AND b.state <> 'prepare_failed' AND COALESCE(e.strategy,
-        CASE WHEN json_extract(j.input, '$.version') IS NOT NULL THEN 'B' ELSE 'A' END) = ? LIMIT 1`).get(batchId, strategy);
+      WHERE e.batch_id = ? AND b.state <> 'prepare_failed' AND e.strategy = ? LIMIT 1`).get(batchId, strategy);
   }
 
   job(id: string) {

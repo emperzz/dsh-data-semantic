@@ -1,12 +1,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
-import { type EvaluationAllocations, type EvaluationBatch, type EvaluationBatches, type EvaluationComparison, type EvaluationExecutions, type EvaluationEvidence, type EvaluationQuestion,
+import { type EvaluationAllocations, type EvaluationBatch, type EvaluationBatches, type EvaluationComparison, type EvaluationOverview, type EvaluationExecutions, type EvaluationEvidence, type EvaluationQuestion,
   type EvaluationReport, type EvaluationResult, type EvaluationResultRegrade, type EvaluationResultReport, type EvaluationResults,
   type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
 import { EvaluationControls, EvaluationError, evaluationRequest as request,
   type EvaluationScreen } from './evaluation-controls.tsx';
-import { Comparison, ExecutionSelect } from './evaluation-comparison.tsx';
+import { BatchOverview, batchStrategies, Comparison, ExecutionSelect, inPairFilter, PairJudgment, type Drill } from './evaluation-comparison.tsx';
 import { AccessLabel, DescriptionReads, DescriptionSummary } from './evaluation-descriptions.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
 import { AccuracyMetrics, AllocationReport, RegradeReport, RoundIdentity, roundSource } from './evaluation-report.tsx';
@@ -26,7 +26,6 @@ const elapsed = (value?: number) => value === undefined ? missing : (value / 100
 const date = (value?: string) => value ? new Date(value).toLocaleString('zh-CN') : missing;
 
 function batchOptionLabel(batch: EvaluationBatch) {
-  if (batch.origin === 'cli') return batch.label;
   const shortId = batch.batchId.replace(/^batch-/u, '').slice(0, 8);
   const identity = batch.createdAt ? `${date(batch.createdAt)} · ${shortId}` : shortId;
   return `${identity} · ${batch.label}`;
@@ -122,6 +121,10 @@ type Filter = keyof typeof filters;
 const filterKeys = Object.keys(filters) as Filter[];
 const emptyFilters = { target: '', difficulty: '', verdict: '', reason: '' };
 
+function matchesFilters(row: EvaluationRow, criteria: typeof emptyFilters) {
+  return filterKeys.every(key => !criteria[key] || filters[key].value(row) === criteria[key]);
+}
+
 type ReplayAction = (sessionId: string) => void;
 
 export function EvaluationPane({ active, renderReplay }: {
@@ -136,7 +139,8 @@ export function EvaluationPane({ active, renderReplay }: {
   const [executionKey, saveExecution] = useSelection('evaluation-execution');
   const savedId = executionKey.startsWith(batchId + '/') ? executionKey.slice(batchId.length + 1) : '';
   const [resultKey, selectResult] = useState('');
-  const [otherId, setOther] = useState('');
+  const [drill, setDrill] = useState<Drill>('overview');
+  const [pairFilter, setPairFilter] = useState('');
   const [basis, setBasis] = useState<EvaluationComparison['basis']>('current');
   const [criteria, setCriteria] = useState(emptyFilters);
   const [expanded, setExpanded] = useState<number>();
@@ -147,32 +151,40 @@ export function EvaluationPane({ active, renderReplay }: {
   const readActive = active && !settingsOpen;
   const access = useEvaluationAccess();
   const listInterval = useCallback((value?: EvaluationBatches) =>
-    value?.batches.some((batch) => batch.batchId === batchId && running(batch)) ? runningPollMs : pollMs, [batchId]);
+    value?.batches.some(batch => batch.batchId === batchId && (running(batch) || batch.hasActiveExecution))
+      ? runningPollMs : pollMs, [batchId]);
   const list = useEvaluationRead<EvaluationBatches>(batchesParams, readActive, revision, listInterval, access);
   const batches = list?.value;
   const listError = access.state.error ?? list?.error;
   const parent = batches?.batches.find(batch => batch.batchId === batchId);
   const selectedId = parent?.batchId;
-  const executionsParams = useMemo(() => selectedId ? { view: 'executions', batchId: selectedId } : undefined, [selectedId]);
+  const overviewId = screen === 'report' ? selectedId : undefined;
+  const controlId = screen !== 'report' ? selectedId : undefined;
+  const overviewParams = useMemo(() => overviewId ? { view: 'overview', batchId: overviewId } : undefined, [overviewId]);
+  const overviewPoll = useCallback((value?: EvaluationOverview) =>
+    value?.entries.some(({ batch }) => running(batch)) ? runningPollMs : pollMs, []);
+  const overviewQuery = useEvaluationRead<EvaluationOverview>(overviewParams, readActive, revision, overviewPoll, access, true);
+  const overview = overviewQuery?.value;
+  const strategies = useMemo(() => overview && batchStrategies(overview, basis), [overview, basis]);
+  const comparison = drill === 'pairs' ? strategies?.comparison : undefined;
+  const single = drill === 'A' || drill === 'B' ? strategies?.[drill] : undefined;
+  const executionsParams = useMemo(() => controlId ? { view: 'executions', batchId: controlId } : undefined, [controlId]);
   const executionsPoll = useCallback((value?: EvaluationExecutions) =>
     value?.executions.some(e => running(e)) ? runningPollMs : pollMs, []);
   const executionQuery = useEvaluationRead<EvaluationExecutions>(executionsParams, readActive, revision, executionsPoll, access, true);
   const executions = executionQuery?.value?.executions ?? [];
-  const executionId = savedId || parent?.executionId || executions.find(e => e.controlState !== 'prepare_failed')?.executionId ||
-    executions[0]?.executionId || '';
-  const selected = executions.find(e => e.executionId === executionId) ?? (!executionId || executionId === batchId ? parent : undefined);
-  const comparing = !!otherId && !!selectedId && !!executionId && screen === 'report';
-  const alternative = executions.find(e => e.executionId !== executionId && e.availability === 'available' && e.controlState !== 'preparing');
-  const batchParams = useMemo(() => selectedId && executionId && !comparing ? { view: 'report', batchId: selectedId,
-    ...(executionId !== selectedId && { executionId }) } : undefined, [selectedId, executionId, comparing]);
-  const batchPoll = (selected && running(selected)) || executions.some(e => e.executionId === otherId && running(e))
+  const executionId = savedId || executions.find(e => e.controlState !== 'prepare_failed')?.executionId || executions.at(-1)?.executionId;
+  const selected = executions.find(e => e.executionId === executionId) ?? (!executionId ? parent : undefined);
+  const selectedExecutionId = selected?.controlState !== 'preparing' && selected?.controlState !== 'prepare_failed'
+    ? selected?.executionId : undefined;
+  const batchParams = useMemo(() => controlId && selectedExecutionId ?
+    { view: 'report', batchId: controlId, executionId: selectedExecutionId } : undefined, [controlId, selectedExecutionId]);
+  const batchPoll = (selected && running(selected)) || overview?.entries.some(({ batch }) => running(batch))
     ? runningPollMs : pollMs;
-  const comparisonParams = useMemo(() => comparing ? { view: 'compare', batchId, left: executionId, right: otherId, basis }
-    : undefined, [comparing, batchId, executionId, otherId, basis]);
-  const comparison = useEvaluationRead<EvaluationComparison>(comparisonParams, readActive, revision, batchPoll, access);
   const batchQuery = useEvaluationRead<EvaluationReport>(batchParams, readActive, revision, batchPoll, access, true);
   const report = batchQuery?.value;
-  const reportError = batchQuery?.error;
+  const reportError = batchQuery?.error ?? overviewQuery?.error;
+  const options = overview ?? executionQuery?.value;
   const roundScope = screen !== 'model' && !batchId && !!batches?.configured && !listError;
   const catalog = useEvaluationRead<EvaluationResults>(roundScope ? resultsParams : undefined, readActive, revision, pollMs, access);
   const completed = catalog?.value?.completed ?? [];
@@ -188,17 +200,20 @@ export function EvaluationPane({ active, renderReplay }: {
   const roundReport = useEvaluationRead<EvaluationResultReport | EvaluationAllocations>(roundParams, readActive, revision, completedResultPollMs, access);
   const regradeReport = useEvaluationRead<EvaluationResultRegrade | EvaluationAllocations>(regradeParams, readActive, revision, pollMs, access);
   const roundGrades = roundReport?.value && 'summary' in roundReport.value ? roundReport.value : undefined;
-  const visibleReport = screen === 'regrade' ? undefined : batchId ?
-    (selected?.controlState !== 'preparing' ? report : undefined) : roundGrades;
-  const roundRow = roundGrades?.rows.find(({ questionId }) => questionId === expanded);
-  const detailBatch = batchId ? (visibleReport || comparison?.value) && batchId : roundRow?.batchId;
-  const detailExecution = batchId ? executionId : roundRow?.executionId;
-  const detailParams = useMemo(() => detailBatch && expanded !== undefined ?
-    { view: 'question', batchId: detailBatch, questionId: String(expanded),
-      ...(detailExecution && detailExecution !== detailBatch && { executionId: detailExecution }) } : undefined,
+  const visibleReport = screen === 'regrade' ? undefined : screen === 'model' ? report : !batchId ? roundGrades :
+    single?.report && overview ? { ...single.report, batch: single.batch, observedAt: overview.observedAt } : undefined;
+  const expandedRow = visibleReport?.rows.find(row => row.questionId === expanded && matchesFilters(row, criteria));
+  const expandedPair = comparison?.rows.find(row => row.questionId === expanded && inPairFilter(row, pairFilter));
+  const roundRow = !batchId && expandedRow ? roundGrades?.rows.find(row => row.questionId === expanded) : undefined;
+  const detailBatch = batchId ? (expandedRow || expandedPair) && batchId : roundRow?.batchId;
+  const detailExecution = batchId ? comparison?.leftBatch.executionId ?? single?.batch.executionId ?? selectedExecutionId :
+    roundRow?.executionId;
+  const otherId = comparison?.rightBatch.executionId;
+  const detailParams = useMemo(() => detailBatch && expanded !== undefined && detailExecution ?
+    { view: 'question', batchId: detailBatch, questionId: String(expanded), executionId: detailExecution } : undefined,
     [detailBatch, expanded, detailExecution]);
-  const otherParams = useMemo(() => detailParams && comparing ? { ...detailParams, executionId: otherId } : undefined,
-    [detailParams, comparing, otherId]);
+  const otherParams = useMemo(() => detailParams && otherId ? { ...detailParams, executionId: otherId } : undefined,
+    [detailParams, otherId]);
   const otherDetail = useEvaluationRead<EvaluationQuestion>(otherParams, readActive, revision, batchPoll, access);
   const detailQuery = useEvaluationRead<EvaluationQuestion>(detailParams, readActive, revision + detailRevision,
     batchId ? batchPoll : completedResultPollMs, access, !!batchId);
@@ -212,17 +227,32 @@ export function EvaluationPane({ active, renderReplay }: {
     setReplaySession(undefined);
     setExpanded(undefined);
     setCriteria(emptyFilters);
+    setDrill('overview');
+    setPairFilter('');
+    setBasis('current');
   }
 
-  function selectExecution(id: string, other = '') {
+  function selectExecution(id: string) {
     saveExecution(batchId + '/' + id);
-    setOther(other);
     if (screen === 'model') selectScopeBatch(batchId);
-    resetReportSelection();
+    setReplaySession(undefined);
+    setExpanded(undefined);
+  }
+
+  function openDrill(next: Drill) {
+    setReplaySession(undefined);
+    if (next === 'A' || next === 'B') {
+      const choice = strategies?.[next];
+      if (!choice?.batch.executionId) return;
+      saveExecution(batchId + '/' + choice.batch.executionId);
+      if (criteria.reason && !choice.report?.rows.some(row => filters.reason.value(row) === criteria.reason)) {
+        setCriteria({ ...criteria, reason: '' });
+      }
+    }
+    setDrill(next);
   }
 
   function chooseBatch(id: string) {
-    setOther('');
     saveExecution('');
     if (screen === 'model') selectRunBatch(id);
     selectScopeBatch(id);
@@ -231,8 +261,8 @@ export function EvaluationPane({ active, renderReplay }: {
 
   function changeScreen(next: EvaluationScreen) {
     if (next === screen) return;
-    setOther('');
     if (next === 'model' && scopeBatchId) selectRunBatch(scopeBatchId);
+    if (screen === 'model' && selectedId) selectScopeBatch(selectedId);
     resetReportSelection();
     setScreen(next);
   }
@@ -273,67 +303,63 @@ export function EvaluationPane({ active, renderReplay }: {
         </select>
       </label>}
       <Button size="sm" type="button" variant="outline" onClick={refresh}>刷新评测</Button>
-      {parent && <small className="sw-field-description">{parent.origin === 'cli' ? 'CLI 批次' : '工作台批次'} · {parent.createdAt ? date(parent.createdAt) : parent.batchId}</small>}
+      {parent && !overviewId && <small className="sw-field-description">批次 {parent.batchId.slice(6, 14)} · {date(parent.createdAt)}</small>}
     </div>
     {executionQuery?.error && <p className="sw-error" role="alert">{executionQuery.error}</p>}
-    {selectedId && !!executions.length && <section className="sw-index sw-eval-executions" aria-label="批次执行">
-      <ExecutionSelect label={comparing ? '左侧执行' : '评测执行'} executions={executions} value={executionId}
-        onChange={id => selectExecution(id, id === otherId ? executionId : otherId)} />
-      {comparing && <>
-        <ExecutionSelect label="右侧执行" executions={executions} value={otherId}
-          onChange={id => selectExecution(id === executionId ? otherId : executionId, id)} />
-        <label className="sw-field">比较口径<select value={basis}
-          onChange={event => setBasis(event.target.value === 'bird' ? 'bird' : 'current')}>
-          <option value="current">当前 EX（同版本）</option><option value="bird">原版 BIRD EX</option>
-        </select></label>
-      </>}
-      {screen === 'report' && executions.length > 1 && <Button size="sm" variant="outline" onClick={() => {
-        selectExecution(executionId, comparing ? '' : alternative?.executionId);
-      }} disabled={!comparing && (!alternative || selected?.availability !== 'available' || selected.controlState === 'preparing')}>
-        {comparing ? '退出比较' : '比较执行'}</Button>}
+    {controlId && !!executions.length && <section className="sw-index sw-eval-executions" aria-label="批次执行">
+      <ExecutionSelect label="评测执行" executions={executions} value={executionId ?? ''} onChange={selectExecution} />
+      {selected?.executionId && <small>操作对象 · 策略 {selected.conditions?.strategy} · {selected.executionId}</small>}
     </section>}
-    {active && batches?.configured && <EvaluationControls active={readActive} batch={selected} report={report} disabled={!!listError || !!executionQuery?.error}
-      executionIssue={executionQuery?.value?.issue} availableStrategies={comparing ? [] : executionQuery?.value?.availableStrategies ?? []}
-      screen={screen} onScreenChange={changeScreen} settingsRevision={settingsRevision} reportRevision={revision}
+    {active && batches?.configured && <EvaluationControls active={readActive} batch={overviewId ? parent : selected} report={report}
+      disabled={!!listError || !!executionQuery?.error || !!overviewQuery?.error}
+      executionIssue={options?.issue} availableStrategies={options?.availableStrategies ?? []}
+      previewSource={strategies?.A?.batch.conditions} hasExecutions={!options || !!overview?.entries.length}
+      screen={screen} onAccessLost={access.deny} onScreenChange={changeScreen} settingsRevision={settingsRevision} reportRevision={revision}
       onAccepted={(id, execution) => {
-        const child = execution && execution !== id;
-        if (screen === 'model' || child) selectRunBatch(id);
-        if (child) selectScopeBatch(id);
-        if (id !== batchId || (execution ?? id) !== executionId) {
+        if (screen === 'model' || execution) {
+          selectRunBatch(id);
+          selectScopeBatch(id);
+        }
+        if (id !== batchId || execution !== executionId) {
           resetReportSelection();
-          setOther('');
-          saveExecution(child ? id + '/' + execution : '');
-          if (child) setScreen('model');
+          saveExecution(execution ? id + '/' + execution : '');
+          if (execution) setScreen('model');
         }
         refresh();
       }} />}
     {!batches && !listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
-    {listError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{listError}</p>}
+    {listError && <p className="sw-error" role="alert">{(report || overview) && '上次数据已过时。'}{listError}</p>}
     {batches && !batches.configured && <div className="sw-index sw-eval-empty">
       <h3>尚未配置评测</h3><p>打开「评测设置」登记 BIRD 数据集和模型。</p>
     </div>}
     {batches?.configured && !batches.batches.length && <div className="sw-index sw-eval-empty">
-      <h3>没有登记批次</h3><p>选择「运行模型」创建批次。也可以在宿主登记已有 CLI 批次。</p>
+      <h3>暂无评测批次</h3><p>选择「运行模型」创建批次。</p>
     </div>}
     {roundScope && <>
       {(!catalog || (roundId && !roundQuery)) && <p className="sw-loading" role="status">正在读取整轮报告…</p>}
       {catalog?.value && !round && !!batches?.batches.length && <p className="sw-loading">暂无可查看的整轮评测。</p>}
-      {round?.unavailable && <p className="sw-error" role="alert">整轮评测的批次记录不可用。</p>}
+      {round?.unavailable && <p className="sw-error" role="alert">{round.message ?? '整轮评测的批次记录不可用。'}</p>}
       {(catalog?.error || roundQuery?.error) && <p className="sw-error" role="alert">{catalog?.error ?? roundQuery?.error}</p>}
       {round && roundQuery?.value && 'allocations' in roundQuery.value &&
         <AllocationReport round={round} report={roundQuery.value} />}
       {screen === 'regrade' && round && regradeReport?.value && 'summary' in regradeReport.value &&
         <RegradeReport report={regradeReport.value} round={round} />}
     </>}
-    {comparing && (comparison?.error ? <p role="alert" className="sw-error">{comparison.error}</p> :
-      comparison?.value ? <Comparison key={executionId + '/' + otherId} report={comparison.value} expanded={expanded} onExpand={setExpanded}
-        renderDetail={side => {
-          const query = side === 'left' ? detailQuery : otherDetail;
-          return query?.error ? <p className="sw-error" role="alert">{query.error}</p> :
-            query?.value ? <Question detail={query.value} onReplay={setReplaySession} /> : <p>正在读取详情…</p>;
-        }} /> : <p role="status">正在比较执行…</p>)}
-    {!comparing && selected?.executionId && !report && !(reportError || listError) && <p className="sw-loading" role="status">正在读取批次报告…</p>}
-    {reportError && <p className="sw-error" role="alert">{report && '上次数据已过时。'}{reportError}</p>}
+    {overviewId && parent && overview && strategies && <BatchOverview parent={parent} overview={overview} strategies={strategies}
+      drill={drill} onDrill={openDrill} filter={pairFilter} onFilter={filter => {
+        if (!strategies.comparison?.rows.some(row => row.questionId === expanded && inPairFilter(row, filter))) setExpanded(undefined);
+        setPairFilter(filter);
+        openDrill('pairs');
+      }} onBasis={setBasis} />}
+    {comparison && <Comparison report={comparison} filter={pairFilter} expanded={expanded} onExpand={setExpanded}
+      renderDetail={side => {
+        const query = side === 'left' ? detailQuery : otherDetail;
+        return query?.error ? <p className="sw-error" role="alert">{query.error}</p> :
+          query?.value ? <Question detail={query.value} basis={comparison.basis} onReplay={setReplaySession} /> : <p>正在读取详情…</p>;
+      }} />}
+    {((overviewId && !overview) || (batchParams && !report)) && !(reportError || listError) &&
+      <p className="sw-loading" role="status">正在读取批次报告…</p>}
+    {reportError && <p className="sw-error" role="alert">{(report || overview) && '上次数据已过时。'}{reportError}</p>}
     {visibleReport && <Report report={visibleReport} round={batchId ? undefined : round} criteria={criteria}
         onFilter={setCriteria} expanded={expanded} onExpand={setExpanded} detail={detail} detailError={detailQuery?.error}
         retry={() => setDetailRevision((value) => value + 1)} onReplay={setReplaySession} />}
@@ -348,7 +374,7 @@ function Report({ report, round, criteria, onFilter, expanded, onExpand, detail,
   expanded?: number; onExpand: (id?: number) => void; detail?: EvaluationQuestion; detailError?: string; retry: () => void; onReplay: ReplayAction;
 }) {
   const { rows, summary } = report;
-  const visible = rows.filter((row) => filterKeys.every((key) => !criteria[key] || filters[key].value(row) === criteria[key]));
+  const visible = rows.filter(row => matchesFilters(row, criteria));
   const title = round ? '整轮进度' : '批次进度';
   const published = round ? summary.graded : summary.published;
   return <>
@@ -427,14 +453,17 @@ function Evidence({ evidence, onReplay }: { evidence: EvaluationEvidence; onRepl
   </>;
 }
 
-function Question({ detail, onReplay }: { detail: EvaluationQuestion; onReplay: ReplayAction }) {
+function Question({ detail, basis, onReplay }: {
+  detail: EvaluationQuestion; basis?: EvaluationComparison['basis']; onReplay: ReplayAction;
+}) {
   const { question, answer, result, attempts } = detail;
   return <>
     <h4>题目 #{question.questionId}</h4>
     <p>{question.text}</p>
-    <p>{states[question.state]} · {question.reason.label} · EX {question.ex ?? '—'}
-      {question.ex !== question.birdEx && <> · 原版 BIRD EX {question.birdEx ?? '—'}</>}</p>
-    {result?.stage && <p>评分阶段 {stages[result.stage]}</p>}
+    {basis ? <p><PairJudgment item={question} basis={basis} /></p> :
+      <p>{states[question.state]} · {question.reason.label} · EX {question.ex ?? '—'}
+        {question.ex !== question.birdEx && <> · 原版 BIRD EX {question.birdEx ?? '—'}</>}</p>}
+    {result?.stage && <p>{basis === 'bird' && '当前'}评分阶段 {stages[result.stage]}</p>}
     <div className="sw-eval-comparison">
       <section><h5>预测 SQL</h5><p>预测库 <code>{question.predictedDb ?? missing}</code></p>
         {answer?.discoveryId && <p><code>{answer.discoveryId}</code></p>}

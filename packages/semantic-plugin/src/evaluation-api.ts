@@ -19,18 +19,22 @@ export type ExecutionConditions = {
   reasoningEffort?: string; retry?: string; settings?: string; image?: string; promptVersion?: string; prompt?: string; scorer?: string;
 };
 export type EvaluationExecutions = { executions: EvaluationBatch[]; availableStrategies: Strategy[]; issue?: string };
+export type EvaluationOverview = Omit<EvaluationExecutions, 'executions'> & {
+  datasetLabel: string; observedAt: string;
+  entries: { batch: EvaluationBatch; report?: ReturnType<typeof projectReport> }[];
+};
 export type EvaluationComparison = ReturnType<typeof compareReports> & { leftBatch: EvaluationBatch; rightBatch: EvaluationBatch };
 export type EvaluationBatch = {
   executionId?: string;
   conditions?: ExecutionConditions;
   batchId: string;
   label: string;
-  origin: 'cli' | 'web';
   availability: 'available' | 'unavailable';
   message?: string;
   createdAt?: string;
   planned?: number;
   controlState?: BatchState;
+  hasActiveExecution?: boolean;
   revision?: number;
   actions?: EvaluationAction[];
   activeQuestionId?: number;
@@ -67,7 +71,7 @@ export type EvaluationResultRegrade = {
 export type EvaluationBatches = { configured: boolean; batches: EvaluationBatch[]; observedAt: string };
 export type EvaluationResult = {
   resultId: string; strategy?: Strategy; datasetLabel: string; modelLabel: string; total: number; graded: number;
-  batchIds: string[]; assigned?: number; unstarted?: boolean; historicalOriginal?: boolean; completedAt?: string; unavailable?: boolean;
+  batchIds: string[]; assigned?: number; unstarted?: boolean; completedAt?: string; unavailable?: boolean; message?: string;
 };
 export type EvaluationResults = { completed: EvaluationResult[]; inProgress: EvaluationResult[]; current?: EvaluationResult };
 export type EvaluationAllocations = {

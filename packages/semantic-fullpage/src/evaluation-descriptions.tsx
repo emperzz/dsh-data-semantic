@@ -17,8 +17,8 @@ export function Conditions({ a, b, preview }: { a?: ExecutionConditions; b?: Exe
     <summary>运行条件{changed.length > 0 && ' · 差异项 ' + changed.map(key => conditions[key]).join('、')}
       {unknown.length > 0 && ' · 未知项 ' + unknown.map(key => conditions[key]).join('、')}
       {changed.length || unknown.length ? ' · 仅供描述性比较' : ' · 两侧一致'}</summary>
-    <table className="sw-eval-table"><thead><tr><th>运行条件</th><th>{preview ? '当前执行' : '左侧'}</th>
-      <th>{preview ? '拟新增 B' : '右侧'}</th></tr></thead>
+    <table className="sw-eval-table"><thead><tr><th>运行条件</th><th>{preview ? '当前执行' : '策略 A'}</th>
+      <th>{preview ? '拟新增 B' : '策略 B'}</th></tr></thead>
       <tbody>{keys.map(key => <tr key={key}>
         <th scope="row">{conditions[key]}{changed.includes(key) && '（不同）'}</th>
         <td>{display(a?.[key])}</td><td>{display(b?.[key])}</td>
@@ -49,7 +49,8 @@ export function DescriptionPreview({ value, current }: { value: EvaluationDescri
 
 export function DescriptionSummary({ stats }: { stats: NonNullable<EvaluationReport['descriptions']> }) {
   return <div className="sw-eval-access">
-    <b>实际查阅 {stats.read} / {stats.assigned}（{(100 * stats.read / stats.assigned).toFixed(1)}%）</b>
+    <b>实际查阅 {stats.read} / {stats.assigned}（{!stats.attempted ? '尚未尝试' : !stats.read && stats.unknown ?
+      '轨迹不完整' : (100 * stats.read / stats.assigned).toFixed(1) + '%'}）</b>
     <p>已尝试 {stats.attempted} 题 · 调用过 {stats.called} 题 · 未完成 {stats.incomplete} 题 · 轨迹缺失 {stats.unknown} 题</p>
     <small>分母为全部分配题。模型收到有效说明才计入查阅，同题只计一次。</small>
   </div>;

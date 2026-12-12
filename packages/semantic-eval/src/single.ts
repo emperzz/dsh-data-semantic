@@ -53,8 +53,8 @@ export type CapturedAnswer = Awaited<ReturnType<typeof captureAnswer>>;
 export type PublishedAnswer = Extract<CapturedAnswer, { scoring_submission: Submission | null }>;
 
 export function scoreAnswer(score: string, grading: Discovery, question: ScoringQuestion, prediction: Submission | null,
-  verifyInputs?: () => void, scoring?: Parameters<typeof scoreRun>[5]) {
+  verifyInputs?: () => void) {
   const { question_id, db_id, SQL, evidence, difficulty } = question;
   return scoreRun(score, { ...grading, questions: [{ question_id, db_id, SQL, evidence, difficulty }] },
-    JSON.stringify({ [question_id]: prediction }, null, 2) + '\n', undefined, verifyInputs, scoring);
+    JSON.stringify({ [question_id]: prediction }, null, 2) + '\n', undefined, verifyInputs);
 }

@@ -1,5 +1,5 @@
 import type { readBatch } from './batch.ts';
-import { birdScorer, scorer } from './run.ts';
+import { scorer } from './run.ts';
 import { isRecord } from './bird.ts';
 import { descriptionTool, hasDescription } from '../headless/descriptions.ts';
 import type { DescriptionRecord } from './descriptions.ts';
@@ -108,9 +108,9 @@ export function projectReport(items: Item[], databases: Databases, publicOnly = 
       predictedDb: predictedDatabase(item, databases), state: item.state,
       verdict: item.result?.ex === 1 ? 'correct' as const : item.result?.ex === 0 ? 'incorrect' as const : null,
       reason: reportReason(item, publicOnly), ex: item.result?.ex ?? null,
-      birdEx: item.result?.scorer_version === birdScorer.version ? item.result.ex :
-        item.result?.scorer_version === scorer.version ? item.result.bird_ex ?? null : null,
-      scorerVersion: item.result?.scorer_version === scorer.version || item.result?.scorer_version === birdScorer.version
+      birdEx: item.result?.scorer_version === scorer.version && (item.result.bird_ex === 0 || item.result.bird_ex === 1)
+        ? item.result.bird_ex : null,
+      scorerVersion: item.result?.scorer_version === scorer.version
         ? item.result.scorer_version : undefined,
       predictionSaved: Boolean(item.answer), cost: answerCost(item),
     })),
@@ -219,53 +219,7 @@ function answerCost(item: Item) {
   return { input: sum('input'), output: sum('output'), durationMs: sum('durationMs'), tools: sum('tools') };
 }
 
-type Report = ReturnType<typeof projectReport>;
-export type ComparisonBasis = 'current' | 'bird';
-
-export function compareReports(left: Report, right: Report, basis: ComparisonBasis) {
-  const byId = new Map(right.rows.map(row => [row.questionId, row]));
-  const counts = { both: 0, leftOnly: 0, rightOnly: 0, neither: 0, unpaired: 0 };
-  const rows = left.rows.map(a => {
-    const b = byId.get(a.questionId);
-    if (!b || !byId.delete(a.questionId)) throw new Error('执行题单不一致。');
-    const x = basis === 'bird' ? a.birdEx : a.ex;
-    const y = basis === 'bird' ? b.birdEx : b.ex;
-    const reason = a.ex === null || b.ex === null ? '缺少有效判分' :
-      !a.scorerVersion || !b.scorerVersion ? '评分版本未知' :
-      x === null || y === null ? '缺少原版 EX' :
-      basis === 'current' && a.scorerVersion !== b.scorerVersion ? '评分版本不一致' : undefined;
-    const outcome: keyof typeof counts = reason ? 'unpaired' :
-      x ? y ? 'both' : 'leftOnly' : y ? 'rightOnly' : 'neither';
-    counts[outcome]++;
-    return { questionId: a.questionId, left: a, right: b, outcome, reason };
-  });
-  if (byId.size || left.rows.length !== right.rows.length) throw new Error('执行题单不一致。');
-  const paired = rows.length - counts.unpaired;
-  function side(report: Report, correct: number) {
-    function cost(key: keyof ReturnType<typeof answerCost>) {
-      const values = report.rows.flatMap(row => row.cost[key] ?? []);
-      return { count: values.length, total: values.length ? values.reduce((a, b) => a + b) : null };
-    }
-    const valid = report.rows.flatMap(row => (basis === 'bird' ? row.birdEx : row.ex) ?? []);
-    return { correct, descriptions: report.descriptions, overall: { numerator: valid.filter(Boolean).length, denominator: valid.length },
-      cost: { input: cost('input'), output: cost('output'), durationMs: cost('durationMs'), tools: cost('tools') } };
-  }
-  function pairedTotals(key: keyof ReturnType<typeof answerCost>) {
-    let count = 0, left = 0, right = 0;
-    for (const row of rows) {
-      const a = row.left.cost[key], b = row.right.cost[key];
-      if (row.outcome !== 'both' || a === undefined || b === undefined) continue;
-      count++;
-      left += a;
-      right += b;
-    }
-    return { count, left: count ? left : null, right: count ? right : null };
-  }
-  const pairedCost = { input: pairedTotals('input'), output: pairedTotals('output'),
-    durationMs: pairedTotals('durationMs'), tools: pairedTotals('tools') };
-  return { basis, rows, counts, paired, pairedCost, net: paired ? counts.rightOnly - counts.leftOnly : null,
-    left: side(left, counts.both + counts.leftOnly), right: side(right, counts.both + counts.rightOnly) };
-}
+export { compareReports, type ComparisonBasis } from './report-comparison.ts';
 
 export function projectAttempts(attempts: Item['attempts']) {
   return attempts.map(({ number, start, end }) => ({

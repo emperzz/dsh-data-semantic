@@ -2,7 +2,7 @@
 
 ## Purpose
 
-使用预写提交离线评估 BIRD Dev 的开放选库与 SQL 执行准确率，并保留可查询、可重评的逐题记录。
+评估 BIRD Dev 的开放选库与 SQL 执行准确率，支持独立离线评分和基于冻结题单的策略执行，保留可查询、可重评的逐题记录。
 
 ## Requirements
 
@@ -82,7 +82,7 @@
 
 ### Requirement: Single-question restricted DSH run
 
-工作台 SHALL 为批次执行中的每个 `question_id` 运行新的 DSH headless 会话，通过 DSH 宿主模型运行时调用模型。会话 MUST 只收到本策略固定版本的答题指令和单条原始题干。题号、目标库、参考 SQL、evidence、难度及其他题目 MUST 留在答题进程之外。完整 BIRD Dev 运行 SHALL 提供全部 11 个候选数据库快照。A 的模型请求 MUST 仅声明 `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` 和 `submit_answer`。B SHALL 在这四个工具基础上仅增加按候选库和表列读取冻结原生说明的受限工具 `read_database_description`。提示词 MUST 说明如何发现库、查看结构、执行最终查询并提交，要求最终 SQL 只输出题目所问字段和指标。已有且运行契约仍受支持的批次 SHALL 继续使用所绑定版本的提示词。
+工作台 SHALL 为批次执行中的每个 `question_id` 运行新的 DSH headless 会话，通过 DSH 宿主模型运行时调用模型。会话 MUST 只收到本策略固定版本的答题指令和单条原始题干。题号、目标库、参考 SQL、evidence、难度及其他题目 MUST 留在答题进程之外。完整 BIRD Dev 运行 SHALL 提供全部 11 个候选数据库快照。A 的模型请求 MUST 仅声明 `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` 和 `submit_answer`。B SHALL 在这四个工具基础上仅增加按候选库和表列读取冻结原生说明的受限工具 `read_database_description`。提示词 MUST 说明如何发现库、查看结构、执行最终查询并提交，要求最终 SQL 只输出题目所问字段和指标。执行 SHALL 使用对应策略的现行指令契约。
 
 #### Scenario: Answer with open database selection
 
@@ -127,7 +127,7 @@
 
 ### Requirement: Verify managed answers before publication
 
-受限 DSH 的新协议 SHALL 让 Agent 使用 `submit_answer` 引用成功的 `query_sqlite` 调用，或以 `abstain: true` 弃答。成功试查 SHALL 返回由运行器生成的会话内查询引用。提交工具 MUST 拒绝未知、失败或其他会话的引用，同题只接受首次有效提交，并 SHALL 结束答题。调度器 MUST 从匹配的成功调用取得原样 SQL 和发现 ID。预测发布前 MUST 在所选只读候选库的快照上，按完整评分的执行预算实际执行该 SQL 并完成验证。验证 MUST 独立于参考 SQL 和目标库。验证失败的 SQL MUST NOT 进入预测。原始答题文本和诊断 SHALL 留在私有运行记录。操作者提供的离线预测和历史重评 SHALL 使用版本化评分规则，并记录原版 BIRD EX。
+受限 DSH 的新协议 SHALL 让 Agent 使用 `submit_answer` 引用成功的 `query_sqlite` 调用，或以 `abstain: true` 弃答。成功试查 SHALL 返回由运行器生成的会话内查询引用。提交工具 MUST 拒绝未知、失败或其他会话的引用，同题只接受首次有效提交，并 SHALL 结束答题。调度器 MUST 从匹配的成功调用取得原样 SQL 和发现 ID。预测发布前 MUST 在所选只读候选库的快照上，按完整评分的执行预算实际执行该 SQL 并完成验证。验证 MUST 独立于参考 SQL 和目标库。验证失败的 SQL MUST NOT 进入预测。原始答题文本和诊断 SHALL 留在私有运行记录。操作者提供的离线预测和独立重评 SHALL 使用版本化评分规则，并记录原版 BIRD EX。
 
 #### Scenario: Report that no answer is available
 
@@ -150,31 +150,6 @@
 
 - **WHEN** Agent 在一个模型响应中请求多次提交
 - **THEN** 首次有效提交生效，其余提交不得覆盖或作废已接受的提交
-
-### Requirement: Fixed BIRD batch plan
-
-工作台 SHALL 按非空、唯一且有序的有效题号清单创建固定批次。批次 SHALL 保存所选题的操作者元数据、登记模型配对以及完整 11 库快照的可校验绑定。工作台新计划 MUST 可在没有执行、策略指令、答题镜像及逐题尝试时发布。执行计划 SHALL 绑定解析后的模型调用控制、指令原文与版本、答题镜像标识及评分版本。批次计划 SHALL 含候选库的数据库映射和文件指纹，并引用宿主发布的不可变共享版本。答题、SQL 验证、评分、续跑和离线重评 MUST 使用批次绑定的同一快照版本。历史批次续跑产生的新判分 SHALL 使用当前评分规则，逐题记录实际评分版本。每次答题 MUST 复用既有受限单题契约，启动独立 DSH 会话。批次凭据和报告文件 MUST 留在答题环境之外。
-
-#### Scenario: Plan a fixed selection across databases
-
-- **WHEN** 操作者以两个不同目标库的有效题号创建批次
-- **THEN** 计划保留提交顺序和每一道题的目标库，两题共用一份可校验的 11 库快照，纯计划不得单独答题
-
-#### Scenario: Reject an invalid or changed batch input
-
-- **WHEN** 题号清单为空、重复或超出题集，或者续跑发现快照签名或运行契约不一致
-- **THEN** 操作失败且不请求模型
-
-#### Scenario: Consume both supported batch layouts
-
-- **WHEN** 当前评测工具打开自带 11 库快照的历史批次，或打开使用共享快照的新批次
-- **THEN** 能读取报告，并用该计划绑定的数据库映射和文件指纹核验离线重评
-- **AND** 已发布的批次和结果保留其既有布局和记录
-
-#### Scenario: Reject a missing or modified shared snapshot
-
-- **WHEN** 绑定的共享版本缺失、被篡改，或者其引用越出受信存储边界
-- **THEN** 运行和重评拒绝使用该引用，保留先前已发布的批次结果
 
 ### Requirement: Reuse Docker-local candidate database snapshots
 
@@ -276,34 +251,7 @@
 #### Scenario: Preserve the BIRD baseline
 
 - **WHEN** 同一预测在原版 BIRD EX 与列映射重评使用不同的比较规则
-- **THEN** 两种判分分别记录，新判定包含专用评分版本。历史错题得到新版判定时须保留原版判分文件和原预测
-
-### Requirement: Bind independent answer executions to a frozen batch
-
-评测器 SHALL 在同一批次上使用相同的有序题号、冻结题干、私有评分输入及可校验的全体候选库快照创建独立执行。每次执行 MUST 绑定所属批次、执行标识、策略、可用资料版本、模型与调用控制、提示词及镜像身份、评分版本。每题尝试、预测、判分、重评与回放 MUST 可定位到所属执行。A 使用已有四个答题工具，资料版本为空。
-
-#### Scenario: Run A twice without inheriting answers
-
-- **WHEN** 读取旧版已经运行过两次 A 的同一批次
-- **THEN** 两份历史执行仍各自保留原尝试、预测、判分与来源，不能相互继承
-
-#### Scenario: Create independent executions in either order
-
-- **WHEN** 冻结批次上任一策略已有预测和正式评分，所有者选择另一策略
-- **THEN** 两次题号、顺序、题干、候选映射和快照一致，新执行从未答开始并生成独立尝试
-- **AND** 已有执行的产物和重评来源可核查，历史同策略执行仍可原位读取
-
-#### Scenario: Resume the selected execution at its own publication boundary
-
-- **WHEN** 第二次执行第一个预测已发布、正式评分未发布时进程中断，随后显式继续
-- **THEN** 只补该执行的判分，跳过该执行已完成题，其他执行的尝试和得分不参与恢复
-- **AND** 绑定快照或运行契约不可验证时显示具体诊断，暂停新的模型调用
-
-#### Scenario: Identify historical inputs without rewriting them
-
-- **WHEN** 浏览自带快照的旧批次、共享快照的管理批次或部分来源信息缺失的历史记录
-- **THEN** 原有可读报告与离线入口保留，已核实的历史 A 可用于对比，未知契约标为未知，无法验证输入的记录不启动新执行
-- **AND** 外部登记批次的新增执行产物写入受管理位置，历史文件保持原位
+- **THEN** 两种判分分别记录，新判定包含专用评分版本。独立重评须保留原判分和原预测
 
 ### Requirement: Publish reproducible BIRD native description versions
 
@@ -319,3 +267,43 @@
 - **WHEN** 已确认的 B 执行暂停后源 CSV 发生变化，或两个请求同时准备同一版本
 - **THEN** 旧执行继续使用冻结内容，新建执行可以使用新版本。确认前变化要求重新预检，并发或中断不发布半成品
 - **AND** 已绑定版本缺失或损坏时启动或继续报告诊断且不调用模型，不回退到实时文件或 A
+
+### Requirement: Freeze BIRD batch inputs in the shared snapshot store
+
+工作台 SHALL 按非空、唯一且有序的有效题号清单创建固定批次。批次 SHALL 保存所选题的操作者元数据、登记模型配对以及完整 11 库快照的可校验绑定。工作台新计划 MUST 可在没有执行、策略指令、答题镜像及逐题尝试时发布。执行计划 SHALL 绑定解析后的模型调用控制、指令原文与版本、答题镜像标识及评分版本。批次计划 SHALL 含候选库的数据库映射和文件指纹，并引用宿主发布的不可变共享版本。答题、SQL 验证、评分、续跑和离线重评 MUST 使用批次绑定的同一快照版本。续跑 SHALL 核对当前运行契约，逐题记录实际评分版本。每次答题 MUST 复用既有受限单题契约，启动独立 DSH 会话。批次凭据和报告文件 MUST 留在答题环境之外。
+
+#### Scenario: Plan a fixed selection across databases
+
+- **WHEN** 操作者以两个不同目标库的有效题号创建批次
+- **THEN** 计划保留提交顺序和每一道题的目标库，两题共用一份可校验的 11 库快照，纯计划不得单独答题
+
+#### Scenario: Reject an invalid or changed batch input
+
+- **WHEN** 题号清单为空、重复或超出题集，或者续跑发现快照签名或运行契约不一致
+- **THEN** 操作失败且不请求模型
+
+#### Scenario: Require a frozen parent and shared snapshot
+
+- **WHEN** 读取无冻结父批次的独立原执行、自带快照的批次或来源不完整的记录
+- **THEN** 拒绝将其用作当前批次或策略执行，不生成替代来源或改写文件
+
+#### Scenario: Reject a missing or modified shared snapshot
+
+- **WHEN** 绑定的共享版本缺失、被篡改，或者其引用越出受信存储边界
+- **THEN** 运行和重评拒绝使用该引用，保留先前已发布的批次结果
+
+### Requirement: Bind one answer execution per strategy to a frozen batch
+
+评测器 SHALL 在同一批次上使用相同的有序题号、冻结题干、私有评分输入及可校验的全体候选库快照创建独立执行。每次执行 MUST 绑定所属批次、执行标识、策略、可用资料版本、模型与调用控制、提示词及镜像身份、评分版本。每题尝试、预测、判分、重评与回放 MUST 可定位到所属执行。A 使用已有四个答题工具，资料版本为空。
+
+#### Scenario: Create independent executions in either order
+
+- **WHEN** 冻结批次上任一策略已有预测和正式评分，所有者选择另一策略
+- **THEN** 两次题号、顺序、题干、候选映射和快照一致，新执行从未答开始并生成独立尝试
+- **AND** 已有执行的产物和重评来源可核查，同批不能重复创建已发布的策略执行
+
+#### Scenario: Resume the selected execution at its own publication boundary
+
+- **WHEN** 所选策略的首题预测已发布、正式评分未发布时进程中断，随后显式继续
+- **THEN** 只补该执行的判分，跳过该执行已完成题，其他执行的尝试和得分不参与恢复
+- **AND** 绑定快照或运行契约不可验证时显示具体诊断，暂停新的模型调用

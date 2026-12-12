@@ -1,7 +1,42 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+
+import { createBatch, createExecution, planDigest, readPlan } from '../../packages/semantic-eval/src/batch.ts';
+import { EvaluationControl } from '../../packages/semantic-plugin/src/evaluation-control.ts';
+
+export async function createTestExecution(f) {
+  const sharedRunRoot = f.sharedRunRoot ?? await realpath(f.directory);
+  const original = join(sharedRunRoot, 'batches', 'batch-' + randomUUID());
+  await mkdir(join(sharedRunRoot, 'batches'), { recursive: true });
+  await createBatch({ ...f, run: original, sharedRunRoot });
+  const batchId = basename(original);
+  const run = f.run;
+  const sourceDigest = planDigest(readPlan(original));
+  await createExecution({ run, original, batchId, sourceDigest, model: f.model, image: f.image });
+  return { original, run, batchId, executionId: basename(run), sourceDigest };
+}
+
+// Seed a current-format managed pair for read-only host tests without invoking a model.
+export async function reportFixture(f, config, label = '合成题集') {
+  const run = join(f.directory, 'batches', 'exec-' + randomUUID());
+  const control = new EvaluationControl(f.directory);
+  let pair;
+  try {
+    pair = await createTestExecution({ ...f, run });
+    const insert = control.db.prepare(`INSERT INTO batches
+      (id, label, planned, model_id, model_label, model, state, revision, latest_job, frozen_digest)
+      VALUES (?, ?, ?, 'fixture', 'Fixture', ?, ?, 1, ?, ?)`);
+    insert.run(pair.batchId, label + ' · Fixture', f.ids.length, JSON.stringify(f.model), 'frozen', randomUUID(), pair.sourceDigest);
+    insert.run(pair.executionId, '策略 A', f.ids.length, JSON.stringify(f.model), 'ready', randomUUID(), null);
+    control.db.prepare("INSERT INTO execution_links VALUES (?, ?, ?, ?, ?, 'A')")
+      .run(pair.executionId, pair.batchId, pair.original, pair.sourceDigest, planDigest(readPlan(run)));
+  } finally { control.close(); }
+  await writeFile(config, JSON.stringify({ version: 1, runRoot: f.directory, legacyBatches: [] }));
+  return pair;
+}
 
 export async function birdFixture(t) {
   const directory = await mkdtemp(join(await realpath(tmpdir()), 'bird-web-'));
@@ -20,7 +55,8 @@ export async function birdFixture(t) {
     question_id, db_id: 'db0', question: 'Compare <script>fixture</script> for ' + question_id,
     SQL: 'SELECT value FROM sample', evidence: 'private evidence', difficulty: question_id === 37 ? 'simple' : 'moderate',
   }))));
-  return { directory, dbRoot, dataset, ids, run: join(directory, 'batch'),
+  await mkdir(join(directory, 'batches'));
+  return { directory, dbRoot, dataset, ids, sharedRunRoot: directory, run: join(directory, 'batches', 'batch-' + randomUUID()),
     model: { protocol: 'dsh', provider: 'fixture-provider', name: 'fixture' },
     image: { tag: 'fixture-image', id: 'sha256:' + 'a'.repeat(64) } };
 }

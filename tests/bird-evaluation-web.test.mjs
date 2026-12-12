@@ -1,22 +1,34 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createBatch, runBatch } from '../packages/semantic-eval/src/batch.ts';
+import { runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
-import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, createTestExecution, fixtureAnswer, reportFixture } from './support/bird-evaluation-fixture.mjs';
 
 const { BatchReportReader, EvaluationReader } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
 const url = 'http://localhost/api/semantic-workbench.evaluation?';
-const report = 'view=report&batchId=legacy-test';
-const item = 'view=question&batchId=legacy-test&questionId=37';
+async function registered(t) {
+  let jobs;
+  t.after(() => jobs?.close());
+  const options = await birdFixture(t);
+  const config = join(options.directory, 'register.json');
+  const { batchId, executionId, run } = await reportFixture(options, config);
+  jobs = new EvaluationJobs(config, options.directory);
+  await jobs.ready;
+  const reader = new EvaluationReader(config, jobs);
+  const scope = 'batchId=' + batchId + '&executionId=' + executionId;
+  return { options: { ...options, run }, config, jobs, reader, batchId, report: 'view=report&' + scope,
+    item: 'view=question&' + scope + '&questionId=37' };
+}
 
 test('A/B counts actual delivery across retries over all four assignments and pairs costs only on double successes', async t => {
   const { compareReports, projectReport } = await import('../packages/semantic-eval/src/report.ts');
   const { readBatch } = await import('../packages/semantic-eval/src/batch.ts');
   const f = await birdFixture(t);
-  await createBatch(f);
+  f.run = join(f.directory, 'batches', 'exec');
+  await createTestExecution(f);
   await runBatch(f.run, async input => fixtureAnswer(input), { limit: 1 });
   const { plan, items: [graded, pending] } = readBatch(f.run);
   const version = 'e'.repeat(64);
@@ -62,11 +74,12 @@ test('A/B counts actual delivery across retries over all four assignments and pa
   assert.equal(right().descriptions.unknown, 2);
 });
 
-test('A/A compares six planned rows by ID with independent coverage, costs, versions and unavailable pairs', async t => {
+test('A/B compares six planned rows by ID with independent coverage, costs, versions and unavailable pairs', async t => {
   const { compareReports, projectReport } = await import('../packages/semantic-eval/src/report.ts');
   const { readBatch } = await import('../packages/semantic-eval/src/batch.ts');
   const f = await birdFixture(t);
-  await createBatch(f);
+  f.run = join(f.directory, 'batches', 'exec');
+  await createTestExecution(f);
   await runBatch(f.run, async () => ({ status: 'model_error', code: 'TIMEOUT', evidence: {
     usage: { input_tokens: 4, output_tokens: 7 }, tool_calls: [{ call_id: 'same' }],
   } }), { limit: 1 });
@@ -80,7 +93,7 @@ test('A/A compares six planned rows by ID with independent coverage, costs, vers
   graded.attempts[0].end.duration_ms = 20;
   graded.answer.duration_ms = 30;
   graded.answer.evidence.tool_calls.push({ call_id: 'same' });
-  function report(scores) {
+  function report(scores, adjust = () => {}) {
     return projectReport(scores.map((ex, index) => {
       const item = structuredClone(ex === undefined ? pending : graded);
       item.question.question_id = [37, 1, 3, 6, 7, 0][index];
@@ -89,6 +102,7 @@ test('A/A compares six planned rows by ID with independent coverage, costs, vers
         item.result.bird_ex = ex;
         if (index === 1) delete item.answer.evidence.usage;
         if (ex === null) { item.state = 'infrastructure_failure'; item.result.status = 'infrastructure_error'; }
+        adjust(item.result, index);
       }
       return item;
     }), plan.snapshot);
@@ -106,22 +120,56 @@ test('A/A compares six planned rows by ID with independent coverage, costs, vers
   assert.equal(comparison.rows[1].left.cost.input, undefined);
   assert.deepEqual(comparison.left.cost.output, { total: 35, count: 5 });
   assert.deepEqual(comparison.right.cost.tools, { total: 15, count: 5 });
-  right.rows.at(-1).scorerVersion = 'bird-dev-set-ex-v1';
-  assert.equal(compareReports(left, right, 'current').paired, 3);
-  for (const row of right.rows) row.scorerVersion = 'bird-dev-set-ex-v1';
-  assert.equal(compareReports(left, right, 'current').net, null);
-  assert.equal(compareReports(left, right, 'bird').paired, 4);
-  left.rows[0].birdEx = null;
-  assert.equal(compareReports(left, right, 'bird').paired, 3);
+  const projected = report([1, 1, 0, 0, 1, 1], (result, index) => {
+    if (!index) result.bird_ex = 0;
+  });
+  assert.equal(compareReports(projected, right, 'current').rows[0].outcome, 'both');
+  assert.equal(compareReports(projected, right, 'bird').rows[0].outcome, 'rightOnly');
+  const unknown = report([1, 0, 1, 0, null, undefined], result => { result.scorer_version = 'unverified'; });
+  assert.equal(unknown.rows[0].scorerVersion, undefined);
+  assert.equal(unknown.rows[0].birdEx, null);
+  for (const basis of ['current', 'bird']) {
+    const compared = compareReports(projected, unknown, basis);
+    assert.equal(compared.net, null);
+    assert.equal(compared.rows[0].reason, '评分版本未知');
+    assert.deepEqual(compared.right.overall, { numerator: 0, denominator: 0 });
+  }
+  for (const broken of [null, undefined, 2]) {
+    const missing = report([1, 0, 1, 0, null, undefined], (result, index) => {
+      if (!index) result.bird_ex = broken;
+    });
+    assert.equal(missing.rows[0].birdEx, null);
+    assert.equal(compareReports(projected, missing, 'bird').paired, 3);
+    assert.equal(compareReports(projected, missing, 'bird').rows[0].reason, '缺少原版 EX');
+    assert.equal(compareReports(projected, missing, 'current').paired, 4);
+  }
+});
+
+test('a temporary worker rejection returns a safe 503 and does not hide a later data failure', async t => {
+  const { options, jobs, config, report, batchId } = await registered(t);
+  const reports = new BatchReportReader();
+  const read = reports.read.bind(reports);
+  const reader = new EvaluationReader(config, jobs, reports);
+  const get = query => reader.fetch(new Request(url + query));
+  for (const query of ['view=overview&batchId=' + batchId, report]) {
+    assert.equal((await get(query)).status, 200);
+    reports.read = async () => { throw new Error('SENTINEL-PRIVATE-WORKER-ERROR ' + options.run); };
+    const failed = await get(query);
+    assert.equal(failed.status, 503);
+    assert.equal(failed.headers.get('cache-control'), 'no-store');
+    assert.doesNotMatch(await failed.text(), /SENTINEL|bird-web-/);
+    reports.read = read;
+    assert.equal((await get(query)).status, 200);
+  }
+  await writeFile(join(options.run, 'batch.json'), '{}');
+  assert.equal((await get(report)).status, 422);
+  assert.equal((await (await get('view=overview&batchId=' + batchId)).json()).entries[0].batch.availability, 'unavailable');
 });
 
 test('batch report readers share pending work and start fresh after failure and publication', async (t) => {
-  const options = await birdFixture(t);
-  await createBatch(options);
-  const path = await realpath(options.run);
-  const config = join(options.directory, 'register.json');
+  const { options, jobs, config, report, batchId } = await registered(t);
+  const path = options.run;
   const countFile = join(options.directory, 'report-reads');
-  await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [{ id: 'legacy-test', label: 'CLI', path }] }));
   const worker = new URL('data:text/javascript,' + encodeURIComponent(`
     import { appendFileSync } from 'node:fs';
     import { parentPort, workerData } from 'node:worker_threads';
@@ -130,8 +178,8 @@ test('batch report readers share pending work and start fresh after failure and 
     parentPort.postMessage(readBatchReport(workerData));
   `));
   const reports = new BatchReportReader(worker);
-  const reader = new EvaluationReader(config, undefined, reports);
-  const replacement = new EvaluationReader(config, undefined, reports);
+  const reader = new EvaluationReader(config, jobs, reports);
+  const replacement = new EvaluationReader(config, jobs, reports);
   const get = (signal) => reader.fetch(new Request(url + report, { signal }));
   const reads = async () => (await readFile(countFile, 'utf8')).trim().split('\n').length;
   const manifest = join(path, 'batch.json');
@@ -158,104 +206,38 @@ test('batch report readers share pending work and start fresh after failure and 
   assert.equal(fresh.headers.get('cache-control'), 'no-store');
   assert.equal((await fresh.json()).summary.published, 1);
   assert.equal(await reads(), 3);
+
+  const overview = () => reader.fetch(new Request(url + 'view=overview&batchId=' + batchId));
+  const [a, b] = await Promise.all([overview(), overview()]);
+  assert.equal(a.status, 200);
+  assert.deepEqual(await a.json(), await b.json());
+  assert.equal(await reads(), 4);
+  await runBatch(path, fixtureAnswer);
+  const current = await (await overview()).json();
+  assert.equal(current.entries[0].report.summary.graded, 2);
+  assert.doesNotMatch(JSON.stringify(current), /SENTINEL|private evidence|SELECT value FROM sample|\.sqlite|source_digest/u);
+  assert.equal(await reads(), 5);
 });
 
-test('independent results require verifiable full coverage and support older plans', async (t) => {
-  const options = await birdFixture(t);
-  const partial = join(options.directory, 'partial');
-  await createBatch(options);
-  await createBatch({ ...options, run: partial, ids: [37] });
-  await runBatch(options.run, fixtureAnswer);
-  await runBatch(partial, fixtureAnswer);
-  const config = join(options.directory, 'register.json');
-  await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [
-    { id: 'legacy-test', label: 'Full', path: options.run },
-    { id: 'legacy-partial', label: 'Partial', path: partial },
-  ] }));
-  const read = (reader, search) => reader.fetch(new Request(url + search));
-  const catalog = 'view=results';
-  const result = 'view=result&resultId=legacy-test';
-  const reader = new EvaluationReader(config);
-  assert.deepEqual((await (await read(reader, catalog)).json()).completed.map(({ resultId }) => resultId), ['legacy-test']);
-  assert.deepEqual((await (await read(reader, result)).json()).summary.endToEnd, { numerator: 2, denominator: 2 });
-  assert.equal((await read(reader, 'view=result&resultId=legacy-partial')).status, 404);
-
-  const manifest = join(options.run, 'batch.json');
-  const plan = JSON.parse(await readFile(manifest, 'utf8'));
-  delete plan.dataset_total;
-  await writeFile(manifest, JSON.stringify(plan));
-  assert.equal((await (await read(reader, catalog)).json()).completed[0].unavailable, true);
-  assert.equal((await read(reader, result)).status, 422);
-  const withDataset = new EvaluationReader(config, {
-    batches: () => [], executions: () => [], resultRounds: () => [],
-    config: () => ({ datasets: new Map([['dev', { label: 'BIRD Dev', datasetFile: options.dataset }]]) }),
-  });
-  assert.deepEqual((await (await read(withDataset, catalog)).json()).completed, []);
-  assert.equal((await read(withDataset, result)).status, 404);
-  const oldPartial = await readFile(join(partial, 'batch.json'), 'utf8').then(JSON.parse);
-  delete oldPartial.dataset_total;
-  await writeFile(join(partial, 'batch.json'), JSON.stringify(oldPartial));
-  const questions = JSON.parse(await readFile(options.dataset, 'utf8'));
-  await writeFile(options.dataset, JSON.stringify(questions.slice(0, 1)));
-  assert.deepEqual((await (await read(withDataset, catalog)).json()).completed, []);
-  assert.equal((await read(withDataset, 'view=result&resultId=legacy-partial')).status, 404);
+test('managed queries reject unbound identifiers, paths, duplicate parameters and links', async t => {
+  const { reader, options, report, item, batchId } = await registered(t);
+  const get = (q) => reader.fetch(new Request(url + q));
+  assert.equal((await get(report)).status, 200);
+  for (const query of [report + '&view=batches', 'view=overview&batchId=../' + batchId,
+    'view=overview&batchId=' + batchId + '&path=' + encodeURIComponent(options.run),
+    'view=report&batchId=' + batchId, item.replace('questionId=37', 'questionId=01')]) {
+    assert.equal((await get(query)).status, 400);
+  }
+  assert.equal((await get(item.replace('questionId=37', 'questionId=99'))).status, 404);
+  const held = options.run + '.held';
+  await rename(options.run, held);
+  await symlink(held, options.run, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal((await get(report)).status, 422);
+  assert.equal((await get(item)).status, 422);
 });
 
-test('registration isolates missing, incompatible, moved and linked batches and never accepts request paths', async (t) => {
-  const options = await birdFixture(t);
-  await createBatch(options);
-  const canonical = await realpath(options.run);
-  const configDir = await mkdtemp(join(await realpath(tmpdir()), 'bird-registry-'));
-  t.after(() => rm(configDir, { recursive: true, force: true }));
-  const config = join(configDir, 'config.json');
-  const registry = (legacyBatches) => writeFile(config, JSON.stringify({ version: 1, legacyBatches }));
-  const entry = { id: 'legacy-test', label: 'CLI fixture', path: canonical };
-  const get = (reader, search = 'view=batches') => reader.fetch(new Request(url + search));
-  const availability = async (reader) => (await (await get(reader)).json()).batches.map(({ availability }) => availability);
-  assert.equal((await (await get(new EvaluationReader())).json()).configured, false);
-  await registry([]);
-  assert.deepEqual(await availability(new EvaluationReader(config)), []);
-  await registry([entry, { ...entry, id: 'legacy-duplicate', path: join(canonical, '.') }]);
-  assert.equal((await get(new EvaluationReader(config))).status, 503);
-  const moved = join(options.directory, 'moved');
-  const broken = join(options.directory, 'broken');
-  const unpublished = join(options.directory, 'unpublished');
-  const missing = join(options.directory, 'missing');
-  await cp(canonical, moved, { recursive: true });
-  await mkdir(broken);
-  await mkdir(unpublished);
-  await writeFile(join(broken, 'batch.json'), '{"format_version":999}');
-  const link = join(options.directory, 'linked');
-  await symlink(canonical, link, process.platform === 'win32' ? 'junction' : 'dir');
-  await registry([entry, ...[missing, unpublished, broken, moved, link].map((path, index) =>
-    ({ id: 'legacy-item-' + index, label: 'Fixture ' + index, path }))]);
-  const reader = new EvaluationReader(config);
-  assert.deepEqual(await availability(reader), ['available', 'unavailable', 'unavailable', 'unavailable', 'unavailable', 'unavailable']);
-  const listed = await (await get(reader)).json();
-  assert.match(listed.batches[4].message, /位置/u);
-  assert.equal((await get(reader, report)).status, 200);
-  assert.equal((await get(reader, report + '&path=' + encodeURIComponent(canonical))).status, 400);
-  assert.equal((await get(reader, report + '&view=batches')).status, 400);
-  assert.equal((await get(reader, 'view=report&batchId=../legacy-test')).status, 400);
-  assert.equal((await get(reader, 'view=report&batchId=legacy-unknown')).status, 404);
-  assert.equal((await get(reader, item.replace('37', '01'))).status, 400);
-  assert.equal((await get(reader, item.replace('37', '99'))).status, 404);
-  const questions = join(canonical, 'questions');
-  await rename(questions, join(canonical, 'original'));
-  await symlink(join(canonical, 'original'), questions, process.platform === 'win32' ? 'junction' : 'dir');
-  assert.equal((await get(reader, item)).status, 422);
-  assert.equal((await get(reader, report)).status, 422);
-  assert.equal((await get(reader, 'view=report&batchId=legacy-item-0')).status, 422);
-  await writeFile(config, '{');
-  assert.equal((await get(new EvaluationReader(config))).status, 503);
-});
-
-test('views follow atomic publishing and project only owner-facing fields, including old optional records', async (t) => {
-  const options = await birdFixture(t);
-  await createBatch(options);
-  const config = join(options.directory, 'register.json');
-  await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [{ id: 'legacy-test', label: 'CLI', path: await realpath(options.run) }] }));
-  const reader = new EvaluationReader(config);
+test('views follow atomic publishing and project only owner-facing fields, including missing usage', async (t) => {
+  const { options, reader, report, item } = await registered(t);
   const get = async (query) => {
     const response = await reader.fetch(new Request(url + query));
     assert.equal(response.status, 200);
@@ -288,7 +270,7 @@ test('views follow atomic publishing and project only owner-facing fields, inclu
   delete answer.evidence.usage;
   answer.text += ' Bearer SENTINEL-CREDENTIAL C:\\private\\SENTINEL-PATH /private/SENTINEL-PATH';
   await writeFile(answerPath, JSON.stringify(answer));
-  await rename(join(options.run, 'snapshot'), join(options.directory, 'offline-snapshot'));
+  await rename(join(options.directory, 'snapshots'), join(options.directory, 'offline-snapshot'));
   const details = await get(item);
   assert.match(details.question.text, /<script>/u);
   assert.equal(details.question.referenceSql, 'SELECT value FROM sample');
@@ -313,11 +295,7 @@ test('views follow atomic publishing and project only owner-facing fields, inclu
 });
 
 test('question details link each archived DSH session without serving its events', async (t) => {
-  const options = await birdFixture(t);
-  await createBatch(options);
-  const config = join(options.directory, 'register.json');
-  await writeFile(config, JSON.stringify({ version: 1, legacyBatches: [{ id: 'legacy-test', label: 'CLI', path: await realpath(options.run) }] }));
-  const reader = new EvaluationReader(config);
+  const { options, reader, report, item } = await registered(t);
   const get = (query) => reader.fetch(new Request(url + query));
   const first = 'session-3232fac5-2cfc-4c14-83a9-ce3a3da1f50f';
   const second = 'session-caefc482-030b-41b3-a24b-432fdccae08a';
@@ -336,5 +314,5 @@ test('question details link each archived DSH session without serving its events
   assert.equal(details.attempts[0].evidence.sessionId, first);
   assert.equal(details.result.ex, 1);
   assert.doesNotMatch(JSON.stringify(await (await get(report)).json()), /session-/u);
-  assert.equal(get('view=history&batchId=legacy-test&questionId=37&attempt=2').status, 400);
+  assert.equal(get(item + '&attempt=2').status, 400);
 });

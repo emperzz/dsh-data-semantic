@@ -6,14 +6,13 @@ import {
 } from 'dsh-semantic-core';
 import { isRecord, parseJson, parsePredictions, readText, scoringQuestions, submission, type ScoringQuestion } from './bird.ts';
 
-export const birdScorer = {
-  version: 'bird-dev-set-ex-v1' as const,
+export const scorer = {
+  version: 'bird-column-projection-ex-v1' as const,
   official_script: 'https://github.com/AlibabaResearch/DAMO-ConvAI/blob/faf754671f5b850e1b4d1ff870db37a6a2480df6/bird/llm/src/evaluation.py',
   sqlite_version: process.versions.sqlite,
   limits: { sqlLength: sqliteLimits.sqlLength, ...sqliteComparisonLimits },
 };
-export const scorer = { ...birdScorer, version: 'bird-column-projection-ex-v1' as const };
-export type ScoringVersion = typeof scorer.version | typeof birdScorer.version;
+export type ScoringVersion = typeof scorer.version;
 
 type Database = { database_id: string; path: string; db_id: string | null };
 export type Discovery = { db_root: string; databases: Database[]; discovery_warning?: string };
@@ -74,8 +73,7 @@ function infrastructureError(message: string): Outcome {
   return { status: 'infrastructure_error', ex: null, stage: 'infrastructure', message };
 }
 
-async function executeRun(input: RunInput, predictions: Record<string, unknown>, scoring: ScoringVersion) {
-  const projectColumns = scoring === scorer.version;
+async function executeRun(input: RunInput, predictions: Record<string, unknown>) {
   const discovered = new Map(input.databases.map((database) => [database.database_id, database]));
   const byBirdId = new Map(input.databases.filter(({ db_id }) => db_id !== null).map((database) => [database.db_id, database]));
   return await withSQLite(async (sources) => {
@@ -106,7 +104,7 @@ async function executeRun(input: RunInput, predictions: Record<string, unknown>,
       else if (sourceError !== undefined) outcome = infrastructureError(sourceError);
       else {
         try {
-          const result = await sources.compare(selected.database_id, answer.sql, question.SQL, { projectColumns });
+          const result = await sources.compare(selected.database_id, answer.sql, question.SQL, { projectColumns: true });
           if (result.birdEqual !== undefined) birdEx = result.birdEqual ? 1 : 0;
           if ('equal' in result) {
             outcome = result.equal ? { status: 'correct', ex: 1 } : { status: 'result_mismatch', ex: 0 };
@@ -121,29 +119,29 @@ async function executeRun(input: RunInput, predictions: Record<string, unknown>,
         }
       }
       results.push({ question_id, difficulty, target_db_id: db_id, target_database_id: target?.database_id ?? null,
-        selected_database_id: selectedId, selected_db_id: selected?.db_id ?? null, scorer_version: scoring, ...outcome,
-        ...(projectColumns && { bird_ex: birdEx ?? outcome.ex }) });
+        selected_database_id: selectedId, selected_db_id: selected?.db_id ?? null, scorer_version: scorer.version, ...outcome,
+        bird_ex: birdEx ?? outcome.ex });
     }
     return results;
   });
 }
 
-export type ScoreResult = Awaited<ReturnType<typeof executeRun>>[number] & { correction_job_id?: string };
+export type ScoreResult = Awaited<ReturnType<typeof executeRun>>[number];
 
 export function writeJson(file: string, data: unknown): void {
   publishText(file, JSON.stringify(data, null, 2) + '\n', 'create');
 }
 
 export async function scoreRun(directory: string, input: RunInput, predictionText: string, regradedFrom?: string,
-  verifyInputs?: () => void, scoring: ScoringVersion = scorer.version) {
+  verifyInputs?: () => void) {
   const predictions = parsePredictions(predictionText, input.questions);
   const run = resolve(directory);
   mkdirSync(run);
   publishText(join(run, 'predictions.json'), predictionText, 'create');
-  writeJson(join(run, 'run.json'), { format_version: 1, scorer: scoring === scorer.version ? scorer : birdScorer,
+  writeJson(join(run, 'run.json'), { format_version: 1, scorer,
     ...input, created_at: new Date().toISOString(),
     ...(regradedFrom && { regraded_from: regradedFrom }) });
-  const results = await executeRun(input, predictions, scoring);
+  const results = await executeRun(input, predictions);
   verifyInputs?.();
   writeJson(join(run, 'results.json'), results);
   return { run, questions: results.length, results: join(run, 'results.json') };

@@ -2,8 +2,7 @@ import type { EvaluationAllocations, EvaluationRegrade, EvaluationReport, Evalua
 
 export function roundSource(round: EvaluationResult) {
   if (round.unstarted) return '未运行';
-  const strategy = round.strategy && '策略 ' + round.strategy;
-  return [strategy, round.historicalOriginal && '历史原执行'].filter(Boolean).join(' · ') || '策略未知';
+  return '策略 ' + round.strategy;
 }
 
 export function RoundIdentity({ round }: { round: EvaluationResult }) {
@@ -58,7 +57,7 @@ export function RegradeReport({ report, round }: {
         <th scope="col">评分口径</th></tr></thead>
       <tbody>{rows.map((row) => <tr key={row.questionId}><th scope="row">#{row.questionId}</th>
         <td>{row.label}</td><td>{row.ex ?? '—'}</td><td>{row.birdEx ?? '—'}</td>
-        <td>{row.scorerVersion === 'bird-column-projection-ex-v1' ? '列映射' : '原版 BIRD'}</td></tr>)}</tbody>
+        <td>{row.scorerVersion === 'bird-column-projection-ex-v1' ? '列映射' : row.scorerVersion}</td></tr>)}</tbody>
     </table> : <p>暂无已发布的重评结果。</p>}
   </section>;
 }

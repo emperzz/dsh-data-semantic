@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize, parse, relative } from 'node:path';
 import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
+import { EvaluationError } from './evaluation-control.ts';
 import { dshModel, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 
 export type Dataset = { id: string; label: string; datasetFile: string; dbRoot: string };
@@ -17,7 +18,10 @@ export function readEvaluationConfig(file: string) {
   const path = evaluationLocalPath(file);
   if (relative(path, realpathSync.native(path)) !== '' || !lstatSync(path).isFile()) throw new Error('Invalid configuration location');
   const contents = parseJson(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path)));
-  if (!isRecord(contents) || contents.version !== 1 || !Array.isArray(contents.legacyBatches)) throw new Error('Invalid registry');
+  if (!isRecord(contents) || contents.version !== 1) throw new Error('Invalid registry');
+  if (contents.legacyBatches !== undefined && (!Array.isArray(contents.legacyBatches) || contents.legacyBatches.length)) {
+    throw new EvaluationError('unsupported_store');
+  }
   return contents;
 }
 
@@ -56,12 +60,5 @@ export function parseManagedEvaluationConfig(raw: ReturnType<typeof readEvaluati
     }
     models.set(id, { id, label, descriptor: dshModel(entry.provider, entry.name) });
   });
-  const batchesRoot = join(runRoot, 'batches');
-  for (const entry of raw.legacyBatches as unknown[]) {
-    if (!isRecord(entry)) throw new Error('Invalid legacy registration');
-    const path = evaluationLocalPath(entry.path);
-    const rel = relative(batchesRoot, path);
-    if (!rel || (!isAbsolute(rel) && !rel.startsWith('..'))) throw new Error('Managed batch locations are reserved');
-  }
   return { runRoot, datasets, models, retiredModelIds };
 }

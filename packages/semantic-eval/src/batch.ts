@@ -1,42 +1,43 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { publishText, snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
+import { snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
 import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
 import { answerContract, canonicalModel, nativePrompt, nativePromptVersion, prompt, promptVersion, type DshModelDescriptor } from './model-gateway.ts';
 import { descriptionBinding } from './descriptions.ts';
-import { birdScorer, scoreRun, scorer, discoverDatabases, writeJson, type ScoreResult, type ScoringVersion } from './run.ts';
+import { scoreRun, scorer, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
-import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion, stageSnapshot,
+import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion,
   validSnapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
 
 type Question = ScoringQuestion & { question: string };
 type Image = { tag: string; id: string };
-type SnapshotLocation = { format_version: 1 } | { format_version: 2; snapshot_id: string };
-type BatchInputs = SnapshotLocation & {
+type BatchInputs = {
+  format_version: 2;
+  snapshot_id: string;
   created_at: string;
   model: DshModelDescriptor;
   source: { dataset: string; databases: string };
   snapshot: SnapshotFingerprint;
   questions: Question[];
-  dataset_total?: number;
+  dataset_total: number;
   sampled?: true;
 };
 type RunPlan = BatchInputs & {
   kind?: never;
   image: Image;
   prompt: { version: string; text: string };
-  scorer: typeof scorer | typeof birdScorer;
-  execution?: { batch_id: string; id: string; original_run: string; source_digest: string } &
+  scorer: typeof scorer;
+  execution: { batch_id: string; id: string; original_run: string; source_digest: string } &
     ({ strategy: 'A'; material_version: null } | { strategy: 'B'; material_version: string });
 };
 type Plan = RunPlan | (BatchInputs & { kind: 'batch'; execution?: never });
 type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
 type CreateOptions = SourceOptions & { ids: number[];
   run: string; model: DshModelDescriptor; expectedSource?: BatchSource; beforePublish?: (plan: Plan) => void;
-  sharedRunRoot?: string; sampled?: true;
-} & ({ kind: 'batch'; sharedRunRoot: string } | { kind?: never; image: Image });
+  sharedRunRoot: string; sampled?: true;
+};
 export type BatchSource = { dataset: string; digest: string; dbRoot: string; files: { path: string; identity: string }[];
   snapshotId?: string };
 type AttemptStart = { kind: 'answer' | 'score'; at: string };
@@ -119,56 +120,34 @@ export async function createBatch(options: CreateOptions) {
   const { dataset, selected, original } = source;
   const expected = options.expectedSource;
   const model = canonicalModel(options.model);
-  if (!options.kind && (!options.image.tag || !/^sha256:[a-f0-9]{64}$/u.test(options.image.id))) {
-    throw new Error('答题镜像标识无效。');
-  }
   const run = resolve(options.run);
   const root = options.sharedRunRoot;
-  const binding = root || expected ? sourceBinding(source) : undefined;
+  const binding = sourceBinding(source);
   if (expected && JSON.stringify(binding) !== JSON.stringify({ ...expected, snapshotId: undefined })) {
     throw new Error('预检源数据已发生变化。');
   }
-  let location: SnapshotLocation = { format_version: 1 };
-  let snapshot: Awaited<ReturnType<typeof fingerprintSnapshot>>;
-  if (root && binding) {
-    const parent = dirname(run);
-    if (parent !== join(root, 'batches') || realpathSync.native(parent) !== parent) {
-      throw new Error('管理批次须位于评测运行目录的 batches 下。');
-    }
-    const { manifest } = await fingerprintSnapshot(original);
-    if (expected?.snapshotId && snapshotVersion(manifest) !== expected.snapshotId) throw new Error('预检源数据已发生变化。');
-    const published = await publishSharedSnapshot(root, original, manifest, () => verifySourceInventory(options, binding));
-    snapshot = published;
-    location = { format_version: 2, snapshot_id: published.id };
-  } else {
-    mkdirSync(run, { mode: 0o700 });
-    const grading = await stageSnapshot(original, join(realpathSync.native(run), 'snapshot'));
-    snapshot = await fingerprintSnapshot(grading);
+  const parent = dirname(run);
+  if (parent !== join(root, 'batches') || realpathSync.native(parent) !== parent) {
+    throw new Error('管理批次须位于评测运行目录的 batches 下。');
   }
-  const { manifest, verifyStable } = snapshot;
-  const inputs: BatchInputs = {
-    ...location, created_at: new Date().toISOString(), model,
-    source: { dataset, databases: original.db_root }, questions: selected, snapshot: manifest, dataset_total: source.total,
-    ...(options.sampled && { sampled: true }),
+  const { manifest } = await fingerprintSnapshot(original);
+  if (expected?.snapshotId && snapshotVersion(manifest) !== expected.snapshotId) throw new Error('预检源数据已发生变化。');
+  const snapshot = await publishSharedSnapshot(root, original, manifest, () => verifySourceInventory(options, binding));
+  const plan: Plan = {
+    format_version: 2, snapshot_id: snapshot.id, created_at: new Date().toISOString(), model,
+    source: { dataset, databases: original.db_root }, questions: selected, snapshot: snapshot.manifest, dataset_total: source.total,
+    ...(options.sampled && { sampled: true }), kind: 'batch',
   };
-  const plan: Plan = options.kind === 'batch' ? { ...inputs, kind: 'batch' } : {
-    ...inputs, image: { tag: options.image.tag, id: options.image.id },
-    prompt: { version: promptVersion, text: prompt }, scorer,
-  };
-  const staging = root ? mkdtempSync(join(dirname(run), '.prepare-')) : run;
+  const staging = mkdtempSync(join(parent, '.prepare-'));
   try {
-    if (!plan.kind) initializeQuestions(staging, selected);
-    if (root && binding) await verifySourceInventory(options, binding);
-    else if (binding) verifyBatchSource(options, binding);
-    verifyStable();
+    await verifySourceInventory(options, binding);
+    snapshot.verifyStable();
     options.beforePublish?.(plan);
     writeJson(join(staging, 'batch.json'), plan);
-    if (root) {
-      if (existsSync(run)) throw new Error('管理批次目录已存在。');
-      renameSync(staging, run);
-    }
+    if (existsSync(run)) throw new Error('管理批次目录已存在。');
+    renameSync(staging, run);
   } finally {
-    if (root) rmSync(staging, { recursive: true, force: true });
+    rmSync(staging, { recursive: true, force: true });
   }
   return { run, questions: selected.length, candidate_databases: manifest.length };
 }
@@ -193,11 +172,10 @@ export function executionIssue(plan: Plan) {
   if (plan.kind === 'batch') return;
   if (typeof plan.image.tag !== 'string' || !plan.image.tag || typeof plan.image.id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(plan.image.id)) return '答题镜像身份缺失。';
   const contract = answerContract(plan.prompt.version);
-  const native = plan.execution?.strategy === 'B';
+  const native = plan.execution.strategy === 'B';
   if (typeof plan.prompt.version !== 'string' || !plan.prompt.version || !contract || contract.prompt !== plan.prompt.text ||
       native !== (plan.prompt.version === nativePromptVersion)) return native ? '无法核实策略 B 的答题指令。' : '无法核实策略 A 的答题指令。';
-  const expected = plan.scorer.version === birdScorer.version ? birdScorer : scorer;
-  if (JSON.stringify(plan.scorer) !== JSON.stringify(expected)) return '评分契约缺失或版本不受支持。';
+  if (JSON.stringify(plan.scorer) !== JSON.stringify(scorer)) return '评分契约缺失或版本不受支持。';
 }
 
 export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, materialVersion }: {
@@ -206,10 +184,11 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
 }) {
   original = realpathSync.native(original);
   const source = readPlan(original, files);
-  if (source.execution || planDigest(source) !== sourceDigest || executionIssue(source)) {
-    throw new BatchExecutionError('runtime_mismatch', '无法验证原执行的冻结输入和运行契约。');
+  if (source.kind !== 'batch' || basename(original) !== batchId || dirname(original) !== dirname(run) ||
+      planDigest(source) !== sourceDigest || executionIssue(source)) {
+    throw new BatchExecutionError('runtime_mismatch', '无法验证批次的冻结输入和运行契约。');
   }
-  if (source.kind && source.sampled && JSON.stringify(source.model) !== JSON.stringify(canonicalModel(model))) {
+  if (source.sampled && JSON.stringify(source.model) !== JSON.stringify(canonicalModel(model))) {
     throw new BatchExecutionError('round_model_mismatch', '执行模型与抽样轮次的模型配置不符。');
   }
   const { verifyStable } = await checkedSnapshot(original, source);
@@ -240,39 +219,36 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
 
 export function readPlan(run: string, files = batchFiles): Plan {
   const value = files.json(join(run, 'batch.json'));
-  if (!isRecord(value) || (value.format_version !== 1 && value.format_version !== 2) || typeof value.created_at !== 'string' ||
-      [value.model, value.image, value.prompt, value.scorer].some(field => field !== undefined && !isRecord(field)) ||
-      (value.source !== undefined && (!isRecord(value.source) || [value.source.dataset, value.source.databases]
-        .some(field => field !== undefined && typeof field !== 'string'))) ||
+  if (!isRecord(value) || value.format_version !== 2 || typeof value.created_at !== 'string' ||
+      !isRecord(value.model) || !isRecord(value.source) || typeof value.source.dataset !== 'string' || !value.source.dataset ||
+      typeof value.source.databases !== 'string' || !value.source.databases ||
       !Array.isArray(value.snapshot) || value.snapshot.length !== 11 || !Array.isArray(value.questions) ||
       !value.questions.length || !value.questions.every((q: unknown) => isRecord(q) && typeof q.question === 'string')) {
     throw new Error('批次计划无效或版本不受支持。');
   }
-  if (value.format_version === 2 && (!validSnapshotVersion(value.snapshot_id) ||
+  if (!validSnapshotVersion(value.snapshot_id) ||
       !value.snapshot.every((row: unknown) => isRecord(row) && validDatabaseMapping(row) &&
         typeof row.sha256 === 'string' && validSnapshotVersion(row.sha256) &&
         typeof row.bytes === 'number' && Number.isSafeInteger(row.bytes) && row.bytes > 0) ||
-      new Set(value.snapshot.map(({ path }) => path)).size !== value.snapshot.length)) {
+      new Set(value.snapshot.map(({ path }) => path)).size !== value.snapshot.length) {
     throw new BatchExecutionError('snapshot_mismatch', '批次 SQLite 共享快照引用或指纹无效。');
   }
-  // Older reports may lack runtime metadata. Reading them must not rewrite the plan or imply a valid contract.
-  if (value.kind !== undefined) {
-    if (value.kind !== 'batch' || value.format_version !== 2 || !value.model ||
-        ['execution', 'image', 'prompt', 'scorer'].some(key => key in value)) throw new Error('冻结题单格式无效。');
+  if (value.kind === 'batch') {
+    if (['execution', 'image', 'prompt', 'scorer'].some(key => key in value)) throw new Error('冻结题单格式无效。');
   } else {
-    for (const key of ['model', 'image', 'prompt', 'scorer']) value[key] ??= {};
+    const execution = value.execution;
+    if (value.kind !== undefined || !isRecord(value.image) || !isRecord(value.prompt) || !isRecord(value.scorer) ||
+        !isRecord(execution) || execution.id !== basename(run) || typeof execution.batch_id !== 'string' ||
+        typeof execution.original_run !== 'string' || basename(execution.original_run) !== execution.batch_id ||
+        dirname(execution.original_run) !== dirname(resolve(run)) || !validSnapshotVersion(execution.source_digest) ||
+        !(execution.strategy === 'A' && execution.material_version === null ||
+          execution.strategy === 'B' && validSnapshotVersion(execution.material_version))) {
+      throw new Error('仅支持冻结批次及其独立策略执行。');
+    }
   }
-  value.source = { dataset: '', databases: '', ...value.source };
-  const execution = value.execution;
-  if (execution !== undefined && (!isRecord(execution) || execution.id !== basename(run) ||
-      typeof execution.batch_id !== 'string' || typeof execution.original_run !== 'string' ||
-      resolve(execution.original_run) !== execution.original_run || !validSnapshotVersion(execution.source_digest) ||
-      !(execution.strategy === 'A' && execution.material_version === null ||
-        execution.strategy === 'B' && validSnapshotVersion(execution.material_version)))) throw new Error('独立执行绑定无效。');
   scoringQuestions(value.questions);
-  if (value.dataset_total !== undefined &&
-      (typeof value.dataset_total !== 'number' || !Number.isSafeInteger(value.dataset_total) ||
-        value.dataset_total < value.questions.length)) throw new Error('批次题集规模无效。');
+  if (typeof value.dataset_total !== 'number' || !Number.isSafeInteger(value.dataset_total) ||
+      value.dataset_total < value.questions.length) throw new Error('批次题集规模无效。');
   return value as unknown as Plan;
 }
 
@@ -302,9 +278,6 @@ function validDatabaseMapping(row: Record<string, unknown>) {
 }
 
 export function batchSnapshotDirectory(run: string, plan: Plan) {
-  // Discovery IDs include the canonical original directory, including for registered external batches.
-  run = plan.execution?.original_run ?? run;
-  if (plan.format_version === 1) return join(run, 'snapshot');
   // CLI callers infer the store from the canonical managed batch layout. The plan supplies only the content ID.
   const batches = dirname(run);
   if (basename(batches) !== 'batches') throw new Error('共享快照批次须位于原评测运行目录的 batches 下。');
@@ -316,25 +289,21 @@ export function matchesSnapshotMapping(directory: string, plan: Plan) {
     row.database_id === sqliteDiscoveryId({ kind: 'directory', path: directory }, row.path));
 }
 
-async function checkedSnapshot(run: string, plan: Plan) {
-  if (plan.execution) {
-    const original = readPlan(plan.execution.original_run);
-    if (original.execution || planDigest(original) !== plan.execution.source_digest ||
-        JSON.stringify(original.questions) !== JSON.stringify(plan.questions) ||
-        JSON.stringify(original.snapshot) !== JSON.stringify(plan.snapshot)) {
-      throw new BatchExecutionError('runtime_mismatch', '独立执行的题单或快照绑定与原批次不一致。');
-    }
+function checkFrozenSource(plan: RunPlan) {
+  const original = readPlan(plan.execution.original_run);
+  if (original.kind !== 'batch' || planDigest(original) !== plan.execution.source_digest ||
+      JSON.stringify(original.questions) !== JSON.stringify(plan.questions) ||
+      JSON.stringify(original.snapshot) !== JSON.stringify(plan.snapshot)) {
+    throw new BatchExecutionError('runtime_mismatch', '独立执行的题单或快照绑定与所属批次不一致。');
   }
+}
+
+async function checkedSnapshot(run: string, plan: Plan) {
+  if (plan.execution) checkFrozenSource(plan);
   try {
     const directory = batchSnapshotDirectory(realpathSync.native(run), plan);
-    if (plan.format_version === 2) {
-      if (!matchesSnapshotMapping(directory, plan)) throw new Error('共享快照数据库映射与批次位置不符。');
-      return await readSharedSnapshot(directory, plan.snapshot);
-    }
-    const grading = await discoverDatabases(directory);
-    const { manifest, verifyStable } = await fingerprintSnapshot(grading);
-    if (grading.discovery_warning || JSON.stringify(manifest) !== JSON.stringify(plan.snapshot)) throw new Error();
-    return { grading, verifyStable };
+    if (!matchesSnapshotMapping(directory, plan)) throw new Error('共享快照数据库映射与批次位置不符。');
+    return await readSharedSnapshot(directory, plan.snapshot);
   } catch (error) {
     throw new BatchExecutionError('snapshot_mismatch', '批次 SQLite 快照内容或数据库映射与计划不符。', error);
   }
@@ -419,6 +388,7 @@ export function readItem(run: string, question: Question, files = batchFiles) {
 
 export function readBatch(run: string, files = batchFiles) {
   const plan = runPlan(run, files);
+  checkFrozenSource(plan);
   return { plan, items: plan.questions.map((question) => readItem(run, question, files)) };
 }
 
@@ -565,7 +535,9 @@ export async function runBatch(run: string, answerer: Answerer,
 }
 
 export function isBatch(run: string): boolean {
-  return existsSync(join(run, 'batch.json'));
+  if (!existsSync(join(run, 'batch.json'))) return false;
+  checkFrozenSource(runPlan(run));
+  return true;
 }
 
 export function savedPredictionIds(run: string, files = batchFiles) {
@@ -574,7 +546,7 @@ export function savedPredictionIds(run: string, files = batchFiles) {
 }
 
 export async function regradeBatch(from: string, directory: string,
-  { questionIds, files = batchFiles, scoring }: { questionIds?: number[]; files?: BatchFiles; scoring?: ScoringVersion } = {}) {
+  { questionIds, files = batchFiles }: { questionIds?: number[]; files?: BatchFiles } = {}) {
   const run = realpathSync.native(from);
   const plan = runPlan(run, files);
   const fixed = questionIds && new Set(questionIds);
@@ -594,72 +566,5 @@ export async function regradeBatch(from: string, directory: string,
   }
   if (!questions.length) throw new Error('批次中没有可离线重评的预测。');
   const { grading, verifyStable } = await checkedSnapshot(run, plan);
-  return await scoreRun(directory, { ...grading, questions }, JSON.stringify(predictions, null, 2) + '\n', run, verifyStable, scoring);
-}
-
-function canonicalEntry(path: string, directory: boolean) {
-  const stat = lstatSync(path, { bigint: true });
-  if ((directory ? !stat.isDirectory() : !stat.isFile()) || relative(path, realpathSync.native(path))) {
-    throw new Error('修正目标已移动或不是规范路径。');
-  }
-  return stat;
-}
-
-function correctionSourceIdentity(run: string) {
-  const { dev, ino } = canonicalEntry(run, true);
-  return `${dev}:${ino}`;
-}
-
-function scoreFingerprint(path: string) {
-  canonicalEntry(path, false);
-  return createHash('sha256').update(readText(path)).digest('hex');
-}
-
-export function correctionBaseline(run: string, ids: number[]) {
-  const sourceIdentity = correctionSourceIdentity(run);
-  const scores = Object.fromEntries(ids.map((id) => [id, scoreFingerprint(join(itemDirectory(run, id), 'score', 'results.json'))]));
-  return { sourceIdentity, scores };
-}
-
-export function publishRegradeCorrections(run: string, results: ScoreResult[],
-  originalScores: ReturnType<typeof correctionBaseline>, jobId: string) {
-  const checkRun = () => {
-    if (correctionSourceIdentity(run) !== originalScores.sourceIdentity) throw new Error('待修正批次已替换。');
-  };
-  checkRun();
-  const lockPath = join(run, '.writer.sqlite');
-  if (existsSync(lockPath)) canonicalEntry(lockPath, false);
-  const lock = withWriterLock(run);
-  try {
-    const updates = results.flatMap((result) => {
-      if (result.scorer_version !== scorer.version || result.ex === null) return [];
-      checkRun();
-      const directory = join(itemDirectory(run, result.question_id), 'score');
-      const path = join(directory, 'results.json');
-      const archive = join(directory, 'results.bird.json');
-      const currentFingerprint = scoreFingerprint(path);
-      const current = readScore(directory, result.question_id);
-      if (current?.correction_job_id === jobId) return [];
-      if (!current || current.ex !== 0 || current.scorer_version === scorer.version ||
-          currentFingerprint !== originalScores.scores[result.question_id] ||
-          current.target_database_id !== result.target_database_id || current.selected_database_id !== result.selected_database_id) {
-        throw new Error('重评结果与受理时的原版判分或数据库映射不符。');
-      }
-      if (existsSync(archive) && scoreFingerprint(archive) !== currentFingerprint) {
-        throw new Error('原版判分副本与当前记录不符。');
-      }
-      return [{ path, archive, fingerprint: currentFingerprint, result: {
-        ...result, bird_ex: current.bird_ex ?? current.ex, correction_job_id: jobId,
-      } }];
-    });
-    for (const { path, archive, fingerprint, result } of updates) {
-      checkRun();
-      if (scoreFingerprint(path) !== fingerprint) throw new Error('原版判分在修正期间发生变化。');
-      if (!existsSync(archive)) publishText(archive, readText(path), 'create');
-      if (scoreFingerprint(archive) !== fingerprint) throw new Error('原版判分副本与当前记录不符。');
-      publishText(path, JSON.stringify([result], null, 2) + '\n', 'replace');
-    }
-  } finally {
-    lock.close();
-  }
+  return await scoreRun(directory, { ...grading, questions }, JSON.stringify(predictions, null, 2) + '\n', run, verifyStable);
 }

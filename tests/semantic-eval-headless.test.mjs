@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { queryReference } from '../packages/semantic-eval/headless/query-reference.ts';
 import { answerContract, prompt, promptVersion } from '../packages/semantic-eval/src/model-gateway.ts';
@@ -48,7 +47,6 @@ test('native DSH relay binds the route and accepts only the BIRD prompt, questio
   assert.match(prompt, /Return only the columns and metrics requested by the question/u);
   assert.match(prompt, /When it succeeds, immediately call submit_answer/u);
   assert.deepEqual(checkDshModelRequest(valid, route, 'session-1', question, true).tools.map(({ name }) => name), tools);
-  const v4 = answerContract('bird-sqlite-v4');
   const b = answerContract('bird-sqlite-v5-native-v1');
   assert.equal(b.prompt.startsWith(prompt + '\n'), true);
   assert.deepEqual(b.toolNames, [...tools, 'read_database_description'].sort());
@@ -60,12 +58,9 @@ test('native DSH relay binds the route and accepts only the BIRD prompt, questio
   const doc = { name: 'read_database_description', status: 'completed', call_id: 'docs' };
   assert.equal(submittedAnswer([doc, { name: 'submit_answer', status: 'completed', call_id: 's',
     arguments: { query_ref: queryReference('key', 'docs') } }], 'key'), null);
-  assert.equal(createHash('sha256').update(v4.prompt).digest('hex'),
-    'c0c340f9ca5678762eda1f6d57eb330d2f0e982205f5aa3acf2c6afc7006345b', 'Saved v4 batches bind the exact system prompt');
-  const v4Request = { ...valid, messages: [{ role: 'system', content: text(v4.prompt) }, valid.messages[1]] };
-  assert.doesNotThrow(() => checkDshModelRequest(v4Request, route, 'session-1', question, true, v4));
+  assert.equal(answerContract('bird-sqlite-v4'), undefined);
   for (const request of [
-    v4Request, { ...valid, provider: 'other' }, { ...valid, sessionId: 'other' }, { ...valid, system: 'another system prompt' },
+    { ...valid, provider: 'other' }, { ...valid, sessionId: 'other' }, { ...valid, system: 'another system prompt' },
     { ...valid, messages: [...valid.messages, { role: 'user', content: text('private context') }] },
     { ...valid, tools: [...valid.tools, { name: 'bash' }] },
   ]) assert.throws(() => checkDshModelRequest(request, route, 'session-1', question, true));

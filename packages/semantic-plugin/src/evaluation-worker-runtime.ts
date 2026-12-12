@@ -7,11 +7,11 @@ import { BatchExecutionError, batchRuntime, createBatch, createExecution, planDi
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
 import { DescriptionSourceChanged, inspectDescriptions, publishDescriptions } from '../../semantic-eval/src/descriptions.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
-import { birdScorer, configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
+import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { isSnapshotCheckCode } from '../../semantic-eval/src/report.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
 import { managedEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
-import { checkedPlan, descriptionConditions, evaluationRegistry, registeredFiles } from './evaluation-host.ts';
+import { checkedPlan, descriptionConditions, registeredFiles } from './evaluation-host.ts';
 import { finishPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationControl, EvaluationError, verifyPreview, type BatchState, type EvaluationCode, type JobRecord, type JobState,
   type DescriptionTicket, type PreviewData } from './evaluation-control.ts';
@@ -72,12 +72,12 @@ export function serveEvaluationWorker({
     const plan = checkedPlan(entry, registeredFiles(entry));
     if (executionIssue(plan)) throw new EvaluationError('unverified_execution');
     const sourceDigest = planDigest(plan);
-    if (plan.kind && control.batch(batchId)?.state !== 'frozen') throw new EvaluationError('unverified_execution');
+    if (plan.kind !== 'batch' || control.batch(batchId)?.state !== 'frozen') throw new EvaluationError('unverified_execution');
     const dataset = [...current.datasets.values()].find(d => relative(d.dbRoot, plan.source.databases) === '');
     if (!dataset) throw new EvaluationError('material_source');
     const reference = [...current.models.values()].find(m => matchesModelReference(m.descriptor, plan.model));
     if (!reference) throw new EvaluationError('execution_model');
-    const model = await resolveModel(reference, plan.kind && plan.sampled ? plan.model : undefined);
+    const model = await resolveModel(reference, plan.sampled ? plan.model : undefined);
     const local = await image().catch(() => { throw new EvaluationError('image_unavailable'); });
     if (previewId) {
       const ticket = control.descriptionTicket(previewId, batchId, sourceDigest);
@@ -167,10 +167,10 @@ export function serveEvaluationWorker({
       const model = current.models.get(batch.model_id);
       if (!model || !matchesModelReference(model.descriptor, JSON.parse(batch.model))) throw new EvaluationError('runtime_mismatch');
       const source = checkedPlan(entry, registeredFiles(entry));
-      const expected = source.kind && source.sampled ? source.model : undefined;
+      const expected = source.sampled ? source.model : undefined;
       const descriptor = await resolveModel(model, expected);
       const ticket = JSON.parse(job.input) as Partial<DescriptionTicket>;
-      if (link.strategy && link.strategy !== (ticket.version ? 'B' : 'A')) throw new EvaluationError('material_stale');
+      if (link.strategy !== (ticket.version ? 'B' : 'A')) throw new EvaluationError('material_stale');
       if (ticket.version && (ticket.batchId !== link.batch_id || ticket.sourceDigest !== link.source_digest ||
           ticket.image?.id !== answerImage.id || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
         throw new EvaluationError('material_stale');
@@ -213,14 +213,13 @@ export function serveEvaluationWorker({
     }
     const { dataset, model } = verifyPreview(current, data);
     if (JSON.stringify(await resolveModel(model)) !== JSON.stringify(data.model)) throw new EvaluationError('preview_stale');
-    const frozen = control.batch(job.batch_id)!.frozen_digest !== null;
     await prepareBatch({ run: join(parent, job.batch_id), dataset: dataset.datasetFile, dbRoot: dataset.dbRoot,
-      ids: data.questionIds, model: data.model, ...(frozen ? { kind: 'batch' as const } : { image: await localImage() }),
+      ids: data.questionIds, model: data.model,
       expectedSource: data.source, sharedRunRoot: root,
       sampled: data.sampling && true,
       beforePublish: plan => {
         verifyPreview(config(), data);
-        if (frozen) control.db.prepare('UPDATE batches SET frozen_digest = ? WHERE id = ?').run(planDigest(plan), job.batch_id);
+        control.db.prepare('UPDATE batches SET frozen_digest = ? WHERE id = ?').run(planDigest(plan), job.batch_id);
       },
     });
   }
@@ -233,8 +232,8 @@ export function serveEvaluationWorker({
 
   function originalEntry(id: string, original: string) {
     const managed = control.batch(id);
-    const entry = managed ? { path: managedRun(id), managed } : evaluationRegistry(file).get(id);
-    if (!entry || relative(entry.path, original) !== '') throw new EvaluationError('batch_unavailable');
+    const entry = { path: managedRun(id), managed };
+    if (!managed || relative(entry.path, original) !== '') throw new EvaluationError('batch_unavailable');
     return entry;
   }
 
@@ -246,10 +245,10 @@ export function serveEvaluationWorker({
       const parent = checkedPlan(source, registeredFiles(source));
       if (planDigest(parent) !== link.source_digest) throw new EvaluationError('unverified_execution');
       const plan = checkedPlan({ path, link }, registeredFiles({ path }));
-      if (parent.kind && parent.sampled && JSON.stringify(parent.model) !== JSON.stringify(plan.model)) {
+      if (parent.sampled && JSON.stringify(parent.model) !== JSON.stringify(plan.model)) {
         throw new EvaluationError('round_model_mismatch');
       }
-    } else if (readPlan(path).execution) throw new EvaluationError('unverified_execution');
+    } else throw new EvaluationError('unverified_execution');
     return path;
   }
 
@@ -281,8 +280,7 @@ export function serveEvaluationWorker({
   async function runModel(job: JobRecord) {
     const batch = control.batch(job.batch_id)!;
     const link = control.execution(batch.id);
-    const sampled = !!rounds.roundId(link?.batch_id ?? batch.id);
-    const boundToRound = sampled && link && control.batch(link.batch_id)?.frozen_digest != null;
+    const sampled = !!link && !!rounds.roundId(link.batch_id);
     let blocked: EvaluationCode | undefined;
     try {
       const run = checkedRun(batch.id);
@@ -310,7 +308,7 @@ export function serveEvaluationWorker({
           return { status: 'host_error', code: blocked, evidence: {} };
         }
         // Only an actual answer needs live settings. Saved predictions can still be graded offline.
-        if (boundToRound) {
+        if (sampled) {
           try { await resolveModel(current, runtime.model); }
           catch (error) {
             blocked = error instanceof EvaluationError ? error.code : 'model_unavailable';
@@ -358,8 +356,7 @@ export function serveEvaluationWorker({
   }
 
   function finishPreparation(job: JobRecord, reason: EvaluationCode | null) {
-    const frozen = control.batch(job.batch_id)!.frozen_digest !== null;
-    const batchState = reason ? 'prepare_failed' : frozen ? 'frozen' : 'ready';
+    const batchState = reason ? 'prepare_failed' : job.action === 'add-execution' ? 'ready' : 'frozen';
     control.transaction(() => {
       control.updateJob(job.id, reason ? 'failed' : 'completed', reason);
       control.updateBatch(job.batch_id, batchState, reason);
@@ -367,10 +364,8 @@ export function serveEvaluationWorker({
   }
 
   function regradeEntry(job: JobRecord, input: RegradeInput) {
-    const entry = control.batch(job.batch_id)
-      ? { id: job.batch_id, path: checkedRun(job.batch_id), label: '' }
-      : evaluationRegistry(file).get(job.batch_id);
-    if (!entry || relative(entry.path, input.source) !== '') throw new EvaluationError('batch_unavailable');
+    const entry = { path: checkedRun(job.batch_id) };
+    if (relative(entry.path, input.source) !== '') throw new EvaluationError('batch_unavailable');
     return entry;
   }
 
@@ -382,7 +377,7 @@ export function serveEvaluationWorker({
       mkdirSync(regrades, { recursive: true, mode: 0o700 });
       if (relative(regrades, realpathSync.native(regrades)) !== '') throw new EvaluationError('regrade_failed');
       await regrade(input.source, join(regrades, job.id), {
-        questionIds: input.ids, files: registeredFiles(entry), scoring: input.scoring ?? birdScorer.version,
+        questionIds: input.ids, files: registeredFiles(entry),
       });
       finishPublishedRegrade(control, job);
     } catch (error) {
@@ -392,16 +387,16 @@ export function serveEvaluationWorker({
   }
 
   async function verifyPreparation(job: JobRecord) {
-    const run = checkedRun(job.batch_id);
-    if (job.action === 'add-execution') return verifyBatchSnapshot(run);
+    if (job.action === 'add-execution') return verifyBatchSnapshot(checkedRun(job.batch_id));
+    const run = managedRun(job.batch_id);
     const sampled = !!rounds.roundId(job.batch_id);
     const data = JSON.parse(job.input) as PreviewData;
     const plan = readPlan(run);
     const digest = control.batch(job.batch_id)!.frozen_digest;
-    if (plan.kind ? planDigest(plan) !== digest : digest !== null) throw new Error();
-    if (JSON.stringify(plan.kind ? plan.model : batchRuntime(run).model) !== JSON.stringify(data.model) || !!plan.sampled !== sampled ||
+    if (plan.kind !== 'batch' || planDigest(plan) !== digest) throw new Error();
+    if (JSON.stringify(plan.model) !== JSON.stringify(data.model) || !!plan.sampled !== sampled ||
         (!sampled && (plan.source.dataset !== data.source.dataset || plan.source.databases !== data.source.dbRoot)) ||
-        (data.source.snapshotId && (plan.format_version !== 2 || plan.snapshot_id !== data.source.snapshotId)) ||
+        (data.source.snapshotId && plan.snapshot_id !== data.source.snapshotId) ||
         JSON.stringify(plan.questions.map(({ question_id }) => question_id)) !== JSON.stringify(data.questionIds)) throw new Error();
     await verifyBatchSnapshot(run);
   }
@@ -422,18 +417,13 @@ export function serveEvaluationWorker({
     }
     for (const job of control.unsettled()) {
       if (job.action === 'regrade') {
-        try {
-          const input = JSON.parse(job.input) as RegradeInput;
-          if (input.corrections) regradeEntry(job, input);
-          finishPublishedRegrade(control, job);
-        }
+        try { finishPublishedRegrade(control, job); }
         catch { control.updateJob(job.id, 'failed', 'regrade_failed'); }
       } else if (control.batch(job.batch_id)?.state === 'preparing') {
         const sampled = !!rounds.roundId(job.batch_id);
         try {
           await verifyPreparation(job);
-          if (sampled && control.batch(job.batch_id)!.frozen_digest === null) finishModel(job, 'interrupted', 'interrupted', 'process_interrupted');
-          else finishPreparation(job, null);
+          finishPreparation(job, null);
         } catch (error) {
           if (job.action === 'add-execution' && !unpublishedExecution(job.batch_id)) {
             finishModel(job, 'blocked', 'failed', error instanceof BatchExecutionError ? error.code : 'execution_unavailable');

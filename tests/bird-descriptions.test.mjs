@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { chmod, link, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -164,8 +164,7 @@ test('B can page by table or column and distinguishes unavailable, empty, unknow
 test('B resumes on its own frozen material, refuses corruption before answering and can regrade offline', async t => {
   const fixture = await birdFixture(t);
   const { directory, dbRoot, run: original, model, image } = fixture;
-  const root = join(directory, 'managed');
-  await mkdir(join(root, 'batches'), { recursive: true });
+  const root = directory;
   await createBatch(fixture);
   const plan = readPlan(original);
   async function create(id, text) {
@@ -173,7 +172,9 @@ test('B resumes on its own frozen material, refuses corruption before answering 
     const { preview } = await inspectDescriptions(dbRoot, plan.snapshot);
     const binding = await publishDescriptions(root, dbRoot, plan.snapshot, preview.version);
     const run = join(root, 'batches', id);
-    await createExecution({ run, original, model, image, sourceDigest: planDigest(plan), batchId: 'legacy-test',
+    const parent = join(root, 'batches', 'batch-' + id);
+    await createBatch({ ...fixture, run: parent });
+    await createExecution({ run, original: parent, model, image, sourceDigest: planDigest(readPlan(parent)), batchId: basename(parent),
       materialVersion: preview.version });
     const child = readPlan(run);
     assert.equal(child.execution.strategy, 'B');

@@ -7,7 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { SQLiteSources } from 'dsh-semantic-core';
-import { createBatch, createExecution, planDigest, readBatch, regradeBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
+import { createBatch, batchSnapshotDirectory, readPlan, readBatch, regradeBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
+import { createTestExecution } from './support/bird-evaluation-fixture.mjs';
 import { prompt } from '../packages/semantic-eval/src/model-gateway.ts';
 import { showResult } from '../packages/semantic-eval/src/run.ts';
 
@@ -32,7 +33,7 @@ async function fixture(t, ids = [37, 1]) {
     evidence: 'private evidence',
   }));
   await writeFile(dataset, JSON.stringify(rows));
-  const run = join(directory, 'batch');
+  const run = join(await realpath(directory), 'batches', 'execution');
   return { directory, run, dataset, dbRoot, ids, model, image };
 }
 
@@ -48,44 +49,10 @@ function complete(input, index, sql = 'SELECT value FROM sample') {
     ] } };
 }
 
-for (const shared of [false, true]) test(`A/A binds frozen v${shared ? 2 : 1} inputs without inheriting publications`, async (t) => {
-  const f = await fixture(t);
-  const root = await realpath(f.directory);
-  await mkdir(join(root, 'batches'));
-  const original = shared ? join(root, 'batches', 'original') : f.run;
-  await createBatch({ ...f, run: original, sharedRunRoot: shared ? root : undefined });
-  await runBatch(original, async input => complete(input, 0), { limit: 1 });
-  const saved = () => Promise.all(['batch.json', 'questions/37/answer.json', 'questions/37/score/results.json']
-    .map(path => readFile(join(original, path))));
-  const before = await saved();
-  const plan = readBatch(original).plan;
-  await rm(f.dataset);
-  const run = join(root, 'batches', 'second');
-  await createExecution({ run, original, batchId: 'original', sourceDigest: planDigest(plan), model, image });
-  const second = readBatch(run);
-  assert.deepEqual(second.plan.questions, plan.questions);
-  assert.deepEqual(second.plan.snapshot, plan.snapshot);
-  assert.equal(second.plan.execution.id, 'second');
-  assert.deepEqual(second.items.map(i => [i.state, i.attempts.length]), [['pending', 0], ['pending', 0]]);
-  const seen = [];
-  await runBatch(run, async input => {
-    assert.equal(input.question, plan.questions[seen.length].question);
-    seen.push(input.snapshot);
-    return complete(input, seen.length - 1);
-  });
-  assert.equal(seen.length, 2);
-  await regradeBatch(run, join(root, 'new-grade'));
-  await chmod(join(seen[0], plan.snapshot[0].path), 0o644);
-  await appendFile(join(seen[0], plan.snapshot[0].path), 'damage');
-  await assert.rejects(createExecution({ run: join(root, 'third'), original, batchId: 'original',
-    sourceDigest: planDigest(plan), model, image }), { code: 'snapshot_mismatch' });
-  assert.deepEqual(await saved(), before);
-});
-
 test('a fixed batch stops at a question boundary and resumes without rerunning a published grade', async (t) => {
   const options = await fixture(t);
   await writeFile(join(options.dbRoot, 'db0', 'column-notes.csv'), 'private column notes');
-  await createBatch(options);
+  await createTestExecution(options);
   const snapshots = [];
   await runBatch(options.run, async (input) => {
     snapshots.push(input.snapshot);
@@ -117,7 +84,7 @@ test('a fixed batch stops at a question boundary and resumes without rerunning a
 
 test('batch grading distinguishes verified SQL, invalid submissions and abstention', async (t) => {
   const options = await fixture(t, [37, 1, 2, 3, 4, 5, 6]);
-  await createBatch(options);
+  await createTestExecution(options);
   const previewSql = `WITH RECURSIVE numbers(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 105)
     SELECT abs(CASE WHEN n = 105 THEN -9223372036854775808 ELSE n END) FROM numbers`;
   await runBatch(options.run, async (input) => {
@@ -170,12 +137,10 @@ test('column projection regrade requires one complete mapping and retains the or
       "VALUES (NULL, 'a' || char(0) || 'b', X'21', 9007199254740993)", 0, 1],
   ];
   await writeFile(options.dataset, JSON.stringify(dataset.map((row, index) => ({ ...row, SQL: cases[index][0] }))));
-  await createBatch(options);
+  await createTestExecution(options);
   const planPath = join(options.run, 'batch.json');
   const plan = JSON.parse(await readFile(planPath, 'utf8'));
   assert.equal(plan.scorer.version, 'bird-column-projection-ex-v1');
-  plan.scorer.version = 'bird-dev-set-ex-v1';
-  await writeFile(planPath, JSON.stringify(plan));
   await runBatch(options.run, async (input) => {
     const index = Number(/^Question (\d)/u.exec(input.question)[1]);
     return complete(input, index, cases[index][1]);
@@ -184,16 +149,35 @@ test('column projection regrade requires one complete mapping and retains the or
   assert.ok(readBatch(options.run).items.every(({ result }) => result.scorer_version === 'bird-column-projection-ex-v1'));
   assert.deepEqual(original, cases.map((entry) => [entry[3], entry[2]]));
   const output = join(options.directory, 'projected');
-  await regradeBatch(options.run, output, { scoring: 'bird-column-projection-ex-v1' });
+  await regradeBatch(options.run, output);
   const results = JSON.parse(await readFile(join(output, 'results.json'), 'utf8'));
   assert.deepEqual(results.map(({ ex }) => ex), cases.map((entry) => entry[3]));
   assert.ok(results.every(({ scorer_version }) => scorer_version === 'bird-column-projection-ex-v1'));
   assert.deepEqual(readBatch(options.run).items.map(({ result }) => [result.ex, result.bird_ex]), original);
 });
 
+test('a self-contained snapshot or run with no execution binding cannot be read or regraded as a managed batch', async t => {
+  const f = await fixture(t);
+  await createTestExecution(f);
+  const file = join(f.run, 'batch.json');
+  const { execution, ...unbound } = readPlan(f.run);
+  const parent = join(execution.original_run, 'batch.json');
+  const frozen = await readFile(parent);
+  await writeFile(parent, JSON.stringify(unbound));
+  assert.throws(() => readBatch(f.run));
+  await writeFile(parent, frozen);
+  for (const plan of [unbound, { ...unbound, format_version: 1, execution }]) {
+    const text = JSON.stringify(plan);
+    await writeFile(file, text);
+    assert.throws(() => readBatch(f.run));
+    await assert.rejects(regradeBatch(f.run, join(f.directory, 'invalid')));
+    assert.equal(await readFile(file, 'utf8'), text);
+  }
+});
+
 test('a retired answer contract cannot resume model execution', async (t) => {
   const options = await fixture(t, [37]);
-  await createBatch(options);
+  await createTestExecution(options);
   const manifestPath = join(options.run, 'batch.json');
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   await writeFile(manifestPath, JSON.stringify({ ...manifest, prompt: { version: 'bird-sqlite-v3', text: prompt } }));
@@ -202,7 +186,7 @@ test('a retired answer contract cannot resume model execution', async (t) => {
 
 test('an exited writer leaves its prediction recoverable and a fully generated score is only published once', async (t) => {
   const options = await fixture(t, [37]);
-  await createBatch(options);
+  await createTestExecution(options);
   const batchModule = new URL('../packages/semantic-eval/src/batch.ts', import.meta.url).href;
   const scoreModule = new URL('../packages/semantic-eval/src/single.ts', import.meta.url).href;
   async function exitDuringScore(afterScore) {
@@ -236,7 +220,7 @@ test('an exited writer leaves its prediction recoverable and a fully generated s
 
 test('one writer can run at a time and model failure can be retried in a later invocation', async (t) => {
   const options = await fixture(t, [37]);
-  await createBatch(options);
+  await createTestExecution(options);
   const { promise: entered, resolve: enter } = Promise.withResolvers();
   const { promise: finish, resolve } = Promise.withResolvers();
   const active = runBatch(options.run, async () => {
@@ -261,7 +245,7 @@ test('batch validation rejects invalid IDs, a modified snapshot and an incompati
   for (const ids of [[], [37, 37], [300]]) {
     await assert.rejects(createBatch({ ...options, ids }), /题号/u);
   }
-  await createBatch(options);
+  await createTestExecution(options);
   const manifestPath = join(options.run, 'batch.json');
   const manifestText = await readFile(manifestPath, 'utf8');
   const manifest = JSON.parse(manifestText);
@@ -273,7 +257,7 @@ test('batch validation rejects invalid IDs, a modified snapshot and an incompati
   await assert.rejects(runBatch(options.run, unreachable), /版本/u);
   await writeFile(manifestPath, manifestText);
   await runBatch(options.run, async (input) => complete(input, 0), { limit: 1 });
-  const file = join(options.run, 'snapshot', 'db0', 'db0.sqlite');
+  const file = join(batchSnapshotDirectory(options.run, readPlan(options.run)), 'db0', 'db0.sqlite');
   await chmod(file, 0o600);
   await appendFile(file, 'changed');
   await assert.rejects(runBatch(options.run, unreachable), /快照/u);
@@ -332,15 +316,15 @@ test('shared publication survives process exits and concurrent creators only cop
   assert.match(id, /^[a-f0-9]{64}$/u);
   assert.deepEqual(await readdir(batches), []);
   await create('retry');
-  assert.equal(readBatch(join(batches, 'retry')).plan.snapshot_id, id);
+  assert.equal(readPlan(join(batches, 'retry')).snapshot_id, id);
   assert.equal((await readFile(copies, 'utf8')).length, 22);
 
   const changed = new DatabaseSync(join(options.dbRoot, 'db0', 'db0.sqlite'));
   changed.exec('UPDATE sample SET value = 9');
   changed.close();
   await Promise.all([create('concurrent-a'), create('concurrent-b')]);
-  const a = readBatch(join(batches, 'concurrent-a')).plan.snapshot_id;
-  const b = readBatch(join(batches, 'concurrent-b')).plan.snapshot_id;
+  const a = readPlan(join(batches, 'concurrent-a')).snapshot_id;
+  const b = readPlan(join(batches, 'concurrent-b')).snapshot_id;
   assert.equal(a, b);
   assert.notEqual(a, id);
   assert.deepEqual(new Set(await published()), new Set([a, id]));
@@ -368,7 +352,7 @@ test('shared batches reject forged references, external links and changed manife
   const sharedRunRoot = await realpath(options.directory);
   const run = join(sharedRunRoot, 'batches', 'managed');
   await mkdir(join(sharedRunRoot, 'batches'));
-  await createBatch({ ...options, run, sharedRunRoot });
+  await createTestExecution({ ...options, run, sharedRunRoot });
   await runBatch(run, async (input) => complete(input, 0));
   const batch = join(run, 'batch.json');
   const original = await readFile(batch, 'utf8');
@@ -418,7 +402,7 @@ test('CLI exports and regrades a shared plan with a saved prediction and no mode
   const sharedRunRoot = await realpath(options.directory);
   const run = join(sharedRunRoot, 'batches', 'managed');
   await mkdir(join(sharedRunRoot, 'batches'));
-  await createBatch({ ...options, run, sharedRunRoot });
+  await createTestExecution({ ...options, run, sharedRunRoot });
   await runBatch(run, async (input) => complete(input, 0), { score: async () => { throw new Error('score interrupted'); } });
   await rm(options.dbRoot, { recursive: true });
   const invoke = async (...args) => JSON.parse((await promisify(execFile)(process.execPath,
@@ -433,8 +417,8 @@ test('CLI exports and regrades a shared plan with a saved prediction and no mode
 
 test('a prediction produced while the host snapshot changes cannot become a recovery checkpoint', async (t) => {
   const options = await fixture(t, [37]);
-  await createBatch(options);
-  const file = join(options.run, 'snapshot', 'db0', 'db0.sqlite');
+  await createTestExecution(options);
+  const file = join(batchSnapshotDirectory(options.run, readPlan(options.run)), 'db0', 'db0.sqlite');
   const original = await readFile(file);
   await runBatch(options.run, async (input) => {
     await chmod(file, 0o600);
@@ -451,8 +435,8 @@ test('a prediction produced while the host snapshot changes cannot become a reco
 
 test('a verification infrastructure failure preserves the failed attempt and can be retried', async (t) => {
   const options = await fixture(t, [37]);
-  await createBatch(options);
-  const file = join(options.run, 'snapshot', 'db0', 'db0.sqlite');
+  await createTestExecution(options);
+  const file = join(batchSnapshotDirectory(options.run, readPlan(options.run)), 'db0', 'db0.sqlite');
   const original = await readFile(file);
   let text;
   await runBatch(options.run, async (input) => {
@@ -477,7 +461,7 @@ test('a verification infrastructure failure preserves the failed attempt and can
 test('the dashboard counts published rows once and exposes filtered diagnostics as escaped text', async (t) => {
   const { exportDashboard, summarizeBatch } = await import('../packages/semantic-eval/src/dashboard.ts');
   const options = await fixture(t, [37, 1, 2, 3, 4, 5, 6]);
-  await createBatch(options);
+  await createTestExecution(options);
   const pending = summarizeBatch(readBatch(options.run).items);
   assert.deepEqual(pending.selection, { numerator: 0, denominator: 0 });
   await runBatch(options.run, async (input) => {
@@ -513,13 +497,13 @@ test('the shared report preserves mixed accuracy, timeout stages and optional us
   const { scoreAnswer } = await import('../packages/semantic-eval/src/single.ts');
   const { exportDashboard } = await import('../packages/semantic-eval/src/dashboard.ts');
   const options = await fixture(t, [37, 1, 2, 4, 5, 6]);
-  await createBatch(options);
+  await createTestExecution(options);
   await runBatch(options.run, async (input) => {
     const index = Number(/^Question (\d)/u.exec(input.question)[1]);
     if (index === 5) return { status: 'model_error', code: 'model_http_429', evidence: {} };
     return complete(input, index === 1 ? 0 : index);
   }, { limit: 5, score: (directory, grading, question, prediction, verify) => {
-    // Reproduce the older scorer receiving SQL before answer-time validation.
+    // Inject a prediction-side SQL error to exercise the report's failure classification.
     const submitted = question.question_id === 2 ? { ...prediction, sql: 'SELECT missing FROM sample' } : prediction;
     return scoreAnswer(directory, grading, question, submitted, verify);
   } });
