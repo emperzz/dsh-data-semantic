@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { isStrategy, needsDescriptions, strategies, strategyIds, type Strategy, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
 import { RegradeReport } from './evaluation-report.tsx';
+import { roundLabel, shortId } from './evaluation-identity.ts';
 import { DescriptionPreview } from './evaluation-descriptions.tsx';
 import type { EvaluationDescriptionPreview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { evaluationPath, observationHeader, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
@@ -40,7 +41,7 @@ export const states = {
   queued: '已排队', running: '正在运行', pause_requested: '当前题收尾后暂停', paused: '已暂停',
   completed: '已完成', completed_with_failures: '已结束，有基础设施失败', interrupted: '宿主已中断', blocked: '运行受阻',
 };
-const jobStates = { queued: '已排队', running: '运行中', completed: '已完成', failed: '失败', paused: '已暂停', interrupted: '已中断' };
+export const jobStates = { queued: '已排队', running: '运行中', completed: '已完成', failed: '失败', paused: '已暂停', interrupted: '已中断' };
 const screens = { report: '查看结果', regrade: '离线重评', model: '运行模型' };
 export type EvaluationScreen = keyof typeof screens;
 const errorText = (error: unknown) => error instanceof EvaluationError ? error.message : '与宿主的连接中断，请重试。';
@@ -159,21 +160,25 @@ function useEvaluationProgress<Value>(onAccessLost: AccessLost, params: Record<s
   return result?.params === params && result?.revision === revision ? result : undefined;
 }
 
-function RoundProgress({ round, historical = false, selectedBatch, onSelect, disabled }: {
+function RoundProgress({ round, historical = false, selectedBatch, onSelect, disabled, times, onPlan }: {
+  onPlan: (id: string) => void;
+  times: Map<string, string>;
   round: EvaluationRound; historical?: boolean; selectedBatch?: string;
   onSelect: (id: string) => void; disabled: boolean;
 }) {
   const { total, assigned, graded, remaining, latestBatch } = round;
   return <div className="sw-eval-round-progress">
     <section aria-label={historical ? '历史轮次进度' : '本轮进度'}>
-      <h4>{historical ? '历史轮次进度' : '本轮进度'}</h4>
+      <h4>{historical ? '历史轮次进度' : '本轮进度'} · {roundLabel(round.roundId)}</h4>
+      <small>{total} 题{times.get(round.roundId)}</small>
       <p>已分配 <strong>{assigned} / {total}</strong> 题</p>
       <progress value={assigned} max={total} aria-label="轮次已分配题数" />
       <small>{remaining ? `可分配 ${remaining} 题` : '本轮已分配完毕'}</small>
       <p>已判分{strategyIds.map(id => ' · ' + id + ' ' + graded[id] + ' / ' + total)}</p>
+      <div><Button size="sm" variant="outline" disabled={disabled} onClick={() => onPlan(round.roundId)}>安排本轮策略</Button></div>
     </section>
     {latestBatch && <section aria-label="最近批次进度">
-      <h4>最近批次进度 · {latestBatch.batchId.slice(6, 14)}</h4>
+      <h4>最近批次进度 · {shortId(latestBatch.batchId)}</h4>
       <p>已判分{strategyIds.map(id => ' · ' + id + ' ' + latestBatch.graded[id] + ' / ' + latestBatch.planned)}</p>
       <small>{states[latestBatch.state]}</small>
       {latestBatch.batchId !== selectedBatch && <div>
@@ -184,7 +189,9 @@ function RoundProgress({ round, historical = false, selectedBatch, onSelect, dis
   </div>;
 }
 
-export function EvaluationControls({ previewSource, hasExecutions, active, batch, report, disabled, executionIssue, availableStrategies, screen, onScreenChange, settingsRevision, reportRevision, onAccepted, onAccessLost }: {
+export function EvaluationControls({ times, onPlan, previewSource, hasExecutions, active, batch, report, disabled, executionIssue, availableStrategies, screen, onScreenChange, settingsRevision, reportRevision, onAccepted, onAccessLost }: {
+  onPlan: (id: string) => void;
+  times: Map<string, string>;
   previewSource?: EvaluationBatch['conditions']; hasExecutions: boolean;
   active: boolean; batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean;
   screen: EvaluationScreen; onScreenChange: (screen: EvaluationScreen) => void; settingsRevision: number; reportRevision: number;
@@ -476,8 +483,8 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
       {batch && <div className="sw-eval-run-panel">
         <p><strong>{batch.modelLabel}</strong> · {batch.planned} 题</p>
         {roundQuery?.error && <p className="sw-error" role="alert">{roundQuery.error}</p>}
-        {selectedRound && <RoundProgress round={selectedRound} historical selectedBatch={batch.batchId}
-          onSelect={onAccepted} disabled={locked} />}
+        {selectedRound && <RoundProgress round={selectedRound} times={times} historical selectedBatch={batch.batchId}
+          onPlan={onPlan} onSelect={onAccepted} disabled={locked} />}
         <div className="sw-eval-actions">
           {actions.includes('start') && <Button size="sm" disabled={locked || !!native} onClick={() => setConfirm('start')}>启动模型答题</Button>}
           {actions.includes('pause') && <Button size="sm" disabled={locked} onClick={() => issue('pause')}>暂停</Button>}
@@ -527,8 +534,8 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
               <Button size="sm" type="submit" variant="outline" disabled={pairLocked || !batchSizeChanged}>保存每批题数</Button>
               <small className="sw-field-description">设置在下一批创建时生效。</small>
             </form>
-            {currentRound ? <RoundProgress round={currentRound} selectedBatch={batch?.batchId}
-              onSelect={onAccepted} disabled={locked} /> : <p>当前输入尚未开始抽样轮次。</p>}
+            {currentRound ? <RoundProgress round={currentRound} times={times} selectedBatch={batch?.batchId}
+              onPlan={onPlan} onSelect={onAccepted} disabled={locked} /> : <p>当前输入尚未开始抽样轮次。</p>}
             <div className="sw-eval-actions">
               <Button size="sm" type="button" variant="outline" disabled={sampleLocked} onClick={sample}>预检下一批</Button>
               {preparing && <small className="sw-field-description">最近批次冻结后可预检下一批。</small>}
@@ -546,11 +553,11 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
               <select value={historyRound?.roundId ?? ''} onChange={(event) => setHistoryRoundId(event.target.value)}>
                 <option value="">选择历史轮次</option>
                 {historicalRounds.map(({ roundId, assigned, total }) =>
-                  <option key={roundId} value={roundId}>已分配 {assigned} / {total} 题 · {roundId.slice(0, 8)}</option>)}
+                  <option key={roundId} value={roundId}>{roundLabel(roundId)} · 已分配 {assigned} / {total} 题{times.get(roundId)}</option>)}
               </select>
             </label>}
-            {historyRound && <RoundProgress round={historyRound} historical selectedBatch={batch?.batchId}
-              onSelect={onAccepted} disabled={locked} />}
+            {historyRound && <RoundProgress round={historyRound} times={times} historical selectedBatch={batch?.batchId}
+              onPlan={onPlan} onSelect={onAccepted} disabled={locked} />}
           </>}
         </section>
         <form className="sw-eval-create" onSubmit={preflight}>
@@ -577,7 +584,7 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
 
         {!!regrades.length && <label className="sw-field">重评记录<select value={regradeId}
           onChange={(event) => batch && setRegradeSelection({ executionId, jobId: event.target.value })}>
-          {regrades.map(({ jobId, state }) => <option key={jobId} value={jobId}>{jobStates[state]} · {jobId.slice(0, 8)}</option>)}
+          {regrades.map(({ jobId, state }) => <option key={jobId} value={jobId}>重评 {shortId(jobId)} · {jobStates[state]}</option>)}
         </select></label>}
       </div>
       {offline.job && <p role="status">重评{jobStates[offline.job.state]}{offline.job.message && ' · ' + offline.job.message}</p>}

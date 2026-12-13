@@ -12,7 +12,8 @@ import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts'
 import { isSnapshotCheckCode } from '../../semantic-eval/src/report.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
 import { managedEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
-import { checkedPlan, descriptionConditions, registeredFiles } from './evaluation-host.ts';
+import { checkedPlan, descriptionConditions, indexAssignments, registeredFiles, roundParent } from './evaluation-host.ts';
+import { confirmPlan, previewPlan, type Schedule } from './evaluation-plan.ts';
 import { finishPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationControl, EvaluationError, verifyPreview, type BatchState, type EvaluationCode, type JobRecord, type JobState,
   type DescriptionTicket, type PreviewData } from './evaluation-control.ts';
@@ -26,7 +27,9 @@ export function serveEvaluationWorker({
 } = {}) {
   type Request = { kind: 'wake' | 'stop' } | EvaluationReadRequest;
   const port = parentPort!;
-  const { file, home, root, sqliteWorker } = workerData as { file: string; home: string; root: string; sqliteWorker?: string };
+  const { file, home, root, sqliteWorker, hostBindsDispatch } = workerData as {
+    file: string; home: string; root: string; sqliteWorker?: string; hostBindsDispatch?: boolean;
+  };
   if (sqliteWorker) configureEvaluationSQLiteWorker(new URL(sqliteWorker));
 
   // The separate SQLite lock is held for the consumer's entire lifetime, including recovery.
@@ -59,7 +62,10 @@ export function serveEvaluationWorker({
   const pendingGrades = new Set<string>();
   function reconcileGrades(executionId: string) {
     let grades: number[];
-    try { grades = publishedGrades(checkedRun(executionId)); }
+    try {
+      const path = checkedRun(executionId);
+      grades = publishedGrades(path, registeredFiles({ path }));
+    }
     catch { return false; }
     control.transaction(() => {
       for (const id of grades) rounds.grade(executionId, id);
@@ -103,6 +109,13 @@ export function serveEvaluationWorker({
 
   async function read({ id, input, kind }: EvaluationReadRequest) {
     try {
+      if (kind === 'preview-plan' || kind === 'confirm-plan') {
+        const context = { control, rounds, image, resolveModel, config };
+        const data = kind === 'preview-plan' ? await previewPlan(context, input) : await confirmPlan(context, input);
+        port.postMessage({ kind: 'read', id, data });
+        if (kind === 'confirm-plan') void pump();
+        return;
+      }
       if (kind === 'retry-grades') {
         for (const executionId of pendingGrades) {
           if (reconcileGrades(executionId)) pendingGrades.delete(executionId);
@@ -170,9 +183,14 @@ export function serveEvaluationWorker({
       const model = current.models.get(batch.model_id);
       if (!model || !matchesModelReference(model.descriptor, JSON.parse(batch.model))) throw new EvaluationError('runtime_mismatch');
       const source = checkedPlan(entry, registeredFiles(entry));
-      const expected = source.sampled ? source.model : undefined;
+      const ticket = JSON.parse(job.input) as Partial<DescriptionTicket> & { planId?: string };
+      const expected = source.sampled ? source.model : ticket.planId ? ticket.model : undefined;
       const descriptor = await resolveModel(model, expected);
-      const ticket = JSON.parse(job.input) as Partial<DescriptionTicket>;
+      if (ticket.planId && (ticket.batchId !== link.batch_id || ticket.strategy !== link.strategy ||
+          ticket.sourceDigest !== link.source_digest || ticket.image?.id !== answerImage.id ||
+          ticket.image.tag !== answerImage.tag || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
+        throw new EvaluationError('plan_stale');
+      }
       if (!isStrategy(link.strategy) || needsDescriptions(link.strategy) !== !!ticket.version) throw new EvaluationError('material_stale');
       if (ticket.version && ((ticket.strategy === undefined ? nativeStrategy : ticket.strategy) !== link.strategy ||
           ticket.batchId !== link.batch_id || ticket.sourceDigest !== link.source_digest ||
@@ -288,7 +306,20 @@ export function serveEvaluationWorker({
     let blocked: EvaluationCode | undefined;
     try {
       const run = checkedRun(batch.id);
-      const runtime = batchRuntime(run);
+      const { schedule } = JSON.parse(job.input) as { schedule?: Schedule };
+      if (schedule) {
+        if (!link || link.strategy !== schedule.strategy || link.batch_id !== schedule.batchId ||
+            link.source_digest !== schedule.digest || (rounds.roundId(link.batch_id) ?? link.batch_id) !== schedule.roundId) {
+          throw new EvaluationError('plan_stale');
+        }
+        const allocation = sampled ? rounds.allocation(schedule.roundId) : undefined;
+        const parent = control.batch(link.batch_id)!;
+        if (parent.state !== 'frozen' || !roundParent({ managed: parent, id: parent.id, label: parent.label,
+          path: link.original, roundId: allocation?.round.id }, indexAssignments(allocation ? [allocation] : []),
+          allocation?.round.total ?? schedule.planned)) throw new EvaluationError('plan_stale');
+      }
+      const files = registeredFiles({ path: run });
+      const runtime = batchRuntime(run, files);
       const selected = config().models.get(batch.model_id);
       if (!selected || JSON.stringify(runtime.model) !== batch.model || !matchesModelReference(selected.descriptor, runtime.model)) {
         throw new EvaluationError('runtime_mismatch');
@@ -311,8 +342,9 @@ export function serveEvaluationWorker({
           blocked = 'image_unavailable';
           return { status: 'host_error', code: blocked, evidence: {} };
         }
-        // Only an actual answer needs live settings. Saved predictions can still be graded offline.
-        if (sampled) {
+        // Native DSH prepares and verifies the actual first dispatch in answer().
+        // Preserve the sampled-round diagnostic and check adapters without that guarantee.
+        if (sampled || (schedule && !hostBindsDispatch)) {
           try { await resolveModel(current, runtime.model); }
           catch (error) {
             blocked = error instanceof EvaluationError ? error.code : 'model_unavailable';
@@ -342,10 +374,11 @@ export function serveEvaluationWorker({
       }, {
         ordinaryHome: home,
         score,
+        files, checkpoints: schedule?.checkpoints, gradedIds: sampled ? rounds.gradedIds(batch.id) : undefined,
         beforeQuestion: (questionId) => !stopping && !blocked && control.admitQuestion(batch.id, questionId),
         onGrade: sampled ? (questionId) => rounds.grade(batch.id, questionId) : undefined,
       });
-      const items = readBatch(run).items;
+      const items = readBatch(run, files).items;
       if (sampled) reconcileGrades(batch.id);
       const pending = items.some(({ result }) => result === undefined);
       const failures = outcome.failures > 0 || items.some(({ result }) => result?.ex === null);
@@ -360,10 +393,28 @@ export function serveEvaluationWorker({
   }
 
   function finishPreparation(job: JobRecord, reason: EvaluationCode | null) {
-    const batchState = reason ? 'prepare_failed' : job.action === 'add-execution' ? 'ready' : 'frozen';
     control.transaction(() => {
+      const id = job.batch_id;
+      // A plan atomically enqueues a start immediately behind each preparation.
+      // Only normal publication may release it. Restart always requires consent.
+      const start = job.action === 'add-execution' && control.db.prepare(
+        "SELECT * FROM jobs WHERE batch_id = ? AND action = 'start' ORDER BY rowid LIMIT 1").get(id) as JobRecord | undefined;
       control.updateJob(job.id, reason ? 'failed' : 'completed', reason);
-      control.updateBatch(job.batch_id, batchState, reason);
+      if (reason) {
+        if (start) control.updateJob(start.id, 'failed', reason);
+        const published = job.action === 'add-execution' && !unpublishedExecution(id);
+        control.updateBatch(id, published ? 'blocked' : 'prepare_failed', reason);
+        if (!published) pendingGrades.delete(id);
+      } else if (!start) {
+        control.updateBatch(id, job.action === 'add-execution' ? 'ready' : 'frozen');
+      } else if (start.state === 'paused') {
+        control.updateBatch(id, 'paused', null, start.id);
+      } else if (initializing || stopping) {
+        control.updateJob(start.id, 'interrupted', 'process_interrupted');
+        control.updateBatch(id, 'interrupted', 'process_interrupted', start.id);
+      } else {
+        control.updateBatch(id, 'queued', null, start.id);
+      }
     });
   }
 
@@ -420,6 +471,8 @@ export function serveEvaluationWorker({
       if (!reconcileGrades(executionId)) pendingGrades.add(executionId);
     }
     for (const job of control.unsettled()) {
+      // Settling an interrupted preparation can also withdraw its pending start.
+      if (!['running', 'queued'].includes(control.job(job.id)!.state)) continue;
       if (job.action === 'regrade') {
         try { finishPublishedRegrade(control, job); }
         catch { control.updateJob(job.id, 'failed', 'regrade_failed'); }
@@ -430,14 +483,17 @@ export function serveEvaluationWorker({
           finishPreparation(job, null);
         } catch (error) {
           if (job.action === 'add-execution' && !unpublishedExecution(job.batch_id)) {
-            finishModel(job, 'blocked', 'failed', error instanceof BatchExecutionError ? error.code : 'execution_unavailable');
+            finishPreparation(job, error instanceof BatchExecutionError ? error.code : 'execution_unavailable');
           } else {
             finishPreparation(job, sampled ? 'sampling_prepare_failed' : 'prepare_failed');
           }
         }
       } else {
         let scored: ReturnType<typeof reconcilePublishedAttempts>;
-        try { scored = reconcilePublishedAttempts(checkedRun(job.batch_id)); } catch { /* Preserve unreadable or busy records. */ }
+        try {
+          const path = checkedRun(job.batch_id);
+          scored = reconcilePublishedAttempts(path, registeredFiles({ path }));
+        } catch { /* Preserve unreadable or busy records. */ }
         if (scored) {
           const failed = scored.failures;
           finishModel(job, failed ? 'completed_with_failures' : 'completed', failed ? 'failed' : 'completed', failed ? 'run_failed' : null, { retryable: false });

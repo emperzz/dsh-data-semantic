@@ -28,6 +28,37 @@ function batch(batchId, ids, scores) {
     }) };
 }
 
+test('incremental tokens use all matched outcomes, require full coverage and a positive net gain', () => {
+  const matched = batch('first', [0, 1, 2, 3, 4], { A: [1, 0, 0, 1, 0], B: [1, 1, 1, 0, 0] });
+  const onlyA = batch('last', [5], { A: [1] });
+  const compare = (basis = 'current') => roundStrategies({ total: 7, assigned: 6, batches: [matched, onlyA] }, basis).comparison;
+  const [a, b] = matched.entries.map(e => e.report.rows);
+  onlyA.entries[0].report.rows[0].cost.input = 50_000;
+  for (const row of b) row.cost.output = row.questionId;
+  assert.deepEqual(compare().tokens, { complete: 5, difference: 35, perGain: 35 });
+  assert.equal(compare('bird').tokens.perGain, 17.5);
+  assert.equal(compare().left.cost.input.total, 50_000);
+  assert.equal(compare().right.cost.output.average, 2);
+  assert.equal(compare().left.cost.tools.count, 6);
+  // Missing output on a mutually incorrect question must suppress the ratio.
+  b[0].cost.output = undefined;
+  assert.deepEqual(compare().tokens, { complete: 4, difference: null, perGain: null });
+  assert.equal(compare().right.cost.output.average, 1.5);
+  assert.equal(compare().pairedCost.output.count, 1);
+  b[0].cost.output = 4;
+  a[4].cost.input = 35;
+  assert.equal(compare().tokens.perGain, 0);
+  a[4].cost.input = 55;
+  assert.equal(compare().tokens.perGain, -20);
+  a[1].ex = 1;
+  assert.equal(compare().tokens.perGain, null);
+  a[2].ex = 1;
+  assert.equal(compare().tokens.perGain, null);
+  for (const row of b) { row.ex = null; row.cost.output = undefined; }
+  assert.deepEqual(compare().tokens, { complete: 0, difference: null, perGain: null });
+  assert.equal(compare().right.cost.output.average, null);
+});
+
 function checkPartition(scope) {
   const total = scope.comparison;
   for (const dimension of Object.keys(dimensions)) {

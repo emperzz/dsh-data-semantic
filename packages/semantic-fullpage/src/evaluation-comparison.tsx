@@ -6,6 +6,7 @@ import { comparisonPair, strategies as definitions, strategyIds, type Strategy a
 import { type batchStrategies, type Drill } from './evaluation-strategies.ts';
 import { accessSide, dimensions, inPairFilter, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { states } from './evaluation-controls.tsx';
+import { batchLabel, shortId, timeLabel } from './evaluation-identity.ts';
 
 export function ExecutionSelect({ label, executions, value, onChange }: {
   label: string; executions: EvaluationBatch[]; value: string; onChange: (id: string) => void;
@@ -14,9 +15,9 @@ export function ExecutionSelect({ label, executions, value, onChange }: {
     <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
       {executions.map(entry => <option key={entry.executionId} value={entry.executionId}>
         {entry.conditions?.strategy ? '策略 ' + entry.conditions.strategy : '策略未知'}
-        {' · ' + entry.executionId?.slice(5, 13)}
+        {entry.executionId && ' · 执行 ' + shortId(entry.executionId)}
         {entry.controlState ? ' · ' + states[entry.controlState] : ''}
-        {entry.createdAt && ' · ' + new Date(entry.createdAt).toLocaleString('zh-CN')}
+        {entry.createdAt && ' · ' + timeLabel(entry.createdAt)}
         {entry.availability === 'unavailable' && ' · 不可用'}
       </option>)}
     </select>
@@ -33,8 +34,18 @@ export const rate = ({ numerator, denominator }: { numerator: number; denominato
 type Entry = EvaluationOverview['entries'][number];
 type Pair = EvaluationComparison['rows'][number];
 export function Cost({ cost }: { cost: ReturnType<typeof reportTotals>['cost'] }) {
-  return <dl aria-label="累计用量">{costKeys.map(key =>
-    <div key={key}><dt>{metrics[key]}</dt><dd>{cost[key].total?.toLocaleString('zh-CN') ?? '未知'} · {cost[key].count} 题</dd></div>)}</dl>;
+  return <details>
+    <summary>每题平均与累计用量</summary>
+    <table className="sw-eval-table" aria-label="含重试的策略用量">
+      <thead><tr><th>指标</th><th>每题平均</th><th>合计</th><th>有效题数</th></tr></thead>
+      <tbody>{costKeys.map(key => {
+        const { count, total, average } = cost[key];
+        return <tr key={key}><th scope="row">{metrics[key]}</th>
+          <td>{average?.toLocaleString('zh-CN') ?? '—'}</td><td>{total?.toLocaleString('zh-CN') ?? '—'}</td><td>{count}</td></tr>;
+      })}</tbody>
+    </table>
+    <small>每项按记录完整的题计算，含重试。</small>
+  </details>;
 }
 
 function Strategy({ id, entry, planned, open }: {
@@ -49,7 +60,7 @@ function Strategy({ id, entry, planned, open }: {
       <h4>{id} · {definitions[id].name}</h4>
       <span className="sw-eval-state">{status}</span>
     </header>
-    <small>{batch ? '执行 ' + batch.executionId?.slice(5, 13) + ' · ' + (batch.conditions?.model ?? batch.modelLabel ?? '模型未知') : '暂无成绩'}
+    <small>{batch?.executionId ? '执行 ' + shortId(batch.executionId) + ' · ' + (batch.conditions?.model ?? batch.modelLabel ?? '模型未知') : '暂无成绩'}
       {batch?.activeQuestionId !== undefined && ' · 正在处理 #' + batch.activeQuestionId}</small>
     {batch?.message && <p role="alert" className="sw-error">{batch.message}</p>}
     <dl>
@@ -125,6 +136,18 @@ function GroupTable({ groups, selection, onSelect }: {
   </section>;
 }
 
+function IncrementalCost({ report }: { report: Analysis['comparison'] }) {
+  const { tokens, paired, net } = report;
+  const reason = !paired ? '没有可比题' : net === null || net <= 0 ? '正确题数没有净增' :
+    '输入或输出记录不全，双侧完整 ' + tokens.complete + ' / ' + paired + ' 题';
+  return <details className="sw-eval-incremental">
+    <summary>每净新增一道正确题的额外 token　{tokens.perGain === null ? '— ' + reason : signed(tokens.perGain)}</summary>
+    <small>仅用当前范围的全部 {paired} 道可比题。两侧含重试的输入和输出均完整，且净改善为正时，
+      以 {candidate} 总 token 减 {baseline} 总 token，再除以净改善题数。负值表示节约。</small>
+    {tokens.perGain !== null && <p>{signed(tokens.difference)} token ÷ {net} 题 = {signed(tokens.perGain)} token / 题</p>}
+  </details>;
+}
+
 export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, onBasis, drilling, children }: {
   scope: Analysis; groups: Groups; selection: GroupSelection; onSelect: (selection: GroupSelection, filter?: string) => void;
   filter: string; onFilter: (filter: string) => void; onBasis: (basis: ComparisonBasis) => void;
@@ -155,12 +178,14 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
       <button type="button" className="sw-eval-filter" onClick={() => onSelect({ ...selection, key: undefined })}>返回分组</button>
       <strong>{selection.dimension && dimensions[selection.dimension]} · {selected?.label ?? '该组已无匹配题目'}</strong>
     </div>}
-    {hasRows ? <div className="sw-eval-pair-summary">
+    {hasRows ? <section className="sw-eval-pair-summary" aria-label="同题结论">
       <strong>可比 {paired} / {total} 题 · 净变化 {delta}</strong>
-      <p>可比题正确率　{baseline} {rate({ numerator: left.correct, denominator: paired })} · {candidate} {rate({ numerator: right.correct, denominator: paired })}</p>
-      <p>各自有效题正确率　{baseline} {rate(left.overall)} · {candidate} {rate(right.overall)}</p>
-      <small>净变化 =（{labels.rightOnly} − {labels.leftOnly}）/ 同口径可比题数{net !== null && ' · ' + net + ' / ' + paired}</small>
-    </div> : !!total && <p>范围内 {total} 题暂无可读摘要，无法配对。</p>}
+      {paired ? <>
+        <p>改善 {counts.rightOnly} 题 · 退化 {counts.leftOnly} 题 · <b>净改善 {signed(net)} 题</b></p>
+        <p>可比题正确率　<span>{baseline} {rate({ numerator: left.correct, denominator: paired })} · {candidate} {rate({ numerator: right.correct, denominator: paired })}</span></p>
+      </> : <p>尚无共同有效判分，请核对下方不可比原因。</p>}
+      <small>各自有效题正确率（仅供核对覆盖）　<span>{baseline} {left.overall.denominator ? rate(left.overall) : '—'} · {candidate} {right.overall.denominator ? rate(right.overall) : '—'}</span></small>
+    </section> : !!total && <p>范围内 {total} 题暂无可读摘要，无法配对。</p>}
     {accessSide(selection.dimension) && <small>按原生说明实际送达情况分组。题目和运行条件可能不同，组间差异不能说明查阅带来的收益。</small>}
     {(selection.dimension === 'left' || selection.dimension === 'right') &&
       <small>分组依据是该策略的当前正式判定和运行状态，切换原版 EX 只改变同题比较。</small>}
@@ -177,6 +202,7 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
       {[...reasons].map(([reason, count]) => <button key={reason} type="button" className="sw-eval-filter"
         aria-pressed={drilling && filter === reason} onClick={() => onFilter(reason)}>{reason} {count}</button>)}
     </div>}
+    {hasRows && (!drilling || selection.key) && <IncrementalCost report={report} />}
     {!drilling && children}
     {hasRows && (!drilling || selection.key) && <details>
       <summary>双方均正确的配对成本 · {counts.both} 题</summary>
@@ -201,18 +227,20 @@ export function BatchOverview({ parent, overview, strategies, drill, onDrill, pa
   const main = drill === 'overview';
   return <section className="sw-index sw-eval-pairs" aria-label={main ? '批次策略总览' : '批次下钻'}>
     <header>
-      <h3>{parent.roundId ? '轮次 ' + parent.roundId.slice(-8) + ' · 批次' : '固定批次'} {parent.batchId.slice(6, 14)} · {parent.planned} 题</h3>
-      <p>数据集 {overview.datasetLabel} · 模型 {parent.modelLabel} · 正式成绩按当前 EX 统计</p>
-      <small>观察时间 {new Date(overview.observedAt).toLocaleString('zh-CN')}</small>
-      {!!overview.questionIds?.length && !overview.entries.some(entry => entry.report) &&
-        <small>已冻结题号 {overview.questionIds.map(id => '#' + id).join('、')}</small>}
+      <h3>{batchLabel(parent)}</h3>
+      <p>数据集 {overview.datasetLabel} · 模型 {parent.modelLabel}</p>
+      <small>{parent.createdAt && '创建 ' + timeLabel(parent.createdAt) + ' · '}观察时间 {timeLabel(overview.observedAt)}</small>
     </header>
     {main ? <>
+      {panel}
+      {!comparison && <p>{baseline} 和 {candidate} 均有可读报告时才能计算同题变化。</p>}
+      {!!overview.questionIds?.length && !overview.entries.some(entry => entry.report) &&
+        <small>已冻结题号 {overview.questionIds.map(id => '#' + id).join('、')}</small>}
+      <h3>各策略正式成绩 · 当前 EX</h3>
       <div className="sw-eval-comparison">
         {strategyIds.map(id => <Strategy key={id} id={id} entry={strategies[id]} planned={parent.planned} open={() => onDrill(id)} />)}
       </div>
       <small>选库按已发布评分统计，SQL 仅计选对库且有 EX 的题。用量含重试，各项附记录完整的题数。</small>
-      {!comparison && <p>{baseline} 和 {candidate} 均有可读报告时才能计算同题变化。</p>}
     </> : <nav className="sw-eval-actions" aria-label="批次结果层级">
       <button type="button" className="sw-eval-filter" onClick={() => onDrill('overview')}>返回批次总览</button>
       {strategyIds.map(id => strategies[id]?.report && <button type="button" key={id}
@@ -220,7 +248,7 @@ export function BatchOverview({ parent, overview, strategies, drill, onDrill, pa
       {panel && <button type="button" className="sw-eval-filter" aria-pressed={drill === 'pairs'}
         onClick={() => onDrill('pairs')}>同题差异</button>}
     </nav>}
-    {(main || drill === 'pairs') && panel}
+    {drill === 'pairs' && panel}
     {!main && (drill === 'pairs' ? !panel : !strategies[drill]?.report) &&
       <p role="alert" className="sw-error">所选执行报告暂不可用，请刷新或返回批次总览。</p>}
   </section>;

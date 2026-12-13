@@ -81,7 +81,25 @@ export type EvaluationRoundOption = {
 export type EvaluationResults = {
   completed: EvaluationResult[]; inProgress: EvaluationResult[]; current?: EvaluationResult; rounds: EvaluationRoundOption[];
 };
+export type PlanSelection = { roundId: string; strategies: Strategy[] };
+export type PlanConfirmation = { roundId: string; previewId: string; requestId: string; continueIds: string[] };
+export type PlanRow = {
+  batchId: string; strategy: Strategy; planned: number; state: BatchState | 'missing' | 'unavailable';
+  action: 'create' | 'start' | 'resume' | 'retry' | 'skip' | 'blocked'; reason: string;
+  executionId?: string; revision?: number; graded?: number; correct?: number; answers: number; awaiting: number;
+  version?: string;
+};
+export type PlanPreview = PlanSelection & {
+  previewId: string; expiresAt: string; modelLabel: string; total: number; assigned: number;
+  rows: PlanRow[]; materials: Pick<DescriptionPreview, 'version' | 'coverage'>[];
+};
+export type ScheduledItem = {
+  batchId: string; executionId: string; strategy: Strategy; jobId: string; planned: number;
+  answers: number; awaiting: number; initialGraded: number; state: JobState; message?: string;
+};
+export type RoundPlan = { planId: string; roundId: string; createdAt: string; items: ScheduledItem[] };
 export type EvaluationRoundOverview = EvaluationRoundOption & {
+  plans?: RoundPlan[];
   observedAt: string; assigned: number;
   batches: { parent: EvaluationBatch; questionIds: number[]; entries: EvaluationOverview['entries'] }[];
 };

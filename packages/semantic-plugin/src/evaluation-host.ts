@@ -1,9 +1,10 @@
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, type Stats } from 'node:fs';
-import { dirname, isAbsolute, parse, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, parse, relative, sep } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { scheduler } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import { batchSnapshotDirectory, checkedDescriptions, datasetDigest, executionIssue, planDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
-  type BatchFiles } from '../../semantic-eval/src/batch.ts';
+  recoverableScore, workDigest, type BatchFiles } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
 import { canonicalModel, matchesModelReference, strategyPrompt } from '../../semantic-eval/src/model-gateway.ts';
 import { comparisonPair, isStrategy, nativeStrategy, needsDescriptions, strategyIds } from '../../semantic-eval/src/strategies.ts';
@@ -14,7 +15,7 @@ import type { EvaluationAllocations, EvaluationOverview, EvaluationComparison, E
   EvaluationResult, EvaluationResultRegrade, EvaluationResultReport, EvaluationResults, EvaluationRoundOverview, EvaluationRoundOption } from './evaluation-api.ts';
 import { readEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationError, executionPattern, managedBatchPattern, messages, uuidPattern, type Strategy, type BatchRecord, type ExecutionLink, type PreviewData } from './evaluation-control.ts';
-import { roundScope, type RoundAllocation } from './evaluation-rounds.ts';
+import { readRoundPlans, roundScope, type RoundAllocation } from './evaluation-rounds.ts';
 import type { EvaluationJobs } from './evaluation-jobs.ts';
 import { observationHeader } from './evaluation-api.ts';
 
@@ -135,6 +136,19 @@ export function registeredFiles(entry: BatchLocation, onRead?: (file: Stats) => 
       checkBatchRoot(entry);
       return value;
     },
+    guardDirectory: path => {
+      check(path);
+      const parents = new Map<string, FileIdentity>();
+      for (let dir = path; relative(dir, root) !== ''; dir = dirname(dir)) {
+        parents.set(dir, pathType(dir, true));
+      }
+      return () => {
+        check(path);
+        for (const [dir, original] of parents) {
+          if (!sameFile(original, pathType(dir, true))) throw new Error('Execution directory replaced');
+        }
+      };
+    },
     attempts: (path) => {
       check(path);
       checkParents(path, root);
@@ -194,13 +208,16 @@ function checkResult(result: Item['result'], question: Plan['questions'][number]
   }
 }
 
+export function checkedWorkDigest(item: Item, files: BatchFiles) {
+  const staged = recoverableScore(item, files);
+  checkResult(staged, item.question);
+  return workDigest(item, staged);
+}
+
 function checkedItem(root: string, question: Plan['questions'][number], files: BatchFiles) {
   const item = readItem(root, question, files);
   const { result, attempts } = item;
   checkResult(result, question);
-  if (result && !item.answer || !result && attempts.some(a => a.end?.status === 'scored')) {
-    throw new Error('Incomplete published answer or score');
-  }
   for (const { start, end } of attempts) {
     if (!['answer', 'score'].includes(start.kind) || typeof start.at !== 'string' || !stamp.test(start.at) ||
         (end && (!['scored', 'interrupted', 'model_error', 'host_error'].includes(end.status) ||
@@ -382,8 +399,8 @@ function publishedPlan(location: BatchLocation, files = registeredFiles(location
   return plan;
 }
 
-function checkedExecution(location: BatchLocation, parent: Plan, state: EvaluationBatch['controlState'],
-  expected: Set<number> | undefined, visit: (item: Item) => void, questionId?: number) {
+export function checkedExecution(location: BatchLocation, parent: Plan, state: EvaluationBatch['controlState'],
+  expected: Set<number> | undefined, visit: (item: Item, files: BatchFiles) => void, questionId?: number) {
   const files = registeredFiles(location);
   const plan = publishedPlan(location, files, state);
   verifyExecutionSource(parent, plan);
@@ -395,7 +412,7 @@ function checkedExecution(location: BatchLocation, parent: Plan, state: Evaluati
     if ((state === 'completed' || expected?.has(question.question_id)) && item.state !== 'graded') {
       throw new EvaluationError('batch_unavailable');
     }
-    visit(item);
+    visit(item, files);
   }
   return plan;
 }
@@ -418,7 +435,7 @@ function datasetLabel(parent: Entry) {
 
 // Use the recorded assignments for coverage, never a running offset based on
 // batches.planned. A bad count or receipt must not shift the following batch.
-function indexAssignments(allocations: RoundAllocation[]) {
+export function indexAssignments(allocations: RoundAllocation[]) {
   type Assignment = { roundId: string; ids: number[]; input?: PreviewData };
   const byBatch = new Map<string, Assignment>();
   for (const { round, batches } of allocations) {
@@ -452,7 +469,7 @@ function fullFixed(plan: Plan) {
   return !plan.sampled && plan.questions.length === plan.dataset_total;
 }
 
-function roundParent(parent: Entry, assignments: ReturnType<typeof indexAssignments>, total: number) {
+export function roundParent(parent: Entry, assignments: ReturnType<typeof indexAssignments>, total: number) {
   if (!parent.roundId) {
     const plan = frozenPlan(parent);
     if (!fullFixed(plan) || plan.dataset_total !== total) throw new EvaluationError('batch_unavailable');
@@ -597,12 +614,19 @@ function readCatalog({ catalog, allocations, parents, executions, times, known }
     rounds: [...rounds.values()].sort(recent) } satisfies EvaluationResults), times: newTimes, fixed: [...fixed.values()] };
 }
 
-function expectedGrades(allocation?: RoundInput['allocation']) {
+export function expectedGrades(allocation?: RoundInput['allocation']) {
   return new Map(allocation?.grades.map(row => [row.executionId, new Set<number>(JSON.parse(row.ids))]));
 }
 
 function readRoundOverview({ resultId, batches, allocation }: RoundInput): EvaluationRoundOverview {
   const first = batches[0].parent;
+  // The path comes only from the registered batch store, never from a query.
+  const file = join(dirname(dirname(first.path)), 'control.sqlite');
+  pathType(file, false);
+  const db = new DatabaseSync(file, { readOnly: true });
+  let plans;
+  try { plans = readRoundPlans(db, resultId); }
+  finally { db.close(); }
   const total = allocation?.round.total ?? first.managed!.planned;
   const assignments = indexAssignments(allocation ? [allocation] : []);
   const grades = expectedGrades(allocation);
@@ -624,7 +648,7 @@ function readRoundOverview({ resultId, batches, allocation }: RoundInput): Evalu
   });
   if (assigned > total) throw new EvaluationError('batch_unavailable');
   return { resultId, total, assigned, datasetLabel: datasetLabel(first), modelLabel: first.managed!.model_label,
-    batches: results, observedAt: new Date().toISOString() };
+    batches: results, plans, observedAt: new Date().toISOString() };
 }
 
 function overviewEntries(sides: ReportSide[], parent: Plan, grades: Map<string, Set<number>>) {
@@ -1017,7 +1041,24 @@ export class EvaluationReader {
         if (!parent) throw new EvaluationError('not_found', 404);
         return response(await this.backend().previewDescriptions(batchId, parent.path, strategy));
       }
+      const { roundId, strategies, continueIds, planId } = body;
+      const validRound = typeof roundId === 'string' && (uuidPattern.test(roundId) || managedBatchPattern.test(roundId));
+      if (action === 'preview-plan' && fields('action', 'roundId', 'strategies') && validRound &&
+          Array.isArray(strategies) && strategies.every(isStrategy)) {
+        return response(await this.backend().previewPlan({ roundId, strategies }));
+      }
       if (typeof requestId !== 'string' || !uuidPattern.test(requestId)) throw new EvaluationError('invalid_request', 400);
+      if (action === 'confirm-plan' && fields('action', 'roundId', 'requestId', 'previewId', 'continueIds') && validRound &&
+          typeof previewId === 'string' && uuidPattern.test(previewId) && Array.isArray(continueIds) &&
+          continueIds.every(id => typeof id === 'string' && executionPattern.test(id))) {
+        return response(await this.backend().confirmPlan({ roundId, requestId, previewId, continueIds }), 202);
+      }
+      if (action === 'pause-plan' && fields('action', 'roundId', 'requestId', 'planId') && validRound &&
+          typeof planId === 'string' && uuidPattern.test(planId)) {
+        const jobs = this.backend();
+        await jobs.ready.catch(() => {});
+        return response(jobs.pausePlan(roundId, planId, requestId), 202);
+      }
       if ((action === 'create' || action === 'sample-confirm') && fields('action', 'previewId', 'requestId') &&
           typeof previewId === 'string' && uuidPattern.test(previewId)) {
         const jobs = this.backend();

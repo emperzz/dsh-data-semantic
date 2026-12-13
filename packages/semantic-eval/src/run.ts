@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import {
@@ -132,17 +132,28 @@ export function writeJson(file: string, data: unknown): void {
   publishText(file, JSON.stringify(data, null, 2) + '\n', 'create');
 }
 
+export class ScoreDirectoryChanged extends Error {}
+
 export async function scoreRun(directory: string, input: RunInput, predictionText: string, regradedFrom?: string,
   verifyInputs?: () => void) {
   const predictions = parsePredictions(predictionText, input.questions);
   const run = resolve(directory);
   mkdirSync(run);
+  const created = lstatSync(run);
+  const originalPath = realpathSync.native(run);
   publishText(join(run, 'predictions.json'), predictionText, 'create');
   writeJson(join(run, 'run.json'), { format_version: 1, scorer,
     ...input, created_at: new Date().toISOString(),
     ...(regradedFrom && { regraded_from: regradedFrom }) });
   const results = await executeRun(input, predictions);
+  function verifyDirectory() {
+    const current = lstatSync(run, { throwIfNoEntry: false });
+    if (!current?.isDirectory() || current.dev !== created.dev || current.ino !== created.ino ||
+        originalPath !== realpathSync.native(run)) throw new ScoreDirectoryChanged('评分目录已变化。');
+  }
+  verifyDirectory();
   verifyInputs?.();
+  verifyDirectory();
   writeJson(join(run, 'results.json'), results);
   return { run, questions: results.length, results: join(run, 'results.json') };
 }

@@ -15,6 +15,13 @@
 
 P0、P1、P2、P3 已归档。现行行为见[工作台规格](../openspec/specs/bird-web-evaluation/spec.md)和[离线规格](../openspec/specs/bird-offline-evaluation/spec.md)。[整轮与批次总览使用说明](../README.md#在工作台浏览-bird-批次)介绍两种评分口径、同题对照与下钻入口。早期的[多执行](../openspec/changes/archive/2026-12-12-compare-bird-batch-executions/verification.md)和[原生文档](../openspec/changes/archive/2026-12-12-evaluate-bird-with-native-descriptions/verification.md)记录仅作开发沿革。
 
+### 同题结论与整轮策略计划（已归档）
+
+| 顺序 | 独立验收范围 | 归档记录 |
+| --- | --- | --- |
+| 1 | [同题结论、来源标识与成本](../README.md#在工作台浏览-bird-批次) | [提案](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/proposal.md) · [设计](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/design.md) · [增量规格](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/specs/bird-web-evaluation/spec.md) · [验收](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/verification.md) |
+| 2 | [整轮策略预检、确认和恢复](../README.md#安排整轮策略) | [提案](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/proposal.md) · [设计](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/design.md) · [工作台规格](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/specs/bird-web-evaluation/spec.md) · [恢复规格](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/specs/bird-offline-evaluation/spec.md) · [验收](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/verification.md) |
+
 ### 另一台机器从哪里开始
 
 1. 后续开发遵循 [AGENTS.md](../AGENTS.md)，先检查活动变更和对应的增量规格。归档中的设计可用于定位实现与相邻测试。

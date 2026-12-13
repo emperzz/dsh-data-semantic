@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { access, appendFile, chmod, cp, mkdir, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -1993,4 +1994,674 @@ test('recovery cleans only the container matching the persisted daemon and owner
   await docker('container', 'rename', id, identity.name + '-renamed');
   assert.equal(await retireAnswerContainer(identity), true);
   await assert.rejects(docker('container', 'inspect', id));
+});
+
+async function planFixture(t, prepareModel, batchSize = 1) {
+  const f = await fixture(t, true, prepareModel);
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  f.jobs.setBatchSize(pair, batchSize);
+  const allocate = async () => {
+    const receipt = await f.jobs.sampleConfirm((await f.jobs.samplePreview(pair)).previewId, randomUUID());
+    assert.equal((await settled(f.jobs, receipt.jobId)).state, 'completed');
+    return receipt.batchId;
+  };
+  const batchId = await allocate();
+  const roundId = f.jobs.roundId(batchId);
+  await nativeTicket(f, batchId);
+  return { ...f, allocate, batchId, roundId,
+    plan: (...strategies) => f.jobs.previewPlan({ roundId, strategies }),
+    calls: async () => (await readdir(f.runRoot)).filter(name => name.startsWith('entered-')) };
+}
+
+function planCommand({ roundId, previewId }, ...continueIds) {
+  return { roundId, requestId: randomUUID(), previewId, continueIds };
+}
+
+test('round plan binds only previously frozen work, admits B alone once, and skips complete work', async t => {
+  const f = await planFixture(t);
+  const { jobs, batchId, roundId } = f;
+  const api = executionApi(f);
+  const preview = await api.post({ action: 'preview-plan', roundId, strategies: ['B'], requestId: undefined }, 200);
+  assert.deepEqual([preview.assigned, preview.total], [1, 2]);
+  assert.deepEqual(preview.rows.map(r => [r.action, r.answers]), [['create', 1]]);
+  assert.deepEqual(preview.materials[0].coverage.columns, [1, 11]);
+  assert.deepEqual(jobs.executions(batchId), []);
+  assert.deepEqual(await f.calls(), []);
+  const tail = await f.allocate();
+  const command = { ...planCommand(preview), action: 'confirm-plan' };
+  const [one, two] = await Promise.all([api.post(command), api.post(command)]);
+  assert.deepEqual(one, two);
+  assert.equal(one.planId, preview.previewId);
+  const [plan] = jobs.plans(roundId);
+  assert.equal(plan.items.length, 1);
+  assert.equal((await settled(jobs, plan.items[0].jobId)).state, 'completed');
+  assert.deepEqual(jobs.executions(batchId).map(e => e.strategy), ['B']);
+  assert.deepEqual(jobs.executions(tail), []);
+  assert.deepEqual(await api.post(command), one);
+  await api.post({ ...command, continueIds: [plan.items[0].executionId] }, 409);
+  const second = await f.plan('B');
+  assert.deepEqual(second.rows.map(r => r.action), ['skip', 'create']);
+  const firstId = jobs.executions(batchId)[0].id;
+  const firstFile = join(jobs.batchPath(firstId), 'batch.json');
+  const before = await readFile(firstFile);
+  await jobs.confirmPlan(planCommand(second));
+  const report = await api.get({ view: 'round-overview', resultId: roundId });
+  assert.equal(report.plans.length, 2);
+  const last = report.plans[0].items[0];
+  assert.equal(last.batchId, tail);
+  assert.equal((await settled(jobs, last.jobId)).state, 'completed');
+  assert.deepEqual(jobs.round(roundId).graded, { A: 0, B: 2 });
+  assert.deepEqual(await readFile(firstFile), before);
+  const complete = await f.plan('B');
+  assert.ok(complete.rows.every(r => r.action === 'skip' && r.graded === 1));
+  await assert.rejects(jobs.confirmPlan(planCommand(complete)), { code: 'invalid_request' });
+  for (const file of await f.calls()) assert.equal(await readFile(join(f.runRoot, file), 'utf8'), '1');
+});
+
+test('round plan validates scope, explicit strategy, expiry, concurrent state, materials, snapshot and model before admission', async t => {
+  let maxTokens = 512;
+  const f = await planFixture(t, model => ({ ...model, maxTokens }));
+  const { jobs, batchId, roundId, runRoot } = f;
+  const api = executionApi(f);
+  for (const strategies of [[], ['A', 'A'], ['X'], ['A', 0]]) {
+    await api.post({ action: 'preview-plan', roundId, strategies, requestId: undefined }, 400);
+  }
+  const expired = await f.plan('A');
+  const db = new DatabaseSync(join(runRoot, 'control.sqlite'));
+  db.prepare('UPDATE previews SET expires=0 WHERE id=?').run(expired.previewId);
+  db.close();
+  await assert.rejects(jobs.confirmPlan(planCommand(expired)), { code: 'preview_expired' });
+  const material = await f.plan('A', 'B');
+  await appendFile(join(f.dbRoot, 'db0', 'database_description', 'sample.csv'), 'changed');
+  await assert.rejects(jobs.confirmPlan(planCommand(material)), { code: 'plan_stale' });
+  assert.deepEqual(jobs.executions(batchId), []);
+  const pending = await f.plan('A');
+  maxTokens = 4096;
+  await assert.rejects(jobs.confirmPlan(planCommand(pending)), { code: 'plan_stale' });
+  assert.equal((await f.plan('A')).rows[0].action, 'blocked');
+  maxTokens = 512;
+  const original = readPlan(jobs.batchPath(batchId));
+  const file = join(runRoot, 'snapshots', original.snapshot_id, 'databases', original.snapshot[0].path);
+  await rename(file, file + '.hold');
+  await assert.rejects(jobs.confirmPlan(planCommand(pending)), { code: 'plan_stale' });
+  await rename(file + '.hold', file);
+  const prepared = await prepareStrategy(jobs, batchId);
+  await assert.rejects(jobs.confirmPlan(planCommand(pending)), { code: 'plan_stale' });
+  const start = await f.plan('A');
+  assert.equal(start.rows[0].action, 'start');
+  assert.equal(start.rows[0].executionId, prepared.id);
+  assert.deepEqual(await f.calls(), []);
+  const rivals = await Promise.allSettled([jobs.confirmPlan(planCommand(start)), jobs.confirmPlan(planCommand(start))]);
+  assert.equal(rivals.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal((await settled(jobs, jobs.plans(roundId)[0].items[0].jobId)).state, 'completed');
+  assert.equal(jobs.executions(batchId).length, 1);
+});
+
+test('round plan queues both strategies in order and requires consent to continue paused and failed items', async t => {
+  const f = await planFixture(t, undefined, 2);
+  const { jobs, runRoot, batchId, roundId } = f;
+  const [first, second] = readPlan(jobs.batchPath(batchId)).questions.map(q => q.question_id);
+  await writeFile(join(runRoot, 'hold-' + first), '');
+  const preview = await f.plan('B', 'A');
+  assert.deepEqual(preview.rows.map(r => r.strategy), ['A', 'B']);
+  await jobs.confirmPlan(planCommand(preview));
+  const [plan] = jobs.plans(roundId);
+  await waitForFile(join(runRoot, 'entered-' + first));
+  assert.equal((await f.plan('A', 'B')).rows.every(r => r.action === 'skip'), true);
+  const id = randomUUID();
+  jobs.pausePlan(roundId, plan.planId, id);
+  jobs.pausePlan(roundId, plan.planId, id);
+  await writeFile(join(runRoot, 'release-' + first), '');
+  assert.equal((await settled(jobs, plan.items[0].jobId)).state, 'paused');
+  await settled(jobs, jobs.executions(batchId)[1].latest_job);
+  assert.deepEqual(jobs.executions(batchId).map(e => e.state), ['paused', 'paused']);
+  assert.deepEqual(await f.calls(), ['entered-' + first]);
+  const paused = await f.plan('A', 'B');
+  assert.deepEqual(paused.rows.map(r => [r.action, r.answers]), [['resume', 1], ['resume', 2]]);
+  await assert.rejects(jobs.confirmPlan(planCommand(paused)), { code: 'invalid_request' });
+  await writeFile(join(runRoot, 'failure-' + second), '');
+  const a = plan.items[0].executionId;
+  await jobs.confirmPlan(planCommand(paused, a));
+  assert.equal((await settled(jobs, jobs.plans(roundId)[0].items[0].jobId)).state, 'failed');
+  assert.equal(jobs.executions(batchId)[1].state, 'paused');
+  const failed = await f.plan('A');
+  assert.equal(failed.rows[0].state, 'completed_with_failures');
+  assert.equal(failed.rows[0].answers, 1);
+  await rm(join(runRoot, 'failure-' + second));
+  await jobs.confirmPlan(planCommand(failed, a));
+  assert.equal((await settled(jobs, jobs.plans(roundId)[0].items[0].jobId)).state, 'completed');
+  assert.equal(await readFile(join(runRoot, 'entered-' + first), 'utf8'), '1');
+  assert.equal(await readFile(join(runRoot, 'entered-' + second), 'utf8'), '11');
+});
+
+test('round plan on 1534 questions schedules only 934 B answers and preserves 2134 completed grades', { timeout: 180_000 }, async t => {
+  const f = await fixture(t, true);
+  const { jobs, runRoot } = f;
+  const [row] = JSON.parse(await readFile(f.dataset, 'utf8'));
+  await writeFile(f.dataset, JSON.stringify(Array.from({ length: 1534 }, (_, question_id) =>
+    ({ ...row, question_id, question: 'Synthetic question ' + question_id }))));
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  const batches = [], completed = [];
+  for (let n = 0; n < 8; n++) {
+    const receipt = await jobs.sampleConfirm((await jobs.samplePreview(pair)).previewId, randomUUID());
+    assert.equal((await settled(jobs, receipt.jobId)).state, 'completed');
+    const batchId = receipt.batchId;
+    batches.push(batchId);
+    for (const strategy of n < 3 ? ['A', 'B'] : ['A']) {
+      const { id } = await prepareStrategy(jobs, batchId, strategy === 'B' ? await nativeTicket(f, batchId) : undefined);
+      completed.push(id);
+      const run = jobs.batchPath(id);
+      for (const q of readPlan(run).questions) {
+        const dir = join(run, 'questions', String(q.question_id));
+        mkdirSync(join(dir, 'score'));
+        writeFileSync(join(dir, 'answer.json'), JSON.stringify({
+          question_id: q.question_id, format_version: 1, attempt: 1, scoring_submission: null,
+        }));
+        writeFileSync(join(dir, 'score', 'results.json'), JSON.stringify([{
+          question_id: q.question_id, target_db_id: q.db_id, ex: 0, status: 'abstained',
+        }]));
+      }
+    }
+  }
+  const db = new DatabaseSync(join(runRoot, 'control.sqlite'));
+  db.exec(`BEGIN;
+    UPDATE batches SET state = 'completed' WHERE frozen_digest IS NULL;
+    INSERT INTO sample_grades SELECT execution_id, question_id FROM sample_questions JOIN execution_links USING(batch_id);
+    COMMIT`);
+  db.close();
+  const roundId = jobs.roundId(batches[0]);
+  const original = { A: 1534, B: 600 };
+  assert.deepEqual(jobs.round(roundId).graded, original);
+  const preview = await jobs.previewPlan({ roundId, strategies: ['B'] });
+  assert.deepEqual(preview.rows.map(r => r.answers), [0, 0, 0, 200, 200, 200, 200, 134]);
+  assert.deepEqual(preview.rows.map(r => r.action), ['skip', 'skip', 'skip', ...Array(5).fill('create')]);
+  assert.deepEqual((await readdir(runRoot)).filter(n => n.startsWith('entered-')), []);
+  assert.equal(batches.flatMap(id => jobs.executions(id)).length, 11);
+  const receipt = await jobs.confirmPlan(planCommand(preview));
+  jobs.pausePlan(roundId, receipt.planId, randomUUID());
+  const [{ items }] = jobs.plans(roundId);
+  assert.deepEqual(items.map(i => i.batchId), batches.slice(3));
+  assert.ok(items.every(i => i.strategy === 'B'));
+  assert.equal(items.reduce((n, i) => n + i.answers, 0), 934);
+  assert.deepEqual(jobs.round(roundId).graded, original);
+  assert.equal(jobs.batches().length, 8);
+  assert.deepEqual(batches.flatMap(id => jobs.executions(id).filter(e => e.state === 'completed').map(e => e.id)), completed);
+  assert.deepEqual((await readdir(runRoot)).filter(n => n.startsWith('entered-')), []);
+});
+
+test('round plan restart interrupts queued starts, preserves the saved answer and retries unpublished preparation explicitly', async t => {
+  const f = await planFixture(t);
+  const { jobs, batchId, roundId, runRoot } = f;
+  const last = await f.allocate();
+  const first = readPlan(jobs.batchPath(batchId)).questions[0].question_id;
+  const command = planCommand(await f.plan('B'));
+  await writeFile(join(runRoot, 'exit-before-score'), '');
+  await jobs.confirmPlan(command);
+  await waitForFile(join(runRoot, 'score-exited'));
+  const [head, tail] = jobs.plans(roundId)[0].items;
+  const answer = join(jobs.batchPath(head.executionId), 'questions', String(first), 'answer.json');
+  const prediction = await readFile(answer);
+  await rm(join(runRoot, 'exit-before-score'));
+  const reopened = await f.restart();
+  assert.deepEqual(await reopened.confirmPlan(command), { roundId, planId: command.previewId });
+  assert.deepEqual(reopened.plans(roundId)[0].items.map(i => i.state), ['interrupted', 'failed']);
+  assert.equal(reopened.executions(last)[0].state, 'prepare_failed');
+  // A frozen B continuation works without reading the changed source CSV.
+  await appendFile(join(f.dbRoot, 'db0', 'database_description', 'sample.csv'), 'later');
+  await writeFile(join(runRoot, 'model-unavailable'), '');
+  const preview = await reopened.previewPlan({ roundId, strategies: ['B'] });
+  assert.deepEqual(preview.rows.map(r => r.action), ['resume', 'blocked']);
+  assert.deepEqual([preview.rows[0].answers, preview.rows[0].awaiting], [0, 1]);
+  await reopened.confirmPlan(planCommand(preview, head.executionId));
+  assert.equal((await settled(reopened, reopened.plans(roundId)[0].items[0].jobId)).state, 'completed');
+  assert.deepEqual(await readFile(answer), prediction);
+  assert.deepEqual(await f.calls(), ['entered-' + first]);
+  assert.equal(await readFile(join(runRoot, 'entered-' + first), 'utf8'), '1');
+  await rm(join(runRoot, 'model-unavailable'));
+  const retry = await reopened.previewPlan({ roundId, strategies: ['B'] });
+  assert.equal(retry.rows[1].action, 'retry');
+  await reopened.confirmPlan(planCommand(retry, tail.executionId));
+  const [retried] = reopened.plans(roundId)[0].items;
+  assert.notEqual(retried.executionId, tail.executionId);
+  assert.equal((await settled(reopened, retried.jobId)).state, 'completed');
+  assert.deepEqual(reopened.round(roundId).graded, { A: 0, B: 2 });
+});
+
+test('round plan rejects changed and missing saved predictions before regrading, including after an async check', async t => {
+  let duringResolve;
+  const f = await planFixture(t, model => { duringResolve?.(); return model; });
+  const { jobs, batchId, runRoot } = f;
+  const execution = await prepareStrategy(jobs, batchId);
+  const file = join(jobs.batchPath(execution.id), 'batch.json');
+  const bytes = await readFile(file);
+  const ready = await f.plan('A', 'B');
+  duringResolve = () => writeFileSync(file, '{}');
+  await assert.rejects(jobs.confirmPlan(planCommand(ready)), { code: 'plan_stale' });
+  duringResolve = undefined;
+  await writeFile(file, bytes);
+  assert.equal(jobs.executions(batchId).length, 1);
+  assert.deepEqual(await f.calls(), []);
+  await writeFile(join(runRoot, 'null-score'), '');
+  assert.equal((await settled(jobs, jobs.change('start', execution.id, execution.revision, randomUUID()).jobId)).state, 'failed');
+  await rm(join(runRoot, 'null-score'));
+  const id = readPlan(jobs.batchPath(execution.id)).questions[0].question_id;
+  const answer = join(jobs.batchPath(execution.id), 'questions', String(id), 'answer.json');
+  const original = await readFile(answer);
+  const preview = await f.plan('A');
+  assert.equal(preview.rows[0].awaiting, 1);
+  const changed = JSON.parse(original);
+  changed.scoring_submission.sql = 'SELECT value + 1 FROM sample';
+  await writeFile(answer, JSON.stringify(changed));
+  await assert.rejects(jobs.confirmPlan(planCommand(preview, execution.id)), { code: 'plan_stale' });
+  await rename(answer, answer + '.keep');
+  assert.equal((await f.plan('A')).rows[0].action, 'blocked');
+  await assert.rejects(runBatch(jobs.batchPath(execution.id), () => assert.fail('Unexpected new answer')), /缺少原预测/);
+  assert.equal(await readFile(join(runRoot, 'entered-' + id), 'utf8'), '1');
+  await rename(answer + '.keep', answer);
+  await writeFile(answer, original);
+  await jobs.confirmPlan(planCommand(preview, execution.id));
+  assert.equal((await settled(jobs, jobs.plans(f.roundId)[0].items[0].jobId)).state, 'completed');
+  assert.equal(await readFile(join(runRoot, 'entered-' + id), 'utf8'), '1');
+});
+
+test('round plan verifies previously frozen B independently from CSV and rejects a second consumer pause', async t => {
+  const f = await planFixture(t);
+  const tail = await f.allocate();
+  const prepared = await prepareStrategy(f.jobs, tail, await nativeTicket(f, tail));
+  const version = readPlan(f.jobs.batchPath(prepared.id)).execution.material_version;
+  const file = join(f.runRoot, 'descriptions', version, 'material.json');
+  await rename(file, file + '.hold');
+  const damaged = await f.plan('B');
+  assert.deepEqual(damaged.rows.map(r => r.action), ['blocked', 'blocked']);
+  await rename(file + '.hold', file);
+  const plan = await f.plan('B');
+  assert.deepEqual(plan.rows.map(r => r.action), ['create', 'start']);
+  const id = readPlan(f.jobs.batchPath(f.batchId)).questions[0].question_id;
+  await writeFile(join(f.runRoot, 'hold-' + id), '');
+  const receipt = await f.jobs.confirmPlan(planCommand(plan));
+  await waitForFile(join(f.runRoot, 'entered-' + id));
+  const other = new EvaluationJobs(f.file, f.directory);
+  try {
+    await assert.rejects(other.ready);
+    assert.throws(() => other.pausePlan(f.roundId, receipt.planId, randomUUID()), { code: 'evaluation_unavailable' });
+  } finally { await other.close(); }
+  assert.equal(f.jobs.executions(f.batchId)[0].state, 'running');
+  assert.equal(f.jobs.executions(tail)[0].state, 'queued');
+  await writeFile(join(f.runRoot, 'release-' + id), '');
+  assert.equal((await settled(f.jobs, f.jobs.plans(f.roundId)[0].items[1].jobId)).state, 'completed');
+});
+
+test('round plan queued continuation cannot republish a withdrawn grade or make new attempts for it', async t => {
+  const f = await planFixture(t, undefined, 2);
+  const { jobs, batchId, runRoot } = f;
+  const [first, second] = readPlan(jobs.batchPath(batchId)).questions.map(q => q.question_id);
+  const b = await prepareStrategy(jobs, batchId, await nativeTicket(f, batchId));
+  await writeFile(join(runRoot, 'failure-' + second), '');
+  assert.equal((await settled(jobs, jobs.change('start', b.id, b.revision, randomUUID()).jobId)).state, 'failed');
+  await rm(join(runRoot, 'failure-' + second));
+  await writeFile(join(runRoot, 'hold-' + first), '');
+  await rename(join(runRoot, 'entered-' + first), join(runRoot, 'first-b'));
+  await jobs.confirmPlan(planCommand(await f.plan('A', 'B'), b.id));
+  await waitForFile(join(runRoot, 'entered-' + first));
+  const dir = join(jobs.batchPath(b.id), 'questions', String(first));
+  await rename(join(dir, 'score'), join(dir, 'score.held'));
+  await writeFile(join(runRoot, 'release-' + first), '');
+  const [aJob, bJob] = jobs.plans(f.roundId)[0].items;
+  assert.equal((await settled(jobs, aJob.jobId)).state, 'completed');
+  assert.equal((await settled(jobs, bJob.jobId)).state, 'failed');
+  assert.deepEqual(await readdir(join(dir, 'attempts')), ['1']);
+  await assert.rejects(access(join(dir, 'score')));
+});
+
+test('round plan checks an unpublished staged score before allowing its recovery', async t => {
+  const f = await planFixture(t);
+  const { batchId, roundId, runRoot } = f;
+  const execution = await prepareStrategy(f.jobs, batchId);
+  const run = f.jobs.batchPath(execution.id);
+  const id = readPlan(run).questions[0].question_id;
+  const staged = join(run, 'questions', String(id), 'attempts', '1', 'score', 'results.json');
+  await writeFile(join(runRoot, 'exit-after-score'), '');
+  f.jobs.change('start', execution.id, execution.revision, randomUUID());
+  await waitForFile(staged);
+  const jobs = await f.restart();
+  const preview = await jobs.previewPlan({ roundId, strategies: ['A'] });
+  const original = await readFile(staged);
+  const [score] = JSON.parse(original);
+  await writeFile(staged, JSON.stringify([{ ...score, ex: score.ex ? 0 : 1 }]));
+  await assert.rejects(jobs.confirmPlan(planCommand(preview, execution.id)), { code: 'plan_stale' });
+  assert.equal((await jobs.previewPlan({ roundId, strategies: ['A'] })).rows[0].action, 'blocked');
+  await writeFile(staged, original);
+  await jobs.confirmPlan(planCommand(preview, execution.id));
+  const [item] = jobs.plans(roundId)[0].items;
+  assert.equal((await settled(jobs, item.jobId)).state, 'completed');
+  assert.deepEqual(await readFile(join(run, 'questions', String(id), 'score', 'results.json')), original);
+  assert.equal(await readFile(join(runRoot, 'entered-' + id), 'utf8'), '1');
+});
+
+test('round plan on a full fixed batch counts only new grades when a previous EX is null', async t => {
+  const f = await fixture(t, true);
+  const { jobs, runRoot } = f;
+  const partial = await frozen(f, [37]);
+  await assert.rejects(jobs.previewPlan({ roundId: partial.id, strategies: ['A'] }), { code: 'frozen_batch_unavailable' });
+  const execution = await prepared(f);
+  const roundId = execution.batch_id;
+  await writeFile(join(runRoot, 'null-score'), '');
+  await writeFile(join(runRoot, 'failure-1'), '');
+  assert.equal((await settled(jobs, jobs.change('start', execution.id, execution.revision, randomUUID()).jobId)).state, 'failed');
+  await rm(join(runRoot, 'failure-1'));
+  await rm(join(runRoot, 'null-score'));
+  const preview = await jobs.previewPlan({ roundId, strategies: ['A'] });
+  assert.deepEqual(preview.rows.map(r => [r.action, r.answers, r.graded]), [['resume', 1, 0]]);
+  await jobs.confirmPlan(planCommand(preview, execution.id));
+  const [item] = jobs.plans(roundId)[0].items;
+  assert.equal(item.initialGraded, 0);
+  assert.equal(item.answers, 1);
+  assert.equal((await settled(jobs, item.jobId)).state, 'failed'); // original infrastructure failure remains
+  const report = await executionApi(f).get({ view: 'round-overview', resultId: roundId });
+  assert.equal(report.batches[0].entries[0].report.summary.graded - item.initialGraded, 1);
+  assert.equal(await readFile(join(runRoot, 'entered-37'), 'utf8'), '1');
+});
+
+test('first score interruption protects an unavailable saved prediction through plan and manual resume', async t => {
+  const f = await planFixture(t);
+  const { roundId, batchId, runRoot } = f;
+  await writeFile(join(runRoot, 'exit-before-score'), '');
+  const command = planCommand(await f.plan('B'));
+  await f.jobs.confirmPlan(command);
+  await waitForFile(join(runRoot, 'score-exited'));
+  const execution = f.jobs.executions(batchId)[0].id;
+  const id = readPlan(f.jobs.batchPath(execution)).questions[0].question_id;
+  const question = join(f.jobs.batchPath(execution), 'questions', String(id));
+  const file = join(question, 'answer.json');
+  const prediction = await readFile(file);
+  const calls = () => readFile(join(runRoot, 'entered-' + id), 'utf8');
+  await assert.rejects(access(join(question, 'attempts', '1', 'end.json')));
+  await assert.rejects(access(join(question, 'attempts', '1', 'score', 'results.json')));
+  await rename(file, file + '.held');
+  await rm(join(runRoot, 'exit-before-score'));
+  const jobs = await f.restart();
+  const api = executionApi(f, jobs);
+  const preview = () => api.post({ action: 'preview-plan', strategies: ['B'], roundId, requestId: undefined }, 200);
+  const missing = await preview();
+  assert.deepEqual(missing.rows.map(r => [r.action, r.answers]), [['blocked', 0]]);
+  await api.post({ action: 'confirm-plan', ...planCommand(missing, execution) }, 400);
+  await api.get({ view: 'report', batchId, executionId: execution }, 422);
+  const manual = await api.post({ action: 'resume', batchId, executionId: execution,
+    expectedRevision: jobs.executions(batchId)[0].revision });
+  assert.equal((await settled(jobs, manual.jobId)).state, 'failed');
+  assert.equal(await calls(), '1');
+  assert.deepEqual(await readdir(join(question, 'attempts')), ['1']);
+  await rename(file + '.held', file);
+  const restored = await preview();
+  assert.deepEqual(restored.rows.map(r => [r.action, r.answers, r.awaiting]), [['resume', 0, 1]]);
+  await jobs.confirmPlan(planCommand(restored, execution));
+  assert.equal((await settled(jobs, jobs.plans(roundId)[0].items[0].jobId)).state, 'completed');
+  assert.equal(await calls(), '1');
+  assert.deepEqual(await readFile(file), prediction);
+});
+
+test('confirm-plan HTTP receipt survives worker exit without accepting other commands', async t => {
+  const f = await planFixture(t);
+  const api = executionApi(f);
+  const command = { action: 'confirm-plan', ...planCommand(await f.plan('B')) };
+  const unused = { action: 'confirm-plan', ...planCommand(await f.plan('A')) };
+  await writeFile(join(f.runRoot, 'exit-before-score'), '');
+  const accepted = await api.post(command);
+  await waitForFile(join(f.runRoot, 'score-exited'));
+  if (f.jobs.available) await once(f.jobs.worker, 'exit');
+  assert.equal(f.jobs.available, false);
+  const existing = f.jobs.plans(f.roundId);
+  assert.deepEqual(await api.post(command), accepted);
+  assert.equal((await api.post({ ...unused, requestId: command.requestId }, 409)).code, 'conflict');
+  assert.equal((await api.post(unused, 503)).code, 'evaluation_unavailable');
+  assert.deepEqual(f.jobs.plans(f.roundId), existing);
+  assert.deepEqual(f.jobs.executions(f.batchId).map(e => e.strategy), ['B']);
+  assert.deepEqual(await executionApi(f, await f.restart()).post(command), accepted);
+});
+
+test('queued execution refuses a redirected question directory even when checkpoint contents match', async t => {
+  const f = await planFixture(t);
+  const { jobs, batchId, runRoot, roundId } = f;
+  const b = await prepareStrategy(jobs, batchId, await nativeTicket(f, batchId));
+  const id = readPlan(jobs.batchPath(b.id)).questions[0].question_id;
+  await writeFile(join(runRoot, 'hold-' + id), '');
+  await jobs.confirmPlan(planCommand(await f.plan('A', 'B')));
+  await waitForFile(join(runRoot, 'entered-' + id));
+  const [first, queued] = jobs.plans(roundId)[0].items;
+  const question = join(jobs.batchPath(b.id), 'questions', String(id));
+  const held = join(f.directory, 'original-question');
+  await rename(question, held);
+  await symlink(held, question, 'junction');
+  await writeFile(join(runRoot, 'release-' + id), '');
+  assert.equal((await settled(jobs, first.jobId)).state, 'completed');
+  assert.equal((await settled(jobs, queued.jobId)).state, 'failed');
+  assert.deepEqual(await readdir(join(held, 'attempts')), []);
+  assert.equal(await readFile(join(runRoot, 'entered-' + id), 'utf8'), '1');
+  await rm(question);
+  await rename(held, question);
+  await jobs.confirmPlan(planCommand(await f.plan('B'), b.id));
+  assert.equal((await settled(jobs, jobs.plans(roundId)[0].items[0].jobId)).state, 'completed');
+  assert.equal(await readFile(join(runRoot, 'entered-' + id), 'utf8'), '11');
+});
+
+test('shared round reports project counts without sending historical plan checkpoints through the host', async t => {
+  const f = await planFixture(t);
+  const { jobs, roundId, batchId } = f;
+  await prepareStrategy(jobs, batchId);
+  const preview = await f.plan('A');
+  await jobs.confirmPlan(planCommand(preview));
+  const [item] = jobs.plans(roundId)[0].items;
+  assert.equal((await settled(jobs, item.jobId)).state, 'completed');
+  const db = new DatabaseSync(join(f.runRoot, 'control.sqlite'));
+  const stored = JSON.parse(db.prepare('SELECT input FROM jobs WHERE id=?').get(item.jobId).input);
+  // A large private map must stay out of the host projection and sharing key.
+  stored.schedule.checkpoints.synthetic = 'SENTINEL'.repeat(65536);
+  db.prepare('UPDATE jobs SET input=? WHERE id=?').run(JSON.stringify(stored), item.jobId);
+  db.close();
+  const { BatchReportReader } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
+  const reports = new BatchReportReader();
+  const read = reports.read.bind(reports);
+  const work = new Set();
+  let hostScans = 0;
+  const plans = jobs.plans.bind(jobs);
+  jobs.plans = (...args) => { hostScans++; return plans(...args); };
+  reports.read = (input, ...args) => {
+    assert.equal(Object.hasOwn(input, 'plans'), false);
+    assert.doesNotMatch(JSON.stringify(input), /checkpoints|SENTINEL/);
+    const promise = read(input, ...args);
+    work.add(promise);
+    return promise;
+  };
+  const reader = new EvaluationReader(f.file, jobs, reports);
+  const fetch = async () => {
+    const response = await reader.fetch(new Request('http://localhost/evaluation?view=round-overview&resultId=' + roundId));
+    assert.equal(response.status, 200);
+    const value = await response.json();
+    assert.doesNotMatch(JSON.stringify(value), /checkpoints|SENTINEL|\.sqlite/);
+    return value;
+  };
+  const [a, b] = await Promise.all([fetch(), fetch()]);
+  assert.equal(work.size, 1);
+  assert.equal(hostScans, 0);
+  assert.deepEqual(a, b);
+  assert.deepEqual(a.plans[0].items.map(i => [i.state, i.answers, i.awaiting]), [['completed', 1, 0]]);
+  await fetch();
+  assert.equal(work.size, 2);
+});
+
+test('fixed plan verifies drift at native DSH dispatch without preparing the first call twice', async t => {
+  const f = await fixture(t, true);
+  const a = await prepared(f);
+  await f.jobs.close();
+  const { DshEvaluationModels } = await import('../packages/semantic-plugin/src/evaluation-dsh-models.ts');
+  let prepares = 0, answers = 0;
+  const models = new DshEvaluationModels(() => ({
+    listConfigurableProviders: () => [],
+    async prepareCall() {
+      prepares++;
+      // The fixture's ready execution has no output limit. Change it between
+      // confirmation and dispatch, without providing any upstream transport.
+      return { config: prepares <= 2 ? {} : { maxTokens: 4096 } };
+    },
+  }), () => undefined);
+  const dispatch = models.answer.bind(models);
+  models.answer = (...args) => { answers++; return dispatch(...args); };
+  const jobs = new EvaluationJobs(f.file, f.directory, {
+    dshModels: models, worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
+  });
+  try {
+    await jobs.ready;
+    const preview = await jobs.previewPlan({ roundId: a.batch_id, strategies: ['A'] });
+    assert.equal(preview.rows[0].action, 'start');
+    await jobs.confirmPlan(planCommand(preview));
+    const [item] = jobs.plans(a.batch_id)[0].items;
+    const job = await settled(jobs, item.jobId);
+    assert.equal(job.code, 'runtime_mismatch');
+    assert.equal(answers, 1);
+    assert.equal(prepares, 3);
+    assert.deepEqual(savedPredictionIds(jobs.batchPath(a.id)), []);
+  } finally { await jobs.close(); }
+});
+
+test('execution refuses to publish to an attempt directory changed during answering', async t => {
+  const f = await planFixture(t);
+  const { jobs, runRoot, batchId, roundId } = f;
+  const a = await prepareStrategy(jobs, batchId);
+  const id = readPlan(jobs.batchPath(a.id)).questions[0].question_id;
+  const directory = join(jobs.batchPath(a.id), 'questions', String(id));
+  const path = join(directory, 'attempts', '1');
+  const held = join(f.directory, 'held-attempt');
+  await writeFile(join(runRoot, 'hold-' + id), '');
+  await jobs.confirmPlan(planCommand(await f.plan('A')));
+  await waitForFile(join(runRoot, 'entered-' + id));
+  await rename(path, held);
+  await symlink(held, path, 'junction');
+  await writeFile(join(runRoot, 'release-' + id), '');
+  const [item] = jobs.plans(roundId)[0].items;
+  assert.equal((await settled(jobs, item.jobId)).state, 'failed');
+  assert.deepEqual(await readdir(held), ['start.json']);
+  await assert.rejects(access(join(directory, 'answer.json')));
+  await rm(path);
+  await rename(held, path);
+  assert.equal((await f.plan('A')).rows[0].action, 'resume');
+});
+
+test('managed execution checks the live start, saved prediction and staging directory before publishing scores', async t => {
+  const { registeredFiles } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
+  const { scoreAnswer } = await import('../packages/semantic-eval/src/single.ts');
+  for (const change of ['start', 'receipts', 'receipts-on-error', 'prediction', 'staging', 'removed', 'after-score']) {
+    const f = await fixture(t, true);
+    const a = await prepared(f);
+    const run = f.jobs.batchPath(a.id);
+    const files = registeredFiles({ path: run });
+    const question = join(run, 'questions', '37');
+    const attempt = join(question, 'attempts', '1');
+    const answer = join(question, 'answer.json');
+    let original;
+    const replaceDirectory = async path => {
+      await rename(path, path + '.original');
+      await mkdir(path);
+      await writeFile(join(path, 'other'), '');
+    };
+    let calls = 0;
+    await assert.rejects(runBatch(run, async input => {
+      calls++;
+      if (change === 'start') await rename(join(attempt, 'start.json'), join(attempt, 'held'));
+      if (change.startsWith('receipts')) await rename(join(run, 'predictions'), join(run, 'held'));
+      if (change === 'receipts-on-error') return { status: 'model_error', code: 'RATE_LIMIT', evidence: {} };
+      return fixtureAnswer(input);
+    }, { files, score: async (path, grading, item, submission, verify) => {
+      original = await readFile(answer);
+      if (change === 'prediction') {
+        const different = JSON.parse(original);
+        different.scoring_submission.sql = 'SELECT value + 1 FROM sample';
+        await writeFile(answer, JSON.stringify(different));
+      }
+      if (change === 'staging' || change === 'removed') {
+        const scoring = scoreAnswer(path, grading, item, submission, verify);
+        if (change === 'removed') await rename(path, path + '.original');
+        else await replaceDirectory(path);
+        return scoring;
+      }
+      const result = await scoreAnswer(path, grading, item, submission, verify);
+      if (change === 'after-score') await replaceDirectory(path);
+      return result;
+    } }), undefined, change);
+    assert.equal(calls, 1, change);
+    await assert.rejects(access(join(question, 'score')));
+    if (change === 'start' || change.startsWith('receipts')) {
+      await assert.rejects(access(answer));
+      await assert.rejects(access(join(attempt, 'end.json')));
+    } else {
+      if (change === 'prediction') {
+        assert.throws(() => readBatch(run), /预测/);
+        await writeFile(answer, original);
+      } else if (change === 'removed') await assert.rejects(access(join(attempt, 'score')));
+      else assert.deepEqual(await readdir(join(attempt, 'score')), ['other']);
+      await runBatch(run, () => assert.fail('A saved answer was repeated'), { limit: 1, files });
+      assert.equal(readBatch(run).items[0].state, 'graded');
+    }
+  }
+});
+
+test('unrelated round inputs never enter the selected progress or pause query', async t => {
+  const f = await planFixture(t, undefined, 2);
+  const other = await f.allocate();
+  const previous = await prepareStrategy(f.jobs, other);
+  const db = new DatabaseSync(join(f.runRoot, 'control.sqlite'));
+  db.prepare("INSERT INTO jobs(id,batch_id,action,state,input) VALUES (?,?,'resume','failed','{')").run(randomUUID(), previous.id);
+  db.close();
+  assert.deepEqual(f.jobs.plans(f.roundId), []);
+  const id = readPlan(f.jobs.batchPath(f.batchId)).questions[0].question_id;
+  await writeFile(join(f.runRoot, 'hold-' + id), '');
+  const receipt = await f.jobs.confirmPlan(planCommand(await f.plan('A')));
+  await waitForFile(join(f.runRoot, 'entered-' + id));
+  const api = executionApi(f);
+  const result = await api.get({ view: 'round-overview', resultId: f.roundId });
+  assert.equal(result.plans.length, 1);
+  await api.post({ action: 'pause-plan', ...receipt });
+  await writeFile(join(f.runRoot, 'release-' + id), '');
+  assert.equal((await settled(f.jobs, result.plans[0].items[0].jobId)).state, 'paused');
+});
+
+test('manual and planned resumes refuse a partial restore for saved or already counted questions', async t => {
+  const f = await planFixture(t, undefined, 2);
+  const { jobs, runRoot, batchId } = f;
+  const a = await prepareStrategy(jobs, batchId);
+  const [first, second] = readPlan(jobs.batchPath(a.id)).questions.map(q => q.question_id);
+  await writeFile(join(runRoot, 'failure-' + second), '');
+  await settled(jobs, jobs.change('start', a.id, a.revision, randomUUID()).jobId);
+  await rm(join(runRoot, 'failure-' + second));
+  const run = jobs.batchPath(a.id);
+  const dir = join(run, 'questions', String(first));
+  const api = executionApi(f);
+  const resume = async () => {
+    const receipt = await api.post({ action: 'resume', batchId, executionId: a.id,
+      expectedRevision: jobs.executions(batchId)[0].revision });
+    return settled(jobs, receipt.jobId);
+  };
+  const refuse = async () => {
+    assert.equal((await f.plan('A')).rows[0].action, 'blocked');
+    assert.equal((await resume()).state, 'failed');
+    assert.equal(await readFile(join(runRoot, 'entered-' + first), 'utf8'), '1');
+    assert.equal(await readFile(join(runRoot, 'entered-' + second), 'utf8'), '1');
+  };
+  await rename(join(dir, 'score'), join(dir, 'held'));
+  await refuse();
+  await assert.rejects(access(join(dir, 'score')));
+  await rename(join(dir, 'held'), join(dir, 'score'));
+  const receipt = join(run, 'predictions', first + '.json');
+  await rename(dir, dir + '.original');
+  await mkdir(join(dir, 'attempts'), { recursive: true });
+  await refuse();
+  // Existing new-format stores may predate the extra receipt. The sampled
+  // grade ledger must still prevent re-answering a previously scored question.
+  await rename(receipt, receipt + '.held');
+  await refuse();
+  await rename(receipt + '.held', receipt);
+  await rename(dir, dir + '.empty');
+  await rename(dir + '.original', dir);
+  assert.equal((await resume()).state, 'completed');
+  assert.deepEqual(await readdir(join(dir, 'attempts')), ['1']);
+  assert.equal(await readFile(join(runRoot, 'entered-' + first), 'utf8'), '1');
 });

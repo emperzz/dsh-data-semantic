@@ -22,10 +22,13 @@ export class DshEvaluationModels {
 
   private readonly settings: () => SettingsRuntime | undefined;
 
+  private readonly archiveSession?: (session: AnswerSession) => Promise<void>;
+
   constructor(runtime: () => LlmRuntime | undefined, settings: () => SettingsRuntime | undefined,
-    private readonly archiveSession?: (session: AnswerSession) => Promise<void>) {
+    archiveSession?: (session: AnswerSession) => Promise<void>) {
     this.runtime = runtime;
     this.settings = settings;
+    this.archiveSession = archiveSession;
   }
 
   private fingerprint(llm: LlmRuntime, provider: string) {

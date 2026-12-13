@@ -12,7 +12,8 @@ type Rows = Pick<Report, 'rows' | 'descriptions'>;
 export function reportTotals(report: Rows, basis: ComparisonBasis) {
   function cost(key: keyof Report['rows'][number]['cost']) {
     const values = report.rows.flatMap(row => row.cost[key] ?? []);
-    return { count: values.length, total: values.length ? values.reduce((a, b) => a + b) : null };
+    const total = values.length ? values.reduce((a, b) => a + b) : null;
+    return { count: values.length, total, average: total === null ? null : total / values.length };
   }
   const valid = report.rows.flatMap(row => comparisonScore(row, basis) ?? []);
   return { descriptions: report.descriptions, overall: { numerator: valid.filter(Boolean).length, denominator: valid.length },
@@ -47,8 +48,19 @@ export function compareReports(left: Report, right: Report, basis: ComparisonBas
 // with no pair of reports, but no additional costs or answers for those gaps.
 export function summarizePairs(rows: ReturnType<typeof matchQuestions>, left: Rows, right: Rows, basis: ComparisonBasis, total: number) {
   const counts = { both: 0, leftOnly: 0, rightOnly: 0, neither: 0, unpaired: total - rows.length };
-  for (const row of rows) counts[row.outcome]++;
+  let complete = 0, delta = 0;
+  for (const row of rows) {
+    counts[row.outcome]++;
+    if (row.outcome === 'unpaired') continue;
+    const a = row.left.cost, b = row.right.cost;
+    if (a.input == null || a.output == null || b.input == null || b.output == null) continue;
+    complete++;
+    delta += b.input + b.output - a.input - a.output;
+  }
   const paired = total - counts.unpaired;
+  const net = paired ? counts.rightOnly - counts.leftOnly : null;
+  const difference = paired && paired === complete ? delta : null;
+  const tokens = { complete, difference, perGain: difference !== null && net !== null && net > 0 ? difference / net : null };
   function pairedTotals(key: keyof Report['rows'][number]['cost']) {
     let count = 0, left = 0, right = 0;
     for (const row of rows) {
@@ -62,7 +74,7 @@ export function summarizePairs(rows: ReturnType<typeof matchQuestions>, left: Ro
   }
   const pairedCost = { input: pairedTotals('input'), output: pairedTotals('output'),
     durationMs: pairedTotals('durationMs'), tools: pairedTotals('tools') };
-  return { basis, rows, counts, paired, pairedCost, net: paired ? counts.rightOnly - counts.leftOnly : null,
+  return { basis, rows, counts, paired, pairedCost, net, tokens,
     left: { ...reportTotals(left, basis), correct: counts.both + counts.leftOnly },
     right: { ...reportTotals(right, basis), correct: counts.both + counts.rightOnly } };
 }

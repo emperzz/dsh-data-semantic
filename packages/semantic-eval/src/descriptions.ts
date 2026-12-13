@@ -100,6 +100,29 @@ function sourceFiles(root: string, db: string) {
   });
 }
 
+function descriptionCoverage(material: DescriptionMaterial) {
+  const coverage: Coverage = { databases: [0, material.databases.length], tables: [0, 0], columns: [0, 0] };
+  for (const database of material.databases) {
+    let covered = false;
+    for (const table of database.tables) {
+      const count = table.records.filter(hasDescription).length;
+      coverage.columns[0] += count;
+      coverage.columns[1] += table.columns.length;
+      coverage.tables[1]++;
+      if (count) { coverage.tables[0]++; covered = true; }
+    }
+    if (covered) coverage.databases[0]++;
+  }
+  return coverage;
+}
+
+export function frozenCoverage(root: string, snapshot: SnapshotFingerprint, version: string) {
+  const binding = descriptionBinding(root, snapshot, version);
+  const raw = readFileSync(binding.file);
+  if (digest(raw) !== binding.sha256) throw new Error('原生说明已变化。');
+  return descriptionCoverage(JSON.parse(raw.toString('utf8')));
+}
+
 export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFingerprint) {
   const original = await birdDatabases(dbRoot, []);
   const checked = await fingerprintSnapshot(original);
@@ -108,7 +131,6 @@ export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFing
   const sources: { source: string; sha256: string }[] = [];
   const material: DescriptionMaterial = { databases: [] };
   const diagnostics: Diagnostic[] = [];
-  const coverage: Coverage = { databases: [0, original.databases.length], tables: [0, 0], columns: [0, 0] };
   await withSQLite(async sqlite => {
     sqlite.configure({ kind: 'directory', path: original.db_root });
     for (const { db_id, path, database_id } of original.databases) {
@@ -130,20 +152,13 @@ export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFing
         group.push({ source, bytes });
         files.set(found[0], group);
       }
-      let covered = false;
       for (const table of tables) {
         const group = files.get(table.name);
         if (!group) diagnostics.push({ code: 'missing_file', source: db_id + '/database_description/' + table.name + '.csv' });
         else if (group.length > 1) {
           for (const { source } of group) diagnostics.push({ code: 'duplicate_table', source });
         } else bindRows(table, group[0].source, group[0].bytes, diagnostics);
-        const count = table.records.filter(hasDescription).length;
-        coverage.columns[0] += count;
-        coverage.columns[1] += table.columns.length;
-        coverage.tables[1]++;
-        if (count) { coverage.tables[0]++; covered = true; }
       }
-      if (covered) coverage.databases[0]++;
     }
   });
   function verifySource() {
@@ -153,7 +168,7 @@ export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFing
   }
   verifySource();
   const manifest = { parser, snapshotId, sources, sha256: digest(JSON.stringify(material)) };
-  const preview: DescriptionPreview = { version: digest(JSON.stringify(manifest)), coverage, diagnostics };
+  const preview: DescriptionPreview = { version: digest(JSON.stringify(manifest)), coverage: descriptionCoverage(material), diagnostics };
   return { preview, material, manifest, verifySource };
 }
 

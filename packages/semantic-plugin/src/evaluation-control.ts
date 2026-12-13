@@ -9,7 +9,8 @@ import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.
 import { snapshotCheckLabels } from '../../semantic-eval/src/report.ts';
 import { nativeStrategy, strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
-import type { managedEvaluationConfig } from './evaluation-config.ts';
+import type { EvaluationModel, managedEvaluationConfig } from './evaluation-config.ts';
+import type { PlanTicket } from './evaluation-plan.ts';
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 export const managedBatchPattern = new RegExp('^batch-' + uuidPattern.source.slice(1), 'u');
@@ -42,6 +43,7 @@ export const messages = {
   unknown_option: '未找到所选数据集或模型配置。',
   preview_expired: '预检已过期，请重新预检。',
   preview_stale: '题集、候选库或模型配置已发生变化，请重新预检。',
+  plan_stale: '计划目标、已有成果或运行条件已变化。请重新预检整轮策略。已保存的工作不会重做。',
   sampling_stale: '抽样设置或轮次进度已发生变化，请重新预检。',
   sampling_pending: '上一批题单尚未冻结，请先完成批次准备。',
   sampling_prepare_failed: '抽样批次尚未完整发布。请检查原配置和磁盘，再继续原批次。',
@@ -229,7 +231,7 @@ export class EvaluationControl {
     return { ...this.savePreview(data), planned: data.questionIds.length, candidateDatabases: data.source.files.length };
   }
 
-  savePreview(data: PreviewData | DescriptionTicket) {
+  savePreview(data: PreviewData | DescriptionTicket | PlanTicket) {
     const previewId = randomUUID();
     const now = Date.now();
     const expires = now + 10 * 60 * 1000;
@@ -240,10 +242,16 @@ export class EvaluationControl {
     return { previewId, expiresAt: new Date(expires).toISOString() };
   }
 
-  private storedPreview(id: string): PreviewData | DescriptionTicket {
+  private storedPreview(id: string): PreviewData | DescriptionTicket | PlanTicket {
     const row = this.db.prepare('SELECT * FROM previews WHERE id = ?').get(id) as PreviewRecord | undefined;
     if (!row || row.expires <= Date.now()) throw new EvaluationError('preview_expired', 409);
     return JSON.parse(row.data);
+  }
+
+  planTicket(id: string) {
+    const data = this.storedPreview(id);
+    if (!('kind' in data) || data.kind !== 'round-plan') throw new EvaluationError('invalid_request', 400);
+    return data;
   }
 
   preview(id: string) {
@@ -262,11 +270,16 @@ export class EvaluationControl {
     return data;
   }
 
-  replay(requestId: string, input: string) {
+  receiptId(requestId: string, input: string) {
     const record = this.db.prepare('SELECT input, job_id FROM receipts WHERE id = ?').get(requestId) as Receipt | undefined;
     if (!record) return;
     if (record.input !== input) throw new EvaluationError('conflict', 409);
-    return this.job(record.job_id);
+    return record.job_id;
+  }
+
+  replay(requestId: string, input: string) {
+    const id = this.receiptId(requestId, input);
+    return id ? this.job(id) : undefined;
   }
 
   insertJob(batchId: string, action: EvaluationAction, data: object, requestId: string, input: string, state: JobState = 'queued') {
@@ -275,6 +288,34 @@ export class EvaluationControl {
       .run(id, batchId, action, state, JSON.stringify(data));
     this.db.prepare('INSERT INTO receipts VALUES (?, ?, ?)').run(requestId, input, id);
     return this.job(id)!;
+  }
+
+  // Both entry points call this inside the transaction that reserves the strategy.
+  reserveExecution(batchId: string, strategy: Strategy, original: string, digest: string, model: EvaluationModel,
+    data: object, requestId: string, input: string) {
+    const parent = this.batch(batchId);
+    if (parent?.state !== 'frozen' || parent.frozen_digest !== digest) throw new EvaluationError('unverified_execution');
+    if (this.hasStrategy(batchId, strategy)) throw new EvaluationError('strategy_exists', 409);
+    const id = 'exec-' + randomUUID();
+    const job = this.insertJob(id, 'add-execution', data, requestId, input);
+    this.db.prepare(
+      "INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job) VALUES (?, ?, ?, ?, ?, ?, 'preparing', 1, ?)",
+    ).run(id, '策略 ' + strategy, parent.planned, model.id, model.label, JSON.stringify(model.descriptor), job.id);
+    this.db.prepare('INSERT INTO execution_links(execution_id, batch_id, original, source_digest, strategy) VALUES (?, ?, ?, ?, ?)')
+      .run(id, batchId, original, digest, strategy);
+    return job;
+  }
+
+  pause(active: Pick<JobRecord, 'id' | 'batch_id' | 'state'>, requestId: string, input: string) {
+    const queued = active.state === 'queued';
+    const pause = this.insertJob(active.batch_id, 'pause', {}, requestId, input, queued ? 'completed' : 'running');
+    if (queued) this.updateJob(active.id, 'paused');
+    // A plan may already have a queued start behind an unpublished preparation.
+    // Its preparation settles the execution state after it publishes.
+    if (this.batch(active.batch_id)?.state !== 'preparing') {
+      this.updateBatch(active.batch_id, queued ? 'paused' : 'pause_requested', null, pause.id);
+    }
+    return pause;
   }
 
   claim() {
@@ -286,8 +327,8 @@ export class EvaluationControl {
   }
 
   activeModel(batchId: string) {
-    return this.db.prepare("SELECT * FROM jobs WHERE batch_id = ? AND action IN ('sample-confirm', 'start', 'resume') AND state IN ('queued', 'running')")
-      .get(batchId) as JobRecord | undefined;
+    return this.db.prepare("SELECT id, batch_id, state FROM jobs WHERE batch_id = ? AND action IN ('sample-confirm', 'start', 'resume') AND state IN ('queued', 'running')")
+      .get(batchId) as Pick<JobRecord, 'id' | 'batch_id' | 'state'> | undefined;
   }
 
   activeRegrade(batchId: string) {

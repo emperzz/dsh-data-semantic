@@ -1,5 +1,8 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { mapStrategies } from '../../semantic-eval/src/strategies.ts';
+import type { DatabaseSync } from 'node:sqlite';
+import { messages, type JobRecord } from './evaluation-control.ts';
+import type { RoundPlan } from './evaluation-api.ts';
 import { EvaluationError, type BatchState, type EvaluationControl, type EvaluationPair, type PreviewData, type Strategy } from './evaluation-control.ts';
 
 type RoundSource = Omit<PreviewData, 'sampling'>;
@@ -25,6 +28,34 @@ function shuffle(ids: number[]) {
     [order[end], order[other]] = [order[other], order[end]];
   }
   return order;
+}
+
+// Keep the large private checkpoint map inside SQLite. Reports run this once
+// in the shared report worker. A pause uses its own open write transaction.
+export function readRoundPlans(db: DatabaseSync, roundId: string, planId?: string) {
+  const plans = new Map<string, RoundPlan>();
+  type Row = Pick<JobRecord, 'id' | 'state' | 'reason'> & {
+    batchId: string; executionId: string; strategy: Strategy; createdAt: string; planId: string;
+    planned: number; answers: number; awaiting: number; initialGraded: number;
+  };
+  const rows = db.prepare(`SELECT j.id, j.state, j.reason, j.batch_id AS executionId, e.batch_id AS batchId, e.strategy,
+    json_extract(j.input, '$.schedule.planId') AS planId, json_extract(j.input, '$.schedule.createdAt') AS createdAt,
+    json_extract(j.input, '$.schedule.planned') AS planned, json_extract(j.input, '$.schedule.initialGraded') AS initialGraded,
+    json_array_length(j.input, '$.schedule.answers') AS answers, json_array_length(j.input, '$.schedule.awaiting') AS awaiting
+    FROM jobs j JOIN execution_links e ON e.execution_id = j.batch_id
+    LEFT JOIN sample_batches s ON s.batch_id = e.batch_id
+    WHERE j.action IN ('start','resume')
+      AND CASE WHEN COALESCE(s.round_id, e.batch_id) = ? AND j.input != '{}' THEN
+        json_extract(j.input, '$.schedule.roundId') = ? AND json_extract(j.input, '$.schedule.batchId') = e.batch_id
+        AND json_extract(j.input, '$.schedule.strategy') = e.strategy
+        ${planId ? "AND json_extract(j.input, '$.schedule.planId') = ?" : ''} END
+    ORDER BY j.rowid`)
+    .all(roundId, roundId, ...(planId ? [planId] : [])) as Row[];
+  for (const { id, reason, planId, createdAt, ...item } of rows) {
+    if (!plans.has(planId)) plans.set(planId, { planId, roundId, createdAt, items: [] });
+    plans.get(planId)!.items.push({ ...item, jobId: id, message: reason ? messages[reason] : undefined });
+  }
+  return [...plans.values()].reverse();
 }
 
 export class EvaluationRounds {
@@ -208,10 +239,20 @@ export class EvaluationRounds {
     return { ...allocation, grades };
   }
 
+  gradedIds(executionId: string) {
+    const rows = this.db.prepare('SELECT question_id FROM sample_grades WHERE execution_id = ?')
+      .all(executionId) as { question_id: number }[];
+    return new Set(rows.map(row => row.question_id));
+  }
+
   grade(executionId: string, questionId: number) {
     return this.db.prepare(`INSERT OR IGNORE INTO sample_grades
       SELECT e.execution_id, q.question_id FROM execution_links e JOIN sample_questions q ON q.batch_id = e.batch_id
       WHERE e.execution_id = ? AND q.question_id = ?`).run(executionId, questionId).changes !== 0;
+  }
+
+  plans(roundId: string, planId?: string) {
+    return readRoundPlans(this.db, roundId, planId);
   }
 
   unfinishedExecutions() {

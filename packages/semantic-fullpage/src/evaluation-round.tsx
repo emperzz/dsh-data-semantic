@@ -4,6 +4,7 @@ import { isStrategy, strategies as definitions, strategyIds, type Strategy } fro
 import type { EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { Cost, labels, rate } from './evaluation-comparison.tsx';
 import { states } from './evaluation-controls.tsx';
+import { roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
 import { Conditions, DescriptionSummary } from './evaluation-descriptions.tsx';
 import { inPairFilter, type Segment } from './evaluation-groups.ts';
 import { type Drill, type roundStrategies } from './evaluation-strategies.ts';
@@ -46,6 +47,7 @@ function BatchSide({ batch, id, open }: { batch: Batch; id: Strategy; open: Open
     entry?.batch.controlState ? states[entry.batch.controlState] : batch.questionIds.length ? '未创建执行' : '—';
   return <div>
     <b>{id} · {status}</b>
+    {entry?.batch.executionId && <small title={entry.batch.executionId}>执行 {shortId(entry.batch.executionId)}</small>}
     {entry?.batch.message && <p role="alert" className="sw-error">{entry.batch.message}</p>}
     {summary && <>
       <small>判分 {summary.graded} / {summary.planned} · EX {rate(summary.endToEnd)}</small>
@@ -63,12 +65,12 @@ function BatchBreakdown({ batch, index, filter, open, renderComparison, segment 
   const { gap, leftBatch, rightBatch } = segment;
   const matches = segment.rows.filter(row => inPairFilter(row, filter ?? ''));
   if (filter && !matches.length && !(segment.omitted && (filter === gap || filter === 'unpaired'))) return null;
-  const shortId = parent.batchId.slice(6, 14);
-  return <section className="sw-eval-round-batch" aria-label={'批次 ' + shortId}>
+  return <section className="sw-eval-round-batch" aria-label={'批次 ' + shortId(parent.batchId)}>
     <div className="sw-eval-round-columns">
       <div>
         <h4>第 {index + 1} 批 · {filter !== undefined && '全批 '}{parent.planned} 题</h4>
-        <small>{shortId} · {parent.controlState && states[parent.controlState]}</small>
+        <small title={parent.batchId}>批次 {shortId(parent.batchId)} · {parent.controlState && states[parent.controlState]}</small>
+        {parent.createdAt && <small>{timeLabel(parent.createdAt)}</small>}
         {parent.availability !== 'unavailable' &&
           <button type="button" className="sw-eval-filter" onClick={() => open(parent.batchId, 'overview')}>进入批次总览</button>}
       </div>
@@ -95,7 +97,8 @@ function BatchBreakdown({ batch, index, filter, open, renderComparison, segment 
   </section>;
 }
 
-export function RoundOverview({ round, data, drill, filter, onDrill, panel, segments, onBatch, renderComparison }: {
+export function RoundOverview({ round, data, drill, filter, onDrill, panel, planner, segments, onBatch, renderComparison }: {
+  planner: ReactNode;
   round: EvaluationRoundOverview; data: Round; drill: Drill; filter: string; onDrill: (view: Drill) => void;
   panel: ReactNode; segments: Segment[];
   onBatch: OpenBatch; renderComparison: (report: Segment) => ReactNode;
@@ -109,10 +112,10 @@ export function RoundOverview({ round, data, drill, filter, onDrill, panel, segm
   const category = labels[filter as keyof typeof labels] ?? (filter || '全部题目');
   return <section className="sw-index sw-eval-pairs" aria-label="整轮进度">
     <header>
-      <h3>{fixed ? '全量固定批次 ' + round.resultId.slice(6, 14) : '轮次 ' + round.resultId.slice(-8)} · {round.total} 题 · {batches.length} 批</h3>
-      <p>数据集 {round.datasetLabel} · 模型 {round.modelLabel} · {single ? '策略 ' + drill : '策略 ' + strategyIds.join(' / ')} · 正式成绩按当前 EX 统计</p>
+      <h3 title={round.resultId}>{roundLabel(round.resultId)} · {round.total} 题 · {batches.length} 批</h3>
+      <p>数据集 {round.datasetLabel} · 模型 {round.modelLabel} · {single ? '策略 ' + drill : '策略 ' + strategyIds.join(' / ')}</p>
       <p>已分配 <strong>{round.assigned} / {round.total}</strong> 题 · 已核验冻结 {frozen} 题 · 未分配 {unassigned} 题</p>
-      <small>观察时间 {new Date(round.observedAt).toLocaleString('zh-CN')}</small>
+      <small>{batches[0]?.parent.createdAt && (fixed ? '创建 ' : '首批 ') + timeLabel(batches[0].parent.createdAt) + ' · '}观察时间 {timeLabel(round.observedAt)}</small>
     </header>
     {empty && <p>尚未运行策略，暂无成绩。</p>}
     {drill !== 'overview' && strategyIds.some(id => data[id].unavailable) &&
@@ -124,14 +127,16 @@ export function RoundOverview({ round, data, drill, filter, onDrill, panel, segm
       <button type="button" className="sw-eval-filter" aria-pressed={pairs} onClick={() => onDrill('pairs')}>同题差异</button>
     </nav>}
     {single && !data[drill].rows.length && <p role="alert">所选策略没有可读报告，请刷新或返回整轮总览。</p>}
+    {!single && panel}
     {drill === 'overview' && <>
+      {planner}
+      <h3>各策略正式成绩 · 当前 EX</h3>
       <div className="sw-eval-comparison">
         {strategyIds.map(id => <StrategyCard key={id} id={id} data={data} open={() => onDrill(id)} />)}
       </div>
       <small>选库按已发布评分统计，SQL 仅计选对库且有 EX 的题。用量含重试，各项附记录完整的题数。不可核实的批次或执行不计成绩。</small>
     </>}
     {!single && <>
-      {panel}
       <h3>批次覆盖与效果{pairs && ' · ' + category}</h3>
       {pairs && !segments.some(segment => segment.batchId && (segment.rows.some(row => inPairFilter(row, filter)) ||
         segment.omitted && (!filter || filter === 'unpaired' || segment.gap === filter))) &&

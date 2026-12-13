@@ -9,13 +9,16 @@ import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verif
   type PreviewData, type PreviewInput, type Strategy } from './evaluation-control.ts';
 import { readPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationRounds, type EvaluationSampling } from './evaluation-rounds.ts';
+import { planRequest } from './evaluation-plan.ts';
 
-import type { DshEvaluationModels } from './evaluation-dsh-models.ts';
+import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import type { EvaluationHostRequest } from './evaluation-answer-rpc.ts';
-import type { EvaluationDescriptionPreview } from './evaluation-api.ts';
+import type { EvaluationDescriptionPreview, PlanSelection, PlanConfirmation } from './evaluation-api.ts';
 
 type WorkerOptions = { worker?: URL; sqliteWorker?: URL; dshModels?: Pick<DshEvaluationModels, 'prepare' | 'answer'> };
 type Reads = {
+  'preview-plan': { input: PlanSelection; output: import('./evaluation-api.ts').PlanPreview };
+  'confirm-plan': { input: PlanConfirmation; output: { planId: string; roundId: string } };
   'check-round-model': { input: { modelId: string; expected: PreviewData['model'] }; output: { matched: true } };
   'retry-grades': { input: undefined; output: { pending: boolean } };
   'preview-descriptions': { input: { batchId: string; original: string; strategy: Strategy }; output: EvaluationDescriptionPreview };
@@ -53,7 +56,8 @@ export class EvaluationJobs {
       this.control = new EvaluationControl(root);
       this.rounds = new EvaluationRounds(this.control);
       const worker = new Worker(options.worker ?? new URL('./evaluation-worker.ts', import.meta.url), {
-        workerData: { file, home, root, sqliteWorker: options.sqliteWorker?.href },
+        workerData: { file, home, root, sqliteWorker: options.sqliteWorker?.href,
+          hostBindsDispatch: options.dshModels instanceof DshEvaluationModels },
       });
       this.worker = worker;
       const offline = () => {
@@ -144,6 +148,37 @@ export class EvaluationJobs {
     return this.read('preview-descriptions', { batchId, original, strategy });
   }
   samplePreview(pair: EvaluationPair) { return this.read('sample-preview', pair); }
+  previewPlan(selection: PlanSelection) { return this.read('preview-plan', selection); }
+  async confirmPlan(command: PlanConfirmation) {
+    // Receipts outlive the consumer. Only a new admission needs the worker.
+    const { requestId, roundId, previewId: planId } = command;
+    const accepted = () => this.store().receiptId(requestId, planRequest(command));
+    if (accepted()) return { roundId, planId };
+    try { return await this.read('confirm-plan', command); }
+    catch (error) {
+      if (accepted()) return { roundId, planId };
+      throw error;
+    }
+  }
+  plans(roundId: string) { return this.rounds.plans(roundId); }
+  pausePlan(roundId: string, planId: string, requestId: string) {
+    const control = this.store();
+    const input = JSON.stringify(['pause-plan', roundId, planId]);
+    return control.transaction(() => {
+      if (control.replay(requestId, input)) return { roundId, planId };
+      this.consumer();
+      const [plan] = this.rounds.plans(roundId, planId);
+      if (!plan) throw new EvaluationError('not_found', 404);
+      let paused = 0;
+      for (const item of plan.items) {
+        const active = control.activeModel(item.executionId);
+        if (active?.id !== item.jobId || control.waitingPause(item.executionId)) continue;
+        control.pause(active, paused++ ? crypto.randomUUID() : requestId, input);
+      }
+      if (!paused) throw new EvaluationError('conflict', 409);
+      return { roundId, planId };
+    });
+  }
   async retryGrades() {
     if (this.online && this.pendingGrades) {
       this.pendingGrades = (await this.read('retry-grades', undefined)).pending;
@@ -247,15 +282,7 @@ export class EvaluationJobs {
     const job = control.transaction(() => {
       const existing = control.replay(requestId, input);
       if (existing) return existing;
-      if (control.hasStrategy(batchId, strategy)) throw new EvaluationError('strategy_exists', 409);
-      const id = 'exec-' + crypto.randomUUID();
-      const job = control.insertJob(id, 'add-execution', ticket ?? {}, requestId, input);
-      control.db.prepare(
-        "INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job) VALUES (?, ?, ?, ?, ?, ?, 'preparing', 1, ?)",
-      ).run(id, '策略 ' + strategy, plan.questions.length, model.id, model.label, JSON.stringify(model.descriptor), job.id);
-      control.db.prepare('INSERT INTO execution_links(execution_id, batch_id, original, source_digest, strategy) VALUES (?, ?, ?, ?, ?)')
-        .run(id, batchId, original, planDigest(plan), strategy);
-      return job;
+      return control.reserveExecution(batchId, strategy, original, planDigest(plan), model, ticket ?? {}, requestId, input);
     });
     worker.postMessage({ kind: 'wake' });
     return this.receipt(job);
@@ -276,11 +303,7 @@ export class EvaluationJobs {
       const active = control.activeModel(batchId);
       if (action === 'pause') {
         if (!active || !['queued', 'running'].includes(batch.state)) throw new EvaluationError('conflict', 409);
-        const queued = active.state === 'queued';
-        const pause = control.insertJob(batchId, action, {}, requestId, input, queued ? 'completed' : 'running');
-        if (queued) control.updateJob(active.id, 'paused');
-        control.updateBatch(batchId, queued ? 'paused' : 'pause_requested', null, pause.id);
-        return pause;
+        return control.pause(active, requestId, input);
       }
       const allowed = action === 'start' ? ['ready'] : ['paused', 'interrupted', 'blocked', 'completed_with_failures'];
       if (active || (!retryPreparation && !allowed.includes(batch.state)) || !batch.retryable) throw new EvaluationError('conflict', 409);

@@ -144,8 +144,8 @@ test('A/B compares six planned rows by ID with independent coverage, costs, vers
   assert.deepEqual(comparison.right.overall, { numerator: 2, denominator: 4 });
   assert.deepEqual(comparison.rows[0].left.cost, { input: 10, output: 7, tools: 3, durationMs: 50 });
   assert.equal(comparison.rows[1].left.cost.input, undefined);
-  assert.deepEqual(comparison.left.cost.output, { total: 35, count: 5 });
-  assert.deepEqual(comparison.right.cost.tools, { total: 15, count: 5 });
+  assert.deepEqual(comparison.left.cost.output, { total: 35, count: 5, average: 7 });
+  assert.deepEqual(comparison.right.cost.tools, { total: 15, count: 5, average: 3 });
   const projected = report([1, 1, 0, 0, 1, 1], (result, index) => {
     if (!index) result.bird_ex = 0;
   });

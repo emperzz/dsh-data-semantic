@@ -70,7 +70,13 @@
 .sw-eval-pairs > .sw-eval-comparison { margin: 0; }
 .sw-eval-pairs > .sw-eval-action-bar { border-top: 1px solid var(--sw-border); padding-top: 12px; }
 .sw-eval-state { color: var(--sw-accent); font-size: .875rem; }
-.sw-eval-pair-summary { display: grid; gap: 4px; padding: 12px; background: var(--sw-bg); border-radius: var(--sw-radius-sm); }
+.sw-eval-pair-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 14px 16px;
+  background: var(--sw-bg); border-inline-start: 3px solid var(--sw-accent); border-radius: var(--sw-radius-sm); }
+.sw-eval-pair-summary > strong { font-size: clamp(1rem, 2vw, 1.35rem); overflow-wrap: anywhere; }
+.sw-eval-pair-summary span { display: inline-block; max-width: 100%; }
+.sw-eval-incremental[open] { display: grid; gap: 6px; }
+.sw-eval-side .sw-eval-table th:first-child { width: 28%; }
+.sw-eval-pairs > header h3 { overflow-wrap: anywhere; }
 .sw-eval-pairs small { color: var(--sw-muted); }
 .sw-eval-pairs > *, .sw-eval-comparison > section { min-width: 0; }
 .sw-eval-pairs summary { cursor: pointer; color: var(--sw-accent); }
@@ -145,4 +151,19 @@
   .sw-eval-metric strong { font-size: 1.15rem; }
   .sw-eval-metric h3 { font-size: 0.8rem; }
   .sw-eval-table :is(td, th) { padding-inline: 3px; }
+}
+
+.sw-eval-planner, .sw-eval-plan-progress[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.sw-eval-planner { border-block: 1px solid var(--sw-border); padding-block: 12px; container-type: inline-size; }
+.sw-eval-planner label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.sw-eval-planner input { accent-color: var(--sw-accent); }
+.sw-eval-plan-row { display: grid; grid-template-columns: 1.2fr 1.4fr 1fr 1fr; align-items: center; gap: 6px 12px;
+  padding: 10px 4px; border-top: 1px solid var(--sw-border); font-size: .875rem; overflow-wrap: anywhere; }
+.sw-eval-plan-row small { grid-column: 1 / -1; }
+.sw-eval-plan-progress progress { width: 100%; accent-color: var(--sw-accent); }
+@container (max-width: 46rem) {
+  .sw-eval-plan-row { grid-template-columns: 1fr 1fr; }
+}
+@container (max-width: 24rem) {
+  .sw-eval-plan-row { grid-template-columns: minmax(0, 1fr); }
 }
