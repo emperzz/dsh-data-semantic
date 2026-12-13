@@ -5,7 +5,8 @@ import { Worker } from 'node:worker_threads';
 import { batchSnapshotDirectory, checkedDescriptions, datasetDigest, executionIssue, planDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
   type BatchFiles } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
-import { answerContract, canonicalModel, matchesModelReference, nativePrompt, nativePromptVersion } from '../../semantic-eval/src/model-gateway.ts';
+import { canonicalModel, matchesModelReference, strategyPrompt } from '../../semantic-eval/src/model-gateway.ts';
+import { comparisonPair, isStrategy, nativeStrategy, needsDescriptions, strategyIds } from '../../semantic-eval/src/strategies.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
 import { compareReports, type ComparisonBasis, descriptionTrace, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
@@ -52,7 +53,7 @@ function query(request: Request): View | undefined {
   if (kind === 'result' || kind === 'result-regrade') {
     const id = params.get('resultId');
     const strategy = params.get('strategy') ?? undefined;
-    if (strategy !== undefined && strategy !== 'A' && strategy !== 'B') return;
+    if (strategy !== undefined && !isStrategy(strategy)) return;
     if (id && params.size === (strategy ? 3 : 2) && (uuidPattern.test(id) || executionPattern.test(id))) {
       return { kind, id, strategy };
     }
@@ -113,7 +114,9 @@ function checkBatchRoot(entry: BatchLocation) {
   checkParents(root, parse(root).root);
   const identity = pathType(root, true);
   if (entry.identity && !sameFile(identity, entry.identity)) throw new Error('Batch replaced');
-  entry.identity ??= identity;
+  // Only these fields identify the directory. A changing access time must not
+  // split overlapping reads of the same verified parent into separate workers.
+  entry.identity ??= { dev: identity.dev, ino: identity.ino };
 }
 
 export function registeredFiles(entry: BatchLocation, onRead?: (file: Stats) => void): BatchFiles {
@@ -167,12 +170,23 @@ function frozenPlan(parent: Entry) {
   }
 }
 
-const resultStatuses = new Set([
-  'correct', 'missing_submission', 'invalid_submission', 'abstained', 'unknown_database', 'wrong_database', 'result_mismatch',
-  'prediction_sql_error', 'reference_sql_error', 'timeout', 'resource_limit', 'infrastructure_error',
-]);
+// Validate the formal result as a unit. The original comparison can already
+// have finished when the subsequent column projection fails.
+function consistentResult(result: NonNullable<Item['result']>) {
+  switch (result.status) {
+    case 'correct': return result.ex === 1;
+    case 'missing_submission': case 'invalid_submission': case 'abstained':
+    case 'unknown_database': case 'wrong_database': case 'result_mismatch': return result.ex === 0;
+    case 'prediction_sql_error': return result.stage === 'prediction' && result.ex === 0;
+    case 'reference_sql_error': return result.stage === 'reference' && result.ex === null;
+    case 'infrastructure_error': return result.stage === 'infrastructure' && result.ex === null;
+    case 'timeout': case 'resource_limit':
+      return Object.hasOwn(publicStageLabels, result.stage) && result.ex === (result.stage === 'prediction' ? 0 : null);
+    default: return false;
+  }
+}
 function checkResult(result: Item['result'], question: Plan['questions'][number]) {
-  if (result && (!resultStatuses.has(result.status) || ![0, 1, null].includes(result.ex) ||
+  if (result && (!consistentResult(result) ||
       (result.bird_ex !== undefined && ![0, 1, null].includes(result.bird_ex)) ||
       result.target_db_id !== question.db_id || ('stage' in result && !Object.hasOwn(publicStageLabels, result.stage)))) {
     throw new Error('Invalid result');
@@ -294,12 +308,12 @@ type ConditionInput = Pick<Extract<Plan, { image: unknown }>, 'image' | 'model' 
 function conditions(plan: Plan | ConditionInput): ExecutionConditions {
   if (!plan.execution) return {};
   const redact = textProjection([plan.source.dataset, plan.source.databases], [plan.model]);
-  const contract = typeof plan.prompt.version === 'string' && answerContract(plan.prompt.version);
-  const known = contract && contract.prompt === plan.prompt.text;
+  const contract = strategyPrompt(plan.execution.strategy);
+  const known = contract.version === plan.prompt.version && contract.text === plan.prompt.text;
   const fields: ExecutionConditions = {
     strategy: plan.execution.strategy, materialVersion: plan.execution.material_version,
     image: typeof plan.image.id === 'string' && /^sha256:[a-f0-9]{64}$/u.test(plan.image.id) ? plan.image.id : undefined,
-    promptVersion: known ? plan.prompt.version : undefined, prompt: known ? contract.prompt : undefined,
+    promptVersion: known ? plan.prompt.version : undefined, prompt: known ? contract.text : undefined,
     scorer: scorer.version === plan.scorer.version ? plan.scorer.version : undefined,
   };
   try {
@@ -313,10 +327,10 @@ function conditions(plan: Plan | ConditionInput): ExecutionConditions {
   } catch { return fields; }
 }
 
-export function descriptionConditions(plan: Plan, model: Plan['model'], image: { id: string; tag: string }, version: string): ExecutionConditions {
+export function descriptionConditions(plan: Plan, model: Plan['model'], image: { id: string; tag: string }, version: string, strategy: Strategy): ExecutionConditions {
   return conditions({ source: plan.source, image, model, scorer,
-    execution: { strategy: 'B', material_version: version },
-    prompt: { version: nativePromptVersion, text: nativePrompt } });
+    execution: { strategy, material_version: version },
+    prompt: strategyPrompt(strategy) });
 }
 
 function metadata(entry: Entry, plan?: Plan): EvaluationBatch {
@@ -344,7 +358,7 @@ function operationError(error: unknown) {
 }
 
 type ReportSide = { location: BatchLocation; batch: EvaluationBatch; canRegrade: boolean };
-type OverviewInput = { sides: ReportSide[]; options: Omit<EvaluationOverview, 'observedAt' | 'entries'> };
+type OverviewInput = { sides: ReportSide[]; parent: Entry; options: Omit<EvaluationOverview, 'observedAt' | 'entries'> };
 type RoundBatch = { parent: Entry; sides: ReportSide[] };
 type RoundInput = { resultId: string; batches: RoundBatch[]; allocation?: ReturnType<EvaluationJobs['allocation']> };
 type CatalogInput = {
@@ -576,18 +590,16 @@ function readRoundOverview({ resultId, batches, allocation }: RoundInput): Evalu
     batches: results, observedAt: new Date().toISOString() };
 }
 
-function overviewEntries(sides: ReportSide[], parent?: Plan, grades?: Map<string, Set<number>>) {
+function overviewEntries(sides: ReportSide[], parent: Plan, grades?: Map<string, Set<number>>) {
   return sides.map(side => {
     const { batch } = side;
     if (batch.controlState === 'preparing' || batch.controlState === 'prepare_failed') return { batch };
     try {
       const { plan, report } = reportSide(side);
-      if (parent) {
-        const expected = grades?.get(batch.executionId!);
-        verifyExecutionSource(parent, plan);
-        if (report.rows.some(row => expected?.has(row.questionId) && row.state !== 'graded')) {
-          throw new EvaluationError('unverified_execution');
-        }
+      verifyExecutionSource(parent, plan);
+      const expected = grades?.get(batch.executionId!);
+      if (expected && report.rows.some(row => expected.has(row.questionId) && row.state !== 'graded')) {
+        throw new EvaluationError('unverified_execution');
       }
       return { batch, report };
     } catch (error) {
@@ -621,7 +633,7 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
       return { body: JSON.stringify(overview), invalidated };
     }
     if ('sides' in input) {
-      const entries = overviewEntries(input.sides);
+      const entries = overviewEntries(input.sides, frozenPlan(input.parent));
       return { body: JSON.stringify({ ...input.options, entries, observedAt: new Date().toISOString() } satisfies EvaluationOverview) };
     }
     const { batch, compare, basis } = input;
@@ -629,7 +641,7 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
     if (compare && basis) {
       const right = reportSide(compare);
       if (batch.batchId !== compare.batch.batchId || plan.execution.source_digest !== right.plan.execution.source_digest ||
-          plan.execution.strategy !== 'A' || right.plan.execution.strategy !== 'B') throw new Error('执行来源不一致。');
+          plan.execution.strategy !== comparisonPair.left || right.plan.execution.strategy !== comparisonPair.right) throw new Error('执行来源不一致。');
       return { body: JSON.stringify({ ...compareReports(report, right.report, basis),
         leftBatch: batch, rightBatch: compare.batch,
       } satisfies EvaluationComparison) };
@@ -733,8 +745,7 @@ export class EvaluationReader {
         if (!issue && !this.jobs?.available) issue = messages.evaluation_unavailable;
         if (!issue && !this.jobs?.executionModel(plan)) issue = messages.execution_model;
         if (!issue && this.jobs) {
-          if (!this.jobs.hasStrategy(parent.id, 'A')) availableStrategies.push('A');
-          if (!this.jobs.hasStrategy(parent.id, 'B')) availableStrategies.push('B');
+          for (const id of strategyIds) if (!this.jobs.hasStrategy(parent.id, id)) availableStrategies.push(id);
         }
       } catch { issue = unavailable; }
     }
@@ -934,10 +945,13 @@ export class EvaluationReader {
           return response(this.backend().setBatchSize({ datasetId, modelId }, batchSize));
         }
       }
-      if (action === 'preview-descriptions' && fields('action', 'batchId') && typeof batchId === 'string' && managedBatchPattern.test(batchId)) {
+      if (action === 'preview-descriptions' && typeof batchId === 'string' && managedBatchPattern.test(batchId)) {
+        const strategy = fields('action', 'batchId') ? nativeStrategy :
+          fields('action', 'batchId', 'strategy') ? body.strategy : undefined;
+        if (!isStrategy(strategy) || !needsDescriptions(strategy)) throw new EvaluationError('invalid_request', 400);
         const parent = this.managedEntries().find(entry => entry.id === batchId);
         if (!parent) throw new EvaluationError('not_found', 404);
-        return response(await this.backend().previewDescriptions(batchId, parent.path));
+        return response(await this.backend().previewDescriptions(batchId, parent.path, strategy));
       }
       if (typeof requestId !== 'string' || !uuidPattern.test(requestId)) throw new EvaluationError('invalid_request', 400);
       if ((action === 'create' || action === 'sample-confirm') && fields('action', 'previewId', 'requestId') &&
@@ -950,10 +964,13 @@ export class EvaluationReader {
       if (typeof batchId === 'string' && managedBatchPattern.test(batchId)) {
         const parent = this.managedEntries().find(entry => entry.id === batchId);
         if (!parent) throw new EvaluationError('not_found', 404);
-        const native = body.strategy === 'B' && typeof previewId === 'string' && uuidPattern.test(previewId) &&
-          fields('action', 'batchId', 'requestId', 'strategy', 'previewId');
-        const basic = body.strategy === 'A' && fields('action', 'batchId', 'requestId', 'strategy');
-        if (action === 'add-execution' && (native || basic)) {
+        if (action === 'add-execution' && isStrategy(body.strategy)) {
+          const strategy = body.strategy;
+          const keys = ['action', 'batchId', 'requestId', 'strategy'];
+          const selection = needsDescriptions(strategy)
+            ? fields(...keys, 'previewId') && typeof previewId === 'string' && uuidPattern.test(previewId) && { strategy, previewId }
+            : fields(...keys) && { strategy };
+          if (!selection) throw new EvaluationError('invalid_request', 400);
           const jobs = this.backend();
           await jobs.ready;
           return response(await jobs.addExecution(batchId, requestId, () => {
@@ -961,7 +978,7 @@ export class EvaluationReader {
               const plan = checkedPlan(parent, registeredFiles(parent));
               return { plan, original: realpathSync.native(parent.path) };
             } catch { throw new EvaluationError('batch_unavailable'); }
-          }, native ? { strategy: 'B', previewId } : { strategy: 'A' }), 202);
+          }, selection), 202);
         }
         const extra = Object.hasOwn(body, 'executionId') ? ['executionId'] : [];
         if (extra.length && (typeof body.executionId !== 'string' ||
@@ -1075,7 +1092,7 @@ export class EvaluationReader {
       const options = this.executionOptions(parent, plan);
       const sides = this.executions(parent, true).map(entry => this.reportInput(entry));
       if (!sides.length) return response({ ...options, entries: [], observedAt: new Date().toISOString() } satisfies EvaluationOverview);
-      return this.report({ options, sides });
+      return this.report({ parent, options, sides });
     }
     if (view.kind === 'compare') {
       const options = this.executions(parent);

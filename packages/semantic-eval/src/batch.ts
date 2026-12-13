@@ -4,7 +4,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
 import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
-import { answerContract, canonicalModel, nativePrompt, nativePromptVersion, prompt, promptVersion, type DshModelDescriptor } from './model-gateway.ts';
+import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
+import { isStrategy, needsDescriptions, type Strategy, type StrategyBinding } from './strategies.ts';
 import { descriptionBinding } from './descriptions.ts';
 import { scoreRun, scorer, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
@@ -29,8 +30,7 @@ type RunPlan = BatchInputs & {
   image: Image;
   prompt: { version: string; text: string };
   scorer: typeof scorer;
-  execution: { batch_id: string; id: string; original_run: string; source_digest: string } &
-    ({ strategy: 'A'; material_version: null } | { strategy: 'B'; material_version: string });
+  execution: { batch_id: string; id: string; original_run: string; source_digest: string } & StrategyBinding;
 };
 type Plan = RunPlan | (BatchInputs & { kind: 'batch'; execution?: never });
 type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
@@ -165,23 +165,31 @@ export function planDigest(plan: Plan) {
   return datasetDigest(JSON.stringify(plan));
 }
 
+function strategyBinding(strategy: unknown, version: unknown): StrategyBinding | undefined {
+  if (!isStrategy(strategy)) return;
+  if (needsDescriptions(strategy)) return validSnapshotVersion(version) ? { strategy, material_version: version } : undefined;
+  if (version === null) return { strategy, material_version: null };
+}
+
 export function executionIssue(plan: Plan) {
   if (!plan.source.dataset || !plan.source.databases) return '原题集或数据库来源记录缺失。';
   if (!plan.questions.every(q => q.question.trim() && plan.snapshot.some(row => row.db_id === q.db_id))) return '题干或目标库映射缺失。';
   try { canonicalModel(plan.model); } catch { return '无法核实 DSH 模型与调用设置。'; }
   if (plan.kind === 'batch') return;
   if (typeof plan.image.tag !== 'string' || !plan.image.tag || typeof plan.image.id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(plan.image.id)) return '答题镜像身份缺失。';
-  const contract = answerContract(plan.prompt.version);
-  const native = plan.execution.strategy === 'B';
-  if (typeof plan.prompt.version !== 'string' || !plan.prompt.version || !contract || contract.prompt !== plan.prompt.text ||
-      native !== (plan.prompt.version === nativePromptVersion)) return native ? '无法核实策略 B 的答题指令。' : '无法核实策略 A 的答题指令。';
+  const { strategy, material_version } = plan.execution;
+  if (!strategyBinding(strategy, material_version)) return '策略或绑定资料无效。';
+  const expected = strategyPrompt(strategy);
+  if (plan.prompt.version !== expected.version || plan.prompt.text !== expected.text) return '无法核实策略 ' + strategy + ' 的答题指令。';
   if (JSON.stringify(plan.scorer) !== JSON.stringify(scorer)) return '评分契约缺失或版本不受支持。';
 }
 
-export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, materialVersion }: {
+export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, strategy, materialVersion }: {
   run: string; original: string; batchId: string; sourceDigest: string; model: DshModelDescriptor; image: Image;
-  files?: BatchFiles; beforePublish?: (plan: Plan) => void | Promise<void>; materialVersion?: string;
+  files?: BatchFiles; beforePublish?: (plan: Plan) => void | Promise<void>; strategy: Strategy; materialVersion?: string;
 }) {
+  const binding = strategyBinding(strategy, materialVersion ?? null);
+  if (!binding) throw new BatchExecutionError('runtime_mismatch', '策略或绑定资料无效。');
   original = realpathSync.native(original);
   const source = readPlan(original, files);
   if (source.kind !== 'batch' || basename(original) !== batchId || dirname(original) !== dirname(run) ||
@@ -192,13 +200,12 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
     throw new BatchExecutionError('round_model_mismatch', '执行模型与抽样轮次的模型配置不符。');
   }
   const { verifyStable } = await checkedSnapshot(original, source);
-  const native = materialVersion !== undefined;
   const { kind: _kind, ...inputs } = source;
   const plan: RunPlan = {
     ...inputs, created_at: new Date().toISOString(), model: canonicalModel(model), image,
-    prompt: native ? { version: nativePromptVersion, text: nativePrompt } : { version: promptVersion, text: prompt }, scorer,
+    prompt: strategyPrompt(strategy), scorer,
     execution: { batch_id: batchId, id: basename(run), original_run: original, source_digest: sourceDigest,
-      ...(native ? { strategy: 'B', material_version: materialVersion } : { strategy: 'A', material_version: null }) },
+      ...binding },
   };
   checkedDescriptions(run, plan);
   if (executionIssue(plan)) throw new BatchExecutionError('runtime_mismatch', '新增执行的运行契约无效。');
@@ -241,8 +248,7 @@ export function readPlan(run: string, files = batchFiles): Plan {
         !isRecord(execution) || execution.id !== basename(run) || typeof execution.batch_id !== 'string' ||
         typeof execution.original_run !== 'string' || basename(execution.original_run) !== execution.batch_id ||
         dirname(execution.original_run) !== dirname(resolve(run)) || !validSnapshotVersion(execution.source_digest) ||
-        !(execution.strategy === 'A' && execution.material_version === null ||
-          execution.strategy === 'B' && validSnapshotVersion(execution.material_version))) {
+        !strategyBinding(execution.strategy, execution.material_version)) {
       throw new Error('仅支持冻结批次及其独立策略执行。');
     }
   }
@@ -310,9 +316,9 @@ async function checkedSnapshot(run: string, plan: Plan) {
 }
 
 export function checkedDescriptions(run: string, plan: Plan) {
-  if (plan.execution?.strategy !== 'B') return;
+  if (!plan.execution || !needsDescriptions(plan.execution.strategy)) return;
   try {
-    if (basename(dirname(run)) !== 'batches') throw new Error('B 执行目录无效。');
+    if (basename(dirname(run)) !== 'batches' || !plan.execution.material_version) throw new Error('原生说明绑定无效。');
     return descriptionBinding(dirname(dirname(run)), plan.snapshot, plan.execution.material_version);
   } catch (error) {
     throw new BatchExecutionError('material_mismatch', '执行绑定的原生说明缺失或已损坏。', error);

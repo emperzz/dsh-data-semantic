@@ -1,8 +1,10 @@
 import { Fragment, type ReactNode } from 'react';
 import { reportTotals, comparisonScore, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview } from '../../semantic-plugin/src/evaluation-api.ts';
-import { AccessLabel, Conditions, DescriptionSummary } from './evaluation-descriptions.tsx';
-import { batchStrategies, inPairFilter, reasonCounts, unpairedReason, type Drill } from './evaluation-strategies.ts';
+import { AccessLabel, DescriptionSummary } from './evaluation-descriptions.tsx';
+import { comparisonPair, strategies as definitions, strategyIds, type Strategy as StrategyId } from '../../semantic-eval/src/strategies.ts';
+import { type batchStrategies, type Drill } from './evaluation-strategies.ts';
+import { dimensions, inPairFilter, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { states } from './evaluation-controls.tsx';
 
 export function ExecutionSelect({ label, executions, value, onChange }: {
@@ -21,8 +23,8 @@ export function ExecutionSelect({ label, executions, value, onChange }: {
   </label>;
 }
 
-export const names = { A: '基础工具', B: '可查原生说明' };
-export const labels = { rightOnly: '仅 B 对', leftOnly: '仅 A 对', both: '双方都对', neither: '双方都错', unpaired: '不可比' };
+const { left: baseline, right: candidate } = comparisonPair;
+export const labels = { rightOnly: '仅 ' + candidate + ' 对', leftOnly: '仅 ' + baseline + ' 对', both: '双方都对', neither: '双方都错', unpaired: '不可比' };
 const metrics = { input: '输入 token', output: '输出 token', durationMs: '耗时（毫秒）', tools: '工具调用' };
 const costKeys = Object.keys(metrics) as (keyof typeof metrics)[];
 const ratio = (n: number, d: number) => !d ? '—' : (100 * n / d).toFixed(1) + '%';
@@ -36,7 +38,7 @@ export function Cost({ cost }: { cost: ReturnType<typeof reportTotals>['cost'] }
 }
 
 function Strategy({ id, entry, planned, open }: {
-  id: 'A' | 'B'; entry?: Entry; planned?: number; open: () => void;
+  id: StrategyId; entry?: Entry; planned?: number; open: () => void;
 }) {
   const batch = entry?.batch, report = entry?.report;
   const summary = report?.summary;
@@ -44,7 +46,7 @@ function Strategy({ id, entry, planned, open }: {
   const cost = report && reportTotals(report, 'current').cost;
   return <section className="sw-eval-side" aria-label={'策略 ' + id}>
     <header className="sw-eval-action-bar">
-      <h4>{id} · {names[id]}</h4>
+      <h4>{id} · {definitions[id].name}</h4>
       <span className="sw-eval-state">{status}</span>
     </header>
     <small>{batch ? '执行 ' + batch.executionId?.slice(5, 13) + ' · ' + (batch.conditions?.model ?? batch.modelLabel ?? '模型未知') : '暂无成绩'}
@@ -72,27 +74,90 @@ function Strategy({ id, entry, planned, open }: {
   </section>;
 }
 
-export function Pairs({ report, filter, onFilter, onBasis, drilling, reasons = reasonCounts(report.rows), children }: {
-  report: Omit<EvaluationComparison, 'leftBatch' | 'rightBatch'>; filter: string; onFilter: (filter: string) => void;
-  onBasis: (basis: ComparisonBasis) => void; drilling: boolean; reasons?: Map<string, number>; children?: ReactNode;
+type Groups = ReturnType<typeof groupAnalysis>;
+const signed = (value: number | null) => value === null ? '—' : (value > 0 ? '+' : '') + value.toLocaleString('zh-CN');
+const difference = ({ left, right }: EvaluationComparison['pairedCost']['input']) =>
+  signed(left === null || right === null ? null : right - left);
+const change = ({ net, paired }: Analysis['comparison']) =>
+  net === null ? '—' : (net > 0 ? '+' : '') + (100 * net / paired).toFixed(1);
+
+function GroupTable({ groups, selection, onSelect }: {
+  groups: Groups; selection: GroupSelection; onSelect: (selection: GroupSelection, filter?: string) => void;
 }) {
+  const metric = selection.metric ?? 'input';
+  return <section className="sw-eval-groups" aria-label="分组对照">
+    <div className="sw-eval-action-bar">
+      <div><h4>按{selection.dimension && dimensions[selection.dimension]}分组 · {groups.length} 组</h4>
+        <small>点击组名或题数查看明细。成本变化只计双方都对且该项记录齐全的题。</small></div>
+      <label className="sw-field">分组成本
+        <select aria-label="分组成本" value={metric} onChange={event => onSelect({ ...selection, metric: event.target.value as typeof metric })}>
+          {costKeys.map(key => <option key={key} value={key}>{metrics[key]}</option>)}
+        </select>
+      </label>
+    </div>
+    <div className="sw-eval-group-row" aria-hidden="true">
+      <span>分组</span><span>可比 / 总数</span><span>改善 · {labels.rightOnly}</span><span>退化 · {labels.leftOnly}</span>
+      <span>净变化（百分点）</span><span>不可比</span><span>成本变化 / 样本</span>
+    </div>
+    {groups.map(({ key, label, comparison }) => {
+      const { counts, paired, pairedCost, left, right } = comparison;
+      const select = (filter = '') => onSelect({ ...selection, key }, filter);
+      const link = (filter: 'rightOnly' | 'leftOnly' | 'unpaired') => counts[filter] ?
+        <button type="button" className="sw-eval-group-link" onClick={() => select(filter)}
+          aria-label={label + ' · ' + labels[filter] + ' ' + counts[filter]}>{counts[filter]}</button> : 0;
+      return <div key={key} className="sw-eval-group-row" role="group" aria-label={label}>
+        <button type="button" className="sw-eval-group-link" onClick={() => select()}>{label}</button>
+        <span><small>可比 / 总数</small>{paired} / {paired + counts.unpaired}
+          <small className="sw-eval-group-scores">{paired ? baseline + ' 对 ' + left.correct + ' · ' + candidate + ' 对 ' + right.correct : '无可比题'}</small></span>
+        <span><small>改善</small>{link('rightOnly')}</span>
+        <span><small>退化</small>{link('leftOnly')}</span>
+        <span><small>净变化（百分点）</small><b>{change(comparison)}</b></span>
+        <span><small>不可比</small>{link('unpaired')}</span>
+        <span><small>{metrics[metric]}变化</small>{difference(pairedCost[metric])} / {pairedCost[metric].count} 题</span>
+      </div>;
+    })}
+  </section>;
+}
+
+export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, onBasis, drilling, children }: {
+  scope: Analysis; groups: Groups; selection: GroupSelection; onSelect: (selection: GroupSelection, filter?: string) => void;
+  filter: string; onFilter: (filter: string) => void; onBasis: (basis: ComparisonBasis) => void;
+  drilling: boolean; children?: ReactNode;
+}) {
+  const { comparison: report, reasons } = scope;
   const { counts, paired, left, right, net, basis } = report;
   const total = paired + counts.unpaired;
-  const delta = net === null ? '—' : (net > 0 ? '+' : '') + (100 * net / paired).toFixed(1) + ' 个百分点';
+  const delta = change(report) + (net === null ? '' : ' 个百分点');
+  const selected = groups.find(group => group.key === selection.key);
   return <>
     <div className="sw-eval-action-bar">
-      <h3>同题差异 · B 相对 A</h3>
-      <label className="sw-field">配对口径<select value={basis}
-        onChange={event => onBasis(event.target.value === 'bird' ? 'bird' : 'current')}>
-        <option value="current">当前 EX（同版本）</option><option value="bird">原版 BIRD EX</option>
-      </select></label>
+      <h3>同题差异 · {candidate} 相对 {baseline}</h3>
+      <div className="sw-eval-actions">
+        <label className="sw-field">配对口径<select value={basis}
+          onChange={event => onBasis(event.target.value === 'bird' ? 'bird' : 'current')}>
+          <option value="current">当前 EX（同版本）</option><option value="bird">原版 BIRD EX</option>
+        </select></label>
+        <label className="sw-field">分组分析<select aria-label="分组分析" value={selection.dimension}
+          onChange={event => onSelect({ dimension: event.target.value as GroupSelection['dimension'] })}>
+          <option value="">不分组</option>
+          {Object.entries(dimensions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>
+      </div>
     </div>
+    {selection.key && <div className="sw-eval-actions">
+      <button type="button" className="sw-eval-filter" onClick={() => onSelect({ ...selection, key: undefined })}>返回分组</button>
+      <strong>{selection.dimension && dimensions[selection.dimension]} · {selected?.label ?? '该组已无匹配题目'}</strong>
+    </div>}
     <div className="sw-eval-pair-summary">
       <strong>可比 {paired} / {total} 题 · 净变化 {delta}</strong>
-      <p>可比题正确率　A {rate({ numerator: left.correct, denominator: paired })} · B {rate({ numerator: right.correct, denominator: paired })}</p>
-      <p>各自有效题正确率　A {rate(left.overall)} · B {rate(right.overall)}</p>
-      <small>净变化 =（仅 B 对 − 仅 A 对）/ 同口径可比题数{net !== null && ' · ' + net + ' / ' + paired}</small>
+      <p>可比题正确率　{baseline} {rate({ numerator: left.correct, denominator: paired })} · {candidate} {rate({ numerator: right.correct, denominator: paired })}</p>
+      <p>各自有效题正确率　{baseline} {rate(left.overall)} · {candidate} {rate(right.overall)}</p>
+      <small>净变化 =（{labels.rightOnly} − {labels.leftOnly}）/ 同口径可比题数{net !== null && ' · ' + net + ' / ' + paired}</small>
     </div>
+    {selection.dimension === 'access' && <small>按原生说明实际送达情况分组。题目和运行条件可能不同，组间差异不能说明查阅带来的收益。</small>}
+    {(selection.dimension === 'left' || selection.dimension === 'right') &&
+      <small>分组依据是该策略的当前正式判定和运行状态，切换原版 EX 只改变同题比较。</small>}
+    {selection.dimension && !selection.key && <GroupTable groups={groups} selection={selection} onSelect={onSelect} />}
     <div className="sw-eval-actions" role="group" aria-label="配对分类">
       {['', ...Object.keys(labels)].map(key =>
         <button key={key} type="button" className="sw-eval-filter" aria-pressed={drilling && filter === key}
@@ -105,30 +170,27 @@ export function Pairs({ report, filter, onFilter, onBasis, drilling, reasons = r
       {[...reasons].map(([reason, count]) => <button key={reason} type="button" className="sw-eval-filter"
         aria-pressed={drilling && filter === reason} onClick={() => onFilter(reason)}>{reason} {count}</button>)}
     </div>}
-    {!drilling && <>
-      {children}
-      <details>
-        <summary>双方均正确的配对成本 · {counts.both} 题</summary>
-        <small>各项仅累加两侧记录都完整的同一批题。</small>
-        <table className="sw-eval-table" aria-label="配对成本">
-          <thead><tr><th>指标</th><th>A 合计</th><th>B 合计</th><th>有效题数</th></tr></thead>
-          <tbody>{costKeys.map(key => {
-            const value = report.pairedCost[key];
-            return <tr key={key}><th scope="row">{metrics[key]}</th><td>{value.left?.toLocaleString() ?? '—'}</td>
-              <td>{value.right?.toLocaleString() ?? '—'}</td><td>{value.count}</td></tr>;
-          })}</tbody>
-        </table>
-      </details>
-    </>}
+    {!drilling && children}
+    {(!drilling || selection.key) && <details>
+      <summary>双方均正确的配对成本 · {counts.both} 题</summary>
+      <small>含重试。各项只计双侧记录都完整的题，变化为 {candidate} 减 {baseline}。</small>
+      <table className="sw-eval-table" aria-label="配对成本">
+        <thead><tr><th>指标</th><th>{baseline} 合计</th><th>{candidate} 合计</th><th>变化</th><th>有效题数</th></tr></thead>
+        <tbody>{costKeys.map(key => {
+          const value = report.pairedCost[key];
+          return <tr key={key}><th scope="row">{metrics[key]}</th><td>{value.left?.toLocaleString() ?? '—'}</td>
+            <td>{value.right?.toLocaleString() ?? '—'}</td><td>{difference(value)}</td><td>{value.count}</td></tr>;
+        })}</tbody>
+      </table>
+    </details>}
   </>;
 }
 
-export function BatchOverview({ parent, overview, strategies, drill, onDrill, filter, onFilter, onBasis }: {
+export function BatchOverview({ parent, overview, strategies, drill, onDrill, panel }: {
   parent: EvaluationBatch; overview: EvaluationOverview; strategies: ReturnType<typeof batchStrategies>;
-  drill: Drill; onDrill: (view: Drill) => void; filter: string; onFilter: (filter: string) => void;
-  onBasis: (basis: ComparisonBasis) => void;
+  drill: Drill; onDrill: (view: Drill) => void; panel: ReactNode;
 }) {
-  const { A, B, comparison } = strategies;
+  const { comparison } = strategies;
   const main = drill === 'overview';
   return <section className="sw-index sw-eval-pairs" aria-label={main ? '批次策略总览' : '批次下钻'}>
     <header>
@@ -138,23 +200,19 @@ export function BatchOverview({ parent, overview, strategies, drill, onDrill, fi
     </header>
     {main ? <>
       <div className="sw-eval-comparison">
-        <Strategy id="A" entry={A} planned={parent.planned} open={() => onDrill('A')} />
-        <Strategy id="B" entry={B} planned={parent.planned} open={() => onDrill('B')} />
+        {strategyIds.map(id => <Strategy key={id} id={id} entry={strategies[id]} planned={parent.planned} open={() => onDrill(id)} />)}
       </div>
       <small>选库按已发布评分统计，SQL 仅计选对库且有 EX 的题。用量含重试，各项附记录完整的题数。</small>
-      {!comparison && <p>同题差异需 A 和 B 均有可读报告。</p>}
+      {!comparison && <p>{baseline} 和 {candidate} 均有可读报告时才能计算同题变化。</p>}
     </> : <nav className="sw-eval-actions" aria-label="批次结果层级">
       <button type="button" className="sw-eval-filter" onClick={() => onDrill('overview')}>返回批次总览</button>
-      {(['A', 'B'] as const).map(id => strategies[id]?.report && <button type="button" key={id}
+      {strategyIds.map(id => strategies[id]?.report && <button type="button" key={id}
         className="sw-eval-filter" aria-pressed={drill === id} onClick={() => onDrill(id)}>{id} 逐题结果</button>)}
-      {comparison && <button type="button" className="sw-eval-filter" aria-pressed={drill === 'pairs'}
+      {panel && <button type="button" className="sw-eval-filter" aria-pressed={drill === 'pairs'}
         onClick={() => onDrill('pairs')}>同题差异</button>}
     </nav>}
-    {comparison && (main || drill === 'pairs') &&
-      <Pairs report={comparison} filter={filter} onFilter={onFilter} onBasis={onBasis} drilling={!main}>
-        <Conditions a={comparison.leftBatch.conditions} b={comparison.rightBatch.conditions} />
-      </Pairs>}
-    {!main && (drill === 'pairs' ? !comparison : !strategies[drill]?.report) &&
+    {(main || drill === 'pairs') && panel}
+    {!main && (drill === 'pairs' ? !panel : !strategies[drill]?.report) &&
       <p role="alert" className="sw-error">所选执行报告暂不可用，请刷新或返回批次总览。</p>}
   </section>;
 }
@@ -169,33 +227,42 @@ export function PairJudgment({ item, basis }: { item: Pair['left']; basis: Compa
   </>;
 }
 
-export function Comparison({ report, filter, expanded, onExpand, renderDetail }: {
-  report: EvaluationComparison; filter: string; expanded?: number; onExpand: (id?: number) => void;
+export function Comparison({ report, basis, filter, expanded, onExpand, renderDetail }: {
+  report: Segment; basis: ComparisonBasis; filter: string; expanded?: number; onExpand: (id?: number) => void;
   renderDetail: (side: 'left' | 'right') => ReactNode;
 }) {
   const visible = report.rows.filter(row => inPairFilter(row, filter));
   return <section className="sw-index sw-eval-pairs" aria-label="差异明细">
     <h3>{labels[filter as keyof typeof labels] ?? (filter || '全部题目')} · {visible.length} 题</h3>
     <table className="sw-eval-table" aria-label="逐题比较">
-      <thead><tr><th>题号</th><th>A · 基础工具</th><th>B · 可查原生说明</th><th>配对结果</th></tr></thead>
+      <thead><tr><th>题号</th><th>{baseline} · {definitions[baseline].name}</th><th>{candidate} · {definitions[candidate].name}</th><th>配对结果</th></tr></thead>
       <tbody>{visible.map(row => {
         const open = expanded === row.questionId;
         return <Fragment key={row.questionId}>
           <tr><th scope="row"><button className="sw-eval-expand" type="button" aria-expanded={open}
             onClick={() => onExpand(open ? undefined : row.questionId)}><span aria-hidden="true">{open ? '▾' : '▸'}</span> #{row.questionId}</button>
-            <small>{row.left.targetDb} · {row.left.difficulty}</small></th>
+            <small>{(row.left ?? row.right)?.targetDb} · {(row.left ?? row.right)?.difficulty}</small></th>
             {(['left', 'right'] as const).map(key => {
               const item = row[key];
-              return <td key={key}><PairJudgment item={item} basis={report.basis} />
+              if (!item) return <td key={key}>—</td>;
+              return <td key={key}><PairJudgment item={item} basis={basis} />
                 <small>{item.predictedDb ?? '未选库'} · {item.scorerVersion ?? '版本未知'}</small>
                 <AccessLabel row={item} />
               </td>;
             })}
             <td>{labels[row.outcome]}{row.reason && <small>{unpairedReason(row)}</small>}</td>
           </tr>
-          {open && <tr><td className="sw-eval-detail" colSpan={4}><div className="sw-eval-comparison">
-            <section aria-label="A 详情"><h4>A · 基础工具</h4><small>{report.leftBatch.executionId}</small>{renderDetail('left')}</section>
-            <section aria-label="B 详情"><h4>B · 可查原生说明</h4><small>{report.rightBatch.executionId}</small>{renderDetail('right')}</section>
+          {open && <tr><td className="sw-eval-detail" colSpan={4}>
+            {row.outcome === 'both' && <p>同题用量变化（{candidate} 减 {baseline}，含重试） · {costKeys.map(key => {
+              const a = row.left.cost[key], b = row.right.cost[key];
+              return metrics[key] + ' ' + signed(a == null || b == null ? null : b - a);
+            }).join(' · ')}</p>}
+            <div className="sw-eval-comparison">
+            {(['left', 'right'] as const).map(side => {
+              const id = comparisonPair[side], source = side === 'left' ? report.leftBatch : report.rightBatch;
+              return source && <section key={side} aria-label={id + ' 详情'}><h4>{id} · {definitions[id].name}</h4>
+                <small>{source.executionId}</small>{renderDetail(side)}</section>;
+            })}
           </div></td></tr>}
         </Fragment>;
       })}</tbody>

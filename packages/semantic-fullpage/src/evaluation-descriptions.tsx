@@ -1,4 +1,6 @@
 import type { EvaluationDescriptionPreview, EvaluationEvidence, EvaluationReport, EvaluationRow, ExecutionConditions } from '../../semantic-plugin/src/evaluation-api.ts';
+import type { Strategy } from '../../semantic-eval/src/strategies.ts';
+import { accessLabel } from './evaluation-groups.ts';
 
 const conditions = { strategy: '策略', materialVersion: '原生说明版本', provider: '提供商', model: '模型',
   maxTokens: '输出上限', contextWindow: '上下文', reasoningEffort: '推理强度', retry: '重试与策略指纹',
@@ -21,8 +23,8 @@ export function Conditions({ a, b, preview }: { a?: ExecutionConditions; b?: Exe
     <summary>运行条件{changed.length > 0 && ' · 差异项 ' + changed.map(key => conditions[key]).join('、')}
       {unknown.length > 0 && ' · 未知项 ' + unknown.map(key => conditions[key]).join('、')}
       {changed.length || unknown.length ? ' · 仅供描述性比较' : ' · 两侧一致'}</summary>
-    <table className="sw-eval-table"><thead><tr><th>运行条件</th><th>{preview ? '当前执行' : '策略 A'}</th>
-      <th>{preview ? '拟新增 B' : '策略 B'}</th></tr></thead>
+    <table className="sw-eval-table"><thead><tr><th>运行条件</th><th>{preview ? '当前执行' : '策略 ' + a.strategy}</th>
+      <th>{(preview ? '拟新增 ' : '策略 ') + b.strategy}</th></tr></thead>
       <tbody>{keys.map(key => <tr key={key}>
         <th scope="row">{conditions[key]}{changed.includes(key) && '（不同）'}</th>
         <td>{display(a?.[key])}</td><td>{display(b?.[key])}</td>
@@ -38,7 +40,7 @@ const issues = { missing_file: '缺少说明文件', unknown_table: '未知表',
 export function DescriptionPreview({ value, current }: { value: EvaluationDescriptionPreview; current?: ExecutionConditions }) {
   const { version, diagnostics, coverage: { databases, tables, columns } } = value;
   return <>
-    <h4>执行 B · 可选读原生说明</h4>
+    <h4>执行 {value.conditions.strategy} · 可选读原生说明</h4>
     <p>有效覆盖 · 库 {databases.join(' / ')} · 表 {tables.join(' / ')} · 列 {columns.join(' / ')}</p>
     <small>资料版本 <code>{version}</code></small>
     {diagnostics.length > 0 && <details><summary>导入诊断（{diagnostics.length}）</summary>
@@ -46,27 +48,26 @@ export function DescriptionPreview({ value, current }: { value: EvaluationDescri
         {d.record && ' · 记录 ' + d.record}{d.column && ' · ' + d.column}</li>)}</ul>
     </details>}
     <Conditions a={current} b={value.conditions} preview />
-    {!columns[0] ? <p role="alert">没有有效说明，无法新增 B。请核对登记目录后重新预检。</p> :
+    {!columns[0] ? <p role="alert">没有有效说明，无法新增 {value.conditions.strategy}。请核对登记目录后重新预检。</p> :
       <p>{columns[0] < columns[1] && '仅部分列有说明。'}确认后冻结本版资料，复用原题单和数据库快照。另行启动才会调用模型。</p>}
   </>;
 }
 
-export function DescriptionSummary({ stats, roundTotal }: { stats: NonNullable<EvaluationReport['descriptions']>; roundTotal?: number }) {
+export function DescriptionSummary({ stats, roundTotal, strategy }: {
+  stats: NonNullable<EvaluationReport['descriptions']>; roundTotal?: number; strategy?: Strategy;
+}) {
   return <div className="sw-eval-access">
     <b>实际查阅 {stats.read} / {stats.assigned}（{!stats.attempted ? '尚未尝试' : !stats.read && stats.unknown ?
       '轨迹不完整' : (100 * stats.read / stats.assigned).toFixed(1) + '%'}）</b>
     <p>已尝试 {stats.attempted} 题 · 调用过 {stats.called} 题 · 未完成 {stats.incomplete} 题 · 轨迹缺失 {stats.unknown} 题</p>
     <small>{roundTotal === undefined ? '分母为全部分配题。' :
-      '分母为可读 B 报告中的全部分配题。整轮未纳入查阅统计 ' + (roundTotal - stats.assigned) + ' 题。'}
+      '分母为可读 ' + strategy + ' 报告中的全部分配题。整轮未纳入查阅统计 ' + (roundTotal - stats.assigned) + ' 题。'}
       模型收到有效说明才计入查阅，同题只计一次。</small>
   </div>;
 }
 
 export function AccessLabel({ row }: { row: EvaluationRow }) {
-  const a = row.descriptionAccess;
-  if (!a) return null;
-  return <small>{a.read ? '已查阅说明' : a.unknown ? '查阅未知' : a.called ? '调用后未读到有效说明' :
-    a.attempted ? '未查阅' : '尚未运行'}</small>;
+  return row.descriptionAccess ? <small>{accessLabel(row)}</small> : null;
 }
 
 const statuses: Record<string, string> = { ok: '有效说明', empty: '空说明', unavailable: '无说明', invalid: '参数无效',

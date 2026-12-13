@@ -3,17 +3,18 @@ import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { evaluationSchema, supportsEvaluationSchema } from './evaluation-schema.ts';
+import { expandsStrategies, installEvaluationSchema, supportsEvaluationSchema } from './evaluation-schema.ts';
 import { verifyBatchSource, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
 import { snapshotCheckLabels } from '../../semantic-eval/src/report.ts';
+import { nativeStrategy, strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import type { managedEvaluationConfig } from './evaluation-config.ts';
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 export const managedBatchPattern = new RegExp('^batch-' + uuidPattern.source.slice(1), 'u');
 export const executionPattern = new RegExp('^exec-' + uuidPattern.source.slice(1), 'u');
-export type Strategy = 'A' | 'B';
+export type { Strategy };
 export type ExecutionLink = { strategy: Strategy; execution_id: string; batch_id: string; original: string; source_digest: string; plan_digest: string | null };
 export type EvaluationPair = { datasetId: string; modelId: string };
 export type PreviewInput = EvaluationPair & { questionIds: number[] };
@@ -21,7 +22,7 @@ export type SamplingAllocation = { scope: string; settingsRevision: number; prev
   assigned: number; order?: number[] };
 export type PreviewData = PreviewInput & { source: BatchSource; model: DshModelDescriptor; sampling?: SamplingAllocation };
 export type DescriptionTicket = {
-  batchId: string; sourceDigest: string; version: string; usable: boolean;
+  batchId: string; sourceDigest: string; version: string; usable: boolean; strategy?: Strategy;
   model: DshModelDescriptor; image: { id: string; tag: string };
 };
 export type EvaluationAction = 'create' | 'add-execution' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
@@ -133,9 +134,9 @@ export function checkEvaluationStore(root: string) {
     if (!supportsEvaluationSchema(db)) throw new EvaluationError('unsupported_store');
     const unbound = db.prepare(`SELECT 1 FROM batches b LEFT JOIN execution_links e ON b.id = e.execution_id
       LEFT JOIN batches parent ON parent.id = e.batch_id
-      WHERE (b.frozen_digest IS NULL AND (e.strategy IS NULL OR e.strategy NOT IN ('A','B')
+      WHERE (b.frozen_digest IS NULL AND (e.strategy IS NULL OR e.strategy NOT IN (${strategyIds.map(() => '?').join(',')})
         OR parent.frozen_digest IS NULL OR parent.frozen_digest != e.source_digest))
-        OR (b.frozen_digest IS NOT NULL AND e.execution_id IS NOT NULL) LIMIT 1`).get();
+        OR (b.frozen_digest IS NOT NULL AND e.execution_id IS NOT NULL) LIMIT 1`).get(...strategyIds);
     const repeated = db.prepare(`SELECT 1 FROM execution_links e JOIN batches b ON b.id = e.execution_id
       WHERE b.state != 'prepare_failed' GROUP BY e.batch_id, e.strategy HAVING COUNT(*) > 1 LIMIT 1`).get();
     if (unbound || repeated) throw new EvaluationError('unsupported_store');
@@ -153,8 +154,17 @@ export class EvaluationControl {
     this.root = root;
     checkEvaluationStore(root);
     this.db = new DatabaseSync(join(root, 'control.sqlite'));
-    this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON');
-    this.transaction(() => this.db.exec(evaluationSchema));
+    try {
+      this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL');
+      // A replacement of the referenced links table must be atomic. Check its
+      // foreign keys inside the transaction before enabling normal writes.
+      if (expandsStrategies) this.db.exec('PRAGMA foreign_keys = OFF');
+      this.transaction(() => installEvaluationSchema(this.db));
+      this.db.exec('PRAGMA foreign_keys = ON');
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
   }
 
   transaction<T>(action: () => T) {
@@ -242,9 +252,10 @@ export class EvaluationControl {
     return data;
   }
 
-  descriptionTicket(id: string, batchId: string, sourceDigest: string) {
+  descriptionTicket(id: string, batchId: string, sourceDigest: string, strategy: Strategy) {
     const data = this.storedPreview(id);
-    if (!('version' in data) || data.batchId !== batchId || data.sourceDigest !== sourceDigest) {
+    if (!('version' in data) || data.batchId !== batchId || data.sourceDigest !== sourceDigest ||
+        (data.strategy === undefined ? nativeStrategy : data.strategy) !== strategy) {
       throw new EvaluationError('material_stale', 409);
     }
     if (!data.usable) throw new EvaluationError('material_empty');

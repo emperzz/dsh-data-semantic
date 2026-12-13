@@ -1,4 +1,5 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { mapStrategies } from '../../semantic-eval/src/strategies.ts';
 import { EvaluationError, type BatchState, type EvaluationControl, type EvaluationPair, type PreviewData, type Strategy } from './evaluation-control.ts';
 
 type RoundSource = Omit<PreviewData, 'sampling'>;
@@ -69,7 +70,7 @@ export class EvaluationRounds {
     const rows = this.db.prepare(`SELECT strategy, SUM(graded) AS count FROM sample_progress
       WHERE round_id = ? AND (? IS NULL OR batch_id = ?) GROUP BY strategy`)
       .all(roundId, batchId ?? null, batchId ?? null) as { strategy: Strategy; count: number }[];
-    const grades = { A: 0, B: 0 };
+    const grades = mapStrategies(() => 0);
     for (const row of rows) grades[row.strategy] = row.count;
     return grades;
   }

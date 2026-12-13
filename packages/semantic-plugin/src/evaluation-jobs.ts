@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { executionIssue, planDigest, type readPlan, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
+import { isStrategy, nativeStrategy, needsDescriptions, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
 import { managedEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verifyPreview, type EvaluationPair, type JobRecord,
   type PreviewData, type PreviewInput, type Strategy } from './evaluation-control.ts';
@@ -17,8 +18,8 @@ type WorkerOptions = { worker?: URL; sqliteWorker?: URL; dshModels?: Pick<DshEva
 type Reads = {
   'check-round-model': { input: { modelId: string; expected: PreviewData['model'] }; output: { matched: true } };
   'retry-grades': { input: undefined; output: { pending: boolean } };
-  'preview-descriptions': { input: { batchId: string; original: string }; output: EvaluationDescriptionPreview };
-  'publish-descriptions': { input: { batchId: string; original: string; previewId: string }; output: { version: string } };
+  'preview-descriptions': { input: { batchId: string; original: string; strategy: Strategy }; output: EvaluationDescriptionPreview };
+  'publish-descriptions': { input: { batchId: string; original: string; strategy: Strategy; previewId: string }; output: { version: string } };
   preview: { input: PreviewInput; output: ReturnType<EvaluationControl['issuePreview']> };
   'sample-preview': { input: EvaluationPair; output: ReturnType<EvaluationRounds['preview']> };
   sampling: { input: EvaluationPair; output: EvaluationSampling };
@@ -138,8 +139,9 @@ export class EvaluationJobs {
   }
 
   preview(input: PreviewInput) { return this.read('preview', input); }
-  previewDescriptions(batchId: string, original: string) {
-    return this.read('preview-descriptions', { batchId, original });
+  previewDescriptions(batchId: string, original: string, strategy: Strategy = nativeStrategy) {
+    if (!isStrategy(strategy) || !needsDescriptions(strategy)) throw new EvaluationError('invalid_request', 400);
+    return this.read('preview-descriptions', { batchId, original, strategy });
   }
   samplePreview(pair: EvaluationPair) { return this.read('sample-preview', pair); }
   async retryGrades() {
@@ -216,14 +218,15 @@ export class EvaluationJobs {
   }
 
   async addExecution(batchId: string, requestId: string, source: () => { original: string; plan: ReturnType<typeof readPlan> },
-    selection: { strategy: 'A' } | { strategy: 'B'; previewId: string }) {
-    if (selection?.strategy !== 'A' && (selection?.strategy !== 'B' || !selection.previewId)) {
+    selection: StrategySelection) {
+    if (!isStrategy(selection?.strategy) || (needsDescriptions(selection.strategy)
+      ? typeof selection.previewId !== 'string' || !selection.previewId : selection.previewId !== undefined)) {
       throw new EvaluationError('invalid_request', 400);
     }
-    const { strategy } = selection;
-    const previewId = selection.strategy === 'B' ? selection.previewId : undefined;
+    const { strategy, previewId } = selection;
     const control = this.store();
-    const input = JSON.stringify(['add-execution', batchId, ...(previewId ? ['B', previewId] : [])]);
+    // Existing A receipts omit the strategy. Every other strategy must have its own replay key.
+    const input = JSON.stringify(['add-execution', batchId, ...(strategy === 'A' ? [] : [strategy]), ...(previewId ? [previewId] : [])]);
     const prior = control.replay(requestId, input);
     if (prior) return this.receipt(prior);
     const worker = this.consumer();
@@ -238,8 +241,8 @@ export class EvaluationJobs {
     }
     const model = this.executionModel(plan);
     if (!model) throw new EvaluationError('execution_model');
-    const ticket = previewId ? control.descriptionTicket(previewId, batchId, planDigest(plan)) : undefined;
-    if (previewId) await this.read('publish-descriptions', { batchId, original, previewId });
+    const ticket = previewId ? control.descriptionTicket(previewId, batchId, planDigest(plan), strategy) : undefined;
+    if (previewId) await this.read('publish-descriptions', { batchId, original, previewId, strategy });
     else if (plan.sampled) await this.read('check-round-model', { modelId: model.id, expected: plan.model });
     const job = control.transaction(() => {
       const existing = control.replay(requestId, input);

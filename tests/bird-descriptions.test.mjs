@@ -175,7 +175,7 @@ test('B resumes on its own frozen material, refuses corruption before answering 
     const parent = join(root, 'batches', 'batch-' + id);
     await createBatch({ ...fixture, run: parent });
     await createExecution({ run, original: parent, model, image, sourceDigest: planDigest(readPlan(parent)), batchId: basename(parent),
-      materialVersion: preview.version });
+      strategy: 'B', materialVersion: preview.version });
     const child = readPlan(run);
     assert.equal(child.execution.strategy, 'B');
     assert.equal(child.execution.material_version, binding.version);

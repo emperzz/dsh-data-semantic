@@ -7,6 +7,7 @@ import { BatchExecutionError, batchRuntime, createBatch, createExecution, planDi
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
 import { DescriptionSourceChanged, inspectDescriptions, publishDescriptions } from '../../semantic-eval/src/descriptions.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
+import { isStrategy, nativeStrategy, needsDescriptions, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { isSnapshotCheckCode } from '../../semantic-eval/src/report.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
@@ -66,7 +67,9 @@ export function serveEvaluationWorker({
     return true;
   }
 
-  async function descriptions({ batchId, original, previewId }: { batchId: string; original: string; previewId?: string }) {
+  async function descriptions({ batchId, original, previewId, strategy }: {
+    batchId: string; original: string; previewId?: string; strategy: Strategy;
+  }) {
     const current = config();
     const entry = originalEntry(batchId, original);
     const plan = checkedPlan(entry, registeredFiles(entry));
@@ -80,7 +83,7 @@ export function serveEvaluationWorker({
     const model = await resolveModel(reference, plan.sampled ? plan.model : undefined);
     const local = await image().catch(() => { throw new EvaluationError('image_unavailable'); });
     if (previewId) {
-      const ticket = control.descriptionTicket(previewId, batchId, sourceDigest);
+      const ticket = control.descriptionTicket(previewId, batchId, sourceDigest, strategy);
       if (JSON.stringify(ticket.model) !== JSON.stringify(model) || ticket.image.id !== local.id) {
         throw new EvaluationError('material_stale', 409);
       }
@@ -93,9 +96,9 @@ export function serveEvaluationWorker({
     await verifyBatchSnapshot(entry.path).catch(() => { throw new EvaluationError('snapshot_mismatch'); });
     const { preview } = await inspectDescriptions(dataset.dbRoot, plan.snapshot)
       .catch(() => { throw new EvaluationError('material_source'); });
-    const ticket = control.savePreview({ batchId, sourceDigest, version: preview.version,
+    const ticket = control.savePreview({ batchId, sourceDigest, strategy, version: preview.version,
       usable: preview.coverage.columns[0] > 0, model, image: local });
-    return { ...preview, ...ticket, conditions: descriptionConditions(plan, model, local, preview.version) };
+    return { ...preview, ...ticket, conditions: descriptionConditions(plan, model, local, preview.version, strategy) };
   }
 
   async function read({ id, input, kind }: EvaluationReadRequest) {
@@ -170,13 +173,14 @@ export function serveEvaluationWorker({
       const expected = source.sampled ? source.model : undefined;
       const descriptor = await resolveModel(model, expected);
       const ticket = JSON.parse(job.input) as Partial<DescriptionTicket>;
-      if (link.strategy !== (ticket.version ? 'B' : 'A')) throw new EvaluationError('material_stale');
-      if (ticket.version && (ticket.batchId !== link.batch_id || ticket.sourceDigest !== link.source_digest ||
+      if (!isStrategy(link.strategy) || needsDescriptions(link.strategy) !== !!ticket.version) throw new EvaluationError('material_stale');
+      if (ticket.version && ((ticket.strategy === undefined ? nativeStrategy : ticket.strategy) !== link.strategy ||
+          ticket.batchId !== link.batch_id || ticket.sourceDigest !== link.source_digest ||
           ticket.image?.id !== answerImage.id || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
         throw new EvaluationError('material_stale');
       }
       await createExecution({ run: join(parent, batch.id), original: entry.path, batchId: link.batch_id,
-        materialVersion: ticket.version,
+        strategy: link.strategy, materialVersion: ticket.version,
         sourceDigest: link.source_digest, model: descriptor, image: answerImage, files: registeredFiles(entry),
         beforePublish: async plan => {
           if (expected) {

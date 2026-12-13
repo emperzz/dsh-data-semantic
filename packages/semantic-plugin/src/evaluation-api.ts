@@ -15,7 +15,7 @@ export type EvaluationSettings = {
   counts?: { questions: number; databases: number };
 };
 export type ExecutionConditions = {
-  strategy?: 'A' | 'B'; materialVersion?: string | null; provider?: string; model?: string; contextWindow?: number; maxTokens?: number;
+  strategy?: Strategy; materialVersion?: string | null; provider?: string; model?: string; contextWindow?: number; maxTokens?: number;
   reasoningEffort?: string; retry?: string; settings?: string; image?: string; promptVersion?: string; prompt?: string; scorer?: string;
 };
 export type EvaluationExecutions = { executions: EvaluationBatch[]; availableStrategies: Strategy[]; issue?: string };

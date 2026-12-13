@@ -1,62 +1,31 @@
-import { compareReports, comparisonScore, summarizePairs, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
-import type { EvaluationComparison, EvaluationOverview, EvaluationResultReport, EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
+import { compareReports, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
+import { comparisonPair, mapStrategies, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { analyze, batchSegment, type Segment } from './evaluation-groups.ts';
+import type { EvaluationOverview, EvaluationResultReport, EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 
-type Entry = EvaluationOverview['entries'][number];
-type Pair = EvaluationComparison['rows'][number];
-export type Drill = 'A' | 'B' | 'pairs' | 'overview';
+export type Drill = Strategy | 'pairs' | 'overview';
 
 export function batchStrategies(overview: Pick<EvaluationOverview, 'entries'>, basis: ComparisonBasis) {
   // Failed preparations can be retried. Only the published or pending execution occupies a strategy.
-  const strategy = (id: 'A' | 'B') => {
-    const entries = overview.entries.filter(({ batch }) => batch.conditions?.strategy === id);
-    return entries.find(({ batch }) => batch.controlState !== 'prepare_failed') ?? entries.at(-1);
-  };
-  const A = strategy('A'), B = strategy('B');
-  const comparison = A?.report && B?.report ? { ...compareReports(A.report, B.report, basis),
-    leftBatch: A.batch, rightBatch: B.batch } : undefined;
-  return { A, B, comparison };
-}
-
-export function unpairedReason(pair: Pair) {
-  if (pair.reason !== '缺少有效判分' && pair.reason !== '缺少原版 EX') return pair.reason;
-  const basis = pair.reason === '缺少原版 EX' ? 'bird' : 'current';
-  const missing = (side: 'A' | 'B', item: Pair['left']) => {
-    if (comparisonScore(item, basis) !== null) return '';
-    return side + ' ' + (item.ex === null ? item.reason.label : pair.reason);
-  };
-  return [missing('A', pair.left), missing('B', pair.right)].filter(Boolean).join('、');
-}
-
-export function inPairFilter(row: Pair, filter: string) {
-  return !filter || row.outcome === filter || (row.outcome === 'unpaired' && unpairedReason(row) === filter);
-}
-
-export function reasonCounts(rows: Pair[]) {
-  const reasons = new Map<string, number>();
-  for (const row of rows) {
-    const reason = unpairedReason(row);
-    if (reason) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
-  }
-  return reasons;
-}
-
-function missingSide(id: 'A' | 'B', entry?: Entry) {
-  if (entry?.report) return '';
-  if (!entry) return id + ' 未创建执行';
-  if (entry.batch.availability === 'unavailable') return id + ' 报告不可用';
-  return id + (entry.batch.controlState === 'prepare_failed' ? ' 准备失败' : ' 准备中');
+  const entries = mapStrategies(id => {
+    const matches = overview.entries.filter(({ batch }) => batch.conditions?.strategy === id);
+    return matches.find(({ batch }) => batch.controlState !== 'prepare_failed') ?? matches.at(-1);
+  });
+  const left = entries[comparisonPair.left], right = entries[comparisonPair.right];
+  const comparison = left?.report && right?.report ? { ...compareReports(left.report, right.report, basis),
+    leftBatch: left.batch, rightBatch: right.batch } : undefined;
+  return { ...entries, comparison };
 }
 
 export function roundStrategies(round: EvaluationRoundOverview, basis: ComparisonBasis) {
   const batches = round.batches.map(batch => {
-    const { A, B, comparison } = batchStrategies(batch, basis);
-    const gap = batch.parent.availability === 'unavailable' ? '冻结题单不可用' :
-      !batch.questionIds.length ? '尚未冻结' : [missingSide('A', A), missingSide('B', B)].filter(Boolean).join('、');
-    return { ...batch, A, B, comparison, gap };
+    const entries = batchStrategies(batch.parent.availability === 'unavailable' ? { entries: [] } : batch, basis);
+    const segment = batchSegment(batch.parent, entries, !batch.questionIds.length);
+    return { ...batch, ...entries, segment };
   });
   const frozen = batches.reduce((n, batch) => n + batch.questionIds.length, 0);
   const unassigned = round.total - round.assigned;
-  function strategy(id: 'A' | 'B') {
+  function strategy(id: Strategy) {
     const rows: EvaluationResultReport['rows'] = [];
     const summary: EvaluationResultReport['summary'] = {
       planned: round.total, published: 0, graded: 0, infrastructure: 0, incomplete: 0,
@@ -97,13 +66,8 @@ export function roundStrategies(round: EvaluationRoundOverview, basis: Compariso
       awaiting, pending, missing, unavailable, preparing, materialCount: materials.size,
       descriptions: access.assigned ? access : undefined };
   }
-  const A = strategy('A'), B = strategy('B');
-  const rows = batches.flatMap(batch => batch.comparison?.rows ?? []);
-  const comparison = summarizePairs(rows, A, B, basis, round.total);
-  const reasons = reasonCounts(rows);
-  for (const { gap, parent } of batches) {
-    if (gap) reasons.set(gap, (reasons.get(gap) ?? 0) + parent.planned!);
-  }
-  if (unassigned) reasons.set('未分配', unassigned);
-  return { A, B, batches, comparison, reasons, frozen, unassigned };
+  const totals = mapStrategies(strategy);
+  const segments: Segment[] = batches.map(batch => batch.segment);
+  if (unassigned) segments.push({ batchId: '', rows: [], gap: '未分配', omitted: unassigned });
+  return { ...totals, batches, frozen, unassigned, ...analyze(segments, basis, totals) };
 }

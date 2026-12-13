@@ -53,7 +53,7 @@ export function summarizePairs(rows: ReturnType<typeof matchQuestions>, left: Ro
     let count = 0, left = 0, right = 0;
     for (const row of rows) {
       const a = row.left.cost[key], b = row.right.cost[key];
-      if (row.outcome !== 'both' || a === undefined || b === undefined) continue;
+      if (row.outcome !== 'both' || a == null || b == null) continue;
       count++;
       left += a;
       right += b;

@@ -15,7 +15,7 @@ export async function createTestExecution(f) {
   const batchId = basename(original);
   const run = f.run;
   const sourceDigest = planDigest(readPlan(original));
-  await createExecution({ run, original, batchId, sourceDigest, model: f.model, image: f.image });
+  await createExecution({ run, original, batchId, sourceDigest, model: f.model, image: f.image, strategy: 'A' });
   return { original, run, batchId, executionId: basename(run), sourceDigest };
 }
 

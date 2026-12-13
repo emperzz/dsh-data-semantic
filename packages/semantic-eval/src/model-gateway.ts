@@ -1,6 +1,7 @@
 import type { ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm';
 import { isRecord } from './bird.ts';
 import { descriptionTool } from '../headless/descriptions.ts';
+import { strategies, type Strategy } from './strategies.ts';
 
 const sqliteToolNames = ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite'];
 export const promptVersion = 'bird-sqlite-v5';
@@ -22,6 +23,12 @@ const contracts = {
 
 export function answerContract(version: string = promptVersion) {
   return Object.hasOwn(contracts, version) ? contracts[version as keyof typeof contracts] : undefined;
+}
+
+const versions = { basic: promptVersion, native: nativePromptVersion } as const;
+export function strategyPrompt(strategy: Strategy) {
+  const version = versions[strategies[strategy].contract];
+  return { version, text: contracts[version].prompt };
 }
 export const maxRequestBytes = 8 * 1024 * 1024;
 export const maxResponseBytes = 16 * 1024 * 1024;

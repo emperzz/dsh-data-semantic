@@ -668,11 +668,12 @@ test('locked DSH A/B previews native CSV, isolates both contracts and replays vi
     if (evidence) await overview.screenshot({ path: join(evidence, 'p1-overview.png'), animations: 'disabled' });
     await overview.getByText(/双方均正确的配对成本/).click();
     const costs = view.getByRole('table', { name: '配对成本' });
-    assert.deepEqual(await costs.getByRole('row', { name: /工具调用/ }).getByRole('cell').allTextContents(), ['3', '3', '1']);
+    assert.deepEqual(await costs.getByRole('row', { name: /工具调用/ }).getByRole('cell').allTextContents(), ['3', '3', '0', '1']);
     await button('仅 A 对 1').click();
     await table.getByRole('button', { name: /#1$/ }).click();
     await right.getByText(/无说明/).first().waitFor();
-    await button('仅 B 对 1').click();
+    await view.getByLabel('分组分析', { exact: true }).selectOption('access');
+    await button('已查阅说明 · 仅 B 对 1').click();
     await table.getByRole('button', { name: /#37/ }).click();
     await right.getByText('0 means GREEN_ONLY_IN_CSV', { exact: true }).waitFor();
     await right.getByText('db0/database_description/sample.csv · 记录 2', { exact: true }).waitFor();
@@ -701,6 +702,8 @@ test('locked DSH A/B previews native CSV, isolates both contracts and replays vi
     assert.match(results.join('\n'), /RED_ONLY_IN_CSV/);
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await view.getByLabel('分组分析', { exact: true }).inputValue(), 'access');
+    assert.equal(await table.getByRole('button', { name: /#37/ }).getAttribute('aria-expanded'), 'true');
     if (evidence) {
       await page.setViewportSize({ width: 1440, height: 3400 });
       await view.getByRole('region', { name: '差异明细' }).screenshot({ path: join(evidence, 'bird-ab.png'), animations: 'disabled' });
@@ -1236,7 +1239,9 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
   const config = join(await realpath(home), 'evaluation.json');
   const ids = [37, 1, 2, 3, 4, 5];
   const [example] = JSON.parse(await readFile(f.dataset, 'utf8'));
-  await writeFile(f.dataset, JSON.stringify(ids.map(id => ({ ...example, question_id: id, question: 'Find values for ' + id }))));
+  const db = id => [37, 3].includes(id) ? 'db1' : 'db0';
+  await writeFile(f.dataset, JSON.stringify(ids.map(id => ({ ...example, question_id: id, question: 'Find values for ' + id,
+    db_id: db(id), difficulty: [2, 3, 4].includes(id) ? 'moderate' : 'simple' }))));
   const csv = join(f.dbRoot, 'db0', 'database_description');
   await mkdir(csv);
   await writeFile(join(csv, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,test,,');
@@ -1260,7 +1265,11 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
       }
       const wrong = id === 2 || id === (native ? 3 : 1);
       const sql = wrong ? 'SELECT 42 FROM sample' : id === 37 && !native ? 'SELECT 99, value FROM sample' : 'SELECT value FROM sample';
-      return fixtureAnswer(input, { sql });
+      const answer = fixtureAnswer(input, { sql, database: db(id) + '/' + db(id) + '.sqlite' });
+      answer.evidence.tool_calls[0].call_id = 'list';
+      answer.evidence.usage.input_tokens = native ? 20 : 10;
+      if (native) answer.evidence.material_version = input.descriptions.version;
+      return answer;
     } },
   });
   async function settle(receipt, state = 'completed') {
@@ -1332,6 +1341,34 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
     await page.setViewportSize({ width: 1440, height: 1200 });
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
     reads.length = 0;
+    const groupBy = view.getByLabel('分组分析', { exact: true });
+    const groups = view.getByRole('region', { name: '分组对照' });
+    await groupBy.selectOption('target');
+    await groups.getByRole('button', { name: 'db1 · 仅 A 对 1' }).waitFor();
+    await groups.getByRole('button', { name: 'db0 · 仅 B 对 1' }).waitFor();
+    const groupEvidence = process.env.SEMANTIC_GROUP_EVIDENCE_DIR;
+    if (groupEvidence) {
+      await mkdir(groupEvidence, { recursive: true });
+      await page.setViewportSize({ width: 1440, height: 1900 });
+      await overview.screenshot({ path: join(groupEvidence, 'batch-target.png'), animations: 'disabled' });
+      await page.setViewportSize({ width: 1440, height: 1200 });
+    }
+    await groupBy.selectOption('difficulty');
+    await button('moderate · 仅 A 对 1').click();
+    await view.getByText('可比 2 / 3 题 · 净变化 -50.0 个百分点', { exact: true }).waitFor();
+    await button('#3').waitFor();
+    assert.equal(await button('#2').count(), 0);
+    assert.deepEqual(reads, []);
+    await button('#3').click();
+    await view.getByRole('region', { name: 'B 详情' }).getByText('SELECT 42 FROM sample').waitFor();
+    assert.deepEqual(reads.splice(0), [['GET', 'question', '3'], ['GET', 'question', '3']]);
+    await button('返回分组').click();
+    assert.equal(await groupBy.inputValue(), 'difficulty');
+    await groupBy.selectOption('right');
+    await button('SQL 结果不一致 · 仅 A 对 1').click();
+    await button('#3').waitFor();
+    await button('返回分组').click();
+    await groupBy.selectOption('');
     await button('不可比 2').click();
     const table = view.getByRole('table', { name: '逐题比较' });
     assert.equal(await table.getByRole('rowheader').count(), 2);
@@ -1375,6 +1412,7 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
     assert.equal(await button('#37').getAttribute('aria-expanded'), 'true');
     await view.getByLabel('配对口径').selectOption('current');
     await checkPair('当前 EX', '1 · 正确', '1 · 正确', '双方都对');
+    await view.getByText(/同题用量变化.*输入 token \+10.*输出 token —.*工具调用 0/).waitFor();
     await view.getByLabel('配对口径').selectOption('bird');
     await button('仅 B 对 2').click();
     assert.equal(await button('#37').getAttribute('aria-expanded'), 'true');
@@ -1640,8 +1678,9 @@ test('locked DSH compares an eight-question round by matched scope and returns t
       evidence.tool_calls[0].call_id = 'list';
       if (version) {
         evidence.material_version = version;
-        if (n === 1) evidence.tool_calls.push({ name: 'read_database_description', call_id: 'read',
-          status: 'completed', delivered: true, arguments: { table: 'sample' },
+        if (n === 7) delete evidence.tool_calls;
+        if (n < 2) evidence.tool_calls.push({ name: 'read_database_description', call_id: 'read',
+          status: 'completed', delivered: n === 1, arguments: { table: 'sample' },
           description: JSON.stringify({ version, status: 'ok', truncated: false, next_cursor: null,
             records: [{ source: 'db0/database_description/sample.csv', record: 2, column: 'value', original_column_name: 'value',
               column_name: '', column_description: 'sample value', data_format: '', value_description: '' }] }) });
@@ -1751,8 +1790,71 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     }
     await view.getByText(/双方均正确的配对成本/).click();
     const costs = round.getByRole('table', { name: '配对成本' });
-    assert.deepEqual(await costs.getByRole('row').nth(1).getByRole('cell').allInnerTexts(), ['10', '20', '1']);
-    assert.deepEqual(await costs.getByRole('row').nth(2).getByRole('cell').allInnerTexts(), ['—', '—', '0']);
+    assert.deepEqual(await costs.getByRole('row').nth(1).getByRole('cell').allInnerTexts(), ['10', '20', '+10', '1']);
+    assert.deepEqual(await costs.getByRole('row').nth(2).getByRole('cell').allInnerTexts(), ['—', '—', '—', '0']);
+    const groupBy = view.getByLabel('分组分析', { exact: true });
+    const groups = view.getByRole('region', { name: '分组对照' });
+    await groupBy.selectOption('access');
+    for (const name of ['未调用说明工具', '有效说明未确认送达', '查阅未知', '已查阅说明', '无覆盖']) {
+      await groups.getByRole('button', { name, exact: true }).waitFor();
+    }
+    const undelivered = groups.getByRole('group', { name: '有效说明未确认送达', exact: true });
+    await undelivered.getByText('+10 / 1 题').waitFor();
+    await view.getByLabel('分组成本').selectOption('output');
+    await undelivered.getByText('— / 0 题').waitFor();
+    await view.getByLabel('分组成本').selectOption('input');
+    assert.deepEqual(requests, []);
+    const save = process.env.SEMANTIC_GROUP_EVIDENCE_DIR;
+    if (save) {
+      await mkdir(save, { recursive: true });
+      await page.setViewportSize({ width: 1440, height: 2450 });
+      await round.screenshot({ path: join(save, 'round-groups.png'), animations: 'disabled' });
+    }
+    await button('无覆盖 · 不可比 4').click();
+    await round.getByText('可比 0 / 4 题 · 净变化 —', { exact: true }).waitFor();
+    assert.equal(await batch(0).count(), 0);
+    assert.equal(await batch(2).count(), 0);
+    await button('#' + order[3]).click();
+    await round.getByRole('region', { name: 'A 详情' }).getByText('题目 #' + order[3]).waitFor();
+    assert.equal(await round.getByRole('region', { name: 'B 详情' }).count(), 0);
+    assert.deepEqual(requests.splice(0), [['GET', 'question', batches[1].A]]);
+    await button('返回分组').click();
+    await button('已查阅说明 · 仅 B 对 1').click();
+    await round.getByText('可比 1 / 1 题 · 净变化 +100.0 个百分点').waitFor();
+    assert.deepEqual(requests, []);
+    await button('#' + order[1]).click();
+    await round.getByRole('region', { name: 'B 详情' }).getByText('sample value', { exact: true }).waitFor();
+    assert.deepEqual(requests.splice(0).sort(), ['A', 'B'].map(key => ['GET', 'question', batches[0][key]]).sort());
+    await button('本批对照 · 匹配 1 题').click();
+    await view.getByRole('region', { name: '批次下钻' }).waitFor();
+    assert.equal(await groupBy.inputValue(), 'access');
+    await basis.selectOption('bird');
+    await button('返回整轮结果').click();
+    await round.getByRole('region', { name: 'B 详情' }).getByText('sample value', { exact: true }).waitFor();
+    assert.equal(await groupBy.inputValue(), 'access');
+    assert.equal(await basis.inputValue(), 'current');
+    assert.equal(await button('仅 B 对 1').getAttribute('aria-pressed'), 'true');
+    await page.setViewportSize({ width: 390, height: 850 });
+    const fits = () => page.waitForFunction(() => {
+      const pane = document.querySelector('.sw-evaluation').closest('.sw-pane');
+      return pane.scrollWidth <= pane.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+    });
+    await fits();
+    if (save) {
+      await page.setViewportSize({ width: 390, height: 4280 });
+      await round.screenshot({ path: join(save, 'group-evidence-narrow.png'), animations: 'disabled' });
+    }
+    await button('返回分组').click();
+    await page.setViewportSize({ width: 390, height: 850 });
+    await fits();
+    if (save) {
+      await page.setViewportSize({ width: 390, height: 1650 });
+      await groups.screenshot({ path: join(save, 'groups-narrow.png'), animations: 'disabled' });
+    }
+    await groupBy.selectOption('');
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    assert.ok(requests.every(([method]) => method === 'GET'));
+    requests.length = 0;
     await basis.selectOption('bird');
     await round.getByText('可比 4 / 8 题 · 净变化 +50.0 个百分点').waitFor();
     await button('仅 B 对 2').click();
@@ -1791,6 +1893,44 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await button('定位缺少 B 的批次').click();
     await button('策略 B · 可读原生说明').waitFor();
     assert.equal(await view.getByLabel('评测批次').inputValue(), batches[1].batchId);
+    await groupBy.selectOption('target');
+    await button('db0 · 不可比 4').click();
+    const only = button('#' + order[3]);
+    await only.click();
+    const singleDetail = view.getByRole('region', { name: 'A 详情' }).getByText('题目 #' + order[3]);
+    await singleDetail.waitFor();
+    const original = join(runRoot, 'batches', batches[1].batchId, 'batch.json');
+    const singleScore = join(runRoot, 'batches', batches[1].A, 'questions', String(order[3]), 'score', 'results.json');
+    await rename(singleScore, singleScore + '.held');
+    try {
+      await button('刷新评测').click();
+      await view.getByText(/该组已无匹配题目/).waitFor();
+      await button('返回分组').waitFor();
+      assert.equal(await singleDetail.count(), 0);
+    } finally { await rename(singleScore + '.held', singleScore); }
+    requests.length = 0;
+    await button('刷新评测').click();
+    await only.waitFor();
+    assert.equal(await only.getAttribute('aria-expanded'), 'false');
+    assert.equal(requests.some(([, name]) => name === 'question'), false);
+    await only.click();
+    await singleDetail.waitFor();
+    const batchUrl = '**/' + api + '?view=overview&batchId=' + batches[1].batchId;
+    await page.route(batchUrl, route => route.fulfill({ status: 503 }), { times: 1 });
+    await rename(original, original + '.held');
+    try {
+      await button('刷新评测').click();
+      // A faster question request can report the same failure before the list has settled.
+      await view.getByLabel('评测批次').locator('option:checked').filter({ hasText: '不可用' }).waitFor({ state: 'attached' });
+      await view.getByRole('alert').filter({ hasText: '冻结题单' }).first().waitFor();
+      assert.equal(await groupBy.count(), 0);
+      assert.equal(await singleDetail.count(), 0);
+      assert.equal(await button('策略 B · 可读原生说明').count(), 0);
+      assert.doesNotMatch(await view.innerText(), /SELECT|可比题正确率/);
+    } finally { await rename(original + '.held', original); }
+    await button('刷新评测').click();
+    await only.waitFor();
+    assert.equal(await only.getAttribute('aria-expanded'), 'false');
     await button('返回整轮结果').click();
     await button('定位缺少 B 的批次').waitFor();
     await button('返回整轮总览').click();
@@ -1834,13 +1974,68 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await round.getByText('已冻结题号 ' + order.map(id => '#' + id).join('、')).waitFor();
     await select.selectOption(id);
     await round.getByText(/净变化 \+25/).waitFor();
+    await groupBy.selectOption('access');
+    await button('已查阅说明 · 仅 B 对 1').click();
+    await button('#' + order[1]).click();
+    const readEvidence = round.getByRole('region', { name: 'B 详情' }).getByText('sample value', { exact: true });
+    await readEvidence.waitFor();
+    for (const side of ['A', 'B']) {
+      const evidenceSide = round.getByRole('region', { name: side + ' 详情' });
+      const detailPath = '**/' + api + '?view=question&batchId=' + batches[0].batchId +
+        '&questionId=' + order[1] + '&executionId=' + batches[0][side];
+      await evidenceSide.getByText('题目 #' + order[1]).waitFor();
+      await page.route(detailPath, route => route.fulfill({ status: 503 }), { times: 1 });
+      await button('刷新评测').click();
+      const error = evidenceSide.getByRole('alert').filter({ hasText: '上次详情已过时' });
+      await error.waitFor();
+      await evidenceSide.getByText('题目 #' + order[1]).waitFor();
+      await readEvidence.waitFor();
+      await button('刷新评测').click();
+      await error.waitFor({ state: 'hidden' });
+    }
+    await page.route(url, route => route.fulfill({ status: 503 }), { times: 1 });
+    await button('刷新评测').click();
+    await view.getByText(/上次数据已过时/).waitFor();
+    await readEvidence.waitFor();
+    const score = join(runRoot, 'batches', batches[0].B, 'questions', String(order[1]), 'score', 'results.json');
+    await rename(score, score + '.held');
+    try {
+      await button('刷新评测').click();
+      await round.getByText(/该组已无匹配题目/).waitFor();
+      assert.equal(await round.getByRole('table', { name: '逐题比较' }).count(), 0);
+      assert.doesNotMatch(await round.innerText(), /SELECT|sample value/);
+    } finally { await rename(score + '.held', score); }
+    await button('刷新评测').click();
+    await button('#' + order[1]).waitFor();
+    assert.equal(await button('#' + order[1]).getAttribute('aria-expanded'), 'false');
+    await button('#' + order[1]).click();
+    await readEvidence.waitFor();
     await page.route(url, route => route.fulfill({ status: 403 }), { times: 1 });
     await button('刷新评测').click();
     await view.getByRole('alert').filter({ hasText: '评测访问已失效' }).waitFor();
     assert.equal(await round.count(), 0);
     assert.equal(await select.count(), 0);
+    assert.equal(await readEvidence.count(), 0);
     await button('刷新评测').click();
+    await round.getByText(/净变化 \+100/).waitFor();
+    await button('返回分组').click();
     await round.getByText(/净变化 \+25/).waitFor();
+    // The settings shortcut must follow the selected batch rather than reopening a previous control target.
+    await view.getByLabel('评测批次').selectOption(batches[0].batchId);
+    await groupBy.selectOption('access');
+    await button('已查阅说明 · 仅 B 对 1').click();
+    await button('#' + order[1]).click();
+    await view.getByRole('region', { name: 'B 详情' }).getByText('sample value', { exact: true }).waitFor();
+    await page.route('**/' + api + '-settings', route => route.fulfill({ json: { revision: 'test', models: [],
+      modelId: '', datasetFile: '', dbRoot: '', counts: { questions: 8, databases: 11 } } }), { times: 1 });
+    await button('评测设置').click();
+    await button('去运行模型').waitFor();
+    const beforeModel = requests.length;
+    await button('去运行模型').click();
+    await view.getByRole('region', { name: '批次进度' }).waitFor();
+    assert.equal(await view.getByLabel('评测批次').inputValue(), batches[0].batchId);
+    assert.equal(requests.slice(beforeModel).some(([, name]) => name === 'question'), false);
+    assert.equal(await button('#' + order[1]).getAttribute('aria-expanded'), 'false');
     assert.ok(requests.every(([method]) => method === 'GET'));
     t.diagnostic('3+4+1, B first, A 5/8 vs B 2/4, matched +25 pp, original +50 pp. No POST while browsing.');
   } catch (error) {

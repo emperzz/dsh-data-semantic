@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
 import { birdFixture, createTestExecution, fixtureAnswer, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { accessLabel } from '../packages/semantic-fullpage/src/evaluation-groups.ts';
 
 const { BatchReportReader, EvaluationReader } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
 const url = 'http://localhost/api/semantic-workbench.evaluation?';
@@ -60,6 +61,7 @@ test('A/B counts actual delivery across retries over all four assignments and pa
   const items = [first, item(2, 1, [doc('empty', '')]), item(3, 0, [query]), item(4, null)];
   const right = () => projectReport(items, plan.snapshot, true, version);
   const report = compareReports(left, right(), 'current');
+  assert.deepEqual(right().rows.map(accessLabel), ['已查阅说明', '调用无有效说明', '未调用说明工具', '尚未运行']);
   assert.deepEqual(report.right.descriptions, { assigned: 4, attempted: 3, incomplete: 1, called: 2, read: 1, unknown: 0 });
   assert.deepEqual(report.right.overall, { numerator: 2, denominator: 3 });
   assert.deepEqual(report.counts, { both: 1, leftOnly: 1, rightOnly: 1, neither: 0, unpaired: 1 });
@@ -67,11 +69,34 @@ test('A/B counts actual delivery across retries over all four assignments and pa
     durationMs: { left: 30, right: 42, count: 1 }, tools: { left: 1, right: 5, count: 1 } });
   delete items[2].answer.evidence.tool_calls;
   items[1].answer.evidence.tool_calls = [{ ...doc('not-seen', 'green'), delivered: false }];
+  assert.deepEqual(right().rows.map(accessLabel), ['已查阅说明', '有效说明未确认送达', '查阅未知', '尚未运行']);
+  assert.doesNotMatch(JSON.stringify(right()), /green|sample\.csv|tool_calls|column_description/);
   assert.equal(right().descriptions.unknown, 1);
   assert.equal(right().descriptions.read, 1);
   first.answer.evidence.material_version = 'a'.repeat(64);
   assert.equal(right().descriptions.read, 0);
   assert.equal(right().descriptions.unknown, 2);
+  assert.equal(accessLabel(right().rows[0]), '查阅未知');
+  items[1].answer.evidence.tool_calls[0].delivered = 'true';
+  assert.equal(accessLabel(right().rows[1]), '查阅未知');
+  assert.equal(right().descriptions.read, 0);
+  first.answer.evidence.material_version = version;
+  delete first.attempts[0].end.evidence;
+  assert.equal(accessLabel(right().rows[0]), '已查阅说明');
+  assert.equal(right().descriptions.read, 1);
+  for (const damage of ['missing-retry', 'missing-answer', 'score-instead-of-answer']) {
+    const broken = structuredClone(first);
+    broken.attempts[0].end.evidence = { material_version: version, model_requests: 1, tool_calls: [],
+      usage: { requests_with_usage: 1, input_tokens: 5 } };
+    if (damage === 'score-instead-of-answer') broken.attempts[1].start.kind = 'score';
+    else broken.attempts.splice(damage === 'missing-retry' ? 0 : 1, 1);
+    const [row] = projectReport([broken], plan.snapshot, true, version).rows;
+    assert.equal(row.cost.input, undefined, damage);
+    assert.equal(row.descriptionAccess.unknown, true, damage);
+    assert.equal(accessLabel(row), '已查阅说明', damage);
+    broken.answer.evidence.tool_calls = [];
+    assert.equal(accessLabel(projectReport([broken], plan.snapshot, true, version).rows[0]), '查阅未知');
+  }
 });
 
 test('A/B compares six planned rows by ID with independent coverage, costs, versions and unavailable pairs', async t => {

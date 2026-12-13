@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
+import { isStrategy, needsDescriptions, strategies, strategyIds, type Strategy, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
 import { RegradeReport } from './evaluation-report.tsx';
 import { DescriptionPreview } from './evaluation-descriptions.tsx';
 import type { EvaluationDescriptionPreview } from '../../semantic-plugin/src/evaluation-api.ts';
@@ -46,13 +47,12 @@ const savedCommand = 'semantic-workbench.evaluation-pending';
 
 type Command =
   { action: 'create' | 'sample-confirm'; previewId: string } |
-  { action: 'add-execution'; batchId: string; strategy: 'A' } |
-  { action: 'add-execution'; batchId: string; strategy: 'B'; previewId: string } |
+  ({ action: 'add-execution'; batchId: string } & StrategySelection) |
   { action: 'start' | 'pause' | 'resume'; batchId: string; executionId?: string; expectedRevision: number } |
   { action: 'regrade'; batchId: string; executionId: string };
 type PendingCommand = {
   request: Command & { requestId: string };
-  strategy?: 'A' | 'B'; datasetId?: string; modelId?: string;
+  strategy?: Strategy; datasetId?: string; modelId?: string;
 };
 const actionLabels = {
   create: '创建固定批次', 'sample-confirm': '生成抽样批次', 'add-execution': '创建策略执行',
@@ -168,11 +168,11 @@ function RoundProgress({ round, historical = false, selectedBatch, onSelect, dis
       <p>已分配 <strong>{assigned} / {total}</strong> 题</p>
       <progress value={assigned} max={total} aria-label="轮次已分配题数" />
       <small>{remaining ? `可分配 ${remaining} 题` : '本轮已分配完毕'}</small>
-      <p>已判分 · A {graded.A} / {total} · B {graded.B} / {total}</p>
+      <p>已判分{strategyIds.map(id => ' · ' + id + ' ' + graded[id] + ' / ' + total)}</p>
     </section>
     {latestBatch && <section aria-label="最近批次进度">
       <h4>最近批次进度 · {latestBatch.batchId.slice(6, 14)}</h4>
-      <p>已判分 · A {latestBatch.graded.A} / {latestBatch.planned} · B {latestBatch.graded.B} / {latestBatch.planned}</p>
+      <p>已判分{strategyIds.map(id => ' · ' + id + ' ' + latestBatch.graded[id] + ' / ' + latestBatch.planned)}</p>
       <small>{states[latestBatch.state]}</small>
       {latestBatch.batchId !== selectedBatch && <div>
         <Button size="sm" type="button" variant="outline" disabled={disabled}
@@ -186,7 +186,7 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
   previewSource?: EvaluationBatch['conditions']; hasExecutions: boolean;
   active: boolean; batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean;
   screen: EvaluationScreen; onScreenChange: (screen: EvaluationScreen) => void; settingsRevision: number; reportRevision: number;
-  executionIssue?: string; availableStrategies: ('A' | 'B')[];
+  executionIssue?: string; availableStrategies: Strategy[];
   onAccepted: (id: string, executionId?: string) => void;
   onAccessLost: AccessLost;
 }) {
@@ -205,7 +205,7 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
   const [samplingRevision, setSamplingRevision] = useState(0);
   const [batchSizeDraft, setBatchSizeDraft] = useState<string>();
   const [historyRoundId, setHistoryRoundId] = useState('');
-  const [confirm, setConfirm] = useState<'start' | 'resume' | 'add-execution'>();
+  const [confirm, setConfirm] = useState<'start' | 'resume' | Strategy>();
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(pendingCommand);
   const [busy, setBusy] = useState(false);
@@ -309,7 +309,7 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
     });
   }
 
-  function previewNative(selected: EvaluationBatch) {
+  function previewNative(selected: EvaluationBatch, strategy: Strategy) {
     void run(async () => {
       const initial = scope.current;
       setConfirm(undefined);
@@ -319,9 +319,9 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
       nativeRequest.current = controller;
       try {
         const value = await evaluationRequest<EvaluationDescriptionPreview>({}, controller.signal, {
-          action: 'preview-descriptions', batchId: selected.batchId,
+          action: 'preview-descriptions', batchId: selected.batchId, strategy,
         });
-        if (!controller.signal.aborted && scope.current === initial) setNative(value);
+        if (!controller.signal.aborted && scope.current === initial && value.conditions.strategy === strategy) setNative(value);
       } catch (error) {
         if (!controller.signal.aborted) throw error;
       } finally {
@@ -416,6 +416,7 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
   }
 
   const locked = disabled || busy || !!pending;
+  const previewStrategy = native?.conditions.strategy;
   const actions = batch?.availability === 'available' ? batch.actions ?? [] : [];
   const pairLocked = locked || !options?.available || !configuredPair;
   const sampleLocked = pairLocked || !sampling || batchSizeChanged || preparing;
@@ -430,10 +431,11 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
       </div>
       {canAdd && batch && screen !== 'regrade' && !executionIssue && batch.controlState !== 'preparing' &&
         <div className="sw-eval-actions" role="group" aria-label="选择答题策略">
-          {availableStrategies.includes('A') && <Button size="sm" variant="outline" disabled={locked}
-            onClick={() => { setNative(undefined); setConfirm('add-execution'); }}>策略 A · 基础工具</Button>}
-          {availableStrategies.includes('B') && <Button size="sm" variant="outline" disabled={locked}
-            onClick={() => previewNative(batch)}>{inspecting ? '正在核验原生说明…' : '策略 B · 可读原生说明'}</Button>}
+          {availableStrategies.map(id => <Button key={id} size="sm" variant="outline" disabled={locked}
+            onClick={() => {
+              if (needsDescriptions(id)) previewNative(batch, id);
+              else { setNative(undefined); setConfirm(id); }
+            }}>{inspecting && needsDescriptions(id) ? '正在核验原生说明…' : '策略 ' + id + ' · ' + strategies[id].action}</Button>)}
         </div>}
       {!hasExecutions && batch?.controlState && <p className="sw-eval-control-state" role="status">
         {batch.conditions?.strategy && <>策略 {batch.conditions.strategy} · </>}
@@ -444,18 +446,19 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
     </div>
     {!hasExecutions && batch?.controlState === 'frozen' && <p>尚无策略执行。{screen === 'regrade' ? '请先运行策略并保存预测。' : '选择策略并确认创建，单独启动后才会答题。'}</p>}
     {executionIssue && screen !== 'regrade' && <small className="sw-field-description">暂不能新增执行。{executionIssue}</small>}
-    {availableStrategies.includes('B') && native && batch && !executionIssue && screen !== 'regrade' && <section className="sw-eval-confirm" aria-label="B 执行预检">
+    {previewStrategy && needsDescriptions(previewStrategy) && availableStrategies.includes(previewStrategy) &&
+      native && batch && !executionIssue && screen !== 'regrade' && <section className="sw-eval-confirm" aria-label={previewStrategy + ' 执行预检'}>
       <DescriptionPreview value={native} current={previewSource ?? batch.conditions} />
       <div className="sw-eval-actions">
         <Button size="sm" disabled={locked || !native.coverage.columns[0]} onClick={() =>
-          submit({ action: 'add-execution', strategy: 'B', batchId: batch.batchId, previewId: native.previewId })}>确认创建 B</Button>
+          submit({ action: 'add-execution', strategy: previewStrategy, batchId: batch.batchId, previewId: native.previewId })}>确认创建 {previewStrategy}</Button>
         <Button size="sm" variant="outline" disabled={locked} onClick={() => setNative(undefined)}>取消</Button>
       </div>
     </section>}
-    {availableStrategies.includes('A') && confirm === 'add-execution' && batch && !executionIssue && <div className="sw-eval-confirm">
-      <p>策略 A 使用基础工具，复用本批 {batch.planned} 道题和 11 个候选库快照。创建后需单独启动。</p>
+    {isStrategy(confirm) && !needsDescriptions(confirm) && availableStrategies.includes(confirm) && batch && !executionIssue && <div className="sw-eval-confirm">
+      <p>策略 {confirm} 使用{strategies[confirm].name}，复用本批 {batch.planned} 道题和 11 个候选库快照。创建后需单独启动。</p>
       <div className="sw-eval-actions">
-        <Button size="sm" disabled={locked} onClick={() => submit({ action: 'add-execution', strategy: 'A', batchId: batch.batchId })}>确认创建 A</Button>
+        <Button size="sm" disabled={locked} onClick={() => submit({ action: 'add-execution', strategy: confirm, batchId: batch.batchId })}>确认创建 {confirm}</Button>
         <Button size="sm" variant="outline" onClick={() => setConfirm(undefined)}>取消</Button>
       </div>
     </div>}
@@ -480,7 +483,7 @@ export function EvaluationControls({ previewSource, hasExecutions, active, batch
             <Button size="sm" disabled={locked} onClick={() => issue('resume')}>重新准备批次</Button>}
           {actions.includes('resume') && batch.controlState !== 'prepare_failed' && <Button size="sm" disabled={locked || !!native} onClick={() => setConfirm('resume')}>继续运行</Button>}
         </div>
-        {confirm && confirm !== 'add-execution' && actions.includes(confirm) && <div className="sw-eval-confirm">
+        {confirm && !isStrategy(confirm) && actions.includes(confirm) && <div className="sw-eval-confirm">
           <p>{confirm === 'start' ? '启动后，宿主将使用所选模型答题，页面关闭后仍会继续。' :
             '继续会处理尚未完成的题目。中断前已发送请求且未保存预测的题目，可能再次请求模型。'}</p>
           <div className="sw-eval-actions">

@@ -137,10 +137,17 @@ export function projectEvidence(evidence: Record<string, unknown> | undefined) {
 }
 
 function answerAttempts({ attempts, answer }: Item) {
-  return attempts.filter(a => a.start.kind === 'answer').map(({ number, end }) => {
+  const answers = attempts.filter(a => a.start.kind === 'answer');
+  const records = answers.map(({ number, end }) => {
     // A saved answer owns its attempt even when scoring was interrupted or retried separately.
     return answer?.attempt === number ? answer : end?.stage === 'answer' ? end : undefined;
   });
+  // A gap before publication makes the total unknowable. Keep any confirmed
+  // delivery in answer.json even if the matching attempt start is missing.
+  if (answer && !records.includes(answer)) records.push(answer);
+  if (answers.some((attempt, index) => attempt.number !== index + 1) ||
+      (answer && (!Number.isSafeInteger(answer.attempt) || answers.at(-1)?.number !== answer.attempt))) records.push(undefined);
+  return records;
 }
 
 function returnedPage(value: unknown, version: string) {
@@ -186,7 +193,8 @@ export function descriptionTrace(evidence: Record<string, unknown> | undefined, 
         values: redact(row.value_description),
       })),
       status: page?.status ?? (call.status === 'error' ? 'error' : 'unknown'), text: page && redact(page.text),
-      delivered: call.delivered === true, useful: Boolean(page?.useful && call.delivered), truncated: page?.truncated }];
+      delivered: call.delivered === true, useful: Boolean(page?.useful && call.delivered === true),
+      unconfirmed: Boolean(page?.useful && call.delivered === false), truncated: page?.truncated }];
   });
   return { version, reads, unknown };
 }
@@ -195,6 +203,7 @@ function descriptionAccess(item: Item, version: string) {
   const traces = answerAttempts(item).map(record => descriptionTrace(record?.evidence, version));
   const attempted = traces.length > 0 || !!item.answer || !!item.result;
   return { attempted, called: traces.some(t => t.reads.length > 0), read: traces.some(t => t.reads.some(r => r.useful)),
+    unconfirmed: traces.some(t => t.reads.some(r => r.unconfirmed)),
     unknown: attempted && (!traces.length || traces.some(t => t.unknown)) };
 }
 
