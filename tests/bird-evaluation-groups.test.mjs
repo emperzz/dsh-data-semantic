@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { projectReport } from '../packages/semantic-eval/src/report.ts';
 import { scorer } from '../packages/semantic-eval/src/run.ts';
 import { analyze, batchSegment, dimensions, groupAnalysis, inPairFilter } from '../packages/semantic-fullpage/src/evaluation-groups.ts';
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
+import { verifiedRound } from '../packages/semantic-fullpage/src/evaluation-sources.ts';
 
 function batch(batchId, ids, scores) {
   return { parent: { batchId, availability: 'available', planned: ids.length }, questionIds: ids,
@@ -50,6 +53,54 @@ function checkPartition(scope) {
     }
   }
 }
+
+test('description-capable sides have independent grouping dimensions in an isolated catalog', async () => {
+  assert.equal(dimensions.access, 'B 原生说明查阅');
+  assert.equal(Object.hasOwn(dimensions, 'leftAccess'), false);
+  const sample = batch('one', [0, 1], { A: [1, 0], B: [0, 1] });
+  for (const { report } of sample.entries) {
+    // Right-side rows are deliberately reversed.
+    report.rows[0].descriptionAccess = { attempted: true, read: true };
+    report.rows[1].descriptionAccess = { attempted: true, called: false };
+  }
+  const scope = analyze([batchSegment(sample.parent, batchStrategies(sample, 'current'))], 'current');
+  const source = `
+    import assert from 'node:assert/strict';
+    import { strategies } from './packages/semantic-eval/src/strategies.ts';
+    strategies.A = { ...strategies.A, contract: 'native' };
+    const { dimensions, groupAnalysis } = await import('./packages/semantic-fullpage/src/evaluation-groups.ts');
+    assert.equal(dimensions.leftAccess, 'A 原生说明查阅');
+    assert.equal(dimensions.access, 'B 原生说明查阅');
+    const readIds = dimension => groupAnalysis(${JSON.stringify(scope)}, dimension)
+      .find(group => group.label === '已查阅说明').comparison.rows.map(row => row.questionId);
+    assert.deepEqual(readIds('leftAccess'), [0]);
+    assert.deepEqual(readIds('access'), [1]);
+  `;
+  await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', source]);
+});
+
+test('a later source failure masks an in-flight round and a stale retained value until rechecked', () => {
+  const round = { total: 3, assigned: 3, batches: [
+    batch('early', [0, 1], { A: [1, 0], B: [1, 1] }), batch('last', [2], { A: [1], B: [1] }),
+  ] };
+  const losses = new Map([['earlyB', 2]]);
+  const stats = (n, batches = []) => roundStrategies(verifiedRound(round, { batches }, losses, n), 'current');
+  const rejected = stats(1);
+  assert.equal(rejected.A.summary.graded, 3);
+  assert.equal(rejected.B.summary.graded, 1);
+  assert.equal(rejected.comparison.net, 0);
+  losses.set('early', 3);
+  for (const blocked of [stats(2), stats(3, [{ batchId: 'early', availability: 'unavailable' }])]) {
+    assert.deepEqual(blocked.batches[0].questionIds, []);
+    assert.deepEqual(blocked.batches[0].entries, []);
+    assert.equal(blocked.frozen, 1);
+    assert.equal(blocked.A.unavailable, 2);
+    assert.equal(blocked.B.unavailable, 2);
+    assert.equal(blocked.comparison.paired, 1);
+  }
+  assert.equal(stats(4).comparison.paired, 3);
+  assert.equal(stats(4).comparison.net, 1);
+});
 
 test('all grouping dimensions reconcile 3+4+1 and preserve selected EX, evidence identity and zero usage', () => {
   const batches = [

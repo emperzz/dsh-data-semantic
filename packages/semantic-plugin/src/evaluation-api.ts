@@ -5,6 +5,7 @@ import type { DescriptionPreview } from '../../semantic-eval/src/descriptions.ts
 export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts';
 
 export const evaluationPath = 'api/semantic-workbench.evaluation';
+export const observationHeader = 'X-BIRD-Observation';
 export const evaluationSettingsPath = 'api/semantic-workbench.evaluation-settings';
 export type EvaluationSettings = {
   revision: string;
@@ -20,7 +21,7 @@ export type ExecutionConditions = {
 };
 export type EvaluationExecutions = { executions: EvaluationBatch[]; availableStrategies: Strategy[]; issue?: string };
 export type EvaluationOverview = Omit<EvaluationExecutions, 'executions'> & {
-  datasetLabel: string; observedAt: string;
+  datasetLabel: string; observedAt: string; questionIds?: number[];
   entries: { batch: EvaluationBatch; report?: ReturnType<typeof projectReport> }[];
 };
 export type EvaluationComparison = ReturnType<typeof compareReports> & { leftBatch: EvaluationBatch; rightBatch: EvaluationBatch };

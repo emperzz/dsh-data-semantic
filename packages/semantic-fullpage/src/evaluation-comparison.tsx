@@ -4,7 +4,7 @@ import type { EvaluationBatch, EvaluationComparison, EvaluationOverview } from '
 import { AccessLabel, DescriptionSummary } from './evaluation-descriptions.tsx';
 import { comparisonPair, strategies as definitions, strategyIds, type Strategy as StrategyId } from '../../semantic-eval/src/strategies.ts';
 import { type batchStrategies, type Drill } from './evaluation-strategies.ts';
-import { dimensions, inPairFilter, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
+import { accessSide, dimensions, inPairFilter, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { states } from './evaluation-controls.tsx';
 
 export function ExecutionSelect({ label, executions, value, onChange }: {
@@ -85,6 +85,12 @@ function GroupTable({ groups, selection, onSelect }: {
   groups: Groups; selection: GroupSelection; onSelect: (selection: GroupSelection, filter?: string) => void;
 }) {
   const metric = selection.metric ?? 'input';
+  if (!groups.some(group => group.segments.some(segment => segment.rows.length))) {
+    return <section className="sw-eval-groups" aria-label="分组对照">
+      {groups.map(({ key, label, comparison }) => <button key={key} type="button" className="sw-eval-filter"
+        onClick={() => onSelect({ ...selection, key }, 'unpaired')}>{label} · 不可比 {comparison.counts.unpaired}</button>)}
+    </section>;
+  }
   return <section className="sw-eval-groups" aria-label="分组对照">
     <div className="sw-eval-action-bar">
       <div><h4>按{selection.dimension && dimensions[selection.dimension]}分组 · {groups.length} 组</h4>
@@ -129,9 +135,10 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
   const total = paired + counts.unpaired;
   const delta = change(report) + (net === null ? '' : ' 个百分点');
   const selected = groups.find(group => group.key === selection.key);
+  const hasRows = scope.segments.some(segment => segment.rows.length);
   return <>
     <div className="sw-eval-action-bar">
-      <h3>同题差异 · {candidate} 相对 {baseline}</h3>
+      <h3>{hasRows ? '同题差异' : '覆盖缺口'} · {candidate} 相对 {baseline}</h3>
       <div className="sw-eval-actions">
         <label className="sw-field">配对口径<select value={basis}
           onChange={event => onBasis(event.target.value === 'bird' ? 'bird' : 'current')}>
@@ -148,30 +155,30 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
       <button type="button" className="sw-eval-filter" onClick={() => onSelect({ ...selection, key: undefined })}>返回分组</button>
       <strong>{selection.dimension && dimensions[selection.dimension]} · {selected?.label ?? '该组已无匹配题目'}</strong>
     </div>}
-    <div className="sw-eval-pair-summary">
+    {hasRows ? <div className="sw-eval-pair-summary">
       <strong>可比 {paired} / {total} 题 · 净变化 {delta}</strong>
       <p>可比题正确率　{baseline} {rate({ numerator: left.correct, denominator: paired })} · {candidate} {rate({ numerator: right.correct, denominator: paired })}</p>
       <p>各自有效题正确率　{baseline} {rate(left.overall)} · {candidate} {rate(right.overall)}</p>
       <small>净变化 =（{labels.rightOnly} − {labels.leftOnly}）/ 同口径可比题数{net !== null && ' · ' + net + ' / ' + paired}</small>
-    </div>
-    {selection.dimension === 'access' && <small>按原生说明实际送达情况分组。题目和运行条件可能不同，组间差异不能说明查阅带来的收益。</small>}
+    </div> : !!total && <p>范围内 {total} 题暂无可读摘要，无法配对。</p>}
+    {accessSide(selection.dimension) && <small>按原生说明实际送达情况分组。题目和运行条件可能不同，组间差异不能说明查阅带来的收益。</small>}
     {(selection.dimension === 'left' || selection.dimension === 'right') &&
       <small>分组依据是该策略的当前正式判定和运行状态，切换原版 EX 只改变同题比较。</small>}
     {selection.dimension && !selection.key && <GroupTable groups={groups} selection={selection} onSelect={onSelect} />}
-    <div className="sw-eval-actions" role="group" aria-label="配对分类">
+    {hasRows && <div className="sw-eval-actions" role="group" aria-label="配对分类">
       {['', ...Object.keys(labels)].map(key =>
         <button key={key} type="button" className="sw-eval-filter" aria-pressed={drilling && filter === key}
           onClick={() => onFilter(key)}>
           {key ? labels[key as keyof typeof labels] + ' ' + counts[key as keyof typeof counts] : '全部 ' + total}
         </button>)}
-    </div>
+    </div>}
     {!!reasons.size && <div className="sw-eval-actions" role="group" aria-label="不可比原因">
       <small>不可比原因</small>
       {[...reasons].map(([reason, count]) => <button key={reason} type="button" className="sw-eval-filter"
         aria-pressed={drilling && filter === reason} onClick={() => onFilter(reason)}>{reason} {count}</button>)}
     </div>}
     {!drilling && children}
-    {(!drilling || selection.key) && <details>
+    {hasRows && (!drilling || selection.key) && <details>
       <summary>双方均正确的配对成本 · {counts.both} 题</summary>
       <small>含重试。各项只计双侧记录都完整的题，变化为 {candidate} 减 {baseline}。</small>
       <table className="sw-eval-table" aria-label="配对成本">
@@ -197,6 +204,8 @@ export function BatchOverview({ parent, overview, strategies, drill, onDrill, pa
       <h3>{parent.roundId ? '轮次 ' + parent.roundId.slice(-8) + ' · 批次' : '固定批次'} {parent.batchId.slice(6, 14)} · {parent.planned} 题</h3>
       <p>数据集 {overview.datasetLabel} · 模型 {parent.modelLabel} · 正式成绩按当前 EX 统计</p>
       <small>观察时间 {new Date(overview.observedAt).toLocaleString('zh-CN')}</small>
+      {!!overview.questionIds?.length && !overview.entries.some(entry => entry.report) &&
+        <small>已冻结题号 {overview.questionIds.map(id => '#' + id).join('、')}</small>}
     </header>
     {main ? <>
       <div className="sw-eval-comparison">

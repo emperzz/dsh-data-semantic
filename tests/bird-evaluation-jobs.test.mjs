@@ -894,6 +894,20 @@ test('round projections reject a changed allocation, input version or frozen par
     const newer = await get({ view: 'round-overview', resultId: jobs.roundId(next.batchId) });
     assert.deepEqual(newer.batches.map(row => row.parent.batchId), [next.batchId]);
     assert.equal(newer.batches[0].entries.length, 0);
+    const empty = { view: 'overview', batchId: next.batchId };
+    const receipt = db.prepare('SELECT input FROM jobs WHERE id = ?').get(next.jobId).input;
+    const update = db.prepare('UPDATE jobs SET input = ? WHERE id = ?');
+    update.run(JSON.stringify({ ...JSON.parse(receipt), questionIds: [999] }), next.jobId);
+    try {
+      const rejected = await get(empty, 422);
+      assert.equal(rejected.code, 'frozen_batch_unavailable');
+      assert.equal(rejected.questionIds, undefined);
+      assert.equal(rejected.availableStrategies, undefined);
+      await get({ view: 'executions', batchId: next.batchId }, 422);
+      assert.deepEqual((await get({ view: 'round-overview', resultId: jobs.roundId(next.batchId) })).batches[0].questionIds, []);
+    } finally { update.run(receipt, next.jobId); }
+    assert.deepEqual((await get(empty)).questionIds, newer.batches[0].questionIds);
+    assert.deepEqual(jobs.executions(next.batchId), []);
     await get({ view: 'round-overview', resultId: next.batchId }, 404);
     await get({ view: 'round-overview', resultId: randomUUID() }, 404);
   } finally { db.close(); }
@@ -995,7 +1009,7 @@ test('contradictory formal reasons and scores are isolated before grouping or ev
   const { get } = executionApi(f);
   const batchId = (await frozen(f)).id;
   const a = await runStrategy(jobs, batchId);
-  await runStrategy(jobs, batchId, await nativeTicket(f, batchId));
+  const b = await runStrategy(jobs, batchId, await nativeTicket(f, batchId));
   const file = join(jobs.batchPath(a), 'questions', '37', 'score', 'results.json');
   const original = await readFile(file);
   const [result] = JSON.parse(original);
@@ -1003,6 +1017,8 @@ test('contradictory formal reasons and scores are isolated before grouping or ev
   const read = async () => roundStrategies(await get({ view: 'round-overview', resultId: batchId }), 'current');
   for (const change of [{ status: 'wrong_database' }, { ex: 0 }, { status: 'timeout', stage: 'reference', ex: 0 }]) {
     await writeFile(file, JSON.stringify([{ ...result, ...change }]));
+    await get({ view: 'question', batchId, executionId: a, questionId: 1 }, 422);
+    assert.equal((await get({ view: 'question', batchId, executionId: b, questionId: 1 })).question.questionId, 1);
     const round = await read();
     assert.equal(round.A.unavailable, 2);
     assert.equal(round.B.summary.graded, 2);
@@ -1010,6 +1026,21 @@ test('contradictory formal reasons and scores are isolated before grouping or ev
     await get({ view: 'question', batchId, executionId: a, questionId: 37 }, 422);
   }
   await writeFile(file, original);
+  assert.equal((await get({ view: 'question', batchId, executionId: a, questionId: 1 })).question.questionId, 1);
+  assert.equal((await read()).comparison.paired, 2);
+  const db = new DatabaseSync(join(f.runRoot, 'control.sqlite'));
+  const update = db.prepare('UPDATE batches SET state = ? WHERE id = ?');
+  try {
+    for (const state of ['preparing', 'prepare_failed']) {
+      update.run(state, a);
+      await get({ view: 'question', batchId, executionId: a, questionId: 1 }, 422);
+      await get({ view: 'report', batchId, executionId: a }, 422);
+      await get({ view: 'compare', batchId, left: a, right: b, basis: 'current' }, 422);
+      await get({ view: 'result', resultId: a, strategy: 'A' }, 422);
+      await get({ view: 'result-regrade', resultId: a, strategy: 'A' }, 422);
+      assert.equal((await read()).B.summary.graded, 2);
+    }
+  } finally { update.run('completed', a); db.close(); }
   assert.equal((await read()).comparison.paired, 2);
 });
 
@@ -1037,6 +1068,8 @@ test('a verified original BIRD comparison survives a later current EX failure wi
   const { entries: [b, a] } = await get({ view: 'overview', batchId });
   assert.deepEqual([a.report.summary.graded, b.report.summary.graded], [0, 1]);
   assert.deepEqual([a.report.rows[0].ex, a.report.rows[0].birdEx], [null, 0]);
+  const detail = await get({ view: 'question', batchId, executionId: left, questionId: 37 });
+  assert.deepEqual([detail.question.ex, detail.question.birdEx], [null, 0]);
   await get({ view: 'round-overview', resultId: batchId }, 422); // Partial fixed selection.
   const round = { total: 1, assigned: 1, batches: [{ parent: { planned: 1 }, questionIds: [37], entries: [b, a] }] };
   assert.equal(roundStrategies(round, 'current').comparison.paired, 0);

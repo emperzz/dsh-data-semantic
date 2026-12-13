@@ -3,6 +3,7 @@ import { readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
 import { birdFixture, createTestExecution, fixtureAnswer, reportFixture } from './support/bird-evaluation-fixture.mjs';
@@ -171,12 +172,12 @@ test('A/B compares six planned rows by ID with independent coverage, costs, vers
 });
 
 test('a temporary worker rejection returns a safe 503 and does not hide a later data failure', async t => {
-  const { options, jobs, config, report, batchId } = await registered(t);
+  const { options, jobs, config, report, batchId, item } = await registered(t);
   const reports = new BatchReportReader();
   const read = reports.read.bind(reports);
   const reader = new EvaluationReader(config, jobs, reports);
   const get = query => reader.fetch(new Request(url + query));
-  for (const query of ['view=overview&batchId=' + batchId, 'view=round-overview&resultId=' + batchId, 'view=results', report]) {
+  for (const query of ['view=overview&batchId=' + batchId, 'view=round-overview&resultId=' + batchId, 'view=results', report, item]) {
     assert.equal((await get(query)).status, 200);
     reports.read = async () => { throw new Error('SENTINEL-PRIVATE-WORKER-ERROR ' + options.run); };
     const failed = await get(query);
@@ -254,6 +255,112 @@ test('batch report readers share pending work and start fresh after failure and 
   assert.equal(await reads(), 7);
 });
 
+test('refresh observes new records while one earlier read is held, with sharing inside each observation', async t => {
+  const { options, jobs, config, item, batchId } = await registered(t);
+  await runBatch(options.run, fixtureAnswer);
+  const worker = new URL('data:text/javascript,' + encodeURIComponent(`
+    import { parentPort, workerData } from 'node:worker_threads';
+    import { readBatchReport } from ${JSON.stringify(new URL('../packages/semantic-plugin/src/evaluation-host.ts', import.meta.url).href)};
+    const gate = new Int32Array(workerData.gate);
+    const result = readBatchReport(workerData);
+    if (Atomics.add(gate, 0, 1) === 0) {
+      Atomics.notify(gate, 0);
+      if (Atomics.wait(gate, 1, 0, 15000) === 'timed-out') throw Error('Unreleased old observation');
+    }
+    parentPort.postMessage(result);
+  `));
+  const gate = new Int32Array(new SharedArrayBuffer(8));
+  const reports = new BatchReportReader(worker);
+  const read = reports.read.bind(reports);
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  reports.read = (input, ...args) => {
+    const promise = read({ ...input, gate: gate.buffer }, ...args);
+    if (++calls === 4) pending.resolve();
+    return promise;
+  };
+  const reader = new EvaluationReader(config, jobs, reports);
+  const round = (id) => reader.fetch(new Request(url + 'view=round-overview&resultId=' + batchId,
+    { headers: { 'X-BIRD-Observation': id } })).then(reply => reply.json());
+  const before = crypto.randomUUID(), after = crypto.randomUUID();
+  const first = round(before), duplicate = round(before);
+  try {
+    assert.notEqual(await Atomics.waitAsync(gate, 0, 0, 10000).value, 'timed-out');
+    const score = join(options.run, 'questions', '37', 'score', 'results.json');
+    const saved = await readFile(score);
+    await writeFile(score, '{');
+    const fresh = Promise.all([round(after), round(after)]);
+    // Ensure both requests have reached the reader before releasing the old response.
+    await pending.promise;
+    Atomics.store(gate, 1, 1);
+    Atomics.notify(gate, 1);
+    const [next, same] = await fresh;
+    assert.deepEqual(await first, await duplicate);
+    assert.equal((await first).batches[0].entries[0].batch.availability, 'available');
+    assert.deepEqual(next, same);
+    assert.equal(next.batches[0].entries[0].batch.availability, 'unavailable');
+    assert.equal(Atomics.load(gate, 0), 2);
+    await writeFile(score, saved);
+    const get = () => reader.fetch(new Request(url + item));
+    const [a, b] = await Promise.all([get(), get()]);
+    const answer = await a.json();
+    assert.deepEqual(answer, await b.json());
+    assert.equal(answer.question.questionId, 37);
+    assert.equal(answer.rows, undefined);
+    assert.equal(Atomics.load(gate, 0), 3, 'one shared detail worker');
+  } finally {
+    Atomics.store(gate, 1, 1);
+    Atomics.notify(gate, 1);
+    await Promise.allSettled([first, duplicate]);
+  }
+});
+
+test('a late catalog cannot refill withdrawn completion times and a failed report revokes warm entries', async t => {
+  const { options, jobs, config, item, report } = await registered(t);
+  await runBatch(options.run, fixtureAnswer);
+  const db = new DatabaseSync(join(options.directory, 'control.sqlite'));
+  try { db.prepare("UPDATE batches SET state = 'completed' WHERE id = ?").run(new URL(url + item).searchParams.get('executionId')); }
+  finally { db.close(); }
+  const reports = new BatchReportReader();
+  const read = reports.read.bind(reports);
+  const held = Promise.withResolvers(), release = Promise.withResolvers();
+  let first = true;
+  reports.read = async (input, ...args) => {
+    const result = await read(input, ...args);
+    if ('catalog' in input && first) {
+      first = false;
+      held.resolve(result);
+      await release.promise;
+    }
+    return result;
+  };
+  const reader = new EvaluationReader(config, jobs, reports);
+  const get = query => reader.fetch(new Request(url + query));
+  const catalog = async () => {
+    const reply = await get('view=results');
+    assert.equal(reply.status, 200);
+    return (await reply.json()).rounds[0];
+  };
+  const old = get('view=results');
+  const score = join(options.run, 'questions', '37', 'score', 'results.json');
+  const good = await readFile(score);
+  try {
+    assert.ok(JSON.parse((await held.promise).body).rounds[0].completedAt);
+    await writeFile(score, '{');
+    assert.equal((await get(item.replace('questionId=37', 'questionId=1'))).status, 422);
+    assert.equal((await catalog()).unavailable, true);
+  } finally { release.resolve(); }
+  await old;
+  assert.equal((await catalog()).unavailable, true, 'stale catalog did not re-enable completion');
+  await writeFile(score, good);
+  assert.ok((await catalog()).completedAt);
+  await writeFile(score, '{');
+  assert.equal((await get(report)).status, 422);
+  assert.equal((await catalog()).unavailable, true, 'report 422 withdrew the warmed completion');
+  await writeFile(score, good);
+  assert.ok((await catalog()).completedAt);
+});
+
 test('managed queries reject unbound identifiers, paths, duplicate parameters and links', async t => {
   const { reader, options, report, item, batchId } = await registered(t);
   const get = (q) => reader.fetch(new Request(url + q));
@@ -325,10 +432,10 @@ test('views follow atomic publishing and project only owner-facing fields, inclu
   await writeFile(scorePath, JSON.stringify(score));
   assert.doesNotMatch(JSON.stringify(await get(report)), /SENTINEL/u);
   await writeFile(answerPath, 'null');
-  assert.equal(reader.fetch(new Request(url + item)).status, 422);
+  assert.equal((await reader.fetch(new Request(url + item))).status, 422);
   await writeFile(answerPath, JSON.stringify(answer));
   await writeFile(scorePath, 'null');
-  const malformed = reader.fetch(new Request(url + item));
+  const malformed = await reader.fetch(new Request(url + item));
   assert.equal(malformed.status, 422);
   assert.doesNotMatch(await malformed.text(), /results\.json|SENTINEL/u);
 });
@@ -348,7 +455,7 @@ test('question details link each archived DSH session without serving its events
     return answer;
   }, { limit: 1 });
 
-  const details = await get(item).json();
+  const details = await (await get(item)).json();
   assert.equal(details.answer.sessionId, second);
   assert.equal(details.attempts[0].evidence.sessionId, first);
   assert.equal(details.result.ex, 1);

@@ -1114,6 +1114,23 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     await button('查看最近批次').click();
     await view.getByRole('status').getByText('宿主已中断', { exact: true }).waitFor({ timeout: 60_000 });
     assert.equal(await batchSelector.inputValue(), firstBatch);
+    const interruptedScore = join(batchPath(firstRun), 'questions', String(firstQuestion), 'score', 'results.json');
+    const executionProgress = view.getByRole('region', { name: '批次进度', exact: true });
+    await executionProgress.waitFor();
+    await button('继续运行').waitFor();
+    await rename(interruptedScore, interruptedScore + '.held');
+    try {
+      const failed = page.waitForResponse(response => response.status() === 422 &&
+        response.url().includes('view=report&batchId=' + firstBatch + '&executionId=' + firstRun));
+      await button('刷新评测').click();
+      await failed;
+      await button('继续运行').waitFor({ state: 'hidden' });
+      await button('策略 A · 基础工具').waitFor();
+      assert.equal(await executionProgress.count(), 0);
+      assert.deepEqual([...model.counts], previousRequests);
+    } finally { await rename(interruptedScore + '.held', interruptedScore); }
+    await button('刷新评测').click();
+    await executionProgress.waitFor();
     await button('继续运行').click();
     const resumed = page.waitForResponse((reply) => reply.url() === new URL(api, url).href &&
       reply.request().method() === 'POST' && reply.request().postDataJSON().action === 'resume');
@@ -1968,10 +1985,48 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await round.getByText('2 / 8', { exact: true }).waitFor();
     assert.equal(await select.inputValue(), next);
     assert.doesNotMatch(await round.innerText(), /净变化|SELECT/);
+    const emptyReads = requests.length;
+    await groupBy.selectOption('target');
+    await button('无可读摘要 · 不可比 8').click();
+    await button('未分配 6').waitFor();
+    await button('A 未创建执行、B 未创建执行 2').waitFor();
+    assert.doesNotMatch(await round.innerText(), /净变化|0\.0%|0 \/ 0|SELECT/);
+    await narrow();
+    if (save) {
+      await page.setViewportSize({ width: 390, height: 3200 });
+      await round.screenshot({ path: join(save, 'empty-round-narrow.png'), animations: 'disabled' });
+      await page.setViewportSize({ width: 390, height: 850 });
+    }
+    await button('返回分组').click();
+    assert.deepEqual(requests.slice(emptyReads), []);
     await select.selectOption(fixed);
     await round.getByText(new RegExp('全量固定批次 ' + fixed.slice(6, 14))).waitFor();
     await round.getByText('尚未运行策略，暂无成绩。').waitFor();
     await round.getByText('已冻结题号 ' + order.map(id => '#' + id).join('、')).waitFor();
+    await view.getByLabel('评测批次').selectOption(subset);
+    const emptyBatch = view.getByRole('region', { name: '批次策略总览' });
+    await emptyBatch.getByText('已冻结题号 ' + order.slice(0, 3).map(id => '#' + id).join('、')).waitFor();
+    const batchReads = requests.length;
+    await groupBy.selectOption('difficulty');
+    await button('无可读摘要 · 不可比 3').click();
+    await button('A 未创建执行、B 未创建执行 3').waitFor();
+    assert.equal(await view.getByRole('region', { name: '差异明细' }).count(), 0);
+    assert.doesNotMatch(await view.innerText(), /净变化|0\.0%|0 \/ 0|SELECT|不可比 · 0 题|此类别没有题目/);
+    assert.deepEqual(requests.slice(batchReads), []);
+    await rename(singleScore, singleScore + '.held');
+    try {
+      await view.getByLabel('评测批次').selectOption(batches[1].batchId);
+      await emptyBatch.getByText('已冻结题号 ' + order.slice(3, 7).map(id => '#' + id).join('、')).waitFor();
+      await emptyBatch.getByText('报告不可用', { exact: true }).waitFor();
+      const damagedReads = requests.length;
+      await groupBy.selectOption('left');
+      await button('来源不可核实 · 不可比 4').click();
+      await button('A 报告不可用、B 未创建执行 4').waitFor();
+      assert.doesNotMatch(await view.innerText(), /净变化|0\.0%|0 \/ 0|SELECT|不可比 · 0 题|此类别没有题目/);
+      assert.deepEqual(requests.slice(damagedReads), []);
+    } finally { await rename(singleScore + '.held', singleScore); }
+    await view.getByLabel('评测批次').selectOption('');
+    await select.waitFor();
     await select.selectOption(id);
     await round.getByText(/净变化 \+25/).waitFor();
     await groupBy.selectOption('access');
@@ -1979,18 +2034,26 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await button('#' + order[1]).click();
     const readEvidence = round.getByRole('region', { name: 'B 详情' }).getByText('sample value', { exact: true });
     await readEvidence.waitFor();
+    const cachedRound = new URL(api + '?view=round-overview&resultId=' + id, await host.ready);
+    async function refreshObservation() {
+      const request = page.waitForRequest(cachedRound.href);
+      await button('刷新评测').click();
+      const key = (await request).headers()['x-bird-observation'];
+      assert.ok(key);
+      return key;
+    }
     for (const side of ['A', 'B']) {
       const evidenceSide = round.getByRole('region', { name: side + ' 详情' });
       const detailPath = '**/' + api + '?view=question&batchId=' + batches[0].batchId +
         '&questionId=' + order[1] + '&executionId=' + batches[0][side];
       await evidenceSide.getByText('题目 #' + order[1]).waitFor();
       await page.route(detailPath, route => route.fulfill({ status: 503 }), { times: 1 });
-      await button('刷新评测').click();
+      const failed = await refreshObservation();
       const error = evidenceSide.getByRole('alert').filter({ hasText: '上次详情已过时' });
       await error.waitFor();
       await evidenceSide.getByText('题目 #' + order[1]).waitFor();
       await readEvidence.waitFor();
-      await button('刷新评测').click();
+      assert.notEqual(await refreshObservation(), failed);
       await error.waitFor({ state: 'hidden' });
     }
     await page.route(url, route => route.fulfill({ status: 503 }), { times: 1 });
@@ -2010,6 +2073,88 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     assert.equal(await button('#' + order[1]).getAttribute('aria-expanded'), 'false');
     await button('#' + order[1]).click();
     await readEvidence.waitFor();
+    // Deliver the previous successful overview after a new 422. The browser
+    // must quarantine just B even though the late payload still advertises it.
+    const oldReport = await page.request.get(cachedRound.href);
+    assert.equal(oldReport.status(), 200);
+    const late = Promise.withResolvers(), issued = Promise.withResolvers();
+    await page.route(url, async route => {
+      issued.resolve(route.request());
+      await late.promise;
+      await route.fulfill({ response: oldReport }).catch(() => {});
+    }, { times: 1 });
+    await rename(score, score + '.held');
+    try {
+      const rejected = page.waitForResponse(res => res.status() === 422 && res.url().endsWith('executionId=' + batches[0].B));
+      await button('刷新评测').click();
+      const sent = await issued.promise;
+      await rejected;
+      await round.getByText(/该组已无匹配题目/).waitFor();
+      const delivered = page.waitForResponse(res => res.request() === sent);
+      late.resolve();
+      await delivered;
+      await button('返回分组').click();
+      await groups.getByRole('button', { name: '来源不可核实 · 不可比 3' }).waitFor();
+      await round.getByText(/可比 1 \/ 8 题/).waitFor();
+      assert.equal(await readEvidence.count(), 0);
+      const recovery = page.waitForRequest(cachedRound.href);
+      await rename(score + '.held', score);
+      await button('刷新评测').click();
+      assert.ok(sent.headers()['x-bird-observation']);
+      assert.notEqual((await recovery).headers()['x-bird-observation'], sent.headers()['x-bird-observation']);
+      await button('已查阅说明 · 仅 B 对 1').click();
+      await button('#' + order[1]).click();
+      await readEvidence.waitFor();
+    } finally {
+      late.resolve();
+      await rename(score + '.held', score).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
+
+    // A real list result invalidates both sides even when all other reads
+    // temporarily fail. A recovered list alone cannot bring their evidence back.
+    const firstParent = join(runRoot, 'batches', batches[0].batchId, 'batch.json');
+    const listResponse = () => page.waitForResponse(res => res.ok() && new URL(res.url()).searchParams.get('view') === 'batches');
+    const failOnce = route => route.fulfill({ status: 503 }).catch(() => {});
+    await page.route(url, failOnce, { times: 2 });
+    const questions = '**/' + api + '?view=question&batchId=' + batches[0].batchId + '&*';
+    await page.route(questions, failOnce);
+    await rename(firstParent, firstParent + '.held');
+    try {
+      const list = listResponse();
+      await button('刷新评测').click();
+      const listData = await (await list).json();
+      assert.equal(listData.batches.find(b => b.batchId === batches[0].batchId).availability, 'unavailable');
+      await round.getByText(/该组已无匹配题目/).waitFor();
+      await view.getByText(/上次数据已过时/).first().waitFor();
+      assert.doesNotMatch(await round.innerText(), /SELECT|sample value|\+100\.0 个百分点/);
+      await button('返回分组').click();
+      await round.getByText('已核验冻结 5 题', { exact: false }).waitFor();
+      await round.getByText(/可比 1 \/ 8 题/).waitFor();
+      assert.equal(await batch(0).getByRole('button').count(), 0);
+      await batch(1).getByText('B · 未创建执行').waitFor();
+      await batch(2).getByText('可比 1 / 1').waitFor();
+      assert.doesNotMatch(await batch(0).innerText(), /已冻结题号|EX [0-9]|exec-/);
+      if (save) {
+        await page.setViewportSize({ width: 1440, height: 2800 });
+        await round.screenshot({ path: join(save, 'withdrawn-parent.png'), animations: 'disabled' });
+        await page.setViewportSize({ width: 390, height: 850 });
+      }
+    } finally {
+      await rename(firstParent + '.held', firstParent);
+      await page.unroute(questions, failOnce);
+    }
+    const restoredList = listResponse();
+    const staleAgain = page.waitForResponse(res => res.url() === cachedRound.href && res.status() === 503);
+    await button('刷新评测').click();
+    await staleAgain;
+    assert.equal((await (await restoredList).json()).batches.find(b => b.batchId === batches[0].batchId).availability, 'available');
+    await round.getByText(/可比 1 \/ 8 题/).waitFor();
+    assert.equal(await batch(0).getByRole('button').count(), 0);
+    await button('刷新评测').click();
+    await button('已查阅说明 · 仅 B 对 1').click();
+    assert.equal(await button('#' + order[1]).getAttribute('aria-expanded'), 'false');
+    await button('#' + order[1]).click();
+    await readEvidence.waitFor();
     await page.route(url, route => route.fulfill({ status: 403 }), { times: 1 });
     await button('刷新评测').click();
     await view.getByRole('alert').filter({ hasText: '评测访问已失效' }).waitFor();
@@ -2019,6 +2164,30 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await button('刷新评测').click();
     await round.getByText(/净变化 \+100/).waitFor();
     await button('返回分组').click();
+    await round.getByText(/净变化 \+25/).waitFor();
+    // Leave a round read in flight. A failed side in a successful batch
+    // overview alone must separate the read after returning to the round.
+    const unblock = Promise.withResolvers();
+    await page.route(url, async route => {
+      await unblock.promise;
+      await route.fulfill({ response: oldReport }).catch(() => {});
+    }, { times: 1 });
+    const abandoned = await refreshObservation();
+    await rename(score, score + '.held');
+    try {
+      await batch(0).getByRole('button', { name: '进入批次总览' }).click();
+      await view.getByRole('region', { name: '策略 B', exact: true }).getByText('报告不可用').waitFor();
+      const backToRound = page.waitForRequest(cachedRound.href);
+      await button('返回整轮结果').click();
+      assert.notEqual((await backToRound).headers()['x-bird-observation'], abandoned);
+      await round.getByText(/可比 1 \/ 8 题/).waitFor();
+      await batch(0).getByText('B · 报告不可用').waitFor();
+      await batch(2).getByText('可比 1 / 1').waitFor();
+    } finally {
+      unblock.resolve();
+      await rename(score + '.held', score);
+    }
+    await button('刷新评测').click();
     await round.getByText(/净变化 \+25/).waitFor();
     // The settings shortcut must follow the selected batch rather than reopening a previous control target.
     await view.getByLabel('评测批次').selectOption(batches[0].batchId);

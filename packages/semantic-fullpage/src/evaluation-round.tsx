@@ -69,7 +69,8 @@ function BatchBreakdown({ batch, index, filter, open, renderComparison, segment 
       <div>
         <h4>第 {index + 1} 批 · {filter !== undefined && '全批 '}{parent.planned} 题</h4>
         <small>{shortId} · {parent.controlState && states[parent.controlState]}</small>
-        <button type="button" className="sw-eval-filter" onClick={() => open(parent.batchId, 'overview')}>进入批次总览</button>
+        {parent.availability !== 'unavailable' &&
+          <button type="button" className="sw-eval-filter" onClick={() => open(parent.batchId, 'overview')}>进入批次总览</button>}
       </div>
       {strategyIds.map(id => <BatchSide key={id} batch={batch} id={id} open={open} />)}
       <div>
@@ -130,7 +131,7 @@ export function RoundOverview({ round, data, drill, filter, onDrill, panel, segm
       <small>选库按已发布评分统计，SQL 仅计选对库且有 EX 的题。用量含重试，各项附记录完整的题数。不可核实的批次或执行不计成绩。</small>
     </>}
     {!single && <>
-      {!empty && panel}
+      {panel}
       <h3>批次覆盖与效果{pairs && ' · ' + category}</h3>
       {pairs && !segments.some(segment => segment.batchId && (segment.rows.some(row => inPairFilter(row, filter)) ||
         segment.omitted && (!filter || filter === 'unpaired' || segment.gap === filter))) &&

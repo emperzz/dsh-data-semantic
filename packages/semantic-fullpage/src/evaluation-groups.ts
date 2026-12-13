@@ -89,13 +89,17 @@ export function accessLabel(row: EvaluationRow) {
 }
 
 const { left, right } = comparisonPair;
-const nativeSide = needsDescriptions(right) ? 'right' : needsDescriptions(left) ? 'left' : undefined;
 export const dimensions = {
   target: '目标库', difficulty: '难度', left: left + ' 当前失败原因', right: right + ' 当前失败原因',
-  ...(nativeSide && { access: comparisonPair[nativeSide] + ' 原生说明查阅' }),
+  ...(needsDescriptions(left) && { leftAccess: left + ' 原生说明查阅' }),
+  ...(needsDescriptions(right) && { access: right + ' 原生说明查阅' }),
 };
 export type Dimension = keyof typeof dimensions;
 export type GroupSelection = { dimension: Dimension | ''; key?: string; metric?: keyof EvaluationRow['cost'] };
+
+export function accessSide(dimension: GroupSelection['dimension']) {
+  return dimension === 'leftAccess' ? 'left' : dimension === 'access' ? 'right' : undefined;
+}
 
 function bucket(dimension: Dimension, segment: Segment, row?: AnalysisRow) {
   const item = row?.left ?? row?.right;
@@ -104,13 +108,13 @@ function bucket(dimension: Dimension, segment: Segment, row?: AnalysisRow) {
     const value = dimension === 'target' ? item.targetDb : item.difficulty;
     return { key: 'value:' + value, label: value || '未标注' };
   }
-  const side = dimension === 'access' ? nativeSide! : dimension;
+  const side = dimension === 'left' || dimension === 'right' ? dimension : accessSide(dimension)!;
   const source = row?.[side];
   if (!source) {
     const unavailable = segment.unavailable?.includes(comparisonPair[side]);
     return unavailable ? { key: 'unavailable', label: '来源不可核实' } : { key: 'absent', label: '无覆盖' };
   }
-  if (dimension === 'access') {
+  if (accessSide(dimension)) {
     const label = accessLabel(source);
     return { key: label, label };
   }

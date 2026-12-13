@@ -4,28 +4,30 @@ import { isStrategy, needsDescriptions, strategies, strategyIds, type Strategy, 
 import { RegradeReport } from './evaluation-report.tsx';
 import { DescriptionPreview } from './evaluation-descriptions.tsx';
 import type { EvaluationDescriptionPreview } from '../../semantic-plugin/src/evaluation-api.ts';
-import { evaluationPath, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
+import { evaluationPath, observationHeader, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
   type EvaluationRegrade, type EvaluationReport, type EvaluationRound, type EvaluationSamplePreview,
   type EvaluationSampling } from '../../semantic-plugin/src/evaluation-api.ts';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
 
 export class EvaluationError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
 export async function evaluationRequest<Value>(params: Record<string, string>, signal?: AbortSignal, body?: object,
-  path = evaluationPath): Promise<Value> {
+  path = evaluationPath, observation?: string): Promise<Value> {
   const url = new URL(path, document.baseURI);
   url.search = new URLSearchParams(params).toString();
   const response = await fetch(url, { signal, redirect: 'manual', cache: 'no-store',
+    ...(observation && { headers: { [observationHeader]: observation } }),
     ...(body && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   });
   if (response.type === 'opaqueredirect' || [302, 401, 403].includes(response.status)) {
     throw new EvaluationError(401, '评测访问已失效，请重新进入 DSH。');
   }
   if (!response.ok) {
-    const error: { message?: unknown } | undefined = await response.json().catch(() => undefined);
-    throw new EvaluationError(response.status, typeof error?.message === 'string' ? error.message : '评测宿主暂时不可用。');
+    const error: { message?: unknown; code?: unknown } | undefined = await response.json().catch(() => undefined);
+    throw new EvaluationError(response.status, typeof error?.message === 'string' ? error.message : '评测宿主暂时不可用。',
+      typeof error?.code === 'string' ? error.code : undefined);
   }
   if (!response.headers.get('content-type')?.includes('application/json')) {
     throw new EvaluationError(401, '评测访问已失效，请重新进入 DSH。');

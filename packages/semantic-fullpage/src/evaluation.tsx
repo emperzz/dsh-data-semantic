@@ -11,6 +11,7 @@ import { BatchOverview, Comparison, ExecutionSelect, PairJudgment, Pairs } from 
 import { analyze, batchSegment, groupAnalysis, inPairFilter, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { batchStrategies, roundStrategies, type Drill } from './evaluation-strategies.ts';
 import { RoundOverview } from './evaluation-round.tsx';
+import { revoked, unavailableSources, verifiedEntries, verifiedRound, type Revocations } from './evaluation-sources.ts';
 import { AccessLabel, Conditions, DescriptionReads, DescriptionSummary } from './evaluation-descriptions.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
 import { AccuracyMetrics, AllocationReport, RegradeReport, roundSource } from './evaluation-report.tsx';
@@ -43,8 +44,30 @@ const running = ({ controlState }: EvaluationBatch) =>
 
 type Access = { generation: number; error?: string };
 
+function observationId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  // Plain HTTP on a LAN still provides getRandomValues.
+  const parts = Array.from(crypto.getRandomValues(new Uint16Array(8)), n => n.toString(16).padStart(4, '0'));
+  return [parts[0] + parts[1], parts[2], parts[3], parts[4], parts.slice(5).join('')].join('-');
+}
+
 function useEvaluationAccess() {
   const [state, setState] = useState<Access>({ generation: 0 });
+  const [losses, setLosses] = useState<Revocations>(() => new Map());
+  const observation = useRef<{ number: number; id?: string }>({ number: 0 });
+  const advance = useCallback(() => {
+    observation.current = { number: observation.current.number + 1, id: observationId() };
+    return observation.current.number;
+  }, []);
+  const revoke = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    const number = advance();
+    setLosses(previous => {
+      const next = new Map(previous);
+      for (const id of ids) next.set(id, number);
+      return next;
+    });
+  }, [advance]);
   const latest = useRef(state);
   const update = useCallback((next: Access) => {
     latest.current = next;
@@ -52,15 +75,19 @@ function useEvaluationAccess() {
   }, []);
   const deny = useCallback((error: string) => {
     const access = latest.current;
-    if (!access.error) update({ generation: access.generation + 1, error });
-  }, [update]);
-  return { state, latest, update, deny };
+    if (access.error) return;
+    advance();
+    setLosses(new Map());
+    update({ generation: access.generation + 1, error });
+  }, [advance, update]);
+  return { state, latest, update, deny, losses, revoke, advance, observation };
 }
 
 function useEvaluationRead<Value>(params: Record<string, string> | undefined, active: boolean, revision: number,
-  interval: number | ((value?: Value) => number), { state, latest, update, deny }: ReturnType<typeof useEvaluationAccess>,
+  interval: number | ((value?: Value) => number), { state, latest, update, deny, observation, revoke }: ReturnType<typeof useEvaluationAccess>,
   retainOnError = false) {
-  const [result, setResult] = useState<{ params: typeof params; generation: number; value?: Value; error?: string; unavailable?: boolean }>();
+  const [result, setResult] = useState<{ params: typeof params; generation: number; observed: number; value?: Value;
+    error?: string; unavailable?: boolean }>();
   useEffect(() => {
     if (!active || !params) return;
     const controller = new AbortController();
@@ -75,21 +102,28 @@ function useEvaluationRead<Value>(params: Record<string, string> | undefined, ac
       const isList = params === batchesParams;
       if (access.error && !isList) return;
       fetching = true;
+      const issued = observation.current;
       try {
-        const value = await request<Value>(params, signal);
+        const value = await request<Value>(params, signal, undefined, undefined, issued.id);
         if (signal.aborted || access !== latest.current) return;
         if (isList && access.error) update({ generation: access.generation });
+        revoke(unavailableSources(params.view, value));
         lastValue = value;
-        setResult({ params, generation: access.generation, value });
+        setResult({ params, generation: access.generation, observed: issued.number, value });
       } catch (error) {
         if (signal.aborted || access !== latest.current) return;
         if (unauthorized(error)) {
           deny(message(error));
           return;
         }
-        const retain = isList || (retainOnError && !unavailable(error));
+        if (unavailable(error) && (params.batchId || params.view === 'round-overview')) {
+          const parentFailed = error instanceof EvaluationError && error.code === 'frozen_batch_unavailable';
+          revoke([parentFailed ? params.batchId : params.executionId ?? params.batchId ?? params.resultId]);
+        }
+        const retain = (isList || retainOnError) && !unavailable(error);
         setResult((previous) => ({
           params, generation: access.generation, error: message(error), unavailable: unavailable(error),
+          observed: previous?.observed ?? issued.number,
           value: retain && previous?.params === params && previous.generation === access.generation
             ? previous.value : undefined,
         }));
@@ -109,8 +143,15 @@ function useEvaluationRead<Value>(params: Record<string, string> | undefined, ac
       window.removeEventListener('focus', read);
       document.removeEventListener('visibilitychange', read);
     };
-  }, [active, deny, interval, latest, params, retainOnError, revision, update]);
+  }, [active, deny, interval, latest, observation, params, retainOnError, revision, revoke, update]);
   return result?.params === params && result?.generation === state.generation && !state.error ? result : undefined;
+}
+
+function useQuestion(batchId: string | undefined, id: number | undefined, executionId: string | undefined,
+  active: boolean, revision: number, interval: number, access: ReturnType<typeof useEvaluationAccess>) {
+  const params = useMemo(() => batchId && id !== undefined && executionId ?
+    { view: 'question', batchId, questionId: String(id), executionId } : undefined, [batchId, id, executionId]);
+  return useEvaluationRead<EvaluationQuestion>(params, active, revision, interval, access, true);
 }
 
 const filters = {
@@ -156,9 +197,9 @@ export function EvaluationPane({ active, renderReplay }: {
   const [replaySession, setReplaySession] = useState<string>();
   const [revision, setRevision] = useState(0);
   const [detailRevision, setDetailRevision] = useState(0);
-  const refresh = () => setRevision((value) => value + 1);
   const readActive = active && !settingsOpen;
   const access = useEvaluationAccess();
+  const refresh = () => { access.advance(); setRevision(value => value + 1); };
   const listInterval = useCallback((value?: EvaluationBatches) =>
     value?.batches.some(batch => batch.batchId === batchId && (running(batch) || batch.hasActiveExecution))
       ? runningPollMs : pollMs, [batchId]);
@@ -176,13 +217,18 @@ export function EvaluationPane({ active, renderReplay }: {
   const overviewPoll = useCallback((value?: EvaluationOverview) =>
     value?.entries.some(({ batch }) => running(batch)) ? runningPollMs : pollMs, []);
   const overviewQuery = useEvaluationRead<EvaluationOverview>(overviewParams, readActive, revision, overviewPoll, access, true);
-  const overview = overviewQuery?.value;
+  const rejectedBatch = !!overviewQuery?.value && revoked(access.losses, overviewId, overviewQuery.observed);
+  const overview = useMemo(() => {
+    if (rejectedBatch || !overviewQuery?.value) return;
+    const value = overviewQuery.value;
+    return { ...value, entries: verifiedEntries(value.entries, access.losses, overviewQuery.observed) };
+  }, [rejectedBatch, overviewQuery, access.losses]);
   const strategies = useMemo(() => overview && batchStrategies(overview, basis), [overview, basis]);
   const batchAnalysis = useMemo(() => {
     if (!parent || !strategies) return;
-    const segment = batchSegment(parent, strategies);
-    return segment.rows.length || group.dimension || drill === 'pairs' ? analyze([segment], basis) : undefined;
-  }, [parent, strategies, basis, group.dimension, drill]);
+    const segment = batchSegment(parent, strategies, parent.controlState !== 'frozen');
+    return analyze([segment], basis);
+  }, [parent, strategies, basis]);
   const single = isStrategy(drill) ? strategies?.[drill] : undefined;
   const executionsParams = useMemo(() => controlId ? { view: 'executions', batchId: controlId } : undefined, [controlId]);
   const executionsPoll = useCallback((value?: EvaluationExecutions) =>
@@ -198,9 +244,14 @@ export function EvaluationPane({ active, renderReplay }: {
   const batchPoll = (selected && running(selected)) || overview?.entries.some(({ batch }) => running(batch))
     ? runningPollMs : pollMs;
   const batchQuery = useEvaluationRead<EvaluationReport>(batchParams, readActive, revision, batchPoll, access, true);
-  const report = batchQuery?.value;
-  const reportError = parentUnavailable ? '无法核验所属批次的冻结题单，请恢复原题单后刷新。' :
-    batchQuery?.error ?? overviewQuery?.error;
+  const rejectedControls = !!executionQuery?.unavailable ||
+    revoked(access.losses, controlId, executionQuery?.value ? executionQuery.observed : 0);
+  const reportObserved = batchQuery?.value ? batchQuery.observed : 0;
+  const rejectedReport = !!batchQuery?.unavailable || !!selectedExecutionId &&
+    (revoked(access.losses, controlId, reportObserved) || revoked(access.losses, selectedExecutionId, reportObserved));
+  const report = rejectedReport ? undefined : batchQuery?.value;
+  const reportError = parentUnavailable || rejectedBatch || rejectedControls ? '无法核验所属批次的冻结题单，请恢复原题单后刷新。' :
+    batchQuery?.error ?? overviewQuery?.error ?? (rejectedReport ? '无法核验该执行，请恢复记录后刷新。' : undefined);
   const options = overview ?? executionQuery?.value;
   const roundScope = screen !== 'model' && !batchId && !!batches?.configured;
   const catalog = useEvaluationRead<EvaluationResults>(roundScope ? resultsParams : undefined, readActive, revision, pollMs, access, true);
@@ -215,7 +266,8 @@ export function EvaluationPane({ active, renderReplay }: {
   const roundId = roundScope && screen === 'report' ? scope?.resultId : undefined;
   const roundParams = useMemo(() => roundId ? { view: 'round-overview', resultId: roundId } : undefined, [roundId]);
   const roundReport = useEvaluationRead<EvaluationRoundOverview>(roundParams, readActive, revision, completedResultPollMs, access, true);
-  const whole = roundReport?.value;
+  const whole = useMemo(() => roundReport?.value && verifiedRound(roundReport.value, batches, access.losses,
+    roundReport.observed), [roundReport, batches, access.losses]);
   const data = useMemo(() => whole && roundStrategies(whole, basis), [whole, basis]);
   const hasFault = strategyIds.some(id => data?.[id].unavailable);
   const hasComplete = data && strategyIds.some(id => data[id].summary.graded === data[id].summary.planned);
@@ -267,19 +319,13 @@ export function EvaluationPane({ active, renderReplay }: {
   const detailExecution = activePair ? activePair.leftBatch?.executionId :
     single?.batch.executionId ?? selectedExecutionId ?? roundRow?.executionId;
   const otherId = activePair?.rightBatch?.executionId;
-  const detailParams = useMemo(() => detailBatch && expanded !== undefined && detailExecution ?
-    { view: 'question', batchId: detailBatch, questionId: String(expanded), executionId: detailExecution } : undefined,
-    [detailBatch, expanded, detailExecution]);
-  const otherParams = useMemo(() => detailBatch && expanded !== undefined && otherId ?
-    { view: 'question', batchId: detailBatch, questionId: String(expanded), executionId: otherId } : undefined,
-    [detailBatch, expanded, otherId]);
-  const lostSource = parentUnavailable || overviewQuery?.unavailable || roundReport?.unavailable;
+  const lostSource = parentUnavailable || rejectedBatch || overviewQuery?.unavailable || roundReport?.unavailable;
   useEffect(() => {
     if (drill === 'pairs' && (current || lostSource) && expanded !== undefined && !activePair) setExpanded(undefined);
   }, [drill, current, expanded, activePair, lostSource]);
-  const otherDetail = useEvaluationRead<EvaluationQuestion>(otherParams, readActive, revision, batchPoll, access, true);
-  const detailQuery = useEvaluationRead<EvaluationQuestion>(detailParams, readActive, revision + detailRevision,
-    batchId ? batchPoll : completedResultPollMs, access, true);
+  const otherDetail = useQuestion(detailBatch, expanded, otherId, readActive, revision, batchPoll, access);
+  const detailQuery = useQuestion(detailBatch, expanded, detailExecution, readActive, revision + detailRevision,
+    batchId ? batchPoll : completedResultPollMs, access);
   const detail = detailQuery?.value;
   const replayAvailable = readActive && !!replaySession && [detail, otherDetail?.value].some(item =>
     item?.answer?.sessionId === replaySession || item?.attempts.some(({ evidence }) => evidence?.sessionId === replaySession));
@@ -491,8 +537,8 @@ export function EvaluationPane({ active, renderReplay }: {
       {selected?.executionId && <small>操作对象 · 策略 {selected.conditions?.strategy} · {selected.executionId}</small>}
     </section>}
     {active && batches?.configured && <EvaluationControls active={readActive}
-      batch={parentUnavailable ? undefined : overviewId ? parent : selected} report={report}
-      disabled={parentUnavailable || !!listError || !!executionQuery?.error || !!overviewQuery?.error}
+      batch={parentUnavailable || rejectedBatch || rejectedControls ? undefined : overviewId || rejectedReport ? parent : selected} report={report}
+      disabled={parentUnavailable || rejectedBatch || rejectedControls || !!listError || !!executionQuery?.error || !!overviewQuery?.error}
       executionIssue={options?.issue} availableStrategies={options?.availableStrategies ?? []}
       previewSource={strategies?.[comparisonPair.left]?.batch.conditions} hasExecutions={!options || !!overview?.entries.length}
       screen={screen} onAccessLost={access.deny} onScreenChange={changeScreen} settingsRevision={settingsRevision} reportRevision={revision}
@@ -532,7 +578,7 @@ export function EvaluationPane({ active, renderReplay }: {
     </>}
     {overviewId && parent && overview && strategies && <BatchOverview parent={parent} overview={overview} strategies={strategies}
       drill={drill} onDrill={openDrill} panel={pairPanel} />}
-    {batchAnalysis && drill === 'pairs' && current?.segments[0] && renderComparison(current.segments[0])}
+    {batchAnalysis && drill === 'pairs' && !!current?.segments[0]?.rows.length && renderComparison(current.segments[0])}
     {((overviewId && !overview) || (batchParams && !report)) && !(reportError || listError) &&
       <p className="sw-loading" role="status">正在读取批次报告…</p>}
     {reportError && <p className="sw-error" role="alert">{(report || overview) && '上次数据已过时。'}{reportError}</p>}
