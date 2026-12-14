@@ -9,6 +9,9 @@ import {
 } from './skill-api.ts';
 
 const deletionMarker = '# Deleted bundled skill\n';
+// Only the original defaults predate the custom invocation namespace.
+const legacyNames = new Set(['asset-maintenance', 'domain-knowledge', 'source-library', 'proposal-tools']);
+export const defaultSkillIds = [...legacyNames, 'source-profiling', 'field-modeling'];
 const invocationPrefix = 'semantic-';
 const encodedIdPrefix = 'id-';
 const provider = 'semantic-workbench-managed-skills';
@@ -60,7 +63,7 @@ function decodeSkill(id: string, text: string, bundled: boolean): SkillRecord {
   const { name, description, body, enabled } = draft as SkillDraft;
   const nativeId = !id.startsWith(encodedIdPrefix) && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)
     ? id : encodedIdPrefix + Buffer.from(id).toString('hex');
-  const invocationName = bundled ? id : invocationPrefix + nativeId;
+  const invocationName = bundled && legacyNames.has(id) ? id : invocationPrefix + nativeId;
   return { id, version, name, description, body, enabled, chars: body.length, invocationName, status: 'valid' };
 }
 

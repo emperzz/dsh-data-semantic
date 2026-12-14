@@ -116,6 +116,10 @@ async function scan(root: string, signal?: AbortSignal): Promise<{ paths: string
 
 /** One SQLite source per instance. Only discovery IDs from that source can reach the reader. */
 export class SQLiteSources {
+  private discovery?: { at: number; count?: number };
+  private configVersion?: string;
+  private nextScan = 0;
+  private lastAppliedScan = 0;
   private activeReads = 0;
   private readonly configFile: string;
   private readonly worker: URL;
@@ -125,11 +129,25 @@ export class SQLiteSources {
     this.worker = worker;
   }
 
+  private invalidateDiscovery() {
+    this.lastAppliedScan = ++this.nextScan;
+    this.discovery = undefined;
+    this.configVersion = undefined;
+  }
+
   private configuration(): SQLiteSource | null {
     try {
-      if (!lstatSync(this.configFile).isFile()) throw new Error();
-      return checkedSource(JSON.parse(readFileSync(this.configFile, 'utf8')));
+      const stat = lstatSync(this.configFile, { bigint: true });
+      if (!stat.isFile()) throw new Error();
+      const source = checkedSource(JSON.parse(readFileSync(this.configFile, 'utf8')));
+      const version = [stat.dev, stat.ino, stat.mtimeNs, stat.ctimeNs, source.kind, source.path].join('/');
+      if (version !== this.configVersion) {
+        this.invalidateDiscovery();
+        this.configVersion = version;
+      }
+      return source;
     } catch (error) {
+      this.invalidateDiscovery();
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw new SQLiteSourceError(500, '无法读取已保存的 SQLite 数据源配置。');
     }
@@ -145,13 +163,37 @@ export class SQLiteSources {
     const existing = this.configuration();
     mkdirSync(dirname(this.configFile), { recursive: true });
     publishText(this.configFile, JSON.stringify(source, null, 2) + '\n', existing ? 'replace' : 'create');
+    this.invalidateDiscovery();
     return source;
+  }
+
+  /** Advisory only. Never discover databases while assembling a prompt. */
+  discoverySummary(now = Date.now()): string {
+    const source = this.configuration();
+    if (!source) return '未配置';
+    const last = this.discovery;
+    const count = !last ? '未知（未发现过）'
+      : last.count === undefined ? '未知（发现不完整）'
+      : now < last.at || now - last.at >= 300_000 ? '未知（已过期）' : String(last.count);
+    return '已配置，最近完整发现库数（5 分钟内）=' + count;
   }
 
   async list(signal?: AbortSignal): Promise<SQLiteDiscovery> {
     signal?.throwIfAborted();
     const source = this.configuration();
     if (!source) return { source, databases: [] };
+    const scanId = ++this.nextScan;
+    const result = await this.discover(source, signal);
+    // Only a completed newer scan or a configuration change supersedes this result.
+    if (scanId > this.lastAppliedScan) {
+      this.lastAppliedScan = scanId;
+      this.discovery = { at: Date.now(),
+        count: result.warning ? undefined : result.databases.length };
+    }
+    return result;
+  }
+
+  private async discover(source: SQLiteSource, signal?: AbortSignal): Promise<SQLiteDiscovery> {
     try {
       checkPath(source.path, source.kind);
       if (source.kind === 'file') {

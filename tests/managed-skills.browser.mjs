@@ -17,9 +17,10 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
     const last = body.messages.at(-1)?.content;
     observed.push({ system: body.system, last });
   });
-  const url = await start(0, {
+  const host = start(0, {
     DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key',
-  }).ready;
+  });
+  const url = await host.ready;
   const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
   t.after(() => browser.close());
   const page = await browser.newPage({ locale: 'en-US', timezoneId: 'Asia/Shanghai', colorScheme: 'light',
@@ -140,7 +141,7 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await writeFile(join(home, 'semantic-skills', 'Bad Name.md'), 'invalid Markdown input');
-  for (const name of ['资产维护', '领域知识', '来源库', '提案工具', 'Bad Name']) {
+  for (const name of ['资产维护', '领域知识', '来源库', '提案工具', '数据探查', '字段建模', 'Bad Name']) {
     const remove = region.getByRole('button', { name: '删除' + name, exact: true });
     if (name === 'Bad Name') {
       const bad = region.getByRole('listitem').filter({ hasText: name });
@@ -155,4 +156,12 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
   await region.getByText('暂无技能。', { exact: true }).waitFor();
   await capture('empty');
   assert.deepEqual(model.errors, []);
+  await page.close();
+  await host.stop();
+  const restarted = await start(0).ready;
+  const login = await fetch(restarted, { redirect: 'manual' });
+  const cookie = login.headers.getSetCookie().map((entry) => entry.split(';', 1)[0]).join('; ');
+  const response = await fetch(new URL('/api/semantic-workbench.skills', restarted), { headers: { cookie } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), []);
 });

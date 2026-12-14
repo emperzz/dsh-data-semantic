@@ -19,6 +19,39 @@ async function fixture(t) {
   return { home, root, path, configuration, sources: new SQLiteSources(configuration) };
 }
 
+test('cancelled discovery does not mask a completed scan or let stale scans cross configurations', async (t) => {
+  const { root, path, sources } = await fixture(t);
+  sources.configure({ kind: 'directory', path: root });
+  const first = sources.list();
+  const controller = new AbortController();
+  const cancelled = sources.list(controller.signal);
+  controller.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  assert.equal((await first).databases.length, 1);
+  assert.match(sources.discoverySummary(), /=1$/u);
+
+  const late = sources.list();
+  sources.configure({ kind: 'file', path });
+  sources.configure({ kind: 'directory', path: root });
+  await late;
+  assert.match(sources.discoverySummary(), /未发现过/u);
+});
+
+test('returning to a replaced source configuration cannot revive its old count', async (t) => {
+  const { root, path, configuration, sources } = await fixture(t);
+  const editor = new SQLiteSources(configuration);
+  sources.configure({ kind: 'directory', path: root });
+  await sources.list();
+  assert.match(sources.discoverySummary(), /=1$/u);
+  editor.configure({ kind: 'file', path });
+  assert.match(sources.discoverySummary(), /未发现过/u);
+  editor.configure({ kind: 'directory', path: root });
+  assert.match(sources.discoverySummary(), /未发现过/u);
+  await sources.list();
+  editor.configure({ kind: 'directory', path: root });
+  assert.match(sources.discoverySummary(), /未发现过/u);
+});
+
 test('persists one file or scans a nested directory by SQLite signature and rejects external targets', async (t) => {
   const { home, root, path, configuration, sources } = await fixture(t);
   const empty = await sources.list();

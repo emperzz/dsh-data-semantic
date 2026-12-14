@@ -21,7 +21,7 @@ import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
 import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discovery-tools.ts';
 import { proposalBatchTool } from './proposal-batch-tool.ts';
-import { ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
+import { defaultSkillIds, ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
 import { managedSkillsPath } from './skill-api.ts';
 import { evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
@@ -29,6 +29,7 @@ import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { EvaluationJobs } from './evaluation-jobs.ts';
 import { BirdEvaluationSettings } from './evaluation-settings.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
+import { instanceSummary } from './instance-summary.ts';
 import { sqlitePath } from './sqlite-api.ts';
 import { sqliteRequest, sqliteTools } from './sqlite-host.ts';
 import {
@@ -619,10 +620,11 @@ export function apply(ctx: Context, config: Config): void {
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
     fetch: (request) => sqliteRequest(request, sqlite),
   });
+  ctx.provide('semanticInstance', { summary: instanceSummary(config.catalogRoot, store, sqlite) });
   for (const tool of sqliteTools(sqlite)) ctx.tools.register(tool);
 
   ctx.inject(['skills'], (scope) => {
-    const defaults = new Map(['asset-maintenance', 'domain-knowledge', 'source-library', 'proposal-tools']
+    const defaults = new Map(defaultSkillIds
       .map((id) => [id, readFileSync(new URL('./skills/' + id + '.md', import.meta.url), 'utf8')]));
     const skills = new ManagedSkills(join(resolveDshHome(), 'semantic-skills'), defaults);
     const invalidate = registerManagedSkills(scope.skills, skills);

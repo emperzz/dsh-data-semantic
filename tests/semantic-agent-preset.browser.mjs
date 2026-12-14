@@ -58,6 +58,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   await send('lookup', 0);
   const first = requests[0];
   const context = JSON.stringify([first.system, first.messages]);
+  assert.match(context, /当前语义实例。SQLite 未配置.*字段=1/u);
   for (const term of ['你是 Semantic', 'exact', '待结算', '普通问答不主动提交', 'asset-maintenance', 'office-xlsx']) {
     assert.ok(context.includes(term), term);
   }
@@ -106,6 +107,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const last = requests.at(-1);
   const standardContext = JSON.stringify([last.system, last.messages]);
   assert.ok(!standardContext.includes('你是 Semantic'));
+  assert.ok(!standardContext.includes('当前语义实例'));
   for (const term of [...developer, 'asset-maintenance']) assert.ok(standardContext.includes(term), term);
   for (const name of ['write', 'edit', 'get_knowledge', 'skill']) assert.ok(names(last).includes(name), name);
   await composer.fill('未发送的 Standard 草稿');
