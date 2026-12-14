@@ -1,0 +1,70 @@
+# 开发索引
+
+按问题找[宿主与会话](#宿主与会话)、[知识建模](#知识建模)、[提案与审批](#提案与审批)或 [BIRD 评测](#bird-评测)。表格第一列链接到现行规格，后两列给出代码入口和针对性测试。协作流程见 [AGENTS.md](../AGENTS.md)，运行和验收命令见 [README](../README.md#验证)。
+
+## 从用户操作追到代码
+
+- **工作台页面**。[client.tsx](../packages/semantic-fullpage/src/client.tsx) 将主面板接入 DSH，业务页签由 [workbench-panel.tsx](../packages/semantic-fullpage/src/workbench-panel.tsx) 选择。先在对应组件找按钮文字，再用请求路径常量查 [host.ts](../packages/semantic-plugin/src/host.ts) 里注册的处理函数。
+- **会话工具**。在 [semantic-plugin/src](../packages/semantic-plugin/src/) 搜索[实际工具名](workbench.md#工具速查)，从 `execute` 找到领域调用。知识操作与工作台共用 [KnowledgeStore](../packages/semantic-core/src/catalog/knowledge-store.ts)。沿具体方法进入相邻的 `store-*.ts`。
+- **启动与构建**。[dev.mjs](../scripts/dev.mjs) 准备专用 profile 并加载[实例配置](../scripts/dev.patch.yml)。[全页 bundle](../packages/semantic-fullpage/cordis.patch.yml) 注册插件和 Semantic 预设。构建宿主、Worker 和契约资源看 [plugin/build.mjs](../packages/semantic-plugin/build.mjs)，浏览器入口看 [fullpage/build.mjs](../packages/semantic-fullpage/build.mjs)。`lib/` 是生成目录。
+
+例如，排查「同一个资产，为什么表单保存与助手提案的结果不同」时，先确认走的是哪条路径。
+
+| 操作 | 在仓库中搜索的符号 |
+| --- | --- |
+| 「保存资产」 | [表单](../packages/semantic-fullpage/src/asset-form.tsx)的 `assetEditsPath` → `assetEditRequest` → `createAsset` 或 `editAsset` |
+| 助手提出更新 | [工具](../packages/semantic-plugin/src/asset-update-tool.ts) `submit_asset_update` → `submitAssistantAssetUpdate` |
+| 「变更」中审阅更新 | [审阅接口](../packages/semantic-plugin/src/review-api.ts)的 `assetUpdatesPath` → `reviewRequest` → `preflightAssetUpdate` 或 `approveAssetUpdate` |
+
+这三条路径的资产写入都能在 [AssetUpdateStore](../packages/semantic-core/src/catalog/store-asset-update.ts) 找到。涉及目标列冲突时，再看 [column-patch.ts](../packages/semantic-core/src/changes/column-patch.ts)。查历史展示问题时，从 `changesPath` 到 `listWorkbenchChanges` 和 [store-query.ts](../packages/semantic-core/src/catalog/store-query.ts)。
+
+## 宿主与会话
+
+| 任务与规格 | 实现入口 | 相邻测试 |
+| --- | --- | --- |
+| [启动、插件装配与 Semantic 身份](../openspec/specs/semantic-workbench/spec.md) | [bundle 入口](../packages/semantic-fullpage/host.mjs)、[原生预设](../packages/semantic-fullpage/cordis.patch.yml) | [启动](../tests/dev.test.mjs)、[宿主](../tests/host.test.mjs)、[预设](../tests/semantic-agent-preset.browser.mjs) |
+| [Semantic 实例摘要](../openspec/specs/semantic-workbench/spec.md#requirement-semantic-实例摘要) | [实例信息](../packages/semantic-plugin/src/instance-summary.ts)、[上下文注入](../packages/semantic-fullpage/semantic-context.mjs) | [摘要与隔离](../tests/semantic-grounding.test.mjs)、[会话上下文](../tests/semantic-grounding.browser.mjs) |
+| [布局和侧栏](../openspec/specs/fullpage-shell-visuals/spec.md)、[工作台样式](../openspec/specs/workbench-visual-language/spec.md) | [外壳](../packages/semantic-fullpage/src/client.tsx)、[共享样式](../packages/semantic-plugin/src/workbench.css)、[设计令牌](../packages/semantic-plugin/src/workbench-tokens.css) | [样式注入](../tests/style-injection.test.mjs)、[浏览器布局](../tests/workbench-styles.browser.mjs) |
+| [询问助手、草稿与引用](../openspec/specs/assistant-object-context/spec.md) | [按钮与反馈](../packages/semantic-fullpage/src/ask-assistant.tsx)、[引用插入](../packages/semantic-fullpage/src/assistant-object-context.ts) | [引用逻辑](../tests/assistant-object-context.test.mjs)、[原生会话](../tests/assistant-object-context.browser.mjs) |
+| [知识检索与候选预检](../openspec/specs/assistant-knowledge-discovery/spec.md) | [工具参数](../packages/semantic-plugin/src/knowledge-discovery-tools.ts)、[匹配与排序](../packages/semantic-core/src/catalog/knowledge-discovery.ts) | [检索与预检](../tests/assistant-knowledge-discovery.browser.mjs) |
+| [工作台技能](../openspec/specs/managed-assistant-skills/spec.md) | [默认 Markdown](../packages/semantic-plugin/skills/)、[注册与实例覆盖](../packages/semantic-plugin/src/managed-skills.ts)、[管理页](../packages/semantic-fullpage/src/managed-skills.tsx) | [实例存储](../tests/managed-skills.test.mjs)、[会话调用](../tests/managed-skills.browser.mjs) |
+| [SQLite 发现与只读查询](../openspec/specs/sqlite-data-source/spec.md) | [数据源页](../packages/semantic-fullpage/src/sqlite-sources.tsx)、[接口与工具](../packages/semantic-plugin/src/sqlite-host.ts)、[发现](../packages/semantic-core/src/sqlite/sources.ts)、[查询 Worker](../packages/semantic-core/src/sqlite/worker.ts) | [读写边界](../tests/sqlite-sources.test.mjs)、[页面与会话](../tests/sqlite-sources.browser.mjs) |
+
+## 知识建模
+
+| 任务与规格 | 实现入口 | 相邻测试 |
+| --- | --- | --- |
+| [单文档契约与目录规则](../openspec/specs/knowledge-contract-validation/spec.md) | [契约与样例](../packages/semantic-core/schema/README.md)、[单个候选](../packages/semantic-core/src/validation/candidate.ts)、[目录校验](../packages/semantic-core/src/catalog/validate-catalog.ts)、[公开导出](../packages/semantic-core/src/index.ts) | [契约](../tests/knowledge-contract.test.mjs)、[跨文档引用](../tests/knowledge-catalog.test.mjs) |
+| [存储、扫描与历史](../openspec/specs/knowledge-storage/spec.md) | [目录扫描](../packages/semantic-core/src/catalog/scan.ts)、[写入与锁](../packages/semantic-core/src/catalog/store-core.ts)、[原子写入](../packages/semantic-core/src/fs/atomic-write.ts) | [知识存储](../tests/knowledge-storage.test.mjs) |
+| [资产目录](../openspec/specs/asset-catalog-navigation/spec.md)、[契约元数据](../openspec/specs/asset-schema-metadata/spec.md)、[全页工作流](../openspec/specs/fullpage-asset-workflow/spec.md) | [目录](../packages/semantic-fullpage/src/asset-directory.tsx)、[表单](../packages/semantic-fullpage/src/asset-form.tsx)、[列绑定](../packages/semantic-fullpage/src/asset-binding-picker.tsx)、[元数据](../packages/semantic-plugin/src/asset-metadata.ts) | [元数据](../tests/asset-schema-metadata.test.mjs)、[全页流程](../tests/workbench.browser.mjs) |
+| [字段、领域卡与指标的人工维护](../openspec/specs/knowledge-object-workflows/spec.md) | [目录与历史](../packages/semantic-fullpage/src/knowledge-object-directory.tsx)、[表单](../packages/semantic-fullpage/src/knowledge-object-form.tsx)、[写入](../packages/semantic-core/src/catalog/store-knowledge-object.ts) | [领域规则](../tests/knowledge-object-workflows.test.mjs)、[表单操作](../tests/knowledge-object-workflows.browser.mjs) |
+| [指标同口径判断与依赖](../openspec/specs/metric-discovery/spec.md) | [计算校验](../packages/semantic-core/src/metrics/catalog-validation.ts)、[口径匹配](../packages/semantic-core/src/metrics/discovery.ts)、[依赖图](../packages/semantic-core/src/metrics/dependency-graph.ts)、[草稿提示](../packages/semantic-fullpage/src/metric-draft-discovery.tsx) | [口径规则](../tests/metric-discovery.test.mjs)、[编辑与展开](../tests/metric-discovery.browser.mjs) |
+
+## 提案与审批
+
+| 任务与规格 | 实现入口 | 相邻测试 |
+| --- | --- | --- |
+| [审阅差异与证据](../openspec/specs/review-comparison/spec.md) | [变更列表](../packages/semantic-fullpage/src/changes.tsx)、[审阅操作](../packages/semantic-plugin/src/proposal-reviews.tsx)、[差异计算](../packages/semantic-plugin/src/review-diff.ts) | [差异](../tests/review-diff.test.mjs)、[审阅流程](../tests/workbench.browser.mjs) |
+| [资产创建](../openspec/specs/asset-creation-review/spec.md)、[资产更新](../openspec/specs/asset-update-review/spec.md)、[列冲突与替代](../openspec/specs/extended-asset-update-review/spec.md) | [创建提案](../packages/semantic-core/src/catalog/store-asset-creation.ts)、[更新与预检](../packages/semantic-core/src/catalog/store-asset-update.ts)、[变更记录规则](../packages/semantic-core/src/changes/asset-update.ts) | [创建](../tests/asset-creation-review.test.mjs)、[更新](../tests/asset-update-review.test.mjs) |
+| [指标提案](../openspec/specs/metric-proposal-review/spec.md)、[字段与领域卡提案](../openspec/specs/knowledge-object-workflows/spec.md) | [指标工具](../packages/semantic-plugin/src/metric-proposal-tool.ts)、[指标审批](../packages/semantic-core/src/catalog/store-metric-proposal.ts)、[字段和领域卡工具](../packages/semantic-plugin/src/knowledge-proposal-tool.ts) | [指标审批](../tests/metric-proposal-review.test.mjs)、[字段和领域卡审批](../tests/knowledge-object-proposals.browser.mjs) |
+| [批量提交与自动审批](../openspec/specs/batch-proposals-and-auto-review/spec.md) | [批次处理](../packages/semantic-core/src/catalog/store-batch.ts)、[自动审批入口](../packages/semantic-core/src/catalog/knowledge-store.ts)、[策略设置](../packages/semantic-fullpage/src/auto-review-policy.tsx) | [重试](../tests/batch-proposals-and-auto-review.test.mjs)、[策略设置](../tests/batch-proposals-and-auto-review.browser.mjs) |
+| [资产与依赖联合建档](../openspec/specs/asset-dependency-import/spec.md) | [导入计划与发布](../packages/semantic-core/src/catalog/store-asset-import.ts)、[计划审阅](../packages/semantic-fullpage/src/asset-import-review.tsx) | [发布与恢复](../tests/asset-dependency-import.test.mjs)、[审阅](../tests/asset-dependency-import.browser.mjs) |
+| [挂载下游](../openspec/specs/audited-lineage-attachment/spec.md) | [血缘写入](../packages/semantic-core/src/catalog/store-lineage.ts)、[预览与确认](../packages/semantic-fullpage/src/lineage-attachment.tsx) | [挂载](../tests/audited-lineage-attachment.test.mjs)、[历史和恢复](../tests/audited-lineage-attachment.browser.mjs) |
+| [删除与改名](../openspec/specs/reference-safe-delete-and-rename/spec.md) | [引用保护](../packages/semantic-core/src/catalog/store-maintenance.ts)、[阻断提示](../packages/semantic-fullpage/src/document-maintenance.tsx) | [引用保护](../tests/reference-safe-maintenance.test.mjs)、[页面确认](../tests/document-maintenance.browser.mjs) |
+
+## BIRD 评测
+
+复现页面操作看[评测指南](bird-evaluation.md)。先区分问题出现在[工作台调度与展示](../openspec/specs/bird-web-evaluation/spec.md)，还是[数据、答题和判分](../openspec/specs/bird-offline-evaluation/spec.md)。工作台界面入口为 [evaluation.tsx](../packages/semantic-fullpage/src/evaluation.tsx)，跨层类型在 [evaluation-api.ts](../packages/semantic-plugin/src/evaluation-api.ts)。
+
+| 问题 | 实现入口 | 相邻测试 |
+| --- | --- | --- |
+| 保存设置、冻结题单、整轮计划或重启恢复 | [设置](../packages/semantic-plugin/src/evaluation-settings.ts)、[作业](../packages/semantic-plugin/src/evaluation-jobs.ts)、[控制库](../packages/semantic-plugin/src/evaluation-control.ts)、[计划](../packages/semantic-plugin/src/evaluation-plan.ts)、[执行 Worker](../packages/semantic-plugin/src/evaluation-worker-runtime.ts) | [作业](../tests/bird-evaluation-jobs.test.mjs)、[工作台](../tests/bird-evaluation.browser.mjs) |
+| 策略、题目提示、说明查阅或模型请求 | [策略定义](../packages/semantic-eval/src/strategies.ts)、[原生说明](../packages/semantic-eval/src/descriptions.ts)、[模型请求](../packages/semantic-eval/src/model-gateway.ts)、[容器入口](../packages/semantic-eval/headless/runner.mjs) | [说明资料](../tests/bird-descriptions.test.mjs)、[受限答题](../tests/semantic-eval-headless.test.mjs) |
+| 库版本、挂载或 Docker 预检 | [宿主快照](../packages/semantic-eval/src/snapshot.ts)、[卷发布](../packages/semantic-eval/src/docker-snapshot.ts)、[镜像与容器](../packages/semantic-eval/src/container.ts) | [快照复用](../tests/bird-docker-snapshot.test.mjs) |
+| 预测、EX 判定、重评或导出 | [CLI](../packages/semantic-eval/src/cli.ts)、[批次记录](../packages/semantic-eval/src/batch.ts)、[评分](../packages/semantic-eval/src/run.ts)、[完整结果比较](../packages/semantic-core/src/sqlite/comparison.ts) | [评分](../tests/semantic-eval.test.mjs)、[批次](../tests/semantic-eval-batch.test.mjs) |
+| 单批与整轮数字不一致、刷新或同题分组 | [报告读取](../packages/semantic-plugin/src/evaluation-host.ts)、[报告 Worker](../packages/semantic-plugin/src/evaluation-report-worker.ts)、[配对计算](../packages/semantic-eval/src/report-comparison.ts)、[分组](../packages/semantic-fullpage/src/evaluation-groups.ts) | [报告](../tests/bird-evaluation-web.test.mjs)、[分组](../tests/bird-evaluation-groups.test.mjs) |
+
+## 复现与历史依据
+
+- 需要空实例、模型调用或合成数据时，可复用[临时宿主](../tests/support/dev-host.mjs)、[合成提案模型](../tests/support/proposal-model.mjs)、[订单样例](../tests/support/orders-fixture.mjs)、[SQLite 样例](../tests/support/sqlite-fixture.mjs)和 [BIRD 样例](../tests/support/bird-evaluation-fixture.mjs)。
+- 追溯跨阶段决定时，查[知识契约兼容审查](legacy-contract-compat-review.md)、[工作台迁移路线](workbench-visual-roadmap.md)或 [BIRD 开发交接](bird-web-evaluation-roadmap.md)。对应阶段的设计和验收证据保留在[归档](../openspec/changes/archive/)。
