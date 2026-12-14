@@ -6,7 +6,7 @@ import { type EvaluationAllocations, type EvaluationBatch, type EvaluationBatche
   type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
 import { EvaluationControls, EvaluationError, evaluationRequest as request,
   type EvaluationScreen } from './evaluation-controls.tsx';
-import { comparisonPair, isStrategy, strategyIds } from '../../semantic-eval/src/strategies.ts';
+import { defaultPair, isStrategy, strategyIds, type ComparisonPair } from '../../semantic-eval/src/strategies.ts';
 import { BatchOverview, Comparison, ExecutionSelect, PairJudgment, Pairs } from './evaluation-comparison.tsx';
 import { analyze, batchSegment, groupAnalysis, inPairFilter, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { batchStrategies, roundStrategies, type Drill } from './evaluation-strategies.ts';
@@ -159,11 +159,11 @@ type Filter = keyof typeof filters;
 const filterKeys = Object.keys(filters) as Filter[];
 const emptyFilters = { target: '', difficulty: '', verdict: '', reason: '' };
 type ReportNavigation = {
-  drill: Drill; criteria: typeof emptyFilters; pairFilter: string; group: GroupSelection;
+  pair: ComparisonPair; drill: Drill; criteria: typeof emptyFilters; pairFilter: string; group: GroupSelection;
   basis: EvaluationComparison['basis']; expanded?: number;
 };
 const initialNavigation: ReportNavigation = {
-  drill: 'overview', criteria: emptyFilters, pairFilter: '', group: { dimension: '' }, basis: 'current',
+  pair: defaultPair, drill: 'overview', criteria: emptyFilters, pairFilter: '', group: { dimension: '' }, basis: 'current',
 };
 type RoundReturn = { id: string; navigation: ReportNavigation };
 
@@ -190,7 +190,7 @@ export function EvaluationPane({ active, renderReplay }: {
   const [failedScopes, setFailedScopes] = useState<string[]>([]);
   const [back, setBack] = useState<RoundReturn>();
   const [navigation, setNavigation] = useState(initialNavigation);
-  const { drill, group, pairFilter, basis, criteria, expanded } = navigation;
+  const { pair, drill, group, pairFilter, basis, criteria, expanded } = navigation;
   const [replaySession, setReplaySession] = useState<string>();
   // Preserve only navigation, never report or evidence payloads, across a
   // round trip to controls. Re-read the matching scope under current access.
@@ -224,12 +224,12 @@ export function EvaluationPane({ active, renderReplay }: {
     const value = overviewQuery.value;
     return { ...value, entries: verifiedEntries(value.entries, access.losses, overviewQuery.observed) };
   }, [rejectedBatch, overviewQuery, access.losses]);
-  const strategies = useMemo(() => overview && batchStrategies(overview, basis), [overview, basis]);
+  const strategies = useMemo(() => overview && batchStrategies(overview, basis, pair), [overview, basis, pair]);
   const batchAnalysis = useMemo(() => {
     if (!parent || !strategies) return;
     const segment = batchSegment(parent, strategies, parent.controlState !== 'frozen');
-    return analyze([segment], basis);
-  }, [parent, strategies, basis]);
+    return analyze([segment], basis, pair);
+  }, [parent, strategies, basis, pair]);
   const single = isStrategy(drill) ? strategies?.[drill] : undefined;
   const executionsParams = useMemo(() => controlId ? { view: 'executions', batchId: controlId } : undefined, [controlId]);
   const executionsPoll = useCallback((value?: EvaluationExecutions) =>
@@ -269,7 +269,7 @@ export function EvaluationPane({ active, renderReplay }: {
   const roundReport = useEvaluationRead<EvaluationRoundOverview>(roundParams, readActive, revision, completedResultPollMs, access, true);
   const whole = useMemo(() => roundReport?.value && verifiedRound(roundReport.value, batches, access.losses,
     roundReport.observed), [roundReport, batches, access.losses]);
-  const data = useMemo(() => whole && roundStrategies(whole, basis), [whole, basis]);
+  const data = useMemo(() => whole && roundStrategies(whole, basis, pair), [whole, basis, pair]);
   const hasFault = strategyIds.some(id => data?.[id].unavailable);
   const hasComplete = data && strategyIds.some(id => data[id].summary.graded === data[id].summary.planned);
   // The catalog can cache a completion date. Only a fresh overview can uncover
@@ -312,9 +312,9 @@ export function EvaluationPane({ active, renderReplay }: {
   const expandedRow = visibleReport?.rows.find(row => row.questionId === expanded && matchesFilters(row, criteria));
   const analysis = data ?? batchAnalysis;
   const groups = useMemo(() => analysis ? groupAnalysis(analysis, group.dimension) : [], [analysis, group.dimension]);
-  const current = group.key && analysis ? groups.find(item => item.key === group.key) ?? analyze([], basis) : analysis;
+  const current = group.key && analysis ? groups.find(item => item.key === group.key) ?? analyze([], basis, pair) : analysis;
   const activePair = drill === 'pairs' && expanded !== undefined ? current?.segments.find(segment =>
-    segment.rows.some(row => row.questionId === expanded && inPairFilter(row, pairFilter))) : undefined;
+    segment.rows.some(row => row.questionId === expanded && inPairFilter(row, pairFilter, pair))) : undefined;
   const roundRow = expandedRow && roundGrades?.rows.find(row => row.questionId === expanded);
   const detailBatch = activePair?.batchId ?? (expandedRow && (batchId || roundRow?.batchId));
   const detailExecution = activePair ? activePair.leftBatch?.executionId :
@@ -412,6 +412,11 @@ export function EvaluationPane({ active, renderReplay }: {
   }
 
   const pairPanel = current && <Pairs scope={current} groups={groups} selection={group} onSelect={selectGroup}
+    onPair={next => {
+      if (roundId) selectRound(roundId);
+      setReplaySession(undefined);
+      updateNavigation({ pair: next, drill: 'overview', group: { dimension: '' }, pairFilter: '', expanded: undefined });
+    }}
     filter={pairFilter} drilling={drill === 'pairs'} onFilter={filter => {
       if (roundId) selectRound(roundId);
       setReplaySession(undefined);
@@ -461,7 +466,7 @@ export function EvaluationPane({ active, renderReplay }: {
     if (next === 'model' && scopeBatchId) selectRunBatch(scopeBatchId);
     if (screen === 'report') {
       const id = batchId || roundId;
-      returnView.current = id && (next === 'model' || back || group.dimension || drill === 'pairs' || basis !== 'current' ||
+      returnView.current = id && (next === 'model' || back || pair !== defaultPair || group.dimension || drill === 'pairs' || basis !== 'current' ||
         expanded !== undefined || Object.values(criteria).some(Boolean))
         ? { id, batchId, generation: access.state.generation, observed: access.observation.current.number,
           sources: [detailBatch, detailExecution, otherId], back, navigation }
@@ -565,7 +570,7 @@ export function EvaluationPane({ active, renderReplay }: {
       batch={parentUnavailable || rejectedBatch || rejectedControls ? undefined : overviewId || rejectedReport ? parent : selected} report={report}
       disabled={parentUnavailable || rejectedBatch || rejectedControls || !!listError || !!executionQuery?.error || !!overviewQuery?.error}
       executionIssue={options?.issue} availableStrategies={options?.availableStrategies ?? []}
-      previewSource={strategies?.[comparisonPair.left]?.batch.conditions} hasExecutions={!options || !!overview?.entries.length}
+      previewSource={strategies?.[pair.left]?.batch.conditions} hasExecutions={!options || !!overview?.entries.length}
       screen={screen} onAccessLost={access.deny} onScreenChange={changeScreen} settingsRevision={settingsRevision} reportRevision={revision}
       onAccepted={(id, execution) => {
         if (screen === 'model') returnView.current = undefined;
@@ -718,6 +723,10 @@ function Question({ detail, basis, onReplay }: {
   return <>
     <h4>题目 #{question.questionId}</h4>
     <p>{question.text}</p>
+    {question.questionEvidence !== undefined && <section className="sw-eval-access">
+      <h5>题目提示（evidence）</h5>
+      {question.questionEvidence ? <pre>{question.questionEvidence}</pre> : <p>无题目提示，按原题作答。</p>}
+    </section>}
     {basis ? <p><PairJudgment item={question} basis={basis} /></p> :
       <p>{states[question.state]} · {question.reason.label} · EX {question.ex ?? '—'}
         {question.ex !== question.birdEx && <> · 原版 BIRD EX {question.birdEx ?? '—'}</>}</p>}

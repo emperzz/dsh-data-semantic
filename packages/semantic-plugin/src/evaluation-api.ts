@@ -119,7 +119,7 @@ export type EvaluationEvidence = {
 };
 export type EvaluationQuestion = {
   batchId: string; executionId: string;
-  question: EvaluationRow & { text: string; referenceSql: string; targetDiscoveryId?: string };
+  question: EvaluationRow & { text: string; questionEvidence?: string; referenceSql: string; targetDiscoveryId?: string };
   attempts: (ReturnType<typeof projectAttempts>[number] & { evidence?: EvaluationEvidence })[];
   answer?: EvaluationEvidence & {
     attempt?: number;

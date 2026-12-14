@@ -1,25 +1,25 @@
 import { compareReports, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
-import { comparisonPair, mapStrategies, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { defaultPair, mapStrategies, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { analyze, batchSegment, type Segment } from './evaluation-groups.ts';
 import type { EvaluationOverview, EvaluationResultReport, EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 
 export type Drill = Strategy | 'pairs' | 'overview';
 
-export function batchStrategies(overview: Pick<EvaluationOverview, 'entries'>, basis: ComparisonBasis) {
+export function batchStrategies(overview: Pick<EvaluationOverview, 'entries'>, basis: ComparisonBasis, pair = defaultPair) {
   // Failed preparations can be retried. Only the published or pending execution occupies a strategy.
   const entries = mapStrategies(id => {
     const matches = overview.entries.filter(({ batch }) => batch.conditions?.strategy === id);
     return matches.find(({ batch }) => batch.controlState !== 'prepare_failed') ?? matches.at(-1);
   });
-  const left = entries[comparisonPair.left], right = entries[comparisonPair.right];
+  const left = entries[pair.left], right = entries[pair.right];
   const comparison = left?.report && right?.report ? { ...compareReports(left.report, right.report, basis),
     leftBatch: left.batch, rightBatch: right.batch } : undefined;
-  return { ...entries, comparison };
+  return { ...entries, pair, comparison };
 }
 
-export function roundStrategies(round: EvaluationRoundOverview, basis: ComparisonBasis) {
+export function roundStrategies(round: EvaluationRoundOverview, basis: ComparisonBasis, pair = defaultPair) {
   const batches = round.batches.map(batch => {
-    const entries = batchStrategies(batch.parent.availability === 'unavailable' ? { entries: [] } : batch, basis);
+    const entries = batchStrategies(batch.parent.availability === 'unavailable' ? { entries: [] } : batch, basis, pair);
     const segment = batchSegment(batch.parent, entries, !batch.questionIds.length);
     return { ...batch, ...entries, segment };
   });
@@ -68,6 +68,6 @@ export function roundStrategies(round: EvaluationRoundOverview, basis: Compariso
   }
   const totals = mapStrategies(strategy);
   const segments: Segment[] = batches.map(batch => batch.segment);
-  if (unassigned) segments.push({ batchId: '', rows: [], gap: '未分配', omitted: unassigned });
-  return { ...totals, batches, frozen, unassigned, ...analyze(segments, basis, totals) };
+  if (unassigned) segments.push({ pair, batchId: '', rows: [], gap: '未分配', omitted: unassigned });
+  return { ...totals, batches, frozen, unassigned, ...analyze(segments, basis, pair, totals) };
 }

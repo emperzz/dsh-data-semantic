@@ -200,7 +200,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
   const [preview, setPreview] = useState<EvaluationPreview>();
   const [native, setNative] = useState<EvaluationDescriptionPreview>();
   const nativeRequest = useRef<AbortController | undefined>(undefined);
-  const [inspecting, setInspecting] = useState(false);
+  const [inspecting, setInspecting] = useState<Strategy>();
   const [samplePreview, setSamplePreview] = useState<EvaluationSamplePreview>();
   const [samplingRevision, setSamplingRevision] = useState(0);
   const [batchSizeDraft, setBatchSizeDraft] = useState<string>();
@@ -314,7 +314,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
       const initial = scope.current;
       setConfirm(undefined);
       setNative(undefined);
-      setInspecting(true);
+      setInspecting(strategy);
       const controller = new AbortController();
       nativeRequest.current = controller;
       try {
@@ -326,7 +326,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
         if (!controller.signal.aborted) throw error;
       } finally {
         nativeRequest.current = undefined;
-        setInspecting(false);
+        setInspecting(undefined);
       }
     });
   }
@@ -435,7 +435,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
             onClick={() => {
               if (needsDescriptions(id)) previewNative(batch, id);
               else { setNative(undefined); setConfirm(id); }
-            }}>{inspecting && needsDescriptions(id) ? '正在核验原生说明…' : '策略 ' + id + ' · ' + strategies[id].action}</Button>)}
+            }}>{inspecting === id ? '正在核验原生说明…' : '策略 ' + id + ' · ' + strategies[id].action}</Button>)}
         </div>}
       {!hasExecutions && batch?.controlState && <p className="sw-eval-control-state" role="status">
         {batch.conditions?.strategy && <>策略 {batch.conditions.strategy} · </>}

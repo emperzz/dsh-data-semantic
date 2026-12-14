@@ -9,20 +9,21 @@ import { observedSuccessfulQuery } from './telemetry.ts';
 export const snapshotMount = '/databases';
 export type Candidate = { id: string; path: string };
 export type AnswerInput = { question: string; snapshot: string; snapshotFiles: readonly SnapshotFile[]; paths: Candidate[];
-  privatePaths: Record<string, string>; promptVersion?: string; descriptions?: DescriptionBinding };
+  privatePaths: Record<string, string>; promptVersion?: string; descriptions?: DescriptionBinding; questionEvidence?: string };
 export type AnswerOutcome = { evidence: Record<string, unknown> } & (
   { status: 'completed'; text: string; submission?: Submission | null } | { status: 'host_error' | 'model_error'; code: string }
 );
 export type Answerer = (input: AnswerInput) => Promise<AnswerOutcome>;
 
 export async function captureAnswer(question: string, grading: Discovery, privatePaths: AnswerInput['privatePaths'], answer: Answerer,
-  snapshotFiles: readonly SnapshotFile[], version = promptVersion, descriptions?: DescriptionBinding) {
+  snapshotFiles: readonly SnapshotFile[], version = promptVersion, descriptions?: DescriptionBinding, questionEvidence?: string) {
   const mapping = grading.databases.map(({ path, database_id }) => ({ path, scoring_database_id: database_id,
     answer_database_id: sqliteDiscoveryId({ kind: 'directory', path: snapshotMount }, path) }));
   const started_at = new Date().toISOString();
   const start = performance.now();
   const outcome = await answer({ question, snapshot: grading.db_root, snapshotFiles, privatePaths, promptVersion: version,
     ...(descriptions && { descriptions }),
+    ...(questionEvidence !== undefined && { questionEvidence }),
     paths: mapping.map(({ path, answer_database_id }) => ({ path, id: answer_database_id })) });
   const record = () => ({ started_at, ended_at: new Date().toISOString(), duration_ms: Math.round(performance.now() - start),
     prompt_version: version, mapping });

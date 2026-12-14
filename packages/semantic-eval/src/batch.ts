@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { publishText, snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
 import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
-import { isStrategy, needsDescriptions, type Strategy, type StrategyBinding } from './strategies.ts';
+import { isStrategy, needsDescriptions, usesQuestionEvidence, type Strategy, type StrategyBinding } from './strategies.ts';
 import { descriptionBinding } from './descriptions.ts';
 import { scoreRun, scorer, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
@@ -579,7 +579,8 @@ export async function runBatch(run: string, answerer: Answerer,
           const captured = await captureAnswer(question.question, grading, {
             dataset: plan.source.dataset, source: plan.source.databases, score: directory, batch: run,
             ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
-          }, answerer, plan.snapshot, plan.prompt.version, descriptions);
+          }, answerer, plan.snapshot, plan.prompt.version, descriptions,
+          usesQuestionEvidence(plan.execution.strategy) ? question.evidence : undefined);
           verifyAttempt();
           verifyReceipts?.();
           if (!('scoring_submission' in captured)) {

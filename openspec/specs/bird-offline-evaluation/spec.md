@@ -8,7 +8,7 @@
 
 ### Requirement: BIRD Dev inputs and database discovery
 
-评测器 SHALL 读取 BIRD Dev JSON 数组，校验题目标识唯一并保留原顺序。答题输入 SHALL 每项仅含 `question`。`question_id`、`db_id`、`SQL`、`evidence`、`difficulty` SHALL 保存在独立的私有评分元数据中。数据库 SHALL 由领域层递归发现。相对路径 `<db_id>/<db_id>.sqlite` 映射到对应 BIRD `db_id`，评分以发现 ID 为提交标识。
+评测器 SHALL 读取 BIRD Dev JSON 数组，校验题目标识唯一并保留原顺序。默认导出的答题输入 SHALL 每项仅含 `question`。`question_id`、`db_id`、`SQL`、`evidence`、`difficulty` SHALL 保存在独立的私有评分元数据中。数据库 SHALL 由领域层递归发现。相对路径 `<db_id>/<db_id>.sqlite` 映射到对应 BIRD `db_id`，评分以发现 ID 为提交标识。
 
 #### Scenario: Prepare original Dev rows for an answerer
 
@@ -82,13 +82,13 @@
 
 ### Requirement: Single-question restricted DSH run
 
-工作台 SHALL 为批次执行中的每个 `question_id` 运行新的 DSH headless 会话，通过 DSH 宿主模型运行时调用模型。会话 MUST 只收到本策略固定版本的答题指令和单条原始题干。题号、目标库、参考 SQL、evidence、难度及其他题目 MUST 留在答题进程之外。完整 BIRD Dev 运行 SHALL 提供全部 11 个候选数据库快照。A 的模型请求 MUST 仅声明 `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` 和 `submit_answer`。B SHALL 在这四个工具基础上仅增加按候选库和表列读取冻结原生说明的受限工具 `read_database_description`。提示词 MUST 说明如何发现库、查看结构、执行最终查询并提交，要求最终 SQL 只输出题目所问字段和指标。执行 SHALL 使用对应策略的现行指令契约。
+工作台 SHALL 为批次执行中的每个 `question_id` 运行新的 DSH headless 会话，通过 DSH 宿主模型运行时调用模型。会话 MUST 只收到本策略固定版本的答题指令和单条用户消息。A、B 仅获原始题干。C 仅可在该题题干后附上冻结的本题非空 evidence。题号、目标库标识、参考 SQL、难度、其他题目以及 A、B 的 evidence 字段 MUST 留在答题进程之外。完整 BIRD Dev 运行 SHALL 提供全部 11 个候选数据库快照。A 的模型请求 MUST 仅声明 `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` 和 `submit_answer`。B 和 C SHALL 在这四个工具基础上仅增加按候选库和表列读取冻结原生说明的受限工具 `read_database_description`。提示词 MUST 说明如何发现库、查看结构、执行最终查询并提交，要求最终 SQL 只输出题目所问字段和指标。执行 SHALL 使用对应策略的现行指令契约。
 
 #### Scenario: Answer with open database selection
 
 - **WHEN** 操作者请求运行一个有效的 BIRD Dev 题号
 - **THEN** 新会话可列举 11 个候选库、自主查看库结构及试查，并引用成功试查来提交 SQL 或主动弃答
-- **AND** 第一条模型请求的用户消息只含选中题干，工具只包含本次答题契约允许的工具
+- **AND** A、B 第一条模型请求的用户消息只含选中题干，工具只包含本次答题契约允许的工具
 
 #### Scenario: Project only requested final columns
 
@@ -101,11 +101,11 @@
 
 - **WHEN** 以答题进程身份检查工作区、候选快照和私有材料
 - **THEN** 工作区可写，数据库快照只读，原始题集、参考 SQL、源 CSV 目录、评分文件和普通会话不可读取。A 无文档挂载和读取工具
-- **AND** B 仅可查阅本次执行绑定的只读说明资料，答题进程仅能借助宿主转发的 DSH 原生消息流调用所选模型
+- **AND** B 和 C 仅可查阅本次执行绑定的只读说明资料，答题进程仅能借助宿主转发的 DSH 原生消息流调用所选模型
 
 #### Scenario: Read optional descriptions without disclosing the target database
 
-- **WHEN** B 依据自主发现的候选库/表/列读取文档，或跳过文档直接查询
+- **WHEN** B 或 C 依据自主发现的候选库/表/列读取文档，或跳过文档直接查询
 - **THEN** 所有候选库遵循相同读取规则，工具返回有界的原文、来源和版本，提示是否有后续内容
 - **AND** 空结果、空说明、非法标识和读取故障可区分。文档调用不能作为 `query_ref` 提交，SQL 验证、提交和评分规则不变
 
@@ -320,7 +320,7 @@
 #### Scenario: Share inputs without sharing attempts
 
 - **WHEN** 受限契约用于同一现行冻结题单上的不同内置策略
-- **THEN** 各策略复用原顺序、题干、私有判分输入与共享快照，独立保存尝试、预测及评分。模型只接收该契约允许的指令、工具上下文和单题题干
+- **THEN** 各策略复用原顺序、题干、私有判分输入与共享快照，独立保存尝试、预测及评分。模型只接收该契约允许的指令、工具上下文和本题用户消息
 
 ### Requirement: Preserve saved BIRD work when a prediction is unavailable
 
@@ -350,3 +350,18 @@
 
 - **WHEN** 单题目录回退到空尝试，或已结束的评分目录丢失，但仍有独立预测凭据、抽样判分账或已评分尝试
 - **THEN** 单批和整轮均不得把该题当成未答或待评重新处理。恢复原目录后只有未完成的题能显式继续
+
+### Requirement: Bind question evidence to C alone
+
+C SHALL 使用独立版本、与 B 相同的系统指令和原生说明工具。每次答题 MUST 只从本批已核验的冻结题目生成用户消息，逐次核对消息和工具，保留可核查的输入类型。评分、重评、SQL 验证和基础题干不变。
+
+#### Scenario: Supply just the selected hint
+
+- **WHEN** C 运行或续答有非空提示的题
+- **THEN** 单条用户消息按 Question、Evidence 两段提供原题与提示原文，不能混入同批其他提示、评分记录或运行诊断
+- **AND** 更换提示、冒用 B 版本或改变工具集合的请求被拒绝。含提示的请求不标为纯题干
+
+#### Scenario: Keep blank evidence identical to the original question
+
+- **WHEN** 本题 evidence 为空或全空白
+- **THEN** C 收到与 B 相同的原题，保留 C 的绑定、作答与独立判分，不添加空标题或默认提示

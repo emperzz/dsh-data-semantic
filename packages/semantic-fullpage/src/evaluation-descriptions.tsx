@@ -1,5 +1,5 @@
 import type { EvaluationDescriptionPreview, EvaluationEvidence, EvaluationReport, EvaluationRow, ExecutionConditions } from '../../semantic-plugin/src/evaluation-api.ts';
-import type { Strategy } from '../../semantic-eval/src/strategies.ts';
+import { usesQuestionEvidence, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { accessLabel } from './evaluation-groups.ts';
 
 const conditions = { strategy: '策略', materialVersion: '原生说明版本', provider: '提供商', model: '模型',
@@ -41,6 +41,8 @@ export function DescriptionPreview({ value, current }: { value: EvaluationDescri
   const { version, diagnostics, coverage: { databases, tables, columns } } = value;
   return <>
     <h4>执行 {value.conditions.strategy} · 可选读原生说明</h4>
+    {value.conditions.strategy && usesQuestionEvidence(value.conditions.strategy) &&
+      <p>每题随原题提供该题的 evidence。提示为空时只发送原题。</p>}
     <p>有效覆盖 · 库 {databases.join(' / ')} · 表 {tables.join(' / ')} · 列 {columns.join(' / ')}</p>
     <small>资料版本 <code>{version}</code></small>
     {diagnostics.length > 0 && <details><summary>导入诊断（{diagnostics.length}）</summary>

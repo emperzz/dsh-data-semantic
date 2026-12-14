@@ -105,6 +105,7 @@ export function projectReport(items: Item[], databases: Databases, publicOnly = 
     rows: items.map((item, i) => ({
       ...(access && { descriptionAccess: access[i] }),
       questionId: item.question.question_id, targetDb: item.question.db_id, difficulty: item.question.difficulty,
+      hasEvidence: Boolean(item.question.evidence?.trim()),
       predictedDb: predictedDatabase(item, databases), state: item.state,
       verdict: item.result?.ex === 1 ? 'correct' as const : item.result?.ex === 0 ? 'incorrect' as const : null,
       reason: reportReason(item, publicOnly), ex: item.result?.ex ?? null,

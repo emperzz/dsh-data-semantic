@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { reportTotals } from '../../semantic-eval/src/report-comparison.ts';
 import { isStrategy, strategies as definitions, strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
-import { Cost, labels, rate } from './evaluation-comparison.tsx';
+import { Cost, pairLabels, rate } from './evaluation-comparison.tsx';
 import { states } from './evaluation-controls.tsx';
 import { roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
 import { Conditions, DescriptionSummary } from './evaluation-descriptions.tsx';
@@ -63,7 +63,8 @@ function BatchBreakdown({ batch, index, filter, open, renderComparison, segment 
 }) {
   const { parent, questionIds, comparison } = batch;
   const { gap, leftBatch, rightBatch } = segment;
-  const matches = segment.rows.filter(row => inPairFilter(row, filter ?? ''));
+  const labels = pairLabels(segment.pair);
+  const matches = segment.rows.filter(row => inPairFilter(row, filter ?? '', segment.pair));
   if (filter && !matches.length && !(segment.omitted && (filter === gap || filter === 'unpaired'))) return null;
   return <section className="sw-eval-round-batch" aria-label={'批次 ' + shortId(parent.batchId)}>
     <div className="sw-eval-round-columns">
@@ -109,6 +110,7 @@ export function RoundOverview({ round, data, drill, filter, onDrill, panel, plan
   const selected = new Map(segments.map(segment => [segment.batchId, segment]));
   const fixed = round.resultId.startsWith('batch-');
   const empty = batches.every(batch => !batch.entries.length && batch.parent.availability !== 'unavailable');
+  const labels = pairLabels(data.pair);
   const category = labels[filter as keyof typeof labels] ?? (filter || '全部题目');
   return <section className="sw-index sw-eval-pairs" aria-label="整轮进度">
     <header>
@@ -138,7 +140,7 @@ export function RoundOverview({ round, data, drill, filter, onDrill, panel, plan
     </>}
     {!single && <>
       <h3>批次覆盖与效果{pairs && ' · ' + category}</h3>
-      {pairs && !segments.some(segment => segment.batchId && (segment.rows.some(row => inPairFilter(row, filter)) ||
+      {pairs && !segments.some(segment => segment.batchId && (segment.rows.some(row => inPairFilter(row, filter, segment.pair)) ||
         segment.omitted && (!filter || filter === 'unpaired' || segment.gap === filter))) &&
         <p>{filter === '未分配' ? '尚未分配的题目没有所属批次。' : '此类别没有匹配的批次。'}</p>}
       {batches.map((batch, index) => {

@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { test } from 'node:test';
 import { projectReport } from '../packages/semantic-eval/src/report.ts';
 import { scorer } from '../packages/semantic-eval/src/run.ts';
@@ -12,7 +10,7 @@ function batch(batchId, ids, scores) {
   return { parent: { batchId, availability: 'available', planned: ids.length }, questionIds: ids,
     entries: Object.entries(scores).map(([strategy, ex]) => {
       const items = ids.map((id, i) => ({
-        question: { question_id: id, difficulty: id % 3 ? 'simple' : 'moderate', db_id: 'db' + (id % 2) },
+        question: { question_id: id, evidence: id % 2 ? '  ' : 'hint ' + id, difficulty: id % 3 ? 'simple' : 'moderate', db_id: 'db' + (id % 2) },
         state: 'graded', attempts: [],
         result: { ex: ex[i], bird_ex: !id && strategy === 'A' ? 0 : ex[i],
           status: ex[i] ? 'correct' : 'result_mismatch', scorer_version: scorer.version },
@@ -61,7 +59,7 @@ test('incremental tokens use all matched outcomes, require full coverage and a p
 
 function checkPartition(scope) {
   const total = scope.comparison;
-  for (const dimension of Object.keys(dimensions)) {
+  for (const dimension of Object.keys(dimensions(scope.pair))) {
     const groups = groupAnalysis(scope, dimension);
     const sum = f => groups.reduce((n, g) => n + f(g.comparison), 0);
     for (const key of Object.keys(total.counts)) assert.equal(sum(g => g.counts[key]), total.counts[key], dimension + ' ' + key);
@@ -77,7 +75,7 @@ function checkPartition(scope) {
     for (const { reasons, comparison, segments } of groups) {
       assert.equal([...reasons.values()].reduce((a, b) => a + b, 0), comparison.counts.unpaired);
       for (const [reason, count] of reasons) {
-        assert.equal(segments.reduce((n, s) => n + s.rows.filter(row => inPairFilter(row, reason)).length +
+        assert.equal(segments.reduce((n, s) => n + s.rows.filter(row => inPairFilter(row, reason, scope.pair)).length +
           (s.gap === reason ? s.omitted : 0), 0), count);
       }
       if (!comparison.paired) assert.equal(comparison.net, null);
@@ -85,29 +83,43 @@ function checkPartition(scope) {
   }
 }
 
-test('description-capable sides have independent grouping dimensions in an isolated catalog', async () => {
-  assert.equal(dimensions.access, 'B 原生说明查阅');
-  assert.equal(Object.hasOwn(dimensions, 'leftAccess'), false);
-  const sample = batch('one', [0, 1], { A: [1, 0], B: [0, 1] });
+test('B and C have independent access groups while A has no description tool', () => {
+  assert.equal(Object.hasOwn(dimensions({ left: 'A', right: 'C' }), 'leftAccess'), false);
+  const pair = { left: 'B', right: 'C' };
+  assert.equal(dimensions(pair).leftAccess, 'B 原生说明查阅');
+  assert.equal(dimensions(pair).access, 'C 原生说明查阅');
+  const sample = batch('one', [0, 1], { B: [1, 0], C: [0, 1] });
   for (const { report } of sample.entries) {
-    // Right-side rows are deliberately reversed.
+    // B is reversed, so the two strategies read on opposite questions.
     report.rows[0].descriptionAccess = { attempted: true, read: true };
     report.rows[1].descriptionAccess = { attempted: true, called: false };
   }
-  const scope = analyze([batchSegment(sample.parent, batchStrategies(sample, 'current'))], 'current');
-  const source = `
-    import assert from 'node:assert/strict';
-    import { strategies } from './packages/semantic-eval/src/strategies.ts';
-    strategies.A = { ...strategies.A, contract: 'native' };
-    const { dimensions, groupAnalysis } = await import('./packages/semantic-fullpage/src/evaluation-groups.ts');
-    assert.equal(dimensions.leftAccess, 'A 原生说明查阅');
-    assert.equal(dimensions.access, 'B 原生说明查阅');
-    const readIds = dimension => groupAnalysis(${JSON.stringify(scope)}, dimension)
-      .find(group => group.label === '已查阅说明').comparison.rows.map(row => row.questionId);
-    assert.deepEqual(readIds('leftAccess'), [0]);
-    assert.deepEqual(readIds('access'), [1]);
-  `;
-  await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', source]);
+  const scope = analyze([batchSegment(sample.parent, batchStrategies(sample, 'current', pair))], 'current', pair);
+  const readIds = dimension => groupAnalysis(scope, dimension)
+    .find(group => group.label === '已查阅说明').comparison.rows.map(row => row.questionId);
+  assert.deepEqual(readIds('leftAccess'), [1]);
+  assert.deepEqual(readIds('access'), [0]);
+});
+
+test('selected sides govern batch, round and evidence groups even when another strategy is complete', () => {
+  const first = batch('first', [0, 1, 2], { A: [1, 1, 1], B: [0, 1, 0], C: [1, 0, 1] });
+  const last = batch('last', [3], { A: [1], C: [1] });
+  const round = { total: 5, assigned: 4, batches: [first, last] };
+  const pair = { left: 'B', right: 'C' };
+  assert.equal(batchStrategies(first, 'current', pair).comparison.net, 1);
+  const scope = roundStrategies(round, 'current', pair);
+  assert.deepEqual(scope.comparison.counts, { both: 0, leftOnly: 1, rightOnly: 2, neither: 0, unpaired: 2 });
+  assert.equal(scope.reasons.get('B 未创建执行'), 1);
+  assert.deepEqual(scope.segments.map(s => [s.leftBatch?.executionId, s.rightBatch?.executionId]),
+    [['firstB', 'firstC'], [undefined, 'lastC'], [undefined, undefined]]);
+  assert.equal(scope.A.summary.endToEnd.numerator, 4);
+  const groups = groupAnalysis(scope, 'evidence');
+  assert.deepEqual(groups.map(g => [g.label, g.comparison.net, g.comparison.counts.unpaired]),
+    [['有题目提示', 2, 0], ['无题目提示', -1, 1], ['无可读摘要', null, 1]]);
+  assert.deepEqual(groups[0].segments[0].rows.map(r => r.questionId).sort(), [0, 2]);
+  assert.equal(roundStrategies(round, 'current', { left: 'A', right: 'C' }).comparison.net, -1);
+  assert.equal(roundStrategies(round, 'current').comparison.net, -2);
+  checkPartition(scope);
 });
 
 test('a later source failure masks an in-flight round and a stale retained value until rechecked', () => {

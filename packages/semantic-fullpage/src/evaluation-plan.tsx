@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import { strategies, strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { strategies, strategyIds, usesQuestionEvidence, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { EvaluationRoundOverview, PlanConfirmation, PlanPreview, PlanRow, RoundPlan } from '../../semantic-plugin/src/evaluation-api.ts';
 import { EvaluationError, evaluationRequest, jobStates, states } from './evaluation-controls.tsx';
 import { requestId, roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
@@ -201,6 +201,7 @@ export function RoundPlanner({ round, data, disabled, onSelect, onRefresh, onAcc
           {id} · {strategies[id].name}</label>)}
         <Button size="sm" variant="outline" disabled={locked || !selection.length} onClick={() => submit()}>预检执行计划</Button>
       </div>
+      {selection.some(usesQuestionEvidence) && <small>C 在答题时同时提供本题的非空 evidence，其他策略只发送原题。</small>}
       {preview && !stale && <>
         <Preview preview={preview} ids={ids} onChange={setIds} />
         {targets.length ? <>

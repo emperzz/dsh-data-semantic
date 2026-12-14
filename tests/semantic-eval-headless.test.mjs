@@ -55,6 +55,20 @@ test('native DSH relay binds the route and accepts only the BIRD prompt, questio
   assert.doesNotThrow(() => checkDshModelRequest(withDocs, route, 'session-1', question, true, b));
   assert.throws(() => checkDshModelRequest(withDocs, route, 'session-1', question, true));
   assert.throws(() => checkDshModelRequest({ ...withDocs, tools: valid.tools }, route, 'session-1', question, true, b));
+  const { strategyPrompt, answerMessage } = await import('../packages/semantic-eval/src/model-gateway.ts');
+  const c = answerContract(strategyPrompt('C').version);
+  const hint = 'Use the label\nfrom column x.';
+  const expected = 'Question:\n' + question + '\n\nEvidence:\n' + hint;
+  assert.equal(answerMessage(c, question, hint), expected);
+  assert.equal(answerMessage(c, question, ' \t\n'), question);
+  assert.equal(answerMessage(c, question, ''), question);
+  assert.equal(answerMessage(c, question), undefined);
+  for (const restricted of [answerContract(), b]) assert.equal(answerMessage(restricted, question, hint), undefined);
+  const withHint = { ...withDocs, messages: [withDocs.messages[0], { role: 'user', content: text(expected) }] };
+  assert.doesNotThrow(() => checkDshModelRequest(withHint, route, 'session-1', expected, true, c));
+  assert.throws(() => checkDshModelRequest(withHint, route, 'session-1', question, true, b));
+  assert.throws(() => checkDshModelRequest(withHint, route, 'session-1', expected + 'other', false, c));
+  assert.throws(() => checkDshModelRequest({ ...withHint, tools: valid.tools }, route, 'session-1', expected, true, c));
   const doc = { name: 'read_database_description', status: 'completed', call_id: 'docs' };
   assert.equal(submittedAnswer([doc, { name: 'submit_answer', status: 'completed', call_id: 's',
     arguments: { query_ref: queryReference('key', 'docs') } }], 'key'), null);

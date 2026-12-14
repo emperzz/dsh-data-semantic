@@ -7,7 +7,7 @@ import { checkDshModelRequest, DshModelBindingError, type DshModelRequest, type 
 import type { TokenUsage } from '@deepseek-ai/dsh-llm/types';
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session/types';
 import { isRecord } from './bird.ts';
-import { answerContract, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
+import { answerContract, answerMessage, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
 import { descriptionScope, observeQueryArguments, submittedAnswer } from './telemetry.ts';
 import { descriptionMount, descriptionTool } from '../headless/descriptions.ts';
@@ -122,6 +122,8 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   identity: AnswerContainerIdentity, parentSignal: AbortSignal, archiveSession?: (session: AnswerSession) => Promise<void>): Promise<AnswerOutcome> {
   const contract = answerContract(input.promptVersion);
   if (!contract) return { status: 'host_error', code: 'model_system_prompt', evidence: {} };
+  const question = answerMessage(contract, input.question, input.questionEvidence);
+  if (question === undefined) return { status: 'host_error', code: 'model_messages', evidence: {} };
   const declaredTools = contract.toolNames;
   const material = input.descriptions;
   if (declaredTools.includes(descriptionTool) !== Boolean(material)) {
@@ -248,13 +250,13 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     return responded;
   }
 
-  async function relay(body: string) {
+  const relay = async (body: string) => {
     let nativeRequest: DshModelRequest | undefined;
     try {
       if (!evidence.access || !session) throw new Error('missing_probe_or_session');
       if (forwarded >= maxRequests || Buffer.byteLength(body) > maxRequestBytes) throw new Error('model_request_limit');
       const payload: unknown = JSON.parse(body);
-      nativeRequest = checkDshModelRequest(payload, model, session, input.question, forwarded === 0, contract);
+      nativeRequest = checkDshModelRequest(payload, model, session, question, forwarded === 0, contract);
       for (const message of nativeRequest.messages) {
         if (message.role !== 'assistant') continue;
         for (const block of message.content) {
@@ -264,7 +266,8 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
         }
       }
       evidence.declared_tools = declaredTools;
-      evidence.question_only_verified = true;
+      if (question === input.question) evidence.question_only_verified = true;
+      else evidence.question_with_evidence_verified = true;
     } catch (error) {
       hostError ??= error instanceof SyntaxError ? 'invalid_model_json' : (error as Error).message;
       await send({ status: 403 });
@@ -282,10 +285,10 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
         }
       }
     }
-  }
+  };
 
   try {
-    await send({ question: input.question, model: model.name, provider: model.provider, prompt: contract.prompt, privatePaths, queryRefKey,
+    await send({ question, model: model.name, provider: model.provider, prompt: contract.prompt, privatePaths, queryRefKey,
       ...(material && { descriptions: { ...material, file: descriptionMount } }),
       contextWindow: model.contextWindow, retryPolicy: model.retryPolicy });
     for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {

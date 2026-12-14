@@ -7,7 +7,7 @@ import { batchSnapshotDirectory, checkedDescriptions, datasetDigest, executionIs
   recoverableScore, workDigest, type BatchFiles } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
 import { canonicalModel, matchesModelReference, strategyPrompt } from '../../semantic-eval/src/model-gateway.ts';
-import { comparisonPair, isStrategy, nativeStrategy, needsDescriptions, strategyIds } from '../../semantic-eval/src/strategies.ts';
+import { comparisonPairs, isStrategy, nativeStrategy, needsDescriptions, strategyIds, usesQuestionEvidence } from '../../semantic-eval/src/strategies.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
 import { compareReports, type ComparisonBasis, descriptionTrace, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
@@ -297,6 +297,8 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
   return {
     batchId: entry.link?.batch_id ?? entry.id, executionId: entry.id, question: {
       ...row, text: redact(question.question) ?? '', referenceSql: redact(question.SQL, true) ?? '',
+      ...(plan.execution && usesQuestionEvidence(plan.execution.strategy) &&
+        { questionEvidence: row.hasEvidence ? redact(question.evidence) : '' }),
       targetDiscoveryId: allowedId(target?.database_id),
     },
     attempts: projectAttempts(attempts).map((attempt, index) => {
@@ -710,7 +712,9 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
     if (compare && basis) {
       const right = reportSide(compare, parent, grades);
       if (batch.batchId !== compare.batch.batchId || plan.execution.source_digest !== right.plan.execution.source_digest ||
-          plan.execution.strategy !== comparisonPair.left || right.plan.execution.strategy !== comparisonPair.right) throw new Error('执行来源不一致。');
+          !comparisonPairs.some(pair => plan.execution.strategy === pair.left && right.plan.execution.strategy === pair.right)) {
+        throw new Error('执行来源不一致。');
+      }
       return { body: JSON.stringify({ ...compareReports(report, right.report, basis),
         leftBatch: batch, rightBatch: compare.batch,
       } satisfies EvaluationComparison) };

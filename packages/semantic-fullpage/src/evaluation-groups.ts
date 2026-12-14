@@ -1,5 +1,5 @@
 import { comparisonScore, summarizePairs, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
-import { comparisonPair, needsDescriptions, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { defaultPair, needsDescriptions, type ComparisonPair, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview, EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
 
 type Pair = EvaluationComparison['rows'][number];
@@ -10,7 +10,7 @@ type AnalysisRow = Pair | SingleRow;
 // Keep the verified execution identities with the rows, even in a group spanning batches.
 // A gap with no readable rows carries only its size, never fabricated question IDs.
 export type Segment = {
-  batchId: string; leftBatch?: EvaluationBatch; rightBatch?: EvaluationBatch;
+  pair: ComparisonPair; batchId: string; leftBatch?: EvaluationBatch; rightBatch?: EvaluationBatch;
   rows: AnalysisRow[]; gap: string; omitted: number; unavailable?: Strategy[];
 };
 
@@ -22,39 +22,40 @@ function missingSide(id: Strategy, entry?: Entry) {
 }
 
 export function batchSegment(parent: EvaluationBatch,
-  entries: Record<Strategy, Entry | undefined> & { comparison?: EvaluationComparison }, unfrozen = false): Segment {
+  entries: Record<Strategy, Entry | undefined> & { pair: ComparisonPair; comparison?: EvaluationComparison }, unfrozen = false): Segment {
+  const { pair } = entries;
   if (parent.availability === 'unavailable') {
-    return { batchId: parent.batchId, gap: '冻结题单不可用', rows: [], omitted: parent.planned ?? 0,
-      unavailable: [comparisonPair.left, comparisonPair.right] };
+    return { pair, batchId: parent.batchId, gap: '冻结题单不可用', rows: [], omitted: parent.planned ?? 0,
+      unavailable: [pair.left, pair.right] };
   }
-  const left = entries[comparisonPair.left], right = entries[comparisonPair.right];
+  const left = entries[pair.left], right = entries[pair.right];
   const gap = unfrozen ? '尚未冻结' :
-    [missingSide(comparisonPair.left, left), missingSide(comparisonPair.right, right)].filter(Boolean).join('、');
+    [missingSide(pair.left, left), missingSide(pair.right, right)].filter(Boolean).join('、');
   const available = left?.report ?? right?.report;
   const rows = entries.comparison?.rows ?? available?.rows.map(row => ({
     questionId: row.questionId, outcome: 'unpaired' as const, reason: gap,
     ...(left?.report ? { left: row } : { right: row }),
   })) ?? [];
-  const unavailable = [comparisonPair.left, comparisonPair.right].filter(id => entries[id]?.batch.availability === 'unavailable');
-  return { batchId: parent.batchId, gap, rows, unavailable, omitted: available ? 0 : parent.planned ?? 0,
+  const unavailable = [pair.left, pair.right].filter(id => entries[id]?.batch.availability === 'unavailable');
+  return { pair, batchId: parent.batchId, gap, rows, unavailable, omitted: available ? 0 : parent.planned ?? 0,
     leftBatch: left?.report && left.batch, rightBatch: right?.report && right.batch };
 }
 
-export function unpairedReason(row: AnalysisRow) {
+export function unpairedReason(row: AnalysisRow, pair: ComparisonPair) {
   if (!row.left || !row.right || (row.reason !== '缺少有效判分' && row.reason !== '缺少原版 EX')) return row.reason;
   const basis = row.reason === '缺少原版 EX' ? 'bird' : 'current';
   function missing(id: Strategy, item: EvaluationRow) {
     if (comparisonScore(item, basis) !== null) return '';
     return id + ' ' + (item.ex === null ? item.reason.label : row.reason);
   }
-  return [missing(comparisonPair.left, row.left), missing(comparisonPair.right, row.right)].filter(Boolean).join('、');
+  return [missing(pair.left, row.left), missing(pair.right, row.right)].filter(Boolean).join('、');
 }
 
-export function inPairFilter(row: AnalysisRow, filter: string) {
-  return !filter || row.outcome === filter || (row.outcome === 'unpaired' && unpairedReason(row) === filter);
+export function inPairFilter(row: AnalysisRow, filter: string, pair: ComparisonPair) {
+  return !filter || row.outcome === filter || (row.outcome === 'unpaired' && unpairedReason(row, pair) === filter);
 }
 
-export function analyze(segments: Segment[], basis: ComparisonBasis,
+export function analyze(segments: Segment[], basis: ComparisonBasis, pair = defaultPair,
   totals?: Record<Strategy, Parameters<typeof summarizePairs>[1]>) {
   const rows: Pair[] = [], left: EvaluationRow[] = [], right: EvaluationRow[] = [];
   const reasons = new Map<string, number>();
@@ -67,13 +68,13 @@ export function analyze(segments: Segment[], basis: ComparisonBasis,
       if (row.left && row.right) rows.push(row);
       if (!totals && row.left) left.push(row.left);
       if (!totals && row.right) right.push(row.right);
-      const reason = unpairedReason(row);
+      const reason = unpairedReason(row, pair);
       if (reason) add(reason, 1);
     }
   }
-  const comparison = summarizePairs(rows, totals?.[comparisonPair.left] ?? { rows: left },
-    totals?.[comparisonPair.right] ?? { rows: right }, basis, total);
-  return { comparison, reasons, segments };
+  const comparison = summarizePairs(rows, totals?.[pair.left] ?? { rows: left },
+    totals?.[pair.right] ?? { rows: right }, basis, total);
+  return { pair, comparison, reasons, segments };
 }
 
 export type Analysis = ReturnType<typeof analyze>;
@@ -88,13 +89,15 @@ export function accessLabel(row: EvaluationRow) {
   return access.attempted ? '未调用说明工具' : '尚未运行';
 }
 
-const { left, right } = comparisonPair;
-export const dimensions = {
-  target: '目标库', difficulty: '难度', left: left + ' 当前失败原因', right: right + ' 当前失败原因',
-  ...(needsDescriptions(left) && { leftAccess: left + ' 原生说明查阅' }),
-  ...(needsDescriptions(right) && { access: right + ' 原生说明查阅' }),
-};
-export type Dimension = keyof typeof dimensions;
+export function dimensions({ left, right }: ComparisonPair) {
+  return {
+    target: '目标库', difficulty: '难度', evidence: '题目提示（evidence）',
+    left: left + ' 当前失败原因', right: right + ' 当前失败原因',
+    ...(needsDescriptions(left) && { leftAccess: left + ' 原生说明查阅' }),
+    ...(needsDescriptions(right) && { access: right + ' 原生说明查阅' }),
+  };
+}
+export type Dimension = keyof ReturnType<typeof dimensions>;
 export type GroupSelection = { dimension: Dimension | ''; key?: string; metric?: keyof EvaluationRow['cost'] };
 
 export function accessSide(dimension: GroupSelection['dimension']) {
@@ -103,15 +106,17 @@ export function accessSide(dimension: GroupSelection['dimension']) {
 
 function bucket(dimension: Dimension, segment: Segment, row?: AnalysisRow) {
   const item = row?.left ?? row?.right;
-  if (dimension === 'target' || dimension === 'difficulty') {
+  if (dimension === 'target' || dimension === 'difficulty' || dimension === 'evidence') {
     if (!item) return { key: 'missing', label: '无可读摘要' };
+    if (dimension === 'evidence') return item.hasEvidence
+      ? { key: 'present', label: '有题目提示' } : { key: 'absent', label: '无题目提示' };
     const value = dimension === 'target' ? item.targetDb : item.difficulty;
     return { key: 'value:' + value, label: value || '未标注' };
   }
   const side = dimension === 'left' || dimension === 'right' ? dimension : accessSide(dimension)!;
   const source = row?.[side];
   if (!source) {
-    const unavailable = segment.unavailable?.includes(comparisonPair[side]);
+    const unavailable = segment.unavailable?.includes(segment.pair[side]);
     return unavailable ? { key: 'unavailable', label: '来源不可核实' } : { key: 'absent', label: '无覆盖' };
   }
   if (accessSide(dimension)) {
@@ -141,6 +146,6 @@ export function groupAnalysis(scope: Analysis, dimension: Dimension | '') {
     for (const row of segment.rows) part(row).rows.push(row);
   }
   return Array.from(groups, ([key, { label, segments }]) => ({
-    key, label, ...analyze(segments, scope.comparison.basis),
+    key, label, ...analyze(segments, scope.comparison.basis, scope.pair),
   })).sort((a, b) => b.comparison.paired - a.comparison.paired || a.label.localeCompare(b.label, 'zh-CN'));
 }

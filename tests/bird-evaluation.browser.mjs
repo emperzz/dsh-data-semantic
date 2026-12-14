@@ -44,7 +44,7 @@ async function controlledBirdModel(questions, { outputLimit, truncateId, compare
       if (nativeOnly) assert.ok(native, 'An A request reached a B-only evaluation');
       assert.deepEqual(names, ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite',
         ...(native ? ['read_database_description'] : []), 'submit_answer']);
-      const questionId = Number(messages[1].content.split(' ').at(-1));
+      const questionId = Number(messages[1].content.split('\n\nEvidence:\n')[0].split(' ').at(-1));
       counts.set(questionId, (counts.get(questionId) ?? 0) + 1);
       const step = (messages.length - 2) / 2;
       if ((compareNative || simpleNative) && !step) {
@@ -389,6 +389,107 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
         .getByText('Find the values for question 37', { exact: true }).waitFor();
       assert.deepEqual([...model.counts], [[37, 3], [1, 4]]);
     }
+  } finally {
+    await browser.close();
+    await host.stop();
+  }
+});
+
+test('locked DSH strategy C sends only the current hint and keeps the selected comparison on return', { timeout: 300_000 }, async t => {
+  const image = await localAnswerImage().catch(() => undefined);
+  if (!image) return t.skip('Local locked BIRD image unavailable');
+  const f = await birdFixture(t);
+  const questions = JSON.parse(await readFile(f.dataset, 'utf8'));
+  questions[0].evidence = 'Green = 0\nUse the value column.  ';
+  questions[1].evidence = '   ';
+  questions[1].db_id = 'db1';
+  const dir = join(f.dbRoot, 'db0', 'database_description');
+  await mkdir(dir);
+  await writeFile(join(dir, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,synthetic,,');
+  const { start, model, runRoot } = await managedBirdHost(t, f, questions, { simpleNative: true, nativeOnly: true });
+  const host = start(0);
+  const browser = await launch();
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 1000 } });
+  const view = page.getByRole('region', { name: 'BIRD 评测' });
+  const button = name => view.getByRole('button', { name, exact: true });
+  const pair = view.getByLabel('对照策略', { exact: true });
+  const group = view.getByLabel('分组分析', { exact: true });
+  const snapshots = process.env.SEMANTIC_C_EVIDENCE_DIR;
+  const capture = async name => {
+    if (!snapshots) return;
+    await mkdir(snapshots, { recursive: true });
+    await page.screenshot({ path: join(snapshots, name + '.png'), animations: 'disabled' });
+  };
+  try {
+    await openEvaluation(page, await host.ready);
+    await button('运行模型').click();
+    await view.getByLabel('数据集', { exact: true }).selectOption('dev');
+    await view.getByLabel('模型', { exact: true }).selectOption('synthetic');
+    await view.getByLabel('题号', { exact: true }).fill('37,1');
+    await button('预检').click();
+    await button('创建批次').click();
+    await button('策略 C · 原生说明 + 题目提示').click({ timeout: 30000 });
+    await view.getByRole('region', { name: 'C 执行预检' }).getByText(/提供该题的 evidence/).waitFor();
+    assert.equal(model.first.length, 0);
+    await button('确认创建 C').click();
+    await button('启动模型答题').waitFor({ timeout: 30000 });
+    const c = await view.getByLabel('评测执行', { exact: true }).inputValue();
+    for (const strategy of ['C', 'B']) {
+      if (strategy === 'B') await selectStrategy(view, 'B');
+      await button('启动模型答题').click();
+      await button('确认启动').click();
+      await view.getByText('已完成', { exact: true }).waitFor({ timeout: 90000 });
+    }
+    const [hinted, blank, b, second] = model.first;
+    assert.deepEqual(hinted, { ...b, user: 'Question:\n' + questions[0].question + '\n\nEvidence:\nGreen = 0\nUse the value column.  ' });
+    assert.equal(b.user, questions[0].question);
+    assert.deepEqual(blank, second);
+    assert.equal(blank.user, questions[1].question);
+    const answer = async id => JSON.parse(await readFile(join(runRoot, 'batches', c, 'questions', id, 'answer.json'), 'utf8'));
+    const { evidence } = await answer('37');
+    assert.equal(evidence.question_with_evidence_verified, true);
+    assert.equal(evidence.question_only_verified, undefined);
+    assert.equal(evidence.access.descriptions_read_only, true);
+    assert.equal((await answer('1')).evidence.question_only_verified, true);
+    await button('查看结果').click();
+    await view.getByLabel('评测批次', { exact: true }).selectOption('');
+    await pair.selectOption({ label: 'C 相对 B' });
+    await view.getByText(/可比 2 \/ 2 题 · 净变化 0.0/).waitFor();
+    assert.match(await group.textContent(), /B 原生说明查阅.*C 原生说明查阅/s);
+    await group.selectOption('evidence');
+    await button('无题目提示').waitFor();
+    await capture('groups');
+    await button('有题目提示').click();
+    const table = view.getByRole('table', { name: '逐题比较' });
+    await table.getByRole('button', { name: /#37/ }).click();
+    const hint = view.getByRole('region', { name: 'C 详情' }).getByText(/Green = 0/);
+    await hint.waitFor();
+    assert.doesNotMatch(await view.getByRole('region', { name: 'B 详情' }).innerText(), /Green = 0/);
+    await button('本批对照 · 匹配 1 题').click();
+    await button('返回整轮结果').waitFor();
+    await hint.waitFor();
+    await pair.selectOption({ label: 'C 相对 A' });
+    await view.getByText('A 和 C 均有可读报告时才能计算同题变化。').waitFor();
+    assert.equal(await group.inputValue(), '');
+    assert.equal(await table.count(), 0);
+    await button('返回整轮结果').click();
+    await hint.waitFor();
+    assert.equal(await pair.locator('option:checked').textContent(), 'C 相对 B');
+    assert.equal(await group.inputValue(), 'evidence');
+    await page.setViewportSize({ width: 390, height: 850 });
+    await hint.scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => {
+      const pane = document.querySelector('.sw-evaluation').closest('.sw-pane');
+      return pane.scrollWidth <= pane.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+    });
+    await capture('detail-narrow');
+    await view.getByRole('region', { name: 'C 详情' }).getByRole('button', { name: '打开原生会话' }).click();
+    await page.getByRole('dialog', { name: 'DSH 答题会话' }).getByText(/Green = 0/).first().waitFor();
+    assert.equal(model.first.length, 4);
+    assert.deepEqual(model.errors, []);
+  } catch (error) {
+    await capture('failed');
+    throw new Error(String(error) + '\n' + await page.locator('body').innerText() + '\n' + model.errors.map(String).join('\n'), { cause: error });
   } finally {
     await browser.close();
     await host.stop();
@@ -1011,7 +1112,7 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     const button = (name) => view.getByRole('button', { name, exact: true });
     const batchSize = () => view.getByLabel('每批题数', { exact: true });
     const progress = (name, graded, total) => view.getByRole('region', { name, exact: true })
-      .getByText(`已判分 · A 0 / ${total} · B ${graded} / ${total}`, { exact: true }).waitFor({ timeout: 60_000 });
+      .getByText(`已判分 · A 0 / ${total} · B ${graded} / ${total} · C 0 / ${total}`, { exact: true }).waitFor({ timeout: 60_000 });
     const waitForRound = (graded) => progress('本轮进度', graded, 3);
     async function setSize(size) {
       await batchSize().fill(String(size));
@@ -1057,7 +1158,7 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     await button('查看结果').click();
     const empty = view.getByRole('region', { name: '批次策略总览' });
     await empty.getByText(/轮次 .* · 批次 .* · 2 题/).waitFor();
-    assert.equal(await empty.getByText('未创建执行', { exact: true }).count(), 2);
+    assert.equal(await empty.getByText('未创建执行', { exact: true }).count(), 3);
     assert.doesNotMatch(await empty.innerText(), /0\.0%/);
     await view.getByLabel('评测批次', { exact: true }).selectOption('');
     const allocation = view.getByRole('region', { name: '整轮进度', exact: true });
@@ -1754,7 +1855,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     };
     fixed = await freeze(order);
     subset = await freeze(order.slice(0, 3));
-    assert.deepEqual(jobs.round(id).graded, { A: 8, B: 4 });
+    assert.deepEqual(jobs.round(id).graded, { A: 8, B: 4, C: 0 });
     assert.equal(calls.length, 12);
   } finally { await jobs.close(); }
 
