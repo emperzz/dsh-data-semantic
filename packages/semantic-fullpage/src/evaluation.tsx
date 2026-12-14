@@ -158,6 +158,14 @@ const filters = {
 type Filter = keyof typeof filters;
 const filterKeys = Object.keys(filters) as Filter[];
 const emptyFilters = { target: '', difficulty: '', verdict: '', reason: '' };
+type ReportNavigation = {
+  drill: Drill; criteria: typeof emptyFilters; pairFilter: string; group: GroupSelection;
+  basis: EvaluationComparison['basis']; expanded?: number;
+};
+const initialNavigation: ReportNavigation = {
+  drill: 'overview', criteria: emptyFilters, pairFilter: '', group: { dimension: '' }, basis: 'current',
+};
+type RoundReturn = { id: string; navigation: ReportNavigation };
 
 function matchesFilters(row: EvaluationRow, criteria: typeof emptyFilters) {
   return filterKeys.every(key => !criteria[key] || filters[key].value(row) === criteria[key]);
@@ -180,20 +188,14 @@ export function EvaluationPane({ active, renderReplay }: {
   const [roundKey, selectRound] = useSelection('evaluation-round');
   const [planRound, setPlanRound] = useState('');
   const [failedScopes, setFailedScopes] = useState<string[]>([]);
-  const [back, setBack] = useState<{ id: string; drill: Drill; criteria: typeof emptyFilters; pairFilter: string; group: GroupSelection;
-    basis: EvaluationComparison['basis']; expanded?: number }>();
-  const [drill, setDrill] = useState<Drill>('overview');
-  const [group, setGroup] = useState<GroupSelection>({ dimension: '' });
-  const [pairFilter, setPairFilter] = useState('');
-  const [basis, setBasis] = useState<EvaluationComparison['basis']>('current');
-  const [criteria, setCriteria] = useState(emptyFilters);
-  const [expanded, setExpanded] = useState<number>();
+  const [back, setBack] = useState<RoundReturn>();
+  const [navigation, setNavigation] = useState(initialNavigation);
+  const { drill, group, pairFilter, basis, criteria, expanded } = navigation;
   const [replaySession, setReplaySession] = useState<string>();
   // Preserve only navigation, never report or evidence payloads, across a
   // round trip to controls. Re-read the matching scope under current access.
   const returnView = useRef<{ id: string; batchId: string; generation: number; observed: number; sources: (string | undefined)[];
-    back: typeof back; drill: Drill; group: GroupSelection; pairFilter: string; criteria: typeof criteria;
-    basis: typeof basis; expanded?: number }>();
+    back?: RoundReturn; navigation: ReportNavigation }>();
   const [revision, setRevision] = useState(0);
   const [detailRevision, setDetailRevision] = useState(0);
   const readActive = active && !settingsOpen;
@@ -320,7 +322,9 @@ export function EvaluationPane({ active, renderReplay }: {
   const otherId = activePair?.rightBatch?.executionId;
   const lostSource = parentUnavailable || rejectedBatch || overviewQuery?.unavailable || roundReport?.unavailable;
   useEffect(() => {
-    if (drill === 'pairs' && (current || lostSource) && expanded !== undefined && !activePair) setExpanded(undefined);
+    if (drill === 'pairs' && (current || lostSource) && expanded !== undefined && !activePair) {
+      setNavigation(previous => ({ ...previous, expanded: undefined }));
+    }
   }, [drill, current, expanded, activePair, lostSource]);
   const otherDetail = useQuestion(detailBatch, expanded, otherId, readActive, revision, batchPoll, access);
   const detailQuery = useQuestion(detailBatch, expanded, detailExecution, readActive, revision + detailRevision,
@@ -331,16 +335,15 @@ export function EvaluationPane({ active, renderReplay }: {
   useEffect(() => {
     if (!replayAvailable) setReplaySession(undefined);
   }, [replayAvailable]);
+  function updateNavigation(changes: Partial<ReportNavigation>) {
+    setNavigation(previous => ({ ...previous, ...changes }));
+  }
+
   function resetReportSelection() {
     setBack(undefined);
     setPlanRound('');
     setReplaySession(undefined);
-    setExpanded(undefined);
-    setCriteria(emptyFilters);
-    setDrill('overview');
-    setPairFilter('');
-    setGroup({ dimension: '' });
-    setBasis('current');
+    setNavigation(initialNavigation);
   }
 
   function selectExecution(id: string) {
@@ -348,90 +351,79 @@ export function EvaluationPane({ active, renderReplay }: {
     saveExecution(batchId + '/' + id);
     if (screen === 'model') selectScopeBatch(batchId);
     setReplaySession(undefined);
-    setExpanded(undefined);
+    updateNavigation({ expanded: undefined });
   }
 
   function openDrill(next: Drill) {
-    if (next === 'overview') {
-      setPairFilter('');
-      setGroup({ ...group, key: undefined });
+    const strategy = isStrategy(next) ? next : undefined;
+    const choice = strategy && strategies?.[strategy];
+    if (!batchId) {
+      if (!roundId || !data) return;
+      selectRound(roundId);
     }
     setReplaySession(undefined);
-    if (isStrategy(next)) {
-      const choice = strategies?.[next];
+    if (batchId && strategy) {
       if (!choice?.batch.executionId) return;
       saveExecution(batchId + '/' + choice.batch.executionId);
-      if (criteria.reason && !choice.report?.rows.some(row => filters.reason.value(row) === criteria.reason)) {
-        setCriteria({ ...criteria, reason: '' });
-      }
     }
-    setDrill(next);
-  }
-
-  function openRoundDrill(next: Drill) {
-    if (!roundId || !data) return;
-    selectRound(roundId);
-    setReplaySession(undefined);
-    if (isStrategy(next) && criteria.reason && !data[next].rows.some(row => filters.reason.value(row) === criteria.reason)) {
-      setCriteria({ ...criteria, reason: '' });
+    const changes: Partial<ReportNavigation> = { drill: next };
+    const rows = batchId ? choice?.report?.rows : strategy && data?.[strategy].rows;
+    if (strategy && criteria.reason && !rows?.some(row => filters.reason.value(row) === criteria.reason)) {
+      changes.criteria = { ...criteria, reason: '' };
     }
     if (next === 'overview') {
-      setPairFilter('');
-      setGroup({ ...group, key: undefined });
+      changes.pairFilter = '';
+      changes.group = { ...group, key: undefined };
     }
-    setDrill(next);
+    updateNavigation(changes);
   }
 
   function enterBatch(id: string, next: Drill) {
     const target = data?.batches.find(b => b.parent.batchId === id);
     if (!roundId || !target) return;
     selectRound(roundId);
-    setBack({ id: roundId, drill, pairFilter, group, criteria, basis, expanded });
+    setBack({ id: roundId, navigation });
     selectScopeBatch(id);
     setReplaySession(undefined);
-    setDrill(next);
     const execution = isStrategy(next) ? target[next]?.batch.executionId : undefined;
     saveExecution(execution ? id + '/' + execution : '');
-    if (expanded !== undefined && !target.questionIds.includes(expanded)) setExpanded(undefined);
-    if (next !== 'pairs') { setPairFilter(''); setGroup({ dimension: '' }); }
+    updateNavigation({ drill: next, expanded: expanded !== undefined && target.questionIds.includes(expanded) ? expanded : undefined,
+      ...(next !== 'pairs' && { pairFilter: '', group: { dimension: '' } }) });
   }
 
   function returnToRound() {
     if (!back) return;
     selectScopeBatch('');
     selectRound(back.id);
-    setDrill(back.drill);
-    setPairFilter(back.pairFilter);
-    setGroup(back.group);
-    setBasis(back.basis);
-    setCriteria(back.criteria);
-    setExpanded(back.expanded);
+    setNavigation(back.navigation);
     setReplaySession(undefined);
     setBack(undefined);
   }
 
   function selectGroup(next: GroupSelection, filter = '') {
     if (roundId) selectRound(roundId);
-    setGroup(next);
-    if (next.metric !== group.metric && next.dimension === group.dimension) return;
+    if (next.metric !== group.metric && next.dimension === group.dimension) {
+      updateNavigation({ group: next });
+      return;
+    }
     setReplaySession(undefined);
-    if (next.dimension !== group.dimension) setExpanded(undefined);
-    setPairFilter(filter);
-    setDrill(next.key ? 'pairs' : 'overview');
+    updateNavigation({ group: next, pairFilter: filter, drill: next.key ? 'pairs' : 'overview',
+      ...(next.dimension !== group.dimension && { expanded: undefined }) });
   }
 
   const pairPanel = current && <Pairs scope={current} groups={groups} selection={group} onSelect={selectGroup}
     filter={pairFilter} drilling={drill === 'pairs'} onFilter={filter => {
       if (roundId) selectRound(roundId);
       setReplaySession(undefined);
-      setPairFilter(filter);
-      setDrill('pairs');
-    }} onBasis={value => { if (roundId) selectRound(roundId); setBasis(value); }}>
+      updateNavigation({ pairFilter: filter, drill: 'pairs' });
+    }} onBasis={basis => { if (roundId) selectRound(roundId); updateNavigation({ basis }); }}>
     {strategies?.comparison && <Conditions a={strategies.comparison.leftBatch.conditions} b={strategies.comparison.rightBatch.conditions} />}
   </Pairs>;
 
+  const expandQuestion = (expanded?: number) => updateNavigation({ expanded });
+
   function renderComparison(pair: Segment) {
-    return <Comparison report={pair} basis={basis} filter={pairFilter} expanded={expanded} onExpand={setExpanded}
+    return <Comparison report={pair} basis={basis} filter={pairFilter} expanded={expanded} onExpand={expandQuestion}
       renderDetail={side => {
         const query = side === 'left' ? detailQuery : otherDetail;
         return <>
@@ -472,7 +464,7 @@ export function EvaluationPane({ active, renderReplay }: {
       returnView.current = id && (next === 'model' || back || group.dimension || drill === 'pairs' || basis !== 'current' ||
         expanded !== undefined || Object.values(criteria).some(Boolean))
         ? { id, batchId, generation: access.state.generation, observed: access.observation.current.number,
-          sources: [detailBatch, detailExecution, otherId], back, drill, group, pairFilter, criteria, basis, expanded }
+          sources: [detailBatch, detailExecution, otherId], back, navigation }
         : undefined;
     }
     // The run screen has its own persisted selection. Only explicit navigation
@@ -485,16 +477,12 @@ export function EvaluationPane({ active, renderReplay }: {
       const target = screen === 'model' ? saved?.id : batchId || (round && scopeId(round));
       const source = selected?.conditions?.strategy ?? round?.strategy;
       if (saved && !access.state.error && saved.generation === access.state.generation && saved.id === target &&
-          (screen === 'model' || !isStrategy(saved.drill) || saved.drill === source)) {
+          (screen === 'model' || !isStrategy(saved.navigation.drill) || saved.navigation.drill === source)) {
         selectScopeBatch(saved.batchId);
         if (!saved.batchId && screen !== 'model') selectRound(saved.id);
         setBack(saved.back);
-        setDrill(saved.drill);
-        setGroup(saved.group);
-        setPairFilter(saved.pairFilter);
-        setCriteria(saved.criteria);
-        setBasis(saved.basis);
-        if (!saved.sources.some(id => revoked(access.losses, id, saved.observed))) setExpanded(saved.expanded);
+        const sourceRevoked = saved.sources.some(id => revoked(access.losses, id, saved.observed));
+        setNavigation(sourceRevoked ? { ...saved.navigation, expanded: undefined } : saved.navigation);
       }
     }
     setScreen(next);
@@ -611,7 +599,7 @@ export function EvaluationPane({ active, renderReplay }: {
         planner={readActive && <RoundPlanner key={whole.resultId} round={whole} data={data}
           disabled={!!(listError || catalog?.error || roundQuery?.error)} initialOpen={planRound === whole.resultId}
           onSelect={() => selectRound(whole.resultId)} onRefresh={refresh} onAccessLost={access.deny} onRevoke={access.revoke} />}
-        onDrill={openRoundDrill} panel={pairPanel} segments={current?.segments ?? []} onBatch={enterBatch} renderComparison={renderComparison} />}
+        onDrill={openDrill} panel={pairPanel} segments={current?.segments ?? []} onBatch={enterBatch} renderComparison={renderComparison} />}
       {round && regradeReport?.value && 'allocations' in regradeReport.value &&
         <AllocationReport round={round} report={regradeReport.value} />}
       {screen === 'regrade' && round && regradeReport?.value && 'summary' in regradeReport.value &&
@@ -625,7 +613,7 @@ export function EvaluationPane({ active, renderReplay }: {
     {reportError && <p className="sw-error" role="alert">{(report || overview) && '上次数据已过时。'}{reportError}</p>}
     {visibleReport && <Report report={visibleReport}
         onBatch={enterBatch} criteria={criteria}
-        onFilter={setCriteria} expanded={expanded} onExpand={setExpanded} detail={detail} detailError={detailQuery?.error}
+        onFilter={criteria => updateNavigation({ criteria })} expanded={expanded} onExpand={expandQuestion} detail={detail} detailError={detailQuery?.error}
         retry={() => setDetailRevision((value) => value + 1)} onReplay={setReplaySession} />}
     </div>
     {replayAvailable && renderReplay(replaySession, () => setReplaySession(undefined))}

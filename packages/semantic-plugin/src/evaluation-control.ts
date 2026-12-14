@@ -99,6 +99,7 @@ export type JobRecord = {
 };
 type PreviewRecord = { data: string; expires: number };
 type Receipt = { input: string; job_id: string };
+type CommandReceipt = { requestId: string; input: string };
 
 export function openEvaluationRoot(path: string) {
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -282,22 +283,22 @@ export class EvaluationControl {
     return id ? this.job(id) : undefined;
   }
 
-  insertJob(batchId: string, action: EvaluationAction, data: object, requestId: string, input: string, state: JobState = 'queued') {
+  insertJob(batchId: string, action: EvaluationAction, data: object, receipt?: CommandReceipt, state: JobState = 'queued') {
     const id = randomUUID();
     this.db.prepare('INSERT INTO jobs(id, batch_id, action, state, input) VALUES (?, ?, ?, ?, ?)')
       .run(id, batchId, action, state, JSON.stringify(data));
-    this.db.prepare('INSERT INTO receipts VALUES (?, ?, ?)').run(requestId, input, id);
+    if (receipt) this.db.prepare('INSERT INTO receipts VALUES (?, ?, ?)').run(receipt.requestId, receipt.input, id);
     return this.job(id)!;
   }
 
   // Both entry points call this inside the transaction that reserves the strategy.
   reserveExecution(batchId: string, strategy: Strategy, original: string, digest: string, model: EvaluationModel,
-    data: object, requestId: string, input: string) {
+    data: object, receipt?: CommandReceipt) {
     const parent = this.batch(batchId);
     if (parent?.state !== 'frozen' || parent.frozen_digest !== digest) throw new EvaluationError('unverified_execution');
     if (this.hasStrategy(batchId, strategy)) throw new EvaluationError('strategy_exists', 409);
     const id = 'exec-' + randomUUID();
-    const job = this.insertJob(id, 'add-execution', data, requestId, input);
+    const job = this.insertJob(id, 'add-execution', data, receipt);
     this.db.prepare(
       "INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job) VALUES (?, ?, ?, ?, ?, ?, 'preparing', 1, ?)",
     ).run(id, '策略 ' + strategy, parent.planned, model.id, model.label, JSON.stringify(model.descriptor), job.id);
@@ -306,9 +307,9 @@ export class EvaluationControl {
     return job;
   }
 
-  pause(active: Pick<JobRecord, 'id' | 'batch_id' | 'state'>, requestId: string, input: string) {
+  pause(active: Pick<JobRecord, 'id' | 'batch_id' | 'state'>, receipt?: CommandReceipt) {
     const queued = active.state === 'queued';
-    const pause = this.insertJob(active.batch_id, 'pause', {}, requestId, input, queued ? 'completed' : 'running');
+    const pause = this.insertJob(active.batch_id, 'pause', {}, receipt, queued ? 'completed' : 'running');
     if (queued) this.updateJob(active.id, 'paused');
     // A plan may already have a queued start behind an unpublished preparation.
     // Its preparation settles the execution state after it publishes.

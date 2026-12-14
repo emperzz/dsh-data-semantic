@@ -169,11 +169,12 @@ export class EvaluationJobs {
       this.consumer();
       const [plan] = this.rounds.plans(roundId, planId);
       if (!plan) throw new EvaluationError('not_found', 404);
-      let paused = 0;
+      let paused = false;
       for (const item of plan.items) {
         const active = control.activeModel(item.executionId);
         if (active?.id !== item.jobId || control.waitingPause(item.executionId)) continue;
-        control.pause(active, paused++ ? crypto.randomUUID() : requestId, input);
+        control.pause(active, paused ? undefined : { requestId, input });
+        paused = true;
       }
       if (!paused) throw new EvaluationError('conflict', 409);
       return { roundId, planId };
@@ -194,7 +195,7 @@ export class EvaluationJobs {
   resultRounds() { return this.control ? this.rounds.resultRounds() : []; }
   allocations() { return this.control ? this.rounds.allocations() : []; }
   allocation(id: string) { this.store(); return this.rounds.allocation(id); }
-  resultQuestions(roundId: string, strategy: Strategy) { this.store(); return this.rounds.resultQuestions(roundId, strategy); }
+  resultRuns(roundId: string) { this.store(); return this.rounds.resultRuns(roundId); }
   setBatchSize(pair: EvaluationPair, batchSize: number) {
     const config = this.config();
     if (!config.datasets.has(pair.datasetId) || !config.models.has(pair.modelId)) throw new EvaluationError('unknown_option', 404);
@@ -233,7 +234,7 @@ export class EvaluationJobs {
       if (!!preview.sampling !== (action === 'sample-confirm')) throw new EvaluationError('invalid_request', 400);
       const { dataset, model } = verifyPreview(this.config(), preview);
       const batchId = 'batch-' + crypto.randomUUID();
-      const job = control.insertJob(batchId, action, preview, requestId, input);
+      const job = control.insertJob(batchId, action, preview, { requestId, input });
       control.db.prepare(
         "INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job, frozen_digest) VALUES (?, ?, ?, ?, ?, ?, 'preparing', 1, ?, '')",
       ).run(batchId, dataset.label + ' · ' + model.label, preview.questionIds.length, model.id, model.label, JSON.stringify(preview.model), job.id);
@@ -282,7 +283,7 @@ export class EvaluationJobs {
     const job = control.transaction(() => {
       const existing = control.replay(requestId, input);
       if (existing) return existing;
-      return control.reserveExecution(batchId, strategy, original, planDigest(plan), model, ticket ?? {}, requestId, input);
+      return control.reserveExecution(batchId, strategy, original, planDigest(plan), model, ticket ?? {}, { requestId, input });
     });
     worker.postMessage({ kind: 'wake' });
     return this.receipt(job);
@@ -303,14 +304,14 @@ export class EvaluationJobs {
       const active = control.activeModel(batchId);
       if (action === 'pause') {
         if (!active || !['queued', 'running'].includes(batch.state)) throw new EvaluationError('conflict', 409);
-        return control.pause(active, requestId, input);
+        return control.pause(active, { requestId, input });
       }
       const allowed = action === 'start' ? ['ready'] : ['paused', 'interrupted', 'blocked', 'completed_with_failures'];
       if (active || (!retryPreparation && !allowed.includes(batch.state)) || !batch.retryable) throw new EvaluationError('conflict', 409);
       const preparation = retryPreparation && control.db.prepare("SELECT input FROM jobs WHERE batch_id = ? AND action IN ('create', 'sample-confirm')")
         .get(batchId) as { input: string } | undefined;
       if (retryPreparation && !preparation) throw new EvaluationError('prepare_failed');
-      const started = control.insertJob(batchId, action, preparation ? JSON.parse(preparation.input) : {}, requestId, input);
+      const started = control.insertJob(batchId, action, preparation ? JSON.parse(preparation.input) : {}, { requestId, input });
       control.updateBatch(batchId, preparation ? 'preparing' : 'queued', null, started.id);
       return started;
     });
@@ -331,7 +332,7 @@ export class EvaluationJobs {
       const existing = control.replay(requestId, input);
       if (existing) return existing;
       if (control.activeRegrade(batchId)) throw new EvaluationError('conflict', 409);
-      return control.insertJob(batchId, 'regrade', { ...selected, scoring: scorer.version }, requestId, input);
+      return control.insertJob(batchId, 'regrade', { ...selected, scoring: scorer.version }, { requestId, input });
     });
     worker.postMessage({ kind: 'wake' });
     return this.receipt(job);

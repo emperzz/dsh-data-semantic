@@ -208,10 +208,11 @@ export class EvaluationRounds {
     });
   }
 
-  resultQuestions(roundId: string, strategy: Strategy) {
-    return this.db.prepare(`SELECT execution_id AS executionId, question_id AS questionId, graded
-      FROM sample_progress WHERE round_id = ? AND strategy = ?`).all(roundId, strategy) as
-      { executionId: string; questionId: number; graded: number }[];
+  resultRuns(roundId: string) {
+    return this.db.prepare(`SELECT DISTINCT p.batch_id AS batchId, p.execution_id AS executionId, p.strategy
+      FROM sample_progress p LEFT JOIN sample_batches b ON b.batch_id = p.batch_id
+      WHERE p.round_id = ? ORDER BY b.rowid, p.execution_id`)
+      .all(roundId) as (RoundRun & { strategy: Strategy | null })[];
   }
 
   // Include reservations and frozen batches without an execution. The original

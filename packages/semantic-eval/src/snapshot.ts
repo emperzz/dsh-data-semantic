@@ -78,11 +78,17 @@ export function validSnapshotVersion(value: unknown): value is string {
   return typeof value === 'string' && value.length === 64 && /^[a-f0-9]+$/u.test(value);
 }
 
-function checkPath(path: string, kind: 'directory' | 'file', optional = false) {
+type PathKind = 'directory' | 'file';
+
+export function isCanonicalPath(path: string, kind: PathKind, info = lstatSync(path)) {
+  return (kind === 'directory' ? info.isDirectory() : info.isFile() && info.nlink === 1) &&
+    realpathSync.native(path) === path;
+}
+
+function checkPath(path: string, kind: PathKind, optional = false) {
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (!info && optional) return false;
-  if (!info || !(kind === 'directory' ? info.isDirectory() : info.isFile() && info.nlink === 1) ||
-      realpathSync.native(path) !== path) throw new Error('共享快照位置或文件类型无效。');
+  if (!info || !isCanonicalPath(path, kind, info)) throw new Error('共享快照位置或文件类型无效。');
   return true;
 }
 

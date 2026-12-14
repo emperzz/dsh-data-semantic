@@ -304,6 +304,10 @@ export function serveEvaluationWorker({
     const link = control.execution(batch.id);
     const sampled = !!link && !!rounds.roundId(link.batch_id);
     let blocked: EvaluationCode | undefined;
+    function block(code: EvaluationCode) {
+      blocked = code;
+      return { status: 'host_error' as const, code, evidence: {} };
+    }
     try {
       const run = checkedRun(batch.id);
       const { schedule } = JSON.parse(job.input) as { schedule?: Schedule };
@@ -325,44 +329,29 @@ export function serveEvaluationWorker({
         throw new EvaluationError('runtime_mismatch');
       }
       const outcome = await runBatch(run, async (input) => {
-        if (!await retirePrevious(batch.id, runtime.image.id)) {
-          blocked = 'orphan_unconfirmed';
-          return { status: 'host_error', code: blocked, evidence: {} };
-        }
+        if (!await retirePrevious(batch.id, runtime.image.id)) return block('orphan_unconfirmed');
         const local = await image(runtime.image.tag).catch(() => undefined);
-        if (local?.id !== runtime.image.id || local.tag !== runtime.image.tag) blocked = 'image_unavailable';
-        if (blocked) return { status: 'host_error', code: blocked, evidence: {} };
+        if (local?.id !== runtime.image.id || local.tag !== runtime.image.tag) return block('image_unavailable');
         const current = config().models.get(batch.model_id);
         if (!current || !matchesModelReference(current.descriptor, runtime.model)) {
-          blocked = 'runtime_mismatch';
-          return { status: 'host_error', code: blocked, evidence: {} };
+          return block('runtime_mismatch');
         }
         const identity = await identifyContainer(runtime.image.id).catch(() => undefined);
-        if (!identity) {
-          blocked = 'image_unavailable';
-          return { status: 'host_error', code: blocked, evidence: {} };
-        }
+        if (!identity) return block('image_unavailable');
         // Native DSH prepares and verifies the actual first dispatch in answer().
         // Preserve the sampled-round diagnostic and check adapters without that guarantee.
         if (sampled || (schedule && !hostBindsDispatch)) {
           try { await resolveModel(current, runtime.model); }
-          catch (error) {
-            blocked = error instanceof EvaluationError ? error.code : 'model_unavailable';
-            return { status: 'host_error', code: blocked, evidence: {} };
-          }
+          catch (error) { return block(error instanceof EvaluationError ? error.code : 'model_unavailable'); }
         }
         control.rememberContainer(batch.id, identity);
         let outcome;
         try { outcome = await requestAnswer(port, runtime.model, input, identity); }
         catch {
           // The host may still be cleaning up after a closed request. Keep the identity for resume.
-          blocked = 'orphan_unconfirmed';
-          return { status: 'host_error', code: blocked, evidence: {} };
+          return block('orphan_unconfirmed');
         }
-        if (!await retirePrevious(batch.id, runtime.image.id)) {
-          blocked = 'orphan_unconfirmed';
-          return { status: 'host_error', code: blocked, evidence: {} };
-        }
+        if (!await retirePrevious(batch.id, runtime.image.id)) return block('orphan_unconfirmed');
         if (outcome.status === 'host_error' && (outcome.code === 'runtime_mismatch' || outcome.code === 'model_unavailable' ||
             outcome.code === 'snapshot_volume_unavailable' || outcome.code === 'material_mismatch' || isSnapshotCheckCode(outcome.code))) {
           blocked = outcome.code;

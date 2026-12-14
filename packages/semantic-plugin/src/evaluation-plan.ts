@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { batchSnapshotDirectory, executionIssue, planDigest, type readPlan } from '../../semantic-eval/src/batch.ts';
@@ -284,14 +283,13 @@ export async function confirmPlan(context: Context, command: PlanConfirmation) {
         if (create) {
           const data = { planId, batchId, sourceDigest: digest, model: target.descriptor, image: target.image,
             strategy, version: target.version, usable: true };
-          executionId = control.reserveExecution(batchId, strategy, path, digest, model, data, randomUUID(),
-            JSON.stringify(['plan-prepare', planId, batchId, strategy])).batch_id;
+          executionId = control.reserveExecution(batchId, strategy, path, digest, model, data).batch_id;
         }
         if (!executionId) stale();
         const schedule: Schedule = { planId, roundId, batchId, strategy, createdAt, planned, answers, awaiting, digest,
           initialGraded: target.initialGraded, checkpoints: target.checkpoints };
         const job = control.insertJob(executionId, action === 'resume' ? 'resume' : 'start', { schedule },
-          index ? randomUUID() : requestId, index ? JSON.stringify(['plan-item', planId, executionId]) : input);
+          index === 0 ? { requestId, input } : undefined);
         if (!create) control.updateBatch(executionId, 'queued', null, job.id);
       }
       for (const snapshot of snapshots) snapshot.verifyStable();

@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'csv-parse/sync';
 import { sqliteDiscoveryId } from 'dsh-semantic-core';
-import { hasDescription } from '../headless/descriptions.ts';
+import { hasDescription, loadDescriptions } from '../headless/descriptions.ts';
 import { withSQLite } from './run.ts';
 import { snapshotMount } from './single.ts';
-import { birdDatabases, fingerprintSnapshot, snapshotVersion, validSnapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
+import { birdDatabases, fingerprintSnapshot, isCanonicalPath, snapshotVersion, validSnapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
 
 const fields = ['original_column_name', 'column_name', 'column_description', 'data_format', 'value_description'] as const;
 export type DescriptionRecord = Record<typeof fields[number], string> & { column: string; source: string; record: number };
@@ -20,11 +20,8 @@ export type DescriptionPreview = { version: string; coverage: Coverage; diagnost
 
 const digest = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 const parser = 'bird-native-csv-v1';
-function checkPath(path: string, directory: boolean) {
-  const stats = lstatSync(path);
-  if (realpathSync.native(path) !== path || !(directory ? stats.isDirectory() : stats.isFile() && stats.nlink === 1)) {
-    throw new Error('原生说明路径无效。');
-  }
+function checkPath(path: string, kind: 'directory' | 'file') {
+  if (!isCanonicalPath(path, kind)) throw new Error('原生说明路径无效。');
 }
 
 function rows(bytes: Buffer, fallback: () => void): string[][] {
@@ -88,13 +85,13 @@ function bindRows(table: Table, source: string, bytes: Buffer, diagnostics: Diag
 function sourceFiles(root: string, db: string) {
   const dir = join(root, db, 'database_description');
   if (!lstatSync(dir, { throwIfNoEntry: false })) return [];
-  checkPath(dir, true);
+  checkPath(dir, 'directory');
   // Never construct a file path from a SQLite name or a model argument.
   return readdirSync(dir).filter(file => /\.csv$/iu.test(file)).sort().map(file => {
     const filename = join(dir, file);
-    checkPath(filename, false);
+    checkPath(filename, 'file');
     const bytes = readFileSync(filename);
-    checkPath(filename, false);
+    checkPath(filename, 'file');
     const source = db + '/database_description/' + file;
     return { table: file.slice(0, -4), bytes, fingerprint: { source, sha256: digest(bytes) } };
   });
@@ -118,9 +115,11 @@ function descriptionCoverage(material: DescriptionMaterial) {
 
 export function frozenCoverage(root: string, snapshot: SnapshotFingerprint, version: string) {
   const binding = descriptionBinding(root, snapshot, version);
-  const raw = readFileSync(binding.file);
-  if (digest(raw) !== binding.sha256) throw new Error('原生说明已变化。');
-  return descriptionCoverage(JSON.parse(raw.toString('utf8')));
+  try { return descriptionCoverage(loadDescriptions(binding)); }
+  catch (error) {
+    if (error instanceof Error && error.message === 'description_digest') throw new Error('原生说明已变化。');
+    throw error;
+  }
 }
 
 export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFingerprint) {
@@ -173,11 +172,11 @@ export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFing
 }
 
 function verifyFiles(dir: string, version: string, snapshot: SnapshotFingerprint) {
-  checkPath(dir, true);
+  checkPath(dir, 'directory');
   const manifestFile = join(dir, 'manifest.json');
   const file = join(dir, 'material.json');
-  checkPath(manifestFile, false);
-  checkPath(file, false);
+  checkPath(manifestFile, 'file');
+  checkPath(file, 'file');
   const raw = readFileSync(manifestFile);
   if (digest(raw) !== version) throw new Error('原生说明清单与版本不符。');
   const manifest = JSON.parse(raw.toString('utf8'));
@@ -189,7 +188,7 @@ function verifyFiles(dir: string, version: string, snapshot: SnapshotFingerprint
 export function descriptionBinding(root: string, snapshot: SnapshotFingerprint, version: string) {
   if (!validSnapshotVersion(version)) throw new Error('原生说明版本无效。');
   const store = join(root, 'descriptions');
-  checkPath(store, true);
+  checkPath(store, 'directory');
   return verifyFiles(join(store, version), version, snapshot);
 }
 
@@ -203,9 +202,9 @@ export async function publishDescriptions(root: string, dbRoot: string, snapshot
   if (version !== preview.version) throw new DescriptionSourceChanged();
   if (!preview.coverage.columns[0]) throw new Error('无有效原生说明。');
   const store = join(root, 'descriptions');
-  checkPath(root, true);
+  checkPath(root, 'directory');
   mkdirSync(store, { recursive: true, mode: 0o700 });
-  checkPath(store, true);
+  checkPath(store, 'directory');
   const directory = join(store, version);
   if (!lstatSync(directory, { throwIfNoEntry: false })) {
     const staged = mkdtempSync(join(store, '.prepare-'));

@@ -896,41 +896,48 @@ export class EvaluationReader {
 
   private resultScope(id: string, managed: Entry[], strategy?: Strategy) {
     if (uuidPattern.test(id)) {
-      const matches = this.backend().resultRounds().filter(row => row.roundId === id);
-      if (!strategy && matches.some(row => row.strategy)) throw new EvaluationError('invalid_request', 400);
-      const round = matches.find(row => (row.strategy ?? undefined) === strategy);
-      if (!round) throw new EvaluationError('not_found', 404);
+      const backend = this.backend();
+      const allocation = backend.allocation(id);
+      const { total } = allocation.round;
+      const runs = backend.resultRuns(id);
       const parents = new Map(managed.map(entry => [entry.id, entry]));
-      const assignments = indexAssignments([this.backend().allocation(id)]);
-      if (!round.strategy) {
+      const assignments = indexAssignments([allocation]);
+      if (!strategy) {
+        if (runs.some(run => run.strategy)) throw new EvaluationError('invalid_request', 400);
+        let assigned = 0;
         const allocations: EvaluationAllocations['allocations'] = [];
-        for (const batchId of round.batchIds) {
+        for (const [batchId, assignment] of assignments) {
           const entry = parents.get(batchId);
           if (!entry || entry.roundId !== id) throw new EvaluationError('batch_unavailable');
-          const plan = roundParent(entry, assignments, round.total);
+          assigned += assignment.ids.length;
+          const plan = roundParent(entry, assignments, total);
           if (!plan) continue;
           allocations.push({ batchId, questionIds: plan.questions.map(q => q.question_id) });
         }
-        return { unstarted: { resultId: id, total: round.total, assigned: round.assigned, allocations } satisfies EvaluationAllocations };
+        return { unstarted: { resultId: id, total, assigned, allocations } satisfies EvaluationAllocations };
       }
-      const byExecution = new Map<string, Map<number, number>>();
-      for (const row of this.backend().resultQuestions(id, round.strategy)) {
-        const assigned = byExecution.get(row.executionId) ?? new Map<number, number>();
-        assigned.set(row.questionId, row.graded);
-        byExecution.set(row.executionId, assigned);
+      const sources = runs.filter(run => run.strategy === strategy);
+      if (!sources.length) throw new EvaluationError('not_found', 404);
+      const grades = expectedGrades(allocation);
+      let graded = 0;
+      for (const { batchId, executionId } of sources) {
+        const expected = grades.get(executionId);
+        if (!expected) continue;
+        for (const questionId of assignments.get(batchId)?.ids ?? []) if (expected.has(questionId)) graded++;
       }
-      const batches = round.runs.flatMap(({ batchId, executionId }) => {
+      const complete = graded === total;
+      const batches = sources.flatMap(({ batchId, executionId }) => {
         const parent = parents.get(batchId);
         if (!parent || parent.roundId !== id) throw new EvaluationError('batch_unavailable');
-        const frozen = roundParent(parent, assignments, round.total);
+        const frozen = roundParent(parent, assignments, total);
         const entry = this.executions(parent).find(item => item.id === executionId);
-        if (!frozen || !entry || entry.link.strategy !== round.strategy) throw new EvaluationError('batch_unavailable');
-        if (preparing(entry) && round.graded !== round.total) return [];
+        if (!frozen || !entry || entry.link.strategy !== strategy) throw new EvaluationError('batch_unavailable');
+        if (preparing(entry) && !complete) return [];
         const plan = publishedPlan(entry);
         verifyExecutionSource(frozen, plan);
         return [{ entry, plan }];
       });
-      return { batches, strategy: round.strategy, total: round.total, complete: round.graded === round.total, byExecution };
+      return { batches, strategy, total, complete, grades };
     }
     if (!strategy) throw new EvaluationError('invalid_request', 400);
     const entry = this.standaloneEntries(managed).find(item => item.id === id);
@@ -953,17 +960,13 @@ export class EvaluationReader {
     const rows: EvaluationResultReport['rows'] = [];
     const versions = new Set<string>();
     for (const { entry, plan } of scope.batches) {
-      const assigned = scope.byExecution?.get(entry.id);
+      const expected = scope.grades?.get(entry.id);
       const files = registeredFiles(entry);
-      if (scope.byExecution && (assigned?.size !== plan.questions.length ||
-          plan.questions.some(({ question_id }) => !assigned.has(question_id)))) {
-        throw new EvaluationError('batch_unavailable');
-      }
       const batchItems: Item[] = [];
       for (const [index, question] of plan.questions.entries()) {
         if (index > 0 && index % 32 === 0) await scheduler.yield();
         const item = checkedItem(entry.path, question, files);
-        if ((scope.complete || assigned?.get(question.question_id)) && item.state !== 'graded') {
+        if ((scope.complete || expected?.has(question.question_id)) && item.state !== 'graded') {
           throw new EvaluationError('batch_unavailable');
         }
         batchItems.push(item);
@@ -990,12 +993,13 @@ export class EvaluationReader {
     if (scope.unstarted) return scope.unstarted;
     const summary = summarizeBatch([]);
     const rows: EvaluationResultRegrade['rows'] = [];
-    for (const { entry } of scope.batches) {
+    for (const { entry, plan } of scope.batches) {
       const job = this.jobs?.regrades(entry.id).find(({ state }) => state === 'completed');
       if (!job) continue;
       const regrade = this.backend().regradeResult(job.jobId);
-      if (scope.byExecution && regrade.rows.some(({ questionId }) => !scope.byExecution?.get(entry.id)?.has(questionId))) {
-        throw new EvaluationError('regrade_failed');
+      if (scope.grades) {
+        const assigned = new Set(plan.questions.map(question => question.question_id));
+        if (regrade.rows.some(({ questionId }) => !assigned.has(questionId))) throw new EvaluationError('regrade_failed');
       }
       rows.push(...regrade.rows.map((row) => ({ ...row, batchId: entry.link?.batch_id ?? entry.id, executionId: entry.id, jobId: job.jobId })));
       summary.graded += regrade.summary.graded;

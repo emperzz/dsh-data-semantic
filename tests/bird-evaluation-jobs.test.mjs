@@ -2419,6 +2419,50 @@ test('confirm-plan HTTP receipt survives worker exit without accepting other com
   assert.deepEqual(await executionApi(f, await f.restart()).post(command), accepted);
 });
 
+test('a multi-batch plan keeps one receipt per command and replays it offline', async t => {
+  const f = await planFixture(t);
+  const tail = await f.allocate();
+  const { jobs, batchId, roundId, runRoot } = f;
+  const api = executionApi(f);
+  const preview = await f.plan('A');
+  assert.deepEqual(preview.rows.map(row => [row.batchId, row.action]), [[batchId, 'create'], [tail, 'create']]);
+  const first = readPlan(jobs.batchPath(batchId)).questions[0].question_id;
+  await writeFile(join(runRoot, 'exit-during-answer'), '');
+  const confirm = { action: 'confirm-plan', ...planCommand(preview) };
+  const pause = { action: 'pause-plan', requestId: randomUUID(), roundId, planId: preview.previewId };
+  const db = new DatabaseSync(join(runRoot, 'control.sqlite'), { readOnly: true });
+  try {
+    const receipts = () => db.prepare(`SELECT r.id, r.input, r.job_id AS jobId, j.action
+      FROM receipts r JOIN jobs j ON j.id = r.job_id ORDER BY r.rowid`).all();
+    const before = receipts();
+    const accepted = await api.post(confirm);
+    const [plan] = jobs.plans(roundId);
+    assert.deepEqual(plan.items.map(item => item.batchId), [batchId, tail]);
+    assert.deepEqual(await api.post(confirm), accepted);
+    const afterConfirm = receipts();
+    assert.deepEqual(afterConfirm.slice(0, before.length), before);
+    assert.deepEqual(afterConfirm.slice(before.length).map(row => [row.id, row.jobId, row.action]),
+      [[confirm.requestId, plan.items[0].jobId, 'start']]);
+
+    await waitForFile(join(runRoot, 'entered-' + first));
+    const paused = await api.post(pause);
+    assert.deepEqual(await api.post(pause), paused);
+    assert.equal(jobs.job(plan.items[1].jobId).state, 'paused');
+    const afterPause = receipts();
+    assert.deepEqual(afterPause.slice(0, afterConfirm.length), afterConfirm);
+    assert.deepEqual(afterPause.slice(afterConfirm.length).map(row => [row.id, row.jobId, row.action]),
+      [[pause.requestId, jobs.executions(batchId)[0].latest_job, 'pause']]);
+
+    await jobs.worker.terminate();
+    assert.deepEqual(await api.post(confirm), accepted);
+    assert.deepEqual(await api.post(pause), paused);
+    assert.equal((await api.post({ ...confirm, continueIds: [plan.items[0].executionId] }, 409)).code, 'conflict');
+    assert.equal((await api.post({ ...pause, planId: randomUUID() }, 409)).code, 'conflict');
+    assert.deepEqual(receipts(), afterPause);
+    assert.deepEqual(await f.calls(), ['entered-' + first]);
+  } finally { db.close(); }
+});
+
 test('queued execution refuses a redirected question directory even when checkpoint contents match', async t => {
   const f = await planFixture(t);
   const { jobs, batchId, runRoot, roundId } = f;

@@ -78,44 +78,52 @@ function retryTarget({ request, strategy, datasetId, modelId }: PendingCommand) 
 }
 
 type AccessLost = (message: string) => void;
+function pollWhileVisible(interval: number, read: (signal: AbortSignal) => Promise<boolean>) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let fetching = false;
+  async function poll() {
+    clearTimeout(timer);
+    if (fetching || document.hidden || signal.aborted) return;
+    fetching = true;
+    try {
+      const again = await read(signal);
+      if (again && !document.hidden && !signal.aborted) timer = setTimeout(poll, interval);
+    } finally {
+      fetching = false;
+    }
+  }
+  void poll();
+  document.addEventListener('visibilitychange', poll);
+  return () => {
+    controller.abort();
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange', poll);
+  };
+}
+
 function useJob(onAccessLost: AccessLost, id?: string) {
   const [job, setJob] = useState<EvaluationJob>();
   const [error, setError] = useState<string>();
   useEffect(() => {
     if (!id) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    let fetching = false;
-    async function read() {
-      clearTimeout(timer);
-      if (!id || fetching || document.hidden || controller.signal.aborted) return;
-      fetching = true;
-      let again = true;
+    return pollWhileVisible(2000, async signal => {
       try {
-        const next = await evaluationRequest<EvaluationJob>({ view: 'job', jobId: id }, controller.signal);
-        again = activeJob(next.state);
-        if (!controller.signal.aborted) {
+        const next = await evaluationRequest<EvaluationJob>({ view: 'job', jobId: id }, signal);
+        if (!signal.aborted) {
           setJob(next);
           setError(undefined);
         }
+        return activeJob(next.state);
       } catch (failure) {
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return false;
         if (failure instanceof EvaluationError && failure.status === 401) onAccessLost(failure.message);
         if (failure instanceof EvaluationError && [404, 422].includes(failure.status)) setJob(undefined);
         setError(errorText(failure));
-        if (failure instanceof EvaluationError && [401, 404].includes(failure.status)) again = false;
-      } finally {
-        fetching = false;
-        if (again && !document.hidden && !controller.signal.aborted) timer = setTimeout(read, 2000);
+        return !(failure instanceof EvaluationError && [401, 404].includes(failure.status));
       }
-    }
-    void read();
-    document.addEventListener('visibilitychange', read);
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', read);
-    };
+    });
   }, [id, onAccessLost]);
   return { job: job?.jobId === id ? job : undefined, error };
 }
@@ -125,37 +133,20 @@ function useEvaluationProgress<Value>(onAccessLost: AccessLost, params: Record<s
   const [result, setResult] = useState<{ params: typeof params; revision: number; value?: Value; error?: string }>();
   useEffect(() => {
     if (!params) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    let fetching = false;
-    async function read() {
-      clearTimeout(timer);
-      if (!params || fetching || document.hidden || signal.aborted) return;
-      fetching = true;
-      let again = true;
+    return pollWhileVisible(interval, async signal => {
       try {
         const value = await evaluationRequest<Value>(params, signal);
         if (!signal.aborted) setResult({ params, revision, value });
       } catch (failure) {
-        if (signal.aborted) return;
+        if (signal.aborted) return false;
         setResult({ params, revision, error: errorText(failure) });
         if (failure instanceof EvaluationError && failure.status === 401) {
-          again = false;
           onAccessLost(failure.message);
+          return false;
         }
-      } finally {
-        fetching = false;
-        if (again && !document.hidden && !signal.aborted) timer = setTimeout(read, interval);
       }
-    }
-    void read();
-    document.addEventListener('visibilitychange', read);
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', read);
-    };
+      return true;
+    });
   }, [params, revision, interval, onAccessLost]);
   return result?.params === params && result?.revision === revision ? result : undefined;
 }
