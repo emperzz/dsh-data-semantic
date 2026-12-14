@@ -1,6 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
-import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
-import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client';
+import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client';
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store';
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type { ILayout, PanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client';
@@ -25,7 +24,7 @@ import { readSelection, writeSelection } from '../../semantic-plugin/src/browser
 import { injectStyle } from '../../semantic-plugin/src/style.ts';
 import { injectWorkbenchStyles, injectWorkbenchTokens } from '../../semantic-plugin/src/workbench-styles.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
-import { createAskAboutObject } from './assistant-object-context.ts';
+import { createAskAboutObject, createSemanticSession, mainSession, targetWorkspace } from './assistant-object-context.ts';
 import { ColumnHandle } from './column-handle.tsx';
 import { EvaluationReplayBody, replaySlot, type OpenEvaluationReplay } from './evaluation-replay.tsx';
 import { WorkbenchPanel, workbenchPanelId, type WorkbenchControls } from './workbench-panel.tsx';
@@ -33,7 +32,7 @@ import evaluationStyles from './evaluation.css';
 import shellStyles from './shell.css';
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
-  interface SessionReferenceSourceMap { semanticEvaluation: unknown }
+  interface SessionReferenceSourceMap { semanticEvaluation: unknown; semanticAttachmentDraft: unknown }
 }
 
 export const name = 'semantic-workbench-fullpage';
@@ -55,6 +54,8 @@ type FrameControls = {
   conversation: HostObservable<boolean>;
   hasConversation: HostObservable<boolean>;
   setConversation: (value: boolean) => void;
+  openBusiness: (fresh: boolean) => void;
+  creation: HostObservable<'idle' | 'pending' | 'failed'>;
   showWorkbench: () => void;
   toggleSidebar: () => void;
   widthPreferences: ReturnType<typeof createSnapshotStore<WidthPreferences>>;
@@ -63,11 +64,12 @@ type FrameProps = PropsRuntime<'root'> & PropsStore<ReturnType<typeof createLayo
   PropsRenderSlots<keyof typeof children> & InjectFace<FrameControls>;
 
 function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversation, hasConversation, setConversation, showWorkbench,
-  toggleSidebar, widthPreferences }: FrameProps) {
+  toggleSidebar, widthPreferences, openBusiness, creation }: FrameProps) {
   const activePanel = usePanelInfo((info) => info.activePanelId);
   const conversationOnly = activePanel === null;
   const workbenchVisible = activePanel === workbenchPanelId;
   const geometry = useStore((state) => state.layoutInfo);
+  const creating = useSyncExternalStore(creation.subscribe, creation.getSnapshot);
   const chatRequested = useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
   const chatOpen = conversationOnly || chatRequested;
   const chatAvailable = useSyncExternalStore(hasConversation.subscribe, hasConversation.getSnapshot);
@@ -154,10 +156,13 @@ function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversat
         {narrow && <Button ref={navTrigger} type="button" size="sm" variant="outline" aria-expanded={drawerOpen}
           aria-controls="sw-sidebar" onClick={toggleSidebar}>导航</Button>}
         <h1>语义工作台</h1>
+        {workbenchVisible && <Button type="button" size="sm" variant="outline" disabled={creating === 'pending'}
+          title="默认使用 Semantic，已在原生选择器暂存的模式优先" onClick={() => openBusiness(true)}>新建 Semantic</Button>}
+        {creating === 'failed' && <span className="sw-session-error" role="alert">创建会话失败，请检查工作区后重试。</span>}
         {conversationOnly
           ? <Button type="button" size="sm" variant="outline" onClick={showWorkbench}>返回语义工作台</Button>
           : <Button type="button" size="sm" variant="outline" aria-expanded={chatOpen} aria-controls="sw-conversation"
-              onClick={() => setConversation(!chatOpen)}>{chatOpen ? '收起会话' : '展开会话'}</Button>}
+              onClick={() => chatOpen ? setConversation(false) : openBusiness(false)}>{chatOpen ? '收起会话' : '展开会话'}</Button>}
       </header>
       <div className="sw-content" data-chat-overlay={chatOverlay || undefined} data-conversation-only={conversationOnly || undefined}
         data-chat-notice={chatAsOverlay && !chatAvailable || undefined} {...{ inert: drawerOpen ? '' : undefined }}>
@@ -288,8 +293,74 @@ export function apply(ctx: Context): void {
     const stopLayout = ctx.reflect.provide('layout', layout);
     const unavailable: WorkbenchControls['askAboutObject'] = async () => 'unavailable';
     let askAboutObject = unavailable;
-    const stopAsk = ctx.inject(['uiWorkspace', 'sessions', 'workspaces', 'conversation'], (scope) => {
+    const creation = createSnapshotStore<'idle' | 'pending' | 'failed'>('idle');
+    const unavailableSession = () => creation.set('failed');
+    let openBusiness: FrameControls['openBusiness'] = unavailableSession;
+    let openSource: WorkbenchControls['openSourceSession'] = () => false;
+    const replayUnavailable: OpenEvaluationReplay = async () => { throw new Error('DSH session unavailable'); };
+    let openReplay = replayUnavailable;
+    const stopSessions = ctx.inject(['uiWorkspace', 'sessions', 'workspaces', 'conversation'], (scope) => {
       let installed = true;
+      const { sessions, workspaces, uiWorkspace } = scope;
+      // DSH persists text but disposes runtime attachments with the last binding.
+      // Keep only displaced composers with attachments until the main view returns.
+      const drafts = new Map<SessionId, SessionReference>();
+      function releaseDrafts() {
+        const { byId } = sessions.list.getSnapshot();
+        const { archivedSessionIds } = workspaces.list.getSnapshot();
+        for (const [id, reference] of drafts) {
+          if (byId[id] && !byId[id].retainedBy.mainView && !archivedSessionIds.includes(id)) continue;
+          drafts.delete(id);
+          reference.release();
+        }
+      }
+      const stopList = sessions.list.subscribe(releaseDrafts);
+      const stopGroups = workspaces.list.subscribe(releaseDrafts);
+      function openSession(id: SessionId) {
+        const previous = mainSession(sessions.list.getSnapshot())?.id;
+        const binding = previous && previous !== id && sessions.binding(previous);
+        const keep = binding && scope.conversation.input.for(binding.ctx).state.getSnapshot().attachmentIds.length
+          ? sessions.retain(binding.sessionId, { source: 'semanticAttachmentDraft' }) : undefined;
+        try {
+          uiWorkspace.openSession(id);
+          setConversation(true);
+        } finally {
+          if (keep) {
+            drafts.set(keep.sessionId, keep);
+            releaseDrafts();
+          }
+        }
+      }
+      openBusiness = (fresh) => {
+        const list = sessions.list.getSnapshot();
+        const current = mainSession(list);
+        if (!fresh && current) {
+          if (creation.getSnapshot() === 'failed') creation.set('idle');
+          setConversation(true);
+          return;
+        }
+        if (creation.getSnapshot() === 'pending') return;
+        const groups = workspaces.list.getSnapshot();
+        const workspace = targetWorkspace(groups, list, current) ?? targetWorkspace(groups, list, undefined);
+        if (!workspace) return creation.set('failed');
+        const navigation = layout.beginNavigation();
+        creation.set('pending');
+        void createSemanticSession(sessions, workspace).then((id) => {
+          if (!installed) return;
+          const latest = sessions.list.getSnapshot();
+          const selected = mainSession(latest);
+          if (navigation.aborted || selected?.id !== current?.id) return creation.set('idle');
+          const groups = workspaces.list.getSnapshot();
+          const destination = targetWorkspace(groups, latest, selected) ?? targetWorkspace(groups, latest, undefined);
+          if (!latest.byId[id] || groups.archivedSessionIds.includes(id) ||
+              destination?.workspaceId !== workspace.workspaceId ||
+              groups.items.some((item) => item.workspaceId !== workspace.workspaceId && item.sessionIds.includes(id))) {
+            return creation.set('failed');
+          }
+          openSession(id);
+          creation.set('idle');
+        }).catch(() => { if (installed) creation.set(navigation.aborted ? 'idle' : 'failed'); });
+      };
       askAboutObject = createAskAboutObject({
         uiWorkspace: scope.uiWorkspace, sessions: scope.sessions, workspaces: scope.workspaces, conversation: scope.conversation,
         navigationRevision: () => navigationRevision,
@@ -301,19 +372,11 @@ export function apply(ctx: Context): void {
         },
         canFocus: () => open && panelInfo.getSnapshot().activePanelId === workbenchPanelId,
       });
-      return () => { installed = false; askAboutObject = unavailable; };
-    });
-    let openSource: WorkbenchControls['openSourceSession'] = () => false;
-    let openReplay: OpenEvaluationReplay = async () => { throw new Error('DSH session unavailable'); };
-    const stopSource = ctx.inject(['uiWorkspace', 'sessions', 'workspaces', 'conversation'], (scope) => {
-      const sessions = scope.sessions as unknown as ISessions;
-      const workspaces = scope.workspaces as unknown as IWorkspaces;
       openSource = (id) => {
         const sessionId = id as SessionId;
         if (!Object.hasOwn(sessions.list.getSnapshot().byId, sessionId) ||
             workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) return false;
-        scope.uiWorkspace.openSession(sessionId);
-        setConversation(true);
+        openSession(sessionId);
         return true;
       };
       openReplay = async (id, signal) => {
@@ -335,13 +398,24 @@ export function apply(ctx: Context): void {
         try { await reference.ready; return reference; }
         catch (error) { release(); throw error; }
       };
-      return () => { openSource = () => false; };
+      return () => {
+        installed = false;
+        creation.set('idle');
+        askAboutObject = unavailable;
+        openBusiness = unavailableSession;
+        openSource = () => false;
+        openReplay = replayUnavailable;
+        stopList();
+        stopGroups();
+        for (const reference of drafts.values()) reference.release();
+      };
     });
     const stopWorkbench = ctx.slots.inject('main', () => {
       const unregister = ctx.slots.register({
         name: 'main', key: workbenchPanelId, children: { [replaySlot]: { kind: 'single', scope: 'session' } },
         inject: (): WorkbenchControls => ({
-          openConversation: () => setConversation(true), openSourceSession: (id) => openSource(id),
+          startProposal: () => openBusiness(true), openConversation: () => openBusiness(false),
+          openSourceSession: (id) => openSource(id),
           askAboutObject: (object, origin) => askAboutObject(object, origin),
           openEvaluationReplay: (id, signal) => openReplay(id, signal),
         }),
@@ -360,7 +434,7 @@ export function apply(ctx: Context): void {
       name: 'root', store,
       children: { ...children, rightbar: rightbar as typeof children.rightbar },
       inject: (): FrameControls => ({
-        conversation, hasConversation, setConversation, toggleSidebar: layout.toggleSidebar, widthPreferences,
+        conversation, hasConversation, setConversation, creation, openBusiness: (fresh) => openBusiness(fresh), toggleSidebar: layout.toggleSidebar, widthPreferences,
         showWorkbench: () => layout.selectPanel(workbenchPanelId),
       }),
     }, WorkbenchFrame);
@@ -368,7 +442,7 @@ export function apply(ctx: Context): void {
       instance.actions.retainMainPanels(ctx.slots.entries('main').flatMap(({ options }) => options.key ?? [])));
     return () => {
       stopPanels(); stopEntry(); stopReplay(); stopWorkbench(); stopFrame(); stopPanelInfo(); native.dispose();
-      void stopAsk.dispose(); void stopSource.dispose(); void stopLayout();
+      void stopSessions.dispose(); void stopLayout();
     };
   });
 }

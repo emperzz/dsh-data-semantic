@@ -853,7 +853,8 @@ test('the default project launch opens the full-page catalog and keeps the nativ
     await directory.getByText('目录尚无资产。', { exact: true }).waitFor();
     await propose.click();
     await chat.waitFor();
-    assert.equal(await currentSession(page), session);
+    await chat.getByRole('button', { name: 'Semantic', exact: true }).waitFor();
+    assert.notEqual(await currentSession(page), session);
   } finally {
     deferred.resolve();
     await browser.close();

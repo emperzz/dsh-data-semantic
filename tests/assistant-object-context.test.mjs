@@ -15,7 +15,7 @@ function observable(value) {
   };
 }
 
-function fixture(t, { current = session, create = async () => 'new', result = 'applied', composerBlock } = {}) {
+function fixture(t, { current = session, create = async () => 'new', result = 'applied', composerBlock, ready } = {}) {
   const groups = observable({ items: [workspace('orders', current ? [current.id] : [])], archivedSessionIds: [] });
   const list = observable({ byId: current ? { [current.id]: current } : {} });
   const editor = { state: observable({ draftRev: 0, attachmentIds: [], draft: '原草稿' }), focus: t.mock.fn() };
@@ -26,7 +26,11 @@ function fixture(t, { current = session, create = async () => 'new', result = 'a
   t.after(() => { delete globalThis.document; });
   const lookup = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 200 }));
   const ask = createAskAboutObject({
-    sessions: { list, create, retain: (id) => ({ binding: { sessionId: id, ctx: {} }, release() {} }) },
+    sessions: { list, create: async (options) => {
+      const id = await create(options);
+      list.set({ byId: { ...list.getSnapshot().byId, [id]: { id, blank: true, retainedBy: {} } } });
+      return id;
+    }, retain: (id) => ({ sessionId: id, ready: ready?.(), binding: { sessionId: id, ctx: {} }, release() {} }) },
     workspaces: { list: groups },
     conversation: { input: { for: () => editor, requestDraftInitialization: append }, blocks: { storeFor: () => observable(composerBlock) } },
     uiWorkspace: { openSession: open },
@@ -67,7 +71,7 @@ test('the recent workspace considers the creation date when it has no prior sess
   const { ask, groups } = fixture(t, { current: null, create });
   groups.set({ items: [workspace('old', []), workspace('newer', [], '2026-12-06T00:00:00Z')], archivedSessionIds: [] });
   assert.equal(await ask(), 'create-failed');
-  assert.deepEqual(create.mock.calls[0].arguments, [{ workspaceId: 'newer' }]);
+  assert.deepEqual(create.mock.calls[0].arguments, [{ workspaceId: 'newer', agentPreset: 'semantic' }]);
 });
 
 test('a host-blocked append leaves the current draft in place and surfaces a retryable result', async (t) => {
@@ -111,3 +115,43 @@ test('an object removed while the host creates a session is checked again before
   assert.equal(append.mock.callCount(), 0);
   assert.equal(open.mock.callCount(), 0);
 });
+
+for (const update of [{ draftRev: 1 }, { attachmentIds: ['new-image'] }]) {
+  test('new Semantic draft guard during recheck: ' + Object.keys(update)[0], async (t) => {
+    const create = t.mock.fn(async () => 'new');
+    const { ask, lookup, editor, open, append } = fixture(t, { current: null, create });
+    lookup.mock.mockImplementationOnce(async () => {
+      editor.state.set({ ...editor.state.getSnapshot(), ...update });
+      return new Response(null, { status: 200 });
+    }, 1);
+    assert.equal(await ask(), 'changed');
+    assert.deepEqual(create.mock.calls[0].arguments, [{ workspaceId: 'orders', agentPreset: 'semantic' }]);
+    assert.equal(open.mock.callCount(), 0);
+    assert.equal(append.mock.callCount(), 0);
+  });
+}
+
+test('a failed native opening never appends a reference into an unusable new composer', async (t) => {
+  const { ask, append, open } = fixture(t, { current: null, ready: () => Promise.reject(new Error('unavailable')) });
+  assert.equal(await ask(), 'create-failed');
+  assert.equal(append.mock.callCount(), 0);
+  assert.equal(open.mock.callCount(), 0);
+});
+
+for (const change of ['archive', 'move', 'remove', 'detach']) {
+  test('new Semantic target is invalidated on ' + change + ' during recheck', async (t) => {
+    const { ask, groups, list, lookup, open, append } = fixture(t, { current: null });
+    lookup.mock.mockImplementationOnce(async () => {
+      groups.set({ items: [workspace('orders', ['new'])], archivedSessionIds: [] });
+      if (change === 'remove') list.set({ byId: {} });
+      else groups.set({
+        items: [workspace('orders', []), workspace('other', change === 'move' ? ['new'] : [])],
+        archivedSessionIds: change === 'archive' ? ['new'] : [],
+      });
+      return new Response(null, { status: 200 });
+    }, 1);
+    assert.equal(await ask(), 'changed');
+    assert.equal(open.mock.callCount(), 0);
+    assert.equal(append.mock.callCount(), 0);
+  });
+}

@@ -210,6 +210,7 @@ test('the object action creates and focuses a native main session after the last
   const created = await readSession(page);
   assert.ok(created && created !== archived);
   assert.equal(await composer.innerText(), reference('asset'));
+  await page.locator('#sw-conversation').getByRole('button', { name: 'Semantic', exact: true }).waitFor();
   await capture('new-session');
   assert.deepEqual(model.turns, []);
   assert.deepEqual(store.listWorkbenchChanges(), []);

@@ -19,13 +19,14 @@ type Tab = keyof typeof tabs;
 export const workbenchPanelId = 'semantic-workbench' as MainPanelId;
 
 export type WorkbenchControls = {
+  startProposal: () => void;
   openConversation: () => void;
   openSourceSession: (id: string) => boolean;
   openEvaluationReplay: OpenEvaluationReplay;
   askAboutObject: AskAboutObject;
 };
 
-export function WorkbenchPanel({ openConversation, openSourceSession, openEvaluationReplay, askAboutObject,
+export function WorkbenchPanel({ startProposal, openConversation, openSourceSession, openEvaluationReplay, askAboutObject,
   usePanelInfo, SessionProvider, renderSlot }: PropsRuntime<'main'> & InjectFace<WorkbenchControls> & PropsRenderSlots<typeof replaySlot>) {
   const [savedTab, saveTab] = useSelection('tab');
   const legacyType = savedTab === 'reviews' ? 'asset' : savedTab === 'metrics' ? 'metric' : 'all';
@@ -74,12 +75,12 @@ export function WorkbenchPanel({ openConversation, openSourceSession, openEvalua
     <div className="sw-panes">
       {visited.has('assets') && <div className="sw-pane" hidden={tab !== 'assets'}>
         <AssetDirectory selected={asset} onSelect={selectAsset} revision={assetRevision} inspectorRequest={assetRequest}
-          onOpenConversation={openConversation} onOpenReview={openChange} />
+          onOpenConversation={startProposal} onOpenReview={openChange} />
       </div>}
       {(Object.keys(objectTabs) as KnowledgeObjectKind[]).filter((kind) => visited.has(kind)).map((kind) =>
         <div key={kind} className="sw-pane" hidden={tab !== kind}>
           <ObjectPane kind={kind} selectedTab={active && tab === kind} revision={objectRevision} onOpenChange={openChange}
-            onOpenConversation={openConversation} onOpenAsset={openAsset} />
+            onOpenConversation={startProposal} onOpenAsset={openAsset} />
         </div>)}
       {visited.has('skills') && <div className="sw-pane" hidden={tab !== 'skills'}><ManagedSkillsPane /></div>}
       {visited.has('sqlite') && <div className="sw-pane" hidden={tab !== 'sqlite'}><SQLiteSourcesPane /></div>}

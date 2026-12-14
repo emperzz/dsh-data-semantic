@@ -26,6 +26,7 @@ test('the project launcher composes the full-page bundle by default in its isola
   assert.deepEqual(rows.map((entry) => entry[1]), ['dsh-semantic-fullpage']);
   const config = dump.stdout.split(/^- id: semantic-workbench\r?$/mu)[1].split(/^- id: /mu)[0];
   assert.match(config, /catalogRoot: !!js process\.env\.SEMANTIC_CATALOG_ROOT/u);
+  assert.match(dump.stdout, /^- id: preset-semantic\r?$/mu);
   const layoutDisabled = /^- id: ui-layout\r?\n(?:(?!^- id:).+\r?\n)*?  disabled: true/mu;
   assert.match(dump.stdout, layoutDisabled);
   const manifestPath = join(home, 'profiles', 'semantic-workbench-fullpage', 'package.json');
@@ -51,6 +52,7 @@ test('the project launcher composes the full-page bundle by default in its isola
   assert.match(standardWeb.stdout, /^- id: ui-layout\r?$/mu);
   assert.doesNotMatch(standardWeb.stdout, layoutDisabled);
   assert.doesNotMatch(standardWeb.stdout, /^- id: semantic-workbench\r?$/mu);
+  assert.doesNotMatch(standardWeb.stdout, /^- id: preset-semantic\r?$/mu);
   assert.equal(readFileSync(unrelatedHome, 'utf8'), '[] # outside the project profile\n');
 });
 
