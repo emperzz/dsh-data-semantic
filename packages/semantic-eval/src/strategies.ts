@@ -14,8 +14,6 @@ export const strategyIds = Object.keys(strategies) as Strategy[];
 export type ComparisonPair = { left: Strategy; right: Strategy };
 export const comparisonPairs = strategyIds.flatMap((right, i) => strategyIds.slice(0, i).map(left => ({ left, right })));
 export const defaultPair = comparisonPairs[0];
-// Description tickets issued before explicit strategy binding are valid for B only.
-export const nativeStrategy = 'B' satisfies DescriptionStrategy;
 
 export function isStrategy(value: unknown): value is Strategy {
   return typeof value === 'string' && Object.hasOwn(strategies, value);

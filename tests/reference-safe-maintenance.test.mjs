@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSyn
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { generateUlid, KnowledgeStore, validateCatalog } from "dsh-semantic-core";
+import { generateUlid, KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 
 const field = { schema_version: "4.1", id: "01K00000000000000000000001", name: "order_id", semantic_type: "identifier" };
 const asset = { schema_version: "4.1", id: "analytics.orders", table_name: "orders", database: "analytics",
@@ -61,9 +61,11 @@ test("asset rename settles two consecutive moves and resolves older workbench hi
   const first = rename(asset.id, "new_orders");
   const second = rename("analytics.new_orders", "processed_orders");
   assert.deepEqual(first.apply.before, asset);
+  assert.equal(validateCandidate("change", { ...first, apply: { ...first.apply, before: { id: asset.id } } }).ok, false);
+  assert.equal(validateCandidate("change", { ...first, workflow: undefined, maintenance: undefined }).ok, false);
   assert.equal(second.apply.after.id, "analytics.processed_orders");
   assert.equal(store.get("asset", asset.id), undefined);
-  assert.deepEqual(store.listDocumentHistory("asset", "analytics.processed_orders").map(({ id }) => id),
+  assert.deepEqual(new KnowledgeStore(root).listDocumentHistory("asset", "analytics.processed_orders").map(({ id }) => id),
     [created.id, first.id, second.id].sort());
   assert.equal(validateCatalog(root).ok, true);
 });

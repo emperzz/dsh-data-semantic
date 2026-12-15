@@ -7,21 +7,19 @@ import { checkChange } from "./checks.ts";
 import { documentSnapshotErrors, isValidDeletionRecord } from "./deletion.ts";
 import { maintenanceSnapshotMatches, maintenanceTargetFile, isMaintenanceRecord } from "./document-maintenance.ts";
 import { isCanonicalIdFileName } from "../fs/file-names.ts";
-import { collectRenameEdges, findHistoryDeletion, resolveDocumentId } from "./rename-chain.ts";
+import { findHistoryDeletion, resolveDocumentId, type RenameEdge } from "./rename-chain.ts";
 import type { ChangeDocumentType, ChangeRecord } from "./types.ts";
 
-export function validHistoryEdges(entries: CatalogEntry[], bundle: SchemaBundle) {
-  return collectRenameEdges(entries.flatMap(({ document, schemaValid, fileName }) => {
+export function validHistoryEdges(entries: CatalogEntry[]): RenameEdge[] {
+  return entries.flatMap(({ document, schemaValid, fileName }) => {
     const record = document as unknown as ChangeRecord;
-    if (!schemaValid || !isCanonicalIdFileName(fileName, record.id) || record.operation !== "update" ||
-        record.status !== "applied" || !record.apply?.before || record.apply.before.id === record.apply.after.id ||
-        record.document.id !== record.apply.after.id ||
-        documentSnapshotErrors(record.document.type, bundle, record.apply.after).length) return [];
-    if (isMaintenanceRecord(record) && (!maintenanceSnapshotMatches(record) ||
-      record.maintenance.target_file !== maintenanceTargetFile(record.apply.after, record.maintenance.source_file) ||
-      documentSnapshotErrors(record.document.type, bundle, record.apply.before).length)) return [];
-    return [record];
-  }));
+    if (!schemaValid || !isMaintenanceRecord(record) || record.operation !== "update" ||
+        record.status !== "applied" || !isCanonicalIdFileName(fileName, record.id) ||
+        !maintenanceSnapshotMatches(record) ||
+        record.maintenance.target_file !== maintenanceTargetFile(record.apply.after, record.maintenance.source_file)) return [];
+    return [{ type: record.document.type, from: String(record.apply.before.id), to: record.document.id,
+      at: record.apply.at, recordId: record.id }];
+  });
 }
 
 export function validHistoryDeletions(entries: CatalogEntry[], bundle: SchemaBundle) {
@@ -44,7 +42,7 @@ export function checkChangeCatalog(
   const validRecords = entries.filter((entry) => entry.schemaValid).map((entry) => ({
     entry, record: entry.document as unknown as ChangeRecord,
   }));
-  const renameEdges = validHistoryEdges(entries, bundle);
+  const renameEdges = validHistoryEdges(entries);
   const deletions = validHistoryDeletions(entries, bundle);
 
   for (const entry of entries) {

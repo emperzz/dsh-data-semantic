@@ -91,7 +91,7 @@ async function nativeTicket(f, batchId, jobs = f.jobs) {
   const dir = join(f.dbRoot, 'db0', 'database_description');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,synthetic,,');
-  const { previewId } = await jobs.previewDescriptions(batchId, jobs.batchPath(batchId));
+  const { previewId } = await jobs.previewDescriptions(batchId, jobs.batchPath(batchId), 'B');
   return { strategy: 'B', previewId };
 }
 
@@ -171,7 +171,7 @@ test('P0 sampled strategies reject changed DSH settings before publication and a
   assert.equal((await jobs.sampling(pair)).current, undefined);
   assert.equal((await post(basic, 409)).code, 'round_model_mismatch');
   assert.equal((await post(native, 409)).code, 'round_model_mismatch');
-  await assert.rejects(jobs.previewDescriptions(batchId, jobs.batchPath(batchId)), { code: 'round_model_mismatch' });
+  await assert.rejects(jobs.previewDescriptions(batchId, jobs.batchPath(batchId), 'B'), { code: 'round_model_mismatch' });
   assert.deepEqual(jobs.executions(batchId), []);
   const fixedExecution = await prepareStrategy(jobs, fixed.id);
   assert.equal(readPlan(jobs.batchPath(fixedExecution.id)).model.maxTokens, 4096);
@@ -486,9 +486,10 @@ test('B preflight and confirmation bind a registered source, reject stale versio
   const { batchId } = sample;
   assert.equal((await settled(jobs, sample.jobId)).state, 'completed');
   const before = (await jobs.sampling(pair)).current;
-  const inspect = { action: 'preview-descriptions', batchId, requestId: undefined };
+  const inspect = { action: 'preview-descriptions', batchId, strategy: 'B', requestId: undefined };
   const add = previewId => ({ action: 'add-execution', batchId, strategy: 'B', previewId });
   await post({ ...inspect, dbRoot }, 400);
+  await post({ ...inspect, strategy: undefined }, 400);
   await post({ ...inspect, strategy: 'A' }, 400);
   await post({ ...inspect, strategy: 'X' }, 400);
   await post({ ...add('bad'), path: dbRoot }, 400);
@@ -505,7 +506,7 @@ test('B preflight and confirmation bind a registered source, reject stale versio
   await csv('second');
   assert.equal((await post(add(old.previewId), 409)).code, 'material_stale');
   assert.equal(jobs.executions(batchId).length, 0);
-  const current = await post({ ...inspect, strategy: 'B' }, 200);
+  const current = await post(inspect, 200);
   assert.notEqual(current.version, old.version);
   assert.deepEqual(current.coverage.columns, [1, 11]);
   assert.equal(current.conditions.strategy, 'B');
@@ -514,13 +515,13 @@ test('B preflight and confirmation bind a registered source, reject stale versio
     const update = db.prepare('UPDATE previews SET data = ? WHERE id = ?');
     const ticket = JSON.parse(db.prepare('SELECT data FROM previews WHERE id = ?').get(current.previewId).data);
     assert.equal(ticket.strategy, 'B');
-    update.run(JSON.stringify({ ...ticket, strategy: 'A' }), current.previewId);
-    assert.equal((await post(add(current.previewId), 409)).code, 'material_stale');
-    assert.equal(jobs.executions(batchId).length, 0);
-    delete ticket.strategy; // A B preview issued before the strategy was recorded.
-    update.run(JSON.stringify(ticket), current.previewId);
+    for (const strategy of ['A', undefined]) {
+      update.run(JSON.stringify({ ...ticket, strategy }), current.previewId);
+      assert.equal((await post(add(current.previewId), 409)).code, 'material_stale');
+      assert.equal(jobs.executions(batchId).length, 0);
+    }
   } finally { db.close(); }
-  const command = { ...add(current.previewId), requestId: randomUUID() };
+  const command = { ...add((await post(inspect, 200)).previewId), requestId: randomUUID() };
   const created = await post(command);
   assert.equal((await settled(jobs, created.jobId)).state, 'completed');
   await csv('third');
@@ -562,6 +563,8 @@ test('sampled B runs alone, then A uses the same inputs without sharing grades, 
   const create = { action: 'add-execution', batchId, requestId: randomUUID(), ...await nativeTicket(f, batchId) };
   const [first, replay] = await Promise.all([post(create), post(create)]);
   assert.equal(first.jobId, replay.jobId);
+  assert.equal((await post({ ...create, strategy: 'C' }, 409)).code, 'conflict');
+  assert.equal((await post({ ...create, previewId: randomUUID() }, 409)).code, 'conflict');
   assert.equal((await settled(jobs, first.jobId)).state, 'completed');
   await post({ ...create, requestId: randomUUID() }, 409);
   const list = (await get({ view: 'executions', batchId })).executions;
@@ -1052,9 +1055,15 @@ test('fixed B first has no implicit run and concurrent A creation accepts only o
   const result = await get({ view: 'result', resultId: b, strategy: 'B' });
   assert.ok(result.rows.every(row => row.batchId === batchId && row.executionId === b));
   for (const view of ['result', 'result-regrade']) await get({ view, resultId: b }, 400);
-  const cmd = { action: 'add-execution', batchId, strategy: 'A' };
-  const [one, two] = await Promise.all([post(cmd), post(cmd, 409)]);
+  const cmd = { action: 'add-execution', batchId, strategy: 'A', requestId: randomUUID() };
+  const [one, two] = await Promise.all([post(cmd), post({ ...cmd, requestId: randomUUID() }, 409)]);
   assert.equal(two.code, 'strategy_exists');
+  assert.equal((await post(cmd)).jobId, one.jobId);
+  const db = new DatabaseSync(join(f.runRoot, 'control.sqlite'));
+  try {
+    db.prepare('UPDATE receipts SET input = ? WHERE id = ?').run(JSON.stringify([cmd.action, batchId]), cmd.requestId);
+    assert.equal((await post(cmd, 409)).code, 'conflict');
+  } finally { db.close(); }
   assert.equal((await settled(jobs, one.jobId)).state, 'completed');
   assert.deepEqual((await get({ view: 'executions', batchId })).availableStrategies, ['C']);
   assert.equal(jobs.executions(batchId).length, 2);
@@ -1251,42 +1260,7 @@ test('complete evaluation results aggregate unequal batches and keep the previou
   await read('view=result&resultId=../control.sqlite', 400);
 });
 
-const openExtendedStore = root => promisify(execFile)(process.execPath, ['--input-type=module', '--eval',
-  "import { EvaluationControl } from './packages/semantic-plugin/src/evaluation-control.ts'; new EvaluationControl(process.argv[1]).close();", root]);
-
-test('catalog expansion preserves P0 link constraints and refuses unknown link DDL before writes', async t => {
-  const { evaluationSchema } = await import('../packages/semantic-plugin/src/evaluation-schema.ts');
-  const { directory } = await birdFixture(t);
-  const file = join(directory, 'control.sqlite');
-  const p0 = evaluationSchema.replace("'A', 'B', 'C'", "'A', 'B'").replace('batch_id TEXT NOT NULL REFERENCES batches(id)', 'batch_id TEXT NOT NULL')
-    .replace("strategy TEXT NOT NULL CHECK (strategy IN ('A', 'B'))", "strategy TEXT CHECK(strategy IN ('A','B'))");
-  for (const [i, schema] of [p0, p0.replace('source_digest TEXT NOT NULL', 'source_digest TEXT NOT NULL UNIQUE'),
-    p0.replace('source_digest TEXT NOT NULL', 'source_digest TEXT NOT NULL CHECK (length(source_digest) > 0)'),
-    p0.replace('ON execution_links(batch_id)', 'ON execution_links(strategy)')].entries()) {
-    await writeFile(file, '');
-    const db = new DatabaseSync(file);
-    db.exec(schema);
-    db.close();
-    if (i) {
-      const before = await readFile(file);
-      const listing = await readdir(directory);
-      await assert.rejects(openExtendedStore(directory), /unsupported_store/);
-      assert.deepEqual(await readFile(file), before);
-      assert.deepEqual(await readdir(directory), listing);
-    } else {
-      await openExtendedStore(directory);
-      await openExtendedStore(directory);
-      const upgraded = new DatabaseSync(file);
-      try {
-        assert.match(upgraded.prepare("SELECT sql FROM sqlite_schema WHERE name = 'execution_links'").get().sql, /'C'/);
-        assert.equal(upgraded.prepare("SELECT [notnull] AS required FROM pragma_table_info('execution_links') WHERE name='strategy'").get().required, 0);
-        assert.deepEqual(upgraded.prepare('PRAGMA foreign_key_list(execution_links)').all().map(k => k.from), ['execution_id']);
-      } finally { upgraded.close(); }
-    }
-  }
-});
-
-test('C upgrades a populated A/B control database and preserves frozen inputs and grades across restart', async t => {
+test('adding C to a sampled batch preserves frozen inputs and grades across restart', async t => {
   const f = await fixture(t, true);
   const { jobs, runRoot } = f;
   const pair = { datasetId: 'dev', modelId: 'fixture' };
@@ -1308,35 +1282,13 @@ test('C upgrades a populated A/B control database and preserves frozen inputs an
   const before = await snapshot();
   await jobs.close();
   const args = ['tests/support/bird-extension.mjs', f.file, batchId, roundId, a];
-  const database = join(runRoot, 'control.sqlite');
-  const db = new DatabaseSync(database);
-  const links = () => db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'execution_links'").get().sql;
-  try {
-    // Recreate the published A/B constraint before starting the upgraded host.
-    db.exec(`PRAGMA foreign_keys=OFF;
-      CREATE TABLE ab_links(execution_id TEXT PRIMARY KEY REFERENCES batches(id), batch_id TEXT NOT NULL REFERENCES batches(id),
-        original TEXT NOT NULL, source_digest TEXT NOT NULL, plan_digest TEXT, strategy TEXT NOT NULL CHECK(strategy IN ('A', 'B')));
-      INSERT INTO ab_links SELECT * FROM execution_links;
-      DROP TABLE execution_links;
-      ALTER TABLE ab_links RENAME TO execution_links;
-      CREATE INDEX executions_by_batch ON execution_links(batch_id);`);
-    const original = links();
-    assert.match(original, /IN \('A', 'B'\)/);
-    // Fail the foreign-key check after the copy. Neither the constraint nor the links may be half published.
-    db.exec("PRAGMA foreign_keys=OFF; INSERT INTO sample_grades VALUES ('missing-execution', 37)");
-    await assert.rejects(openExtendedStore(runRoot), /执行来源核验失败/);
-    assert.equal(links(), original);
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM execution_links').get().n, 1);
-    db.exec("DELETE FROM sample_grades WHERE execution_id = 'missing-execution'");
-    await promisify(execFile)(process.execPath, args);
-    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-    assert.deepEqual(await snapshot(), before);
-  } finally { db.close(); }
+  await promisify(execFile)(process.execPath, args);
+  assert.deepEqual(await snapshot(), before);
   const restarted = await f.restart();
   assert.deepEqual(restarted.round(roundId).graded, { A: 2, B: 0, C: 2 });
 });
 
-test('a P0 store retains its settings and explicit sources without migrating the allocation table', async t => {
+test('a restarted store retains sampling settings, strategy results and incomplete staging files', async t => {
   const f = await fixture(t, true);
   const pair = { datasetId: 'dev', modelId: 'fixture' };
   f.jobs.setBatchSize(pair, 5);
@@ -1345,40 +1297,37 @@ test('a P0 store retains its settings and explicit sources without migrating the
   const b = await runStrategy(f.jobs, batchId, await nativeTicket(f, batchId));
   const resultId = f.jobs.roundId(batchId);
   await f.jobs.close();
-  const db = new DatabaseSync(join(f.runRoot, 'control.sqlite'));
-  // The P0 link has no parent FK and allows a NULL strategy in the schema.
-  // Its actual managed rows must still all be explicitly bound.
-  db.exec(`PRAGMA foreign_keys=OFF;
-    ALTER TABLE sample_questions ADD COLUMN graded INTEGER NOT NULL DEFAULT 0;
-    CREATE TABLE p0_links(execution_id TEXT PRIMARY KEY REFERENCES batches(id), batch_id TEXT NOT NULL,
-      original TEXT NOT NULL, source_digest TEXT NOT NULL, plan_digest TEXT, strategy TEXT CHECK(strategy IN ('A', 'B')));
-    INSERT INTO p0_links SELECT * FROM execution_links;
-    DROP TABLE execution_links;
-    ALTER TABLE p0_links RENAME TO execution_links;
-    CREATE INDEX executions_by_batch ON execution_links(batch_id);
-    PRAGMA foreign_keys=ON;`);
-  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   const staging = join(f.runRoot, 'batches', '.interrupted-preparation');
   await mkdir(staging);
   await writeFile(join(staging, 'batch.json'), 'unfinished');
-  const tables = () => db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'table' ORDER BY name").all();
-  const schema = tables();
+  const jobs = await f.restart();
+  const { get } = executionApi(f, jobs);
+  assert.equal((await jobs.sampling(pair)).batchSize, 5);
+  assert.deepEqual(jobs.round(resultId).graded, { A: 0, B: 2, C: 0 });
+  assert.equal((await get({ view: 'overview', batchId })).entries[0].batch.executionId, b);
+  assert.equal((await get({ view: 'round-overview', resultId })).batches[0].entries[0].batch.executionId, b);
+  for (const view of ['result', 'result-regrade']) await get({ view, resultId }, 400);
+  assert.equal((await get({ view: 'result', resultId, strategy: 'B' })).summary.graded, 2);
+  const a = await runStrategy(jobs, batchId);
+  const report = await get({ view: 'overview', batchId });
+  assert.deepEqual(report.entries.map(e => e.batch.executionId), [b, a]);
+  assert.equal(await readFile(join(staging, 'batch.json'), 'utf8'), 'unfinished');
+});
+
+test('current control tables with SQLite quoting retain foreign keys and active job exclusion', async t => {
+  const { evaluationSchema } = await import('../packages/semantic-plugin/src/evaluation-schema.ts');
+  const { directory } = await birdFixture(t);
+  const file = join(directory, 'control.sqlite');
+  const db = new DatabaseSync(file);
+  db.exec(evaluationSchema.replace('TABLE IF NOT EXISTS execution_links', 'TABLE IF NOT EXISTS "execution_links"'));
+  db.close();
+  const control = new EvaluationControl(directory);
   try {
-    const jobs = await f.restart();
-    const { get } = executionApi(f, jobs);
-    assert.equal((await jobs.sampling(pair)).batchSize, 5);
-    assert.deepEqual(jobs.round(resultId).graded, { A: 0, B: 2, C: 0 });
-    assert.equal((await get({ view: 'overview', batchId })).entries[0].batch.executionId, b);
-    assert.equal((await get({ view: 'round-overview', resultId })).batches[0].entries[0].batch.executionId, b);
-    for (const view of ['result', 'result-regrade']) await get({ view, resultId }, 400);
-    assert.equal((await get({ view: 'result', resultId, strategy: 'B' })).summary.graded, 2);
-    const a = await runStrategy(jobs, batchId);
-    const report = await get({ view: 'overview', batchId });
-    assert.deepEqual(report.entries.map(e => e.batch.executionId), [b, a]);
-    assert.deepEqual(tables().filter(row => row.name !== 'execution_links'), schema.filter(row => row.name !== 'execution_links'));
-    assert.match(tables().find(row => row.name === 'execution_links').sql, /'C'/);
-    assert.equal(await readFile(join(staging, 'batch.json'), 'utf8'), 'unfinished');
-  } finally { db.close(); }
+    assert.throws(() => control.db.exec("INSERT INTO sample_grades VALUES ('absent', 1)"), /FOREIGN KEY/);
+    control.insertJob('batch', 'start', {});
+    assert.throws(() => control.insertJob('batch', 'resume', {}), /UNIQUE/);
+    assert.throws(() => control.insertJob('batch', 'sample-confirm', {}), /UNIQUE/);
+  } finally { control.close(); }
 });
 
 test('blank stores initialize, while missing tables, columns, keys and single-writer constraints fail read-only', async t => {
@@ -1395,7 +1344,9 @@ test('blank stores initialize, while missing tables, columns, keys and single-wr
     'ALTER TABLE jobs DROP COLUMN output',
     'DROP TABLE containers; CREATE VIEW containers AS SELECT id AS batch_id, model AS data FROM batches',
     'DROP TABLE sample_settings; CREATE TABLE sample_settings (dataset_id TEXT NOT NULL, model_id TEXT NOT NULL, batch_size INTEGER NOT NULL, revision INTEGER NOT NULL)',
-    'DROP INDEX active_model_job',
+    'ALTER TABLE sample_questions ADD COLUMN graded INTEGER NOT NULL DEFAULT 0',
+    "PRAGMA foreign_keys=OFF; INSERT INTO sample_grades VALUES ('absent', 1)",
+    'DROP INDEX active_sample_job',
     "DROP INDEX active_regrade_job; CREATE UNIQUE INDEX active_regrade_job ON jobs(batch_id) WHERE state='completed'",
     "INSERT INTO batches(id, label, planned, model_id, model_label, model, state, revision, latest_job) VALUES('unbound','x',1,'m','m','{}','completed',1,'j')",
   ]) {
@@ -1430,12 +1381,16 @@ test('a missing execution plan_digest rejects a populated store before enabling 
   assert.deepEqual(await readdir(f.runRoot), files);
 });
 
-test('unsupported evaluation stores are refused before migration, recovery or WAL changes', async t => {
+test('unsupported evaluation stores are refused before recovery or WAL changes', async t => {
+  const { evaluationSchema } = await import('../packages/semantic-plugin/src/evaluation-schema.ts');
   const { directory } = await birdFixture(t);
   const file = join(directory, 'config.json');
   const db = join(directory, 'control.sqlite');
   await writeFile(file, JSON.stringify({ version: 1, runRoot: directory }));
   for (const schema of [
+    evaluationSchema.replace("'A', 'B', 'C'", "'A', 'B'"),
+    evaluationSchema.replace('strategy TEXT NOT NULL', 'strategy TEXT'),
+    evaluationSchema.replace('batch_id TEXT NOT NULL REFERENCES batches(id)', 'batch_id TEXT NOT NULL'),
     "CREATE TABLE batches(id TEXT PRIMARY KEY); INSERT INTO batches VALUES('original')",
     `CREATE TABLE batches(id TEXT PRIMARY KEY, frozen_digest TEXT, state TEXT);
      CREATE TABLE execution_links(execution_id TEXT, batch_id TEXT, strategy TEXT, source_digest TEXT);
@@ -1456,6 +1411,10 @@ test('unsupported evaluation stores are refused before migration, recovery or WA
     assert.deepEqual(await readdir(directory), files);
     await rm(db);
   }
+  await writeFile(db, 'damaged SQLite header');
+  assert.throws(() => new EvaluationControl(directory), { code: 'unsupported_store' });
+  assert.equal(await readFile(db, 'utf8'), 'damaged SQLite header');
+  await rm(db);
   const orphan = join(directory, 'batches', 'orphan');
   await mkdir(orphan);
   await writeFile(join(orphan, 'batch.json'), '{}');
@@ -1740,7 +1699,7 @@ test('preflight rejects invalid questions, changed datasets, library files and m
 test('evaluation registration accepts only DSH model references', async (t) => {
   const { file, directory, config, save } = await fixture(t, true);
   assert.equal(managedEvaluationConfig(file, directory).models.size, 1);
-  for (const extra of [{ endpoint: 'https://model.invalid' }, { credential: { kind: 'env', variable: 'PRIVATE_KEY' } }]) {
+  for (const extra of [{ protocol: 'openai' }, { endpoint: 'https://model.invalid' }, { credential: { kind: 'env', variable: 'PRIVATE_KEY' } }]) {
     const [original] = config.models;
     config.models = [{ ...original, ...extra }];
     await save();

@@ -47,38 +47,6 @@ function keyOf(edge: RenameEdge): EdgeKey {
 }
 
 /**
- * Extract rename edges from applied update records. Only settled records
- * count: a pending proposal must never influence how history is resolved.
- */
-export function collectRenameEdges(records: ChangeRecord[]): RenameEdge[] {
-  const edges: RenameEdge[] = [];
-
-  for (const record of records) {
-    if (record.status !== "applied" || record.operation !== "update") {
-      continue;
-    }
-    const apply = record.apply;
-    if (!apply) {
-      continue;
-    }
-    const from = documentIdOf(apply.before);
-    const to = documentIdOf(apply.after);
-    if (!from || !to || from === to) {
-      continue;
-    }
-    const at = typeof apply.at === "string" && apply.at.length > 0
-      ? apply.at
-      : record.created_at;
-    if (Number.isNaN(Date.parse(at))) {
-      continue;
-    }
-    edges.push({ type: record.document.type, from, to, at, recordId: record.id });
-  }
-
-  return edges;
-}
-
-/**
  * Resolve an id to its current value by following rename edges in
  * chronological order. The reference record and each used edge form a
  * `(time, record id)` key; the next edge must have a strictly greater key, so

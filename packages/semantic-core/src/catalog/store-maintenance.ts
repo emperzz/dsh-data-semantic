@@ -138,13 +138,12 @@ export class MaintenanceStore {
       }
     }
     const changes = this.#core.read("change").entries;
-    const edges = validHistoryEdges(changes, this.#core.bundle);
+    const edges = validHistoryEdges(changes);
     for (const entry of changes) {
       if (entry.id === except) continue;
       const record = asChange(entry);
       const resolved = resolveDocumentId(edges, record.document.type, record.document.id, record.created_at, record.id);
-      const live = documents.get(record.document.type)?.byId.get(resolved)?.[0]?.document;
-      for (const path of openChangePaths(record, kind, id, targetId, resolved, live, this.#core.bundle)) {
+      for (const path of openChangePaths(record, kind, id, targetId, resolved, this.#core.bundle)) {
         blockers.push({ kind: "change", id: entry.id, source: entry.source, path,
           code: "MAINTENANCE_OPEN_CHANGE", message: `请先处理未结束的变更 ${entry.id}。` });
       }

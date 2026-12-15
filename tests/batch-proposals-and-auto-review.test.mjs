@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -65,6 +65,7 @@ test('owner policy is opt-in, approves creations and updates globally, and prese
   const policy = store.saveAutoReviewPolicy(enabled, original.version, { by: 'owner', owner: true });
   assert.throws(() => store.saveAutoReviewPolicy(enabled, original.version, { by: 'owner', owner: true }),
     (error) => error.diagnostics[0].code === 'AUTO_REVIEW_POLICY_CONFLICT');
+  assert.deepEqual(store.submitProposalBatch(session, 'disabled', [{ ...update, asset_id: third.id }]), pending);
   const newAsset = { ...asset, id: 'analytics.new_orders', table_name: 'new_orders',
     columns: [{ ...asset.columns[0], field_id: field.id }] }; // The preceding item publishes this binding.
   const result = store.submitProposalBatch(session, 'enabled', [update, creation,
@@ -91,18 +92,21 @@ test('owner policy is opt-in, approves creations and updates globally, and prese
   assert.equal(validateCatalog(root).ok, true);
 });
 
-test('an enabled legacy policy is read as disabled until the owner saves the global switch', (t) => {
+test('scoped settings cannot enable or overwrite the global policy', (t) => {
   const { root, store } = setup(t);
-  const legacy = { enabled: true, operation: 'update', assetIds: [asset.id], dimensions: ['description'],
-    version: '01K00000000000000000000001', configuredBy: 'owner', configuredAt: '2026-12-04T00:00:00.000Z' };
-  writeFileSync(join(root, '.auto-review.json'), JSON.stringify(legacy));
-  const policy = store.getAutoReviewPolicy();
-  assert.equal(policy.enabled, false);
-  assert.equal(policy.version, legacy.version);
-  const before = store.submitProposalBatch(session, 'legacy', [update]);
-  assert.equal(before.items[0].status, 'pending');
-  assert.equal(store.saveAutoReviewPolicy(enabled, policy.version, { by: 'owner', owner: true }).enabled, true);
-  assert.deepEqual(store.submitProposalBatch(session, 'legacy', [update]), before);
+  const path = join(root, '.auto-review.json');
+  const saved = store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  const scoped = JSON.stringify({ ...saved, operation: 'update', assetIds: [asset.id], dimensions: ['description'] });
+  writeFileSync(path, scoped);
+  const invalid = (error) => error.diagnostics[0].code === 'STORAGE_AUTO_REVIEW_POLICY';
+  assert.throws(() => store.getAutoReviewPolicy(), invalid);
+  assert.throws(() => store.saveAutoReviewPolicy(enabled, saved.version, { by: 'owner', owner: true }), invalid);
+  const { record, diagnostics } = store.submitAssistantAssetUpdate({ ...update, assetId: asset.id, dshSessionId: session });
+  assert.equal(record.status, 'pending');
+  assert.equal(diagnostics[0].code, 'STORAGE_AUTO_REVIEW_POLICY');
+  assert.equal(readFileSync(path, 'utf8'), scoped);
+  rmSync(path);
+  assert.deepEqual(store.getAutoReviewPolicy(), { enabled: false, version: null });
 });
 
 test('a new assistant replacement is reviewed without re-evaluating the replaced proposal', (t) => {

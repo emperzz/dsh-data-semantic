@@ -27,8 +27,7 @@ test('only the owner can add BIRD settings while preserving an existing registry
   const registry = { version: 1, runRoot: join(fixture.directory, 'managed'),
     legacyBatches: [],
     datasets: [{ id: 'bird-dev-web', label: 'Existing', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
-    models: [{ id: 'registered', label: 'Registered', protocol: 'openai', name: 'old-model',
-      endpoint: 'https://old.invalid/v1', credential: { kind: 'env', variable: 'OLD_KEY_SENTINEL' } }],
+    models: [{ id: 'registered', label: 'Registered', ...fixture.model }],
   };
   await writeFile(file, JSON.stringify(registry));
   await writeFile(registry.runRoot, 'blocked run directory');
@@ -77,8 +76,8 @@ test('only the owner can add BIRD settings while preserving an existing registry
   const updated = JSON.parse(await readFile(file, 'utf8'));
   assert.equal(updated.runRoot, registry.runRoot);
   assert.deepEqual(updated.legacyBatches, registry.legacyBatches);
-  assert.deepEqual(updated.models, [{ ...model, ...fixture.model, id: 'registered' }]);
-  assert.doesNotMatch(saved + JSON.stringify(updated), /OLD_KEY_SENTINEL|old\.invalid/u);
+  assert.deepEqual(updated.models, registry.models);
+  assert.equal(updated.webSettings.modelId, 'registered');
   assert.equal(updated.datasets[0].id, 'bird-dev-web');
   assert.equal(updated.datasets.length, 1);
   assert.equal((await (await request()).json()).modelId, model.id);
@@ -692,6 +691,23 @@ test('the DSH owner controls global auto-review for both single and batch propos
   ] }, exec);
   assert.equal(unchanged.items[0].status, 'pending');
   assert.equal(unchanged.items[0].diagnostics[0].code, 'AUTO_REVIEW_NO_CHANGE');
+
+  for (const pending of [store.getKnowledgeProposal('domain', noOp.id), store.getMetricProposal(unchanged.items[0].changeId)]) {
+    const path = join(catalogRoot, 'changes', pending.id + '.yaml');
+    const original = await readFile(path);
+    const review = { ...store.getAssetUpdate(result.id).review, at: pending.created_at };
+    const applying = stringify({ ...pending, status: 'applying', review,
+      apply: { at: review.at, before: pending.proposal_base, after: pending.proposal_base } }, { aliasDuplicateObjects: false });
+    await writeFile(path, applying);
+    const reopened = new KnowledgeStore(catalogRoot);
+    const approve = () => pending.document.type === 'metric'
+      ? reopened.approveMetricProposal(pending.id, { by: 'owner' })
+      : reopened.reviewKnowledgeProposal('domain', pending.id, { by: 'owner' }, 'approved');
+    assert.throws(approve, error => error.diagnostics.some(({ code }) => code === 'AUTO_REVIEW_NO_CHANGE'));
+    assert.equal(await readFile(path, 'utf8'), applying);
+    await writeFile(path, original);
+    assert.equal(approve().status, 'applied');
+  }
 });
 
 test('the owner can query binding availability and validate an asset draft without writing', async (t) => {
@@ -872,24 +888,19 @@ test('metric history links to the original asset package without exposing it as 
   const store = new KnowledgeStore(catalogRoot);
   const metric = { schema_version: '3.0', id: '01K00000000000000000000001', name: 'Orders',
     type: 'atomic', calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } };
+  const field = { schema_version: '4.1', id: '01K00000000000000000000002', name: 'order_id', semantic_type: 'identifier' };
   const asset = { schema_version: '4.1', id: 'orders', kind: 'table', table_name: 'orders', source_system: 'warehouse',
-    columns: [{ name: 'total', data_type: 'bigint', metric_id: metric.id }] };
-  store.create('metric', metric);
-  store.create('asset', asset);
-  const at = '2026-12-03T03:00:00.000Z';
-  const bundle = { schema_version: '1.0', id: '01K00000000000000000000002', document: { type: 'asset', id: asset.id },
-    operation: 'create', origin: 'agent', status: 'applied', proposer: 'package-assistant', rationale: 'Package registration',
-    created_at: at, proposal: asset, import_fields: [], import_metrics: [metric], import_dependencies: [],
-    review: { by: 'owner', at, outcome: 'approved' },
-    apply: { at, after: asset, fields_after: [], metrics_after: [metric], import_dependencies: [] } };
-  // A historical bundle was written by the old producer, before the managed workflow existed.
+    columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }, { name: 'total', data_type: 'bigint', metric_id: metric.id }] };
+  const pending = store.submitAssetImport({ asset, fields: [field], metrics: [metric],
+    rationale: 'Package registration', dshSessionId: 'package-session' });
+  const bundle = store.reviewAssetImport(pending.id, 'approve', { by: 'owner' });
   const changes = join(catalogRoot, 'changes');
   const file = join(changes, bundle.id + '.yaml');
-  await writeFile(file, stringify(bundle));
-  const legacyChangeId = '01K00000000000000000000004';
-  await writeFile(join(changes, legacyChangeId + '.yaml'), stringify({
-    schema_version: '1.0', id: legacyChangeId, document: { type: 'metric', id: metric.id },
-    operation: 'create', origin: 'human', status: 'applied', proposer: 'legacy-owner',
+  const at = bundle.created_at;
+  const auditId = '01K00000000000000000000004';
+  await writeFile(join(changes, auditId + '.yaml'), stringify({
+    schema_version: '1.0', id: auditId, document: { type: 'metric', id: metric.id },
+    operation: 'create', origin: 'human', status: 'applied', proposer: 'owner',
     created_at: at, apply: { at, after: metric },
   }));
   const read = (path) => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.' + path), connection.browserPeer);
@@ -908,10 +919,11 @@ test('metric history links to the original asset package without exposing it as 
   const detail = await readCounted('metric history', historyPath);
   assert.equal(detail.status, 200, JSON.stringify(detail.body));
   assert.deepEqual(detail.body.history.map(({ id, kind }) => ({ id, kind })), [{ id: bundle.id, kind: 'asset-import' }]);
-  assert.deepEqual(await readCounted('legacy import detail', bundlePath), { status: 200, body: bundle });
+  assert.deepEqual(await readCounted('import detail', bundlePath), { status: 200, body: bundle });
   assert.deepEqual(await readCounted('missing detail', missingPath), notFound);
-  assert.deepEqual(await readCounted('unsupported detail', `changes?id=${legacyChangeId}`), notFound);
+  assert.deepEqual(await readCounted('unsupported detail', `changes?id=${auditId}`), notFound);
   assert.equal((await read(`metric-proposals?id=${bundle.id}`)).status, 404);
+  assert.deepEqual((await (await read(`asset-imports?id=${bundle.id}`)).json()).record, bundle);
 
   const edited = { ...bundle, rationale: 'Updated directly on disk' };
   await writeFile(file, stringify(edited));
@@ -937,7 +949,7 @@ test('metric history links to the original asset package without exposing it as 
   }
   await unlink(duplicate);
   await unlink(file);
-  await unlink(join(changes, legacyChangeId + '.yaml'));
+  await unlink(join(changes, auditId + '.yaml'));
   await rmdir(changes);
   await writeFile(changes, 'expected a directory');
   const blocked = await readCounted('invalid directory', missingPath);
@@ -946,7 +958,7 @@ test('metric history links to the original asset package without exposing it as 
     [{ code: 'STORAGE_DIRECTORY', source: 'changes' }]);
 
   assert.deepEqual(scans, {
-    'metric history': 1, 'legacy import detail': 1, 'missing detail': 1, 'unsupported detail': 1, 'external edit': 1,
+    'metric history': 1, 'import detail': 1, 'missing detail': 1, 'unsupported detail': 1, 'external edit': 1,
     'malformed YAML': 1, 'duplicate ID in detail': 1, 'duplicate ID in history': 1, 'invalid directory': 0,
   });
 });

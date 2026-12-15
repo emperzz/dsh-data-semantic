@@ -39,6 +39,7 @@ const change = (index, overrides = {}) => ({
   schema_version: "1.0", id: id(index), document: { type: "asset", id: "orders" },
   operation: "update", status: "pending", origin: "agent", proposer: "sample",
   proposal: { display_name: "Orders" }, rationale: "Document orders", created_at: at(1),
+  ...(overrides.operation === "create" || overrides.document ? {} : { proposal_base: asset("orders"), dsh_session_id: "session" }),
   ...overrides,
 });
 function settled(index, before, after, day, operation = "update") {
@@ -325,17 +326,13 @@ test("normalized names and equivalent derived definitions invalidate the right m
   expectRule(report, { kind: "asset", source: join(root, "assets", "orders.yaml"), code: "CATALOG_MISSING_METRIC", path: "/columns/1/metric_id" });
 });
 
-test("change history checks statuses, rename chains, snapshots and deletion without writing", async (t) => {
+test("change history rejects ID-only renames and checks statuses, snapshots and deletion without writing", async (t) => {
   const { validateCatalog } = await import("dsh-semantic-core");
   const { root, put } = catalog(t);
   put("fields", field(1));
   const before = asset("orders");
-  const middle = asset("orders_v2");
   const current = asset("orders_v3");
   put("assets", current);
-  put("changes", settled(10, undefined, before, 1, "create"));
-  put("changes", settled(11, { id: before.id }, middle, 2));
-  put("changes", settled(12, middle, current, 3));
   const deleted = asset("obsolete");
   put("changes", settled(13, undefined, deleted, 4, "create"));
   const deletion = put("changes", settled(14, deleted, {}, 5, "delete"));
@@ -353,12 +350,16 @@ test("change history checks statuses, rename chains, snapshots and deletion with
   }));
   const badDelete = put("changes", settled(14, { ...deleted, source_system: null }, {}, 5, "delete"));
   assert.equal(badDelete, deletion);
-  const invalidAfter = put("changes", settled(17, current, { ...current, columns: [] }, 6));
-  const recovery = put("changes", { ...settled(18, current, current, 7), status: "applying" });
+  const original = put("changes", settled(10, undefined, before, 1, "create"));
+  put("changes", settled(11, { id: before.id }, current, 2));
+  const invalidAfter = put("changes", settled(17, undefined, { ...current, columns: [] }, 6, "create"));
+  const recovery = put("changes", { ...settled(18, current, { ...current, description: "Order history" }, 7),
+    workflow: "asset-edit", status: "applying" });
   const brokenYaml = put("assets", "id: [1, 2\n", "bad.yaml");
   const beforeValidation = fingerprint(root);
   const report = validateCatalog(root);
   for (const [kind, source, code, path] of [
+    ["change", original, "CHANGE_UNKNOWN_DOCUMENT", "/document/id"],
     ["change", conflicting, "CHANGE_TARGET_EXISTS", "/document/id"],
     ["change", join(root, "changes", id(13) + ".yaml"), "CHANGE_UNKNOWN_DOCUMENT", "/document/id"],
     ["change", badDelete, "CHANGE_BEFORE_INVALID", "/apply/before"],
@@ -399,24 +400,28 @@ test("rejects 4.0 applied asset and field snapshots and ignores invalid deletion
   expectRule(report, { kind: "change", source: earlier, code: "CHANGE_UNKNOWN_DOCUMENT", path: "/document/id" });
 });
 
-test("only settled updates allow a proposal dimension outside the current contract", async (t) => {
+test("unknown update keys are rejected in pending, approved and rejected records", async (t) => {
   const { validateCatalog } = await import("dsh-semantic-core");
   const { root, put } = catalog(t);
   const current = asset("orders");
   put("fields", field(1));
   put("assets", current);
-  const proposal = { former_dimension: "Recorded value" };
-  put("changes", change(10, {
-    proposal, status: "applied",
-    review: { by: "sample", at: at(2), outcome: "approved" },
-    apply: { at: at(2), after: current },
-  }));
-  const pending = put("changes", change(11, { proposal }));
-
+  const proposal = { former_dimension: null, display_name: "Orders" };
+  const sources = [
+    put("changes", change(10, { proposal })),
+    put("changes", change(11, {
+      proposal, status: "applied", review: { by: "sample", at: at(2), outcome: "approved" },
+      apply: { at: at(2), before: current, after: { ...asset("orders"), display_name: "Orders" } },
+    })),
+    put("changes", change(12, {
+      workflow: "knowledge-proposal", document: { type: "field", id: id(1) },
+      proposal: { former_dimension: null }, proposal_base: field(1), dsh_session_id: "session",
+      status: "rejected", review: { by: "sample", at: at(2), outcome: "rejected" },
+    })),
+  ];
   const report = validateCatalog(root);
-  assert.equal(report.diagnostics.length, 1, JSON.stringify(report.diagnostics));
-  expectRule(report, {
-    kind: "change", source: pending, code: "CHANGE_PROPOSAL_UNKNOWN_FIELD", path: "/proposal/former_dimension",
+  for (const source of sources) expectRule(report, {
+    kind: "change", source, code: "CHANGE_PROPOSAL_UNKNOWN_FIELD", path: "/proposal/former_dimension",
   });
 });
 
@@ -432,7 +437,7 @@ test("catalog command accepts an explicit path and reports independent errors wi
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /8 documents/);
   const invalid = put("fields", "id: [1, 2\n", "broken.yaml");
-  put("changes", change(12, { proposal: { id: "different" } }));
+  put("changes", change(12, { document: { type: "domain", id: id(2) }, proposal: { id: "different" } }));
   result = run(root);
   assert.equal(result.status, 1);
   assert.ok(result.stderr.includes(invalid));

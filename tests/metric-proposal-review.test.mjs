@@ -63,7 +63,7 @@ function hasCode(code) {
   return (error) => error instanceof KnowledgeStorageError && error.diagnostics.some((item) => item.code === code);
 }
 
-test("validates independent agent records while preserving established human and package forms", () => {
+test("validates independent agent records and human snapshots", () => {
   const { dshSessionId, ...rest } = metadata;
   const pending = {
     ...audit, ...rest, origin: "agent", status: "pending", apply: undefined,
@@ -86,20 +86,6 @@ test("validates independent agent records while preserving established human and
     { ...approved, apply: { ...approved.apply, before: undefined } },
     { ...approved, operation: "delete", apply: humanDelete.apply },
   ]) assert.equal(valid(illegal), false, JSON.stringify(illegal));
-  const assetDocument = {
-    schema_version: "4.1", id: "orders", kind: "table", table_name: "orders", source_system: "warehouse",
-    columns: [{ name: "total", data_type: "bigint", metric_id: composite.id }],
-  };
-  const asset = {
-    ...audit, origin: "agent", status: "pending", document: { type: "asset", id: "orders" },
-    proposal: assetDocument, rationale: "Bundle", apply: undefined, import_fields: [], import_metrics: [composite],
-    import_dependencies: [],
-  };
-  assert.equal(valid(asset), true);
-  assert.equal(valid({
-    ...asset, status: "applied", review: { ...review, at: audit.created_at, outcome: "approved_with_edits" },
-    apply: { at: audit.created_at, after: assetDocument, fields_after: [], metrics_after: [composite], import_dependencies: [] },
-  }), true);
 });
 
 test("reopens a pending creation and update, approves the update, and rejects the creation", (t) => {

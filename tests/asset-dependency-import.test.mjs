@@ -194,6 +194,14 @@ test("validates recorded import outcomes, member identities and paths", (t) => {
     (record) => record.apply.import_dependencies.push({ ...record.apply.import_dependencies[0], id: field("29").id }),
   ];
   const path = join(root, "changes", applied.id + ".yaml");
+  const unmarked = { ...record, workflow: undefined };
+  assert.equal(validateCandidate("change", unmarked).ok, false);
+  const unsupported = { ...applied, workflow: undefined, apply: { ...applied.apply, import_targets: undefined } };
+  assert.equal(validateCandidate("change", unsupported).ok, false);
+  assert.throws(() => store.create("change", { ...unmarked, id: field("29").id }));
+  writeFileSync(path, stringify(unsupported));
+  assert.equal(validateCatalog(root).ok, false);
+  assert.throws(() => new KnowledgeStore(root).getAssetImport(applied.id));
   for (const mutate of invalid) {
     const forged = structuredClone(applied);
     mutate(forged);

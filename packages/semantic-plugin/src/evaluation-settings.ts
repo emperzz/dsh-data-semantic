@@ -101,11 +101,8 @@ export class BirdEvaluationSettings {
     }
     const dataset = { id: datasetId, label: previousDataset?.label ?? 'BIRD Dev（工作台）', datasetFile, dbRoot: discovery.db_root };
     const existing = [...config.models.values()].find(({ descriptor }) => matchesModelReference(descriptor, model.descriptor));
-    const retired = typeof saved?.modelId === 'string' ? saved.modelId :
-      config.datasets.size === 1 && config.retiredModelIds.size === 1 ? [...config.retiredModelIds][0] : undefined;
-    const unchangedSource = previousDataset?.datasetFile === datasetFile && previousDataset.dbRoot === discovery.db_root;
-    const reusedId = unchangedSource && retired && config.retiredModelIds.has(retired) ? retired : undefined;
-    const modelId = existing?.id ?? reusedId ?? model.id;
+    const modelId = existing?.id ?? model.id;
+    if (!existing && config.models.has(modelId)) throw new SettingsError(422, '模型标识已绑定其他 DSH 路由，请核对登记文件。');
     const next = {
       ...raw,
       datasets: [...config.datasets.values()].map((entry) => entry.id === datasetId ? dataset : entry)

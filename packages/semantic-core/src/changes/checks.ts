@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { CatalogError, ValidationError } from "../api-types.ts";
 import { isAssetImport, matchesAssetImportApproval, matchesImportDependencies } from "./asset-import.ts";
-import { changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, sameAssetColumnOrder } from "./asset-update.ts";
+import { assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, sameAssetColumnOrder } from "./asset-update.ts";
 import { projectAssetColumns, validColumnPatch } from "./column-patch.ts";
 import { hasValidDeletionSnapshot } from "./deletion.ts";
 import { isMaintenanceRecord, maintenanceSnapshotMatches, maintenanceTargetFile } from "./document-maintenance.ts";
@@ -11,7 +11,7 @@ import {
   matchesKnowledgeProposalSnapshots,
 } from "./knowledge-object.ts";
 import { isMetricProposal, matchesMetricApproval, metricProposalCandidate } from "./metric-proposal.ts";
-import { applyDimensionPatch, checkProposalKeys } from "./proposal-keys.ts";
+import { checkProposalKeys } from "./proposal-keys.ts";
 import { isCanonicalIdFileName } from "../fs/file-names.ts";
 import type { ChangeDocumentType, ChangeRecord } from "./types.ts";
 
@@ -122,22 +122,16 @@ export function checkChange(
 
   const proposalIssues = record.proposal && operation !== "delete" ? checkProposalKeys(type, record.proposal, operation) : [];
   for (const issue of proposalIssues) {
-    // Settled records are immutable history. A key that was valid when the
-    // proposal was made can become unknown after a contract change; rejecting
-    // it would make `validate:catalog` fail forever. Pending/applying records
-    // are still checked against the current contract.
-    if (
-      issue.code === "CHANGE_PROPOSAL_UNKNOWN_FIELD" &&
-      record.status !== "pending" &&
-      record.status !== "applying"
-    ) {
-      continue;
-    }
     errors.push({
       code: issue.code,
       path: `/proposal/${issue.key}`,
       message: issue.message,
     });
+  }
+
+  if (operation === "update" && record.review?.automatic && record.apply &&
+      isDeepStrictEqual(record.apply.before, record.apply.after)) {
+    errors.push({ code: "AUTO_REVIEW_NO_CHANGE", path: "/apply", message: "自动审批的更新必须有实际修改。" });
   }
 
   if (isMetricProposal(record)) {
@@ -155,13 +149,7 @@ export function checkChange(
   }
 
   if (isAssetUpdateProposal(record)) {
-    let proposal = record.proposal;
-    if (record.status !== "pending" && record.status !== "applying" && proposalIssues.length) {
-      const unknownKeys = new Set(proposalIssues
-        .filter(({ code }) => code === "CHANGE_PROPOSAL_UNKNOWN_FIELD").map(({ key }) => key));
-      proposal = Object.fromEntries(Object.entries(proposal).filter(([key]) => !unknownKeys.has(key)));
-    }
-    const candidate = applyDimensionPatch(record.proposal_base, proposal);
+    const candidate = assetUpdateCandidate(record);
     if (candidate.id !== documentId || record.proposal_base.id !== documentId ||
         options.validateSnapshot("asset", candidate).length) {
       errors.push({ code: "ASSET_UPDATE_INVALID_SNAPSHOT", path: "/proposal", message: "资产候选无效或 ID 与提案目标不符。" });
@@ -186,8 +174,7 @@ export function checkChange(
             !sameAssetColumnOrder(before, after)
             : !isDeepStrictEqual(before, record.proposal_base)) ||
           changedAssetIdentity(before, after) || isDeepStrictEqual(proposed, after) === edited ||
-          // Previously settled ordinary proposals could approve an empty update.
-          ((patch || edited) && isDeepStrictEqual(before, after))) {
+          isDeepStrictEqual(before, after)) {
         errors.push({ code: "ASSET_UPDATE_SNAPSHOT_MISMATCH", path: "/apply", message: "审批快照与资产提案及审阅记录不符。" });
       }
     }
@@ -195,24 +182,20 @@ export function checkChange(
 
   if (isAssetEdit(record) && (record.apply.at !== record.created_at ||
       record.apply.after.id !== documentId || (record.operation === "update" &&
-        (record.apply.before.id !== documentId || changedAssetIdentity(record.apply.before, record.apply.after))))) {
+        (record.apply.before.id !== documentId || changedAssetIdentity(record.apply.before, record.apply.after) ||
+          isDeepStrictEqual(record.apply.before, record.apply.after))))) {
     errors.push({ code: "ASSET_EDIT_SNAPSHOT_MISMATCH", path: "/apply", message: "人工编辑快照与资产目标或编辑记录不符。" });
   }
 
   if (isKnowledgeProposal(record)) {
-    const open = record.status === "pending" || record.status === "applying";
-    const historicalKeys = !open && proposalIssues.some(({ code }) => code === "CHANGE_PROPOSAL_UNKNOWN_FIELD");
     if (record.proposal_base && record.proposal_base.id !== documentId) {
       errors.push({ code: "KNOWLEDGE_PROPOSAL_INVALID_BASE", path: "/proposal_base/id", message: "基线 ID 与提案目标不符。" });
     }
-    if (!historicalKeys) {
-      const candidate = knowledgeProposalCandidate(record);
-      if (candidate.id !== documentId || options.validateSnapshot(type, candidate).length) {
-        errors.push({ code: "KNOWLEDGE_PROPOSAL_INVALID_CANDIDATE", path: "/proposal", message: "候选无效或 ID 与提案目标不符。" });
-      }
+    const candidate = knowledgeProposalCandidate(record);
+    if (candidate.id !== documentId || options.validateSnapshot(type, candidate).length) {
+      errors.push({ code: "KNOWLEDGE_PROPOSAL_INVALID_CANDIDATE", path: "/proposal", message: "候选无效或 ID 与提案目标不符。" });
     }
-    if (record.apply && (record.apply.after.id !== documentId || record.apply.before?.id !== record.proposal_base?.id ||
-        (!historicalKeys && !matchesKnowledgeProposalSnapshots(record, record.apply)))) {
+    if (record.apply && !matchesKnowledgeProposalSnapshots(record, record.apply)) {
       errors.push({ code: "KNOWLEDGE_PROPOSAL_SNAPSHOT_MISMATCH", path: "/apply", message: "审批快照与提案或审阅记录不符。" });
     }
   }
@@ -294,38 +277,17 @@ export function checkChange(
     if ((record.status === "applying" || record.status === "applied") && !matchesAssetImportApproval(record)) {
       errors.push({ code: "ASSET_IMPORT_RECOVERY_CONFLICT", path: "/apply", message: "批准快照与联合包或原决定不符。" });
     }
-    if (record.status === "applied") for (const [index, field] of (record.apply?.fields_after ?? []).entries()) {
-      const id = String(field.id);
-      const member = { ...record, document: { type: "field" as const, id } };
-      if (!options.documentExists("field", id, record.created_at, record.id, true) && !options.hasLaterDeletion?.(member)) {
-        errors.push({ code: "CHANGE_UNKNOWN_DOCUMENT", path: `/apply/fields_after/${index}/id`, relatedId: id,
-          message: `已批准的字段 ${id} 不存在` });
-      }
-    }
-  }
-
-  if (Array.isArray(record.apply?.metrics_after)) {
-    const originalIds = new Set(Array.isArray(record.import_metrics)
-      ? record.import_metrics.map((metric) => metric?.id) : []);
-    const seen = new Set<string>();
-    for (const [index, metric] of record.apply.metrics_after.entries()) {
-      if (!metric || typeof metric.id !== "string") continue; // Schema reports malformed members.
-      const path = `/apply/metrics_after/${index}/id`;
-      if (!originalIds.has(metric.id) || seen.has(metric.id)) {
-        errors.push({
-          code: "IMPORT_DRAFT_ID_IMMUTABLE", path, relatedId: metric.id,
-          message: `批准的指标 ${metric.id} 必须来自同包且仅出现一次`,
-        });
-      }
-      seen.add(metric.id);
-      const member = { ...record, document: { type: "metric" as const, id: metric.id } };
-      if (record.status === "applied" &&
-          !options.documentExists("metric", metric.id, record.created_at, record.id, true) &&
-          !options.hasLaterDeletion?.(member)) {
-        errors.push({
-          code: "CHANGE_UNKNOWN_DOCUMENT", path, relatedId: metric.id,
-          message: `已批准的指标 ${metric.id} 不存在`,
-        });
+    if (record.status === "applied") {
+      for (const type of ["field", "metric"] as const) {
+        const key = type === "field" ? "fields_after" : "metrics_after";
+        for (const [index, item] of (record.apply?.[key] ?? []).entries()) {
+          const id = String(item.id);
+          const member = { ...record, document: { type, id } };
+          if (!options.documentExists(type, id, record.created_at, record.id, true) && !options.hasLaterDeletion?.(member)) {
+            errors.push({ code: "CHANGE_UNKNOWN_DOCUMENT", path: `/apply/${key}/${index}/id`, relatedId: id,
+              message: `已批准的${TYPE_LABELS[type]} ${id} 不存在` });
+          }
+        }
       }
     }
   }

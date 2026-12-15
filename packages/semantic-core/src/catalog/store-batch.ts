@@ -3,7 +3,6 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AssetUpdateActor } from "../changes/asset-update.ts";
-import { PROPOSAL_KEYS } from "../changes/keys.ts";
 import type {
   AutoReviewPolicy, AutoReviewPolicyInput, ProposalBatchItem, ProposalBatchResult, ProposalDiagnostic, StoredProposalBatch,
 } from "../changes/proposal-batch.ts";
@@ -23,7 +22,6 @@ import {
 } from "./store-shared.ts";
 
 const batchIdPattern = /^[a-f0-9]{64}$/u;
-const policyDimensions = new Set<string>(PROPOSAL_KEYS.asset);
 const proposalBatchLimit = 50;
 
 function storedJson<T>(path: string): T | undefined {
@@ -59,15 +57,6 @@ function isPolicyInput(value: unknown): value is AutoReviewPolicyInput {
   return isPlainObject(value) && Object.keys(value).length === 1 && typeof value.enabled === "boolean";
 }
 
-function isLegacyPolicyInput(value: unknown): boolean {
-  if (!isPlainObject(value) || Object.keys(value).some((key) => !["enabled", "operation", "assetIds", "dimensions"].includes(key))) return false;
-  const { enabled, operation, assetIds, dimensions } = value;
-  return typeof enabled === "boolean" && operation === "update" &&
-    Array.isArray(assetIds) && assetIds.every((id) => typeof id === "string" && id.length > 0 && id.trim() === id) &&
-    Array.isArray(dimensions) && dimensions.every((key) => policyDimensions.has(key)) &&
-    (!enabled || (assetIds.length > 0 && dimensions.length > 0));
-}
-
 function batchTarget(input: JsonObject): Pick<ProposalBatchItem, "document" | "operation"> {
   const { kind, operation } = input;
   if (kind !== "asset" && kind !== "field" && kind !== "domain" && kind !== "metric") return {};
@@ -100,13 +89,12 @@ export class ProposalBatchStore {
     const saved = storedJson<AutoReviewPolicy>(path);
     if (saved === undefined) return { enabled: false, version: null };
     const { version, configuredBy, configuredAt, ...scope } = saved ?? {};
-    const current = isPolicyInput(scope);
-    if ((!current && !isLegacyPolicyInput(scope)) || typeof version !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/u.test(version) ||
+    if (!isPolicyInput(scope) || typeof version !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/u.test(version) ||
         typeof configuredBy !== "string" || !configuredBy.trim() || typeof configuredAt !== "string" ||
         !Number.isFinite(Date.parse(configuredAt))) {
-      throw storageError("catalog", path, "STORAGE_AUTO_REVIEW_POLICY", "自动审批策略记录无效。");
+      throw storageError("catalog", path, "STORAGE_AUTO_REVIEW_POLICY", "自动审批策略记录无效。请备份并移走 .auto-review.json 后重新配置，默认关闭。");
     }
-    return { enabled: current && scope.enabled, version, configuredBy, configuredAt };
+    return { enabled: scope.enabled, version, configuredBy, configuredAt };
   }
 
   saveAutoReviewPolicy(scope: unknown, version: string | null, actor: AssetUpdateActor): AutoReviewPolicy {

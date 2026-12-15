@@ -24,5 +24,5 @@ export interface AssetCreationRecord extends ChangeRecord {
 /** The change schema is checked by the scanner before selecting this workflow. */
 export function isAssetCreation(record: ChangeRecord): record is AssetCreationRecord {
   return record.document.type === "asset" && record.operation === "create" &&
-    record.origin === "agent" && record.import_fields === undefined;
+    record.origin === "agent" && record.workflow === undefined;
 }

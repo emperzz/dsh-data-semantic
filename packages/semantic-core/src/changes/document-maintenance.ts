@@ -106,7 +106,7 @@ export function locatorPaths(document: JsonObject, targetId: string | undefined)
 }
 
 export function openChangePaths(record: ChangeRecord, kind: ChangeDocumentType, id: string, targetId: string | undefined,
-  resolvedId: string, live: JsonObject | undefined, bundle: SchemaBundle): string[] {
+  resolvedId: string, bundle: SchemaBundle): string[] {
   if (record.status !== "pending" && record.status !== "applying") return [];
   if (record.document.type === kind && (record.document.id === id || record.document.id === targetId ||
     resolvedId === id || resolvedId === targetId)) return ["/document/id"];
@@ -116,7 +116,7 @@ export function openChangePaths(record: ChangeRecord, kind: ChangeDocumentType, 
     const member = record.lineage_attachment.members.findIndex((item) => item.id === id || item.id === targetId);
     if (member >= 0) return [`/lineage_attachment/members/${member}/id`];
   }
-  const base = record.proposal_base ?? (record.operation === "update" ? live : undefined);
+  const base = record.proposal_base;
   const candidate = record.apply?.after ?? (base && record.proposal
     ? applyDimensionPatch(base, record.proposal)
     : record.proposal);
@@ -125,15 +125,12 @@ export function openChangePaths(record: ChangeRecord, kind: ChangeDocumentType, 
   const paths = candidate ? [
     ...referencePaths(record.document.type, candidate, kind, id),
     ...(record.document.type === "asset" ? locatorPaths(candidate, targetId) : []),
-  ].flatMap((path) => {
-    if (record.apply) return ["/apply/after" + path];
-    if (Object.hasOwn(record.proposal ?? {}, path.split("/")[1]!)) return ["/proposal" + path];
-    if (record.proposal_base) return ["/proposal_base" + path];
-    return []; // An implicit legacy baseline is already covered by the live document scan.
+  ].map((path) => {
+    if (record.apply) return "/apply/after" + path;
+    return (Object.hasOwn(record.proposal ?? {}, path.split("/")[1]!) ? "/proposal" : "/proposal_base") + path;
   }) : [];
   if (kind === "field" || kind === "metric") {
-    const dependencies = record.import_dependencies ?? record.apply?.import_dependencies ?? [];
-    dependencies.forEach((dependency, index) => {
+    record.import_dependencies?.forEach((dependency, index) => {
       if (dependency.type === kind && dependency.id === id) paths.push(`/import_dependencies/${index}/id`);
     });
     record.import_metrics?.forEach((metric, index) => {

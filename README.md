@@ -68,7 +68,7 @@ $env:SEMANTIC_DSH_HOME = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()
 npm run dev -- --port 0
 ```
 
-复用实例时请保留原路径。默认工作区位于 `<home>/deepseek-harness/default-workspace/`。升级已有自定义知识目录前，先备份并核对[旧宿主字段迁移说明](packages/semantic-core/schema/README.md#自定义知识目录升级)。
+复用实例时请保留原路径。默认工作区位于 `<home>/deepseek-harness/default-workspace/`。升级已有自定义知识目录前，先备份并核对[自定义知识目录升级说明](packages/semantic-core/schema/README.md#自定义知识目录升级)。
 
 ## 开发入口
 

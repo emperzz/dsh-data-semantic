@@ -173,7 +173,9 @@ export class CatalogCore {
     }
 
     this.withCatalogWrite(() => {
-      const matches = scanDocuments(this.root, kind, this.bundle).byId.get(id) ?? [];
+      const scan = scanDocuments(this.root, kind, this.bundle);
+      if (kind === "change") this.requireReadable(kind, scan);
+      const matches = scan.byId.get(id) ?? [];
       if (matches.length > (operation === "create" ? 0 : 1)) throw this.duplicate(kind, id, matches);
       const existing = matches[0];
       if (operation === "replace" && !existing) {
@@ -190,8 +192,7 @@ export class CatalogCore {
         throw storageError(kind, existing?.source ?? directory, "ASSET_CREATION_WORKFLOW_REQUIRED",
           "Use the asset creation proposal and review workflow to write this record");
       }
-      if (kind === "change" && [snapshot, existing?.document].some((record) => record &&
-          (record.import_fields !== undefined || record.workflow === "asset-dependency-import"))) {
+      if (kind === "change" && [snapshot, existing?.document].some((record) => record?.workflow === "asset-dependency-import")) {
         throw storageError(kind, existing?.source ?? directory, "ASSET_IMPORT_WORKFLOW_REQUIRED",
           "Use the asset dependency import proposal and review workflow to write this record");
       }

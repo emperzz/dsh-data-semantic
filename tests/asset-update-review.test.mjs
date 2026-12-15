@@ -349,17 +349,17 @@ test("invalid candidates and generic writes cannot change an asset or an audit",
   const pending = submit(store);
   const applied = store.approveAssetUpdate(pending.id, reviewer);
   const before = readFileSync(changePath(applied.id));
-  const legacy = { ...applied, id: editId };
-  delete legacy.proposal_base;
-  assert.throws(() => store.create("change", legacy), hasCode("ASSET_UPDATE_WORKFLOW_REQUIRED"));
-  assert.throws(() => store.replace("change", applied.id, { ...legacy, id: applied.id, document: { type: "domain", id: "other" } }),
-    hasCode("ASSET_UPDATE_WORKFLOW_REQUIRED"));
+  const copy = { ...applied, id: editId };
+  assert.equal(validateCandidate("change", { ...copy, proposal_base: undefined }).ok, false);
+  assert.throws(() => store.create("change", copy), hasCode("ASSET_UPDATE_WORKFLOW_REQUIRED"));
+  assert.throws(() => store.replace("change", applied.id, { ...applied, proposal_base: undefined,
+    document: { type: "domain", id: "other" } }), hasCode("ASSET_UPDATE_WORKFLOW_REQUIRED"));
   assert.deepEqual(readFileSync(changePath(applied.id)), before);
   const missingBefore = { ...applied, apply: { at: applied.apply.at, after: applied.apply.after } };
   assert.equal(validateCandidate("change", missingBefore).ok, false);
   const changedEdit = store.editAsset({ ...edit, before: applied.apply.after });
   assert.equal(validateCandidate("change", { ...changedEdit, apply: { ...changedEdit.apply, before: { id: asset.id } } }).ok, false);
-  assert.throws(() => store.replace("change", changedEdit.id, { ...legacy, id: changedEdit.id }), hasCode("ASSET_UPDATE_WORKFLOW_REQUIRED"));
+  assert.throws(() => store.replace("change", changedEdit.id, copy), hasCode("ASSET_UPDATE_WORKFLOW_REQUIRED"));
 });
 
 function interrupt(root, action, id, stage, payload = action === "approve" ? reviewer : edit) {
@@ -490,7 +490,7 @@ test("a divergent asset blocks recovery and preserves the original intent", (t) 
   assert.deepEqual(store.get("asset", asset.id), humanAsset);
 });
 
-test("approval and recovery recheck the open proposal before granting settled-history compatibility", (t) => {
+test("approval, rejection and recovery cannot settle unknown proposal keys", (t) => {
   const { root, store, path, changePath } = catalog(t);
   const pending = submit(store);
   const badProposal = { ...pending.proposal, owner: null };
@@ -511,6 +511,30 @@ test("approval and recovery recheck the open proposal before granting settled-hi
   }
 
   writeFileSync(file, stringify({ ...pending, proposal: badProposal }));
-  assert.equal(store.rejectAssetUpdate(pending.id, reviewer).status, "rejected");
-  assert.equal(validateCatalog(root).ok, true);
+  assert.throws(() => store.rejectAssetUpdate(pending.id, reviewer), hasCode("CHANGE_PROPOSAL_UNKNOWN_FIELD", "/proposal/owner"));
+  assert.equal(store.getAssetUpdate(pending.id).status, "pending");
+});
+
+test("manual edits and ordinary approvals must change the published snapshot, including after a restart", (t) => {
+  const { root, store, changePath } = catalog(t);
+  const pending = submit(store, { description: asset.description });
+  const review = { ...reviewer, at: pending.created_at, outcome: "approved" };
+  assert.throws(() => store.approveAssetUpdate(pending.id, reviewer), hasCode("ASSET_UPDATE_NO_CHANGE"));
+  const manual = { schema_version: "1.0", id: pending.id, document: pending.document, proposer: edit.by, origin: "human",
+    workflow: "asset-edit", operation: "update", created_at: pending.created_at };
+  const reopened = new KnowledgeStore(root);
+  const path = changePath(pending.id);
+  for (const [entry, code, resume] of [
+    [{ ...pending, review }, "ASSET_UPDATE_SNAPSHOT_MISMATCH", () => reopened.approveAssetUpdate(pending.id, reviewer)],
+    [manual, "ASSET_EDIT_SNAPSHOT_MISMATCH", () => reopened.resumeAssetEdit(manual.id)],
+  ]) {
+    for (const status of ["applying", "applied"]) {
+      const record = { ...entry, status, apply: { at: review.at, before: asset, after: asset } };
+      const text = stringify(record, { aliasDuplicateObjects: false });
+      writeFileSync(path, text);
+      assert.ok(validateCatalog(root).diagnostics.some((issue) => issue.code === code));
+      if (status === "applying") assert.throws(resume, hasCode(code));
+      assert.equal(readFileSync(path, "utf8"), text);
+    }
+  }
 });

@@ -1417,7 +1417,7 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
     otherBatch = (await settle(jobs.create(extra.previewId, crypto.randomUUID()))).batchId;
     const original = jobs.batchPath(batchId);
     for (const strategy of ['A', 'B']) {
-      const choice = strategy === 'B' ? { strategy, previewId: (await jobs.previewDescriptions(batchId, original)).previewId } : { strategy };
+      const choice = strategy === 'B' ? { strategy, previewId: (await jobs.previewDescriptions(batchId, original, strategy)).previewId } : { strategy };
       const ready = await settle(await jobs.addExecution(batchId, crypto.randomUUID(), () => ({ original, plan: readPlan(original) }), choice));
       if (strategy === 'A') a = ready.executionId;
       const running = jobs.change('start', ready.executionId, ready.revision, crypto.randomUUID());
@@ -1846,7 +1846,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
       batches.push(batch);
       await writeFile(join(csv, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,sample value,' + batches.length + ',');
       for (const strategy of batches.length === 2 ? ['A'] : ['B', 'A']) {
-        const choice = strategy === 'A' ? { strategy } : { strategy, previewId: (await jobs.previewDescriptions(batchId, original)).previewId };
+        const choice = strategy === 'A' ? { strategy } : { strategy, previewId: (await jobs.previewDescriptions(batchId, original, strategy)).previewId };
         const ready = await done(await jobs.addExecution(batchId, crypto.randomUUID(), () => ({ original, plan }), choice));
         batch[strategy] = ready.executionId;
         await done(jobs.change('start', ready.executionId, ready.revision, crypto.randomUUID()));

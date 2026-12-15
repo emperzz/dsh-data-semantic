@@ -5,6 +5,8 @@
 > 结论性质：本文记录阶段 1 基线的审查。后续实施见[契约版本收窄归档](../openspec/changes/archive/2026-12-01-narrow-contracts-to-current-version/proposal.md)。下文源码行号、样例数量和放行实验均对应变更前基线。
 > Myceloom 的绝对路径来自原审查设备。本机复核使用 `E:\GitRepo\myceloom`，两处均以提交 `d0d83464a1377380dc2c533cbbbd7dbf6e4b2a91` 为准。
 
+> 后续决定已取代第 4.3 节对结算记录豁免的建议。更新提案在各状态下的要求见[现行目录校验规格](../openspec/specs/knowledge-contract-validation/spec.md)，改名条件见[维护规格](../openspec/specs/reference-safe-delete-and-rename/spec.md)。
+>
 > 阶段 3B 后已重新核对旧宿主字段和会话来源。现行契约已移除三个旧字段，并保留可选的 `dsh_session_id`。[自定义目录迁移](../packages/semantic-core/schema/README.md#自定义知识目录升级)
 
 ---

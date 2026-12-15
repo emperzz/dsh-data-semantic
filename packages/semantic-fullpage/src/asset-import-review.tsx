@@ -1,5 +1,5 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { AssetImportPreview, ChangeRecord } from 'dsh-semantic-core';
+import type { AssetImportPreview, AssetImportRecord, ChangeRecord } from 'dsh-semantic-core';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { asString } from '../../semantic-core/src/document.ts';
 import { ReviewComparison } from '../../semantic-plugin/src/review-comparison.tsx';
@@ -43,18 +43,17 @@ export function AssetImportDetails({ id, revision, saving, setSaving, onRefresh,
   const preview = editing && editedPreview ? editedPreview : detail.data;
   const { record, diagnostics, dependencies, members } = preview;
   const asset = preview.plan?.asset ?? record.apply?.after ?? record.proposal;
-  const fields = preview.plan?.fields ?? record.apply?.fields_after ?? record.import_fields ?? [];
-  const metrics = preview.plan?.metrics ?? record.apply?.metrics_after ?? record.import_metrics ?? [];
+  const fields = preview.plan?.fields ?? record.apply?.fields_after ?? record.import_fields;
+  const metrics = preview.plan?.metrics ?? record.apply?.metrics_after ?? record.import_metrics;
   const planVisible = !editing || preview.plan !== undefined;
   const showOriginal = editing || record.review?.outcome === 'approved_with_edits';
   const source = record.dsh_session_id;
-  const legacy = record.workflow !== 'asset-dependency-import';
   const failure = reviewFeedback(error);
   const changedDependencies = dependencies.filter(dependencyChanged);
-  const grain = asString(asset?.grain);
-  const grainColumns = Array.isArray(asset?.grain_columns)
+  const grain = asString(asset.grain);
+  const grainColumns = Array.isArray(asset.grain_columns)
     ? asset.grain_columns.filter(Array.isArray).map((group) => group.join('、')) : [];
-  const assetSnapshot = asset && <details className="sw-snapshots">
+  const assetSnapshot = <details className="sw-snapshots">
     <summary>完整资产定义</summary>
     <ProposalDocument title={record.apply ? '资产结算快照' : '资产候选'} value={asset} />
   </details>;
@@ -114,98 +113,92 @@ export function AssetImportDetails({ id, revision, saving, setSaving, onRefresh,
       </div>
       <code>{record.id}</code>
     </section>
-    {legacy ? <>
-      {assetSnapshot}
-      {fields.map((field) => <ProposalDocument key={asString(field.id)} title={asString(field.name)} value={field} />)}
-      {metrics.map((metric) => <ProposalDocument key={metric.id} title={metric.name} value={{ ...metric }} />)}
-    </> : <>
-      {(record.evidence?.length || source) ? <section className="sw-review-source" aria-label="提案来源">
-        {record.evidence?.length ? <div>
-          <h4>证据</h4>
-          <ul className="sw-review-list">{record.evidence.map(({ source, locator, detail }, index) => <li key={index} className="sw-review-text">
-            <strong>{source}</strong>{locator && <> · <code>{locator}</code></>}
-            {detail && <div>{detail}</div>}
-          </li>)}</ul>
-        </div> : null}
-        {source && <div>
-          <h4>来源会话</h4>
-          <p className="sw-review-text"><code>{source}</code></p>
-          <button className="sw-change-link" type="button" disabled={saving} onClick={() => setMissingSession(!onOpenSourceSession(source))}>
-            打开来源会话
-          </button>
-          {missingSession && <p role="status">当前 DSH 无法打开这条来源会话。</p>}
+    <section className="sw-review-source" aria-label="提案来源">
+      {record.evidence?.length ? <div>
+        <h4>证据</h4>
+        <ul className="sw-review-list">{record.evidence.map(({ source, locator, detail }, index) => <li key={index} className="sw-review-text">
+          <strong>{source}</strong>{locator && <> · <code>{locator}</code></>}
+          {detail && <div>{detail}</div>}
+        </li>)}</ul>
+      </div> : null}
+      <div>
+        <h4>来源会话</h4>
+        <p className="sw-review-text"><code>{source}</code></p>
+        <button className="sw-change-link" type="button" disabled={saving} onClick={() => setMissingSession(!onOpenSourceSession(source))}>
+          打开来源会话
+        </button>
+        {missingSession && <p role="status">当前 DSH 无法打开这条来源会话。</p>}
+      </div>
+    </section>
+
+    {showOriginal && <OriginalImport record={record} />}
+    {editing && draft ? <>
+      <ImportEditor draft={draft} onChange={edit} revision={revision} disabled={saving || previewing} />
+      <div className="sw-review-actions">
+        <Button type="button" variant="primary" disabled={saving || previewing} onClick={() => void previewEdits()}>
+          {previewing ? '正在预览…' : '预览修正方案'}
+        </Button>
+        <Button type="button" variant="outline" disabled={saving || previewing} onClick={() => edit()}>取消编辑</Button>
+      </div>
+    </> : record.status === 'pending' && <div className="sw-review-actions">
+      <Button type="button" variant="outline" disabled={saving || detail.refreshing}
+        onClick={() => edit({ asset: record.proposal, fields: record.import_fields,
+          metrics: record.import_metrics.map((metric) => ({ ...metric })) })}>编辑联合包</Button>
+    </div>}
+    {showOriginal && planVisible && (preview.plan || record.apply) && <ImportDifferences
+      record={record} plan={{ asset, fields, metrics: metrics.map((metric) => ({ ...metric })) }} />}
+
+    <div className="sw-review-comparison">
+      <div className="sw-review-grid">
+        {planVisible && <div className="sw-review-inspector sw-asset-import">
+          <section aria-label="目标资产">
+            <h4>目标资产</h4>
+            <p className="sw-review-text">
+              {asString(asset.display_name) && <><strong>{asString(asset.display_name)}</strong>{' '}</>}
+              <code>{record.document.id}</code>
+            </p>
+            <p className="sw-review-text sw-review-subdued">
+              粒度 {[grain, ...grainColumns].filter(Boolean).join(' · ') || '未登记粒度'}
+            </p>
+            {assetSnapshot}
+          </section>
+          <NewMembers type="field" documents={fields} />
+          <NewMembers type="metric" documents={metrics.map((metric) => ({ ...metric }))} />
+          {Boolean(preview.removed?.length) && <section aria-label="移出的草稿">
+            <h4>移出的草稿</h4>
+            <ul className="sw-asset-import-list">{preview.removed?.map(({ type, id, name }) =>
+              <li key={`${type}:${id}`}>{typeLabels[type]} <strong>{name}</strong> <code>{id}</code></li>)}</ul>
+          </section>}
         </div>}
-      </section> : null}
-
-      {showOriginal && <OriginalImport record={record} />}
-      {editing && draft ? <>
-        <ImportEditor draft={draft} onChange={edit} revision={revision} disabled={saving || previewing} />
-        <div className="sw-review-actions">
-          <Button type="button" variant="primary" disabled={saving || previewing} onClick={() => void previewEdits()}>
-            {previewing ? '正在预览…' : '预览修正方案'}
-          </Button>
-          <Button type="button" variant="outline" disabled={saving || previewing} onClick={() => edit()}>取消编辑</Button>
-        </div>
-      </> : record.status === 'pending' && record.proposal && <div className="sw-review-actions">
-        <Button type="button" variant="outline" disabled={saving || detail.refreshing}
-          onClick={() => edit({ asset: record.proposal!, fields: record.import_fields ?? [],
-            metrics: (record.import_metrics ?? []).map((metric) => ({ ...metric })) })}>编辑联合包</Button>
-      </div>}
-      {showOriginal && planVisible && asset && record.proposal && (preview.plan || record.apply) && <ImportDifferences
-        record={record} plan={{ asset, fields, metrics: metrics.map((metric) => ({ ...metric })) }} />}
-
-      <div className="sw-review-comparison">
-        <div className="sw-review-grid">
-          {planVisible && <div className="sw-review-inspector sw-asset-import">
-            <section aria-label="目标资产">
-              <h4>目标资产</h4>
-              <p className="sw-review-text">
-                {asString(asset?.display_name) && <><strong>{asString(asset?.display_name)}</strong>{' '}</>}
-                <code>{record.document.id}</code>
-              </p>
-              <p className="sw-review-text sw-review-subdued">
-                粒度 {[grain, ...grainColumns].filter(Boolean).join(' · ') || '未登记粒度'}
-              </p>
-              {assetSnapshot}
-            </section>
-            <NewMembers type="field" documents={fields} />
-            <NewMembers type="metric" documents={metrics.map((metric) => ({ ...metric }))} />
-            {Boolean(preview.removed?.length) && <section aria-label="移出的草稿">
-              <h4>移出的草稿</h4>
-              <ul className="sw-asset-import-list">{preview.removed?.map(({ type, id, name }) =>
-                <li key={`${type}:${id}`}>{typeLabels[type]} <strong>{name}</strong> <code>{id}</code></li>)}</ul>
-            </section>}
-          </div>}
-          <div className="sw-review-inspector sw-asset-import">
-            {planVisible && <section aria-label="复用的依赖">
-              <h4>复用的依赖</h4>
-              {dependencies.length ? <DependencyList dependencies={dependencies} showFingerprints={!preview.confirmation}
-                edited={showOriginal} />
-                : <p className="sw-review-text sw-review-subdued">该包没有复用已有定义。</p>}
-            </section>}
-            {(!editing || editedPreview) && diagnostics.length > 0 ? <ImportDiagnostics
-              message={record.status === 'applying' ? '结算遇到冲突。' : '当前包无法批准。'} diagnostics={diagnostics} />
-              : failure && <ImportDiagnostics message={failure.diagnostics.length ? '无法保存审阅。' : failure.message} diagnostics={failure.diagnostics} />}
-            {planVisible && (record.status === 'pending' || record.status === 'applying') && <ImportDecision key={`${record.status}:${editing}`}
-              preview={preview} changedDependencies={changedDependencies} saving={saving}
-              edited={editing} unavailable={Boolean(detail.refreshing || detail.error || previewing)}
-              onRefresh={editing ? () => void previewEdits() : onRefresh} onDecide={decide} />}
-            {members.length > 0 && <section aria-label="成员结算">
-              <h4>成员结算</h4>
-              <ul className="sw-asset-import-list">{members.map(({ type, id, status, path }) => {
-                const name = type === 'asset' ? asString(asset?.display_name)
-                  : asString((type === 'field' ? fields : metrics).find((member) => member.id === id)?.name);
-                return <li key={`${type}:${id}`}>
-                  <p className="sw-review-text">{typeLabels[type]} <strong>{name || id}</strong>
-                    {' '}<span className="sw-status" data-status={memberTone[status]}>{memberStatus[status]}</span></p>
-                  <code className="sw-review-subdued">{path}</code>
-                </li>;
-              })}</ul>
-            </section>}
-          </div>
+        <div className="sw-review-inspector sw-asset-import">
+          {planVisible && <section aria-label="复用的依赖">
+            <h4>复用的依赖</h4>
+            {dependencies.length ? <DependencyList dependencies={dependencies} showFingerprints={!preview.confirmation}
+              edited={showOriginal} />
+              : <p className="sw-review-text sw-review-subdued">该包没有复用已有定义。</p>}
+          </section>}
+          {(!editing || editedPreview) && diagnostics.length > 0 ? <ImportDiagnostics
+            message={record.status === 'applying' ? '结算遇到冲突。' : '当前包无法批准。'} diagnostics={diagnostics} />
+            : failure && <ImportDiagnostics message={failure.diagnostics.length ? '无法保存审阅。' : failure.message} diagnostics={failure.diagnostics} />}
+          {planVisible && (record.status === 'pending' || record.status === 'applying') && <ImportDecision key={`${record.status}:${editing}`}
+            preview={preview} changedDependencies={changedDependencies} saving={saving}
+            edited={editing} unavailable={Boolean(detail.refreshing || detail.error || previewing)}
+            onRefresh={editing ? () => void previewEdits() : onRefresh} onDecide={decide} />}
+          {members.length > 0 && <section aria-label="成员结算">
+            <h4>成员结算</h4>
+            <ul className="sw-asset-import-list">{members.map(({ type, id, status, path }) => {
+              const name = type === 'asset' ? asString(asset.display_name)
+                : asString((type === 'field' ? fields : metrics).find((member) => member.id === id)?.name);
+              return <li key={`${type}:${id}`}>
+                <p className="sw-review-text">{typeLabels[type]} <strong>{name || id}</strong>
+                  {' '}<span className="sw-status" data-status={memberTone[status]}>{memberStatus[status]}</span></p>
+                <code className="sw-review-subdued">{path}</code>
+              </li>;
+            })}</ul>
+          </section>}
         </div>
       </div>
-    </>}
+    </div>
   </>;
 }
 
@@ -240,21 +233,21 @@ function ImportEditor({ draft, onChange, revision, disabled }: {
   </fieldset>;
 }
 
-function OriginalImport({ record }: { record: ChangeRecord }) {
+function OriginalImport({ record }: { record: AssetImportRecord }) {
   return <details className="sw-snapshots">
     <summary>原始提交</summary>
-    {record.proposal && <ProposalDocument title="原始资产" value={record.proposal} />}
-    {record.import_fields?.map((field) => <ProposalDocument key={asString(field.id)} title={`原始字段 · ${asString(field.name)}`} value={field} />)}
-    {record.import_metrics?.map((metric) => <ProposalDocument key={metric.id} title={`原始指标 · ${metric.name}`} value={{ ...metric }} />)}
+    <ProposalDocument title="原始资产" value={record.proposal} />
+    {record.import_fields.map((field) => <ProposalDocument key={asString(field.id)} title={`原始字段 · ${asString(field.name)}`} value={field} />)}
+    {record.import_metrics.map((metric) => <ProposalDocument key={metric.id} title={`原始指标 · ${metric.name}`} value={{ ...metric }} />)}
   </details>;
 }
 
-function ImportDifferences({ record, plan }: { record: ChangeRecord; plan: ImportDraft }) {
+function ImportDifferences({ record, plan }: { record: AssetImportRecord; plan: ImportDraft }) {
   const changes = [
     { type: 'asset' as const, before: record.proposal, after: plan.asset, name: record.document.id },
-    ...plan.fields.map((after) => ({ type: 'field' as const, before: record.import_fields?.find(({ id }) => id === after.id),
+    ...plan.fields.map((after) => ({ type: 'field' as const, before: record.import_fields.find(({ id }) => id === after.id),
       after, name: asString(after.name) })),
-    ...plan.metrics.map((after) => ({ type: 'metric' as const, before: record.import_metrics?.find(({ id }) => id === after.id),
+    ...plan.metrics.map((after) => ({ type: 'metric' as const, before: record.import_metrics.find(({ id }) => id === after.id),
       after, name: asString(after.name) })),
   ].filter(({ before, after }) => !sameValue(before, after));
   if (!changes.length) return null;

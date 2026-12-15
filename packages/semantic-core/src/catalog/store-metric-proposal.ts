@@ -9,7 +9,7 @@ import {
   type MetricProposalInput,
   type MetricProposalRecord,
 } from "../changes/metric-proposal.ts";
-import type { ChangeRecord, ChangeReview } from "../changes/types.ts";
+import type { ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import type { CatalogEntry } from "./scan.ts";
@@ -138,7 +138,6 @@ export class MetricProposalStore {
 
   applyMetricProposal(entry: CatalogEntry, record: MetricProposalRecord, review: ChangeReview): MetricProposalRecord {
     const candidate = metricProposalCandidate(record);
-    this.checkAutomaticUpdate(entry, record, review, candidate);
     return this.#publishMetricApproval(entry, {
       ...record, status: "applying", review,
       apply: {
@@ -146,12 +145,6 @@ export class MetricProposalStore {
         ...(record.operation === "update" ? { before: record.proposal_base } : {}),
       },
     });
-  }
-
-  checkAutomaticUpdate(entry: CatalogEntry, record: ChangeRecord, review: ChangeReview, candidate: JsonObject): void {
-    if (review.automatic && record.operation === "update" && isDeepStrictEqual(candidate, record.proposal_base)) {
-      throw storageError("change", entry.source, "AUTO_REVIEW_NO_CHANGE", "提案没有实际修改，仍可人工审阅。");
-    }
   }
 
   #publishMetricApproval(entry: CatalogEntry, applying: MetricProposalRecord): MetricProposalRecord {

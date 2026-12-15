@@ -1004,14 +1004,10 @@ test('two asset creations from a real DSH session can be reviewed in full-page a
     await page.goto((await restarted.ready).href, { waitUntil: 'commit' });
     await page.getByRole('button', { name: '收起会话', exact: true }).click();
     await detail.getByText('暂缓登记', { exact: true }).waitFor();
-    // Upgrade a browser that stored an asset approval page and proposal.
-    const legacy = store.listAssetCreations().find(({ document }) => document.id === accepted.asset.id);
-    await page.evaluate((id) => {
-      sessionStorage.setItem('semantic-workbench:tab', 'reviews');
-      sessionStorage.setItem('semantic-workbench:asset-proposal', `asset:${id}`);
-      sessionStorage.removeItem('semantic-workbench:change');
-      sessionStorage.removeItem('semantic-workbench:change-type');
-    }, legacy.id);
+    await backToChanges(changes);
+    await changes.getByLabel('文档类型').selectOption('asset');
+    await openDetail(accepted.asset.id);
+    await detail.getByText('DDL 已核对', { exact: true }).waitFor();
     await page.reload();
     await detail.getByText('已批准', { exact: true }).waitFor();
     await detail.getByText('DDL 已核对', { exact: true }).waitFor();
@@ -1195,14 +1191,10 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     await page.goto((await restarted.ready).href);
     await page.getByRole('button', { name: '收起会话', exact: true }).click();
     await detail.getByText(firstReview.note, { exact: true }).waitFor();
-    const legacy = store.listMetricProposals().find(({ document }) => document.id === baseline.id);
-    await page.evaluate((id) => {
-      sessionStorage.setItem('semantic-workbench:tab', 'metrics');
-      sessionStorage.setItem('semantic-workbench:proposal:metric', id);
-      sessionStorage.removeItem('semantic-workbench:change');
-      sessionStorage.removeItem('semantic-workbench:change-type');
-      sessionStorage.removeItem('semantic-workbench:change-status');
-    }, legacy.id);
+    await backToChanges(panel);
+    await panel.getByLabel('记录状态').selectOption('all');
+    await openDetail(baseline.id);
+    await detail.getByText('已核对订单口径', { exact: true }).waitFor();
     await page.reload();
     await detail.getByText('已核对订单口径', { exact: true }).waitFor();
     await backToChanges(panel);

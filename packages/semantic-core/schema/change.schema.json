@@ -311,7 +311,8 @@
         "then": {
           "properties": {
             "document": { "type": "object", "properties": { "type": { "const": "asset" } } },
-            "maintenance": { "type": "object", "required": ["target_file"], "properties": { "target_file": {} } }
+            "maintenance": { "type": "object", "required": ["target_file"], "properties": { "target_file": {} } },
+            "apply": { "$ref": "#/$defs/AssetUpdateSnapshots" }
           }
         },
         "else": { "properties": { "maintenance": { "type": "object", "not": { "required": ["target_file"] } } } }
@@ -389,11 +390,14 @@
     },
     {
       "if": {
-        "required": ["proposal_base"],
-        "properties": { "document": { "type": "object", "properties": { "type": { "const": "asset" } } } }
+        "properties": {
+          "document": { "type": "object", "properties": { "type": { "const": "asset" } } },
+          "operation": { "const": "update" }
+        },
+        "not": { "required": ["workflow"] }
       },
       "then": {
-        "required": ["dsh_session_id"],
+        "required": ["proposal_base", "dsh_session_id"],
         "properties": {
           "proposal_base": { "$ref": "https://myceloom.local/schema/data-asset.schema.json" },
           "proposal": {
@@ -583,24 +587,13 @@
     {
       "if": { "required": ["column_patch"] },
       "then": {
-        "required": ["operation", "proposal"],
+        "required": ["proposal_base", "proposal"],
         "properties": {
-          "operation": { "const": "update" },
-          "origin": { "const": "agent" },
           "document": { "type": "object", "properties": { "type": { "const": "asset" } } },
           "proposal": {
-            "type": "object",
-            "required": ["columns"],
+            "type": "object", "required": ["columns"], "additionalProperties": false,
             "properties": { "columns": { "type": "array" } }
           }
-        }
-      }
-    },
-    {
-      "if": { "required": ["column_patch", "proposal_base"] },
-      "then": {
-        "properties": {
-          "proposal": { "type": "object", "additionalProperties": false, "properties": { "columns": { "type": "array" } } }
         }
       }
     },
@@ -609,6 +602,9 @@
       "then": {
         "required": ["proposal", "dsh_session_id", "rationale", "import_fields", "import_metrics", "import_dependencies"],
         "properties": {
+          "document": { "type": "object", "properties": { "type": { "const": "asset" } } },
+          "operation": { "const": "create" },
+          "origin": { "const": "agent" },
           "status": { "enum": ["pending", "applying", "applied", "rejected"] },
           "dsh_session_id": { "type": "string", "pattern": "\\S" },
           "rationale": { "type": "string", "pattern": "\\S" },
@@ -623,7 +619,7 @@
           },
           "apply": {
             "type": "object",
-            "required": ["import_targets"],
+            "required": ["fields_after", "metrics_after", "import_dependencies", "import_targets"],
             "not": { "required": ["before"] },
             "properties": { "after": { "$ref": "https://myceloom.local/schema/data-asset.schema.json" } }
           }
@@ -635,42 +631,13 @@
           "apply": { "type": "object", "properties": { "import_targets": { "type": "array", "minItems": 2 } } }
         } }
       },
-      "else": { "properties": { "apply": { "type": "object", "not": { "required": ["import_targets"] } } } }
-    },
-    {
-      "if": {
-        "anyOf": [
-          { "required": ["import_fields"] },
-          { "required": ["apply"], "properties": { "apply": { "type": "object", "required": ["fields_after"], "properties": { "fields_after": {} } } } }
-        ]
-      },
-      "then": {
-        "required": ["import_fields", "operation"],
+      "else": {
         "properties": {
-          "operation": { "const": "create" },
-          "origin": { "const": "agent" },
-          "document": { "type": "object", "properties": { "type": { "const": "asset" } } },
-          "apply": { "type": "object", "required": ["fields_after"], "properties": { "fields_after": {} } }
-        }
-      }
-    },
-    {
-      "if": {
-        "anyOf": [
-          { "required": ["import_metrics"] },
-          { "required": ["import_dependencies"] },
-          {
-            "required": ["apply"],
-            "properties": { "apply": { "type": "object", "anyOf": [
-              { "required": ["metrics_after"] }, { "required": ["import_dependencies"] }
-            ] } }
+          "import_fields": false, "import_metrics": false, "import_dependencies": false,
+          "apply": {
+            "type": "object",
+            "properties": { "fields_after": false, "metrics_after": false, "import_dependencies": false, "import_targets": false }
           }
-        ]
-      },
-      "then": {
-        "required": ["import_fields", "import_dependencies"],
-        "properties": {
-          "apply": { "type": "object", "required": ["metrics_after", "import_dependencies"] }
         }
       }
     },

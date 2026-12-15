@@ -1,7 +1,7 @@
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client';
 import type { InjectFace, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import { useState } from 'react';
-import { readSelection, useSelection } from '../../semantic-plugin/src/browser-state.ts';
+import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
 import type { ChangeSelection, KnowledgeObjectKind } from '../../semantic-plugin/src/review-api.ts';
 import type { AskAboutObject } from './assistant-object-context.ts';
 import { AssistantObjectActions } from './ask-assistant.tsx';
@@ -29,24 +29,18 @@ export type WorkbenchControls = {
 export function WorkbenchPanel({ startProposal, openConversation, openSourceSession, openEvaluationReplay, askAboutObject,
   usePanelInfo, SessionProvider, renderSlot }: PropsRuntime<'main'> & InjectFace<WorkbenchControls> & PropsRenderSlots<typeof replaySlot>) {
   const [savedTab, saveTab] = useSelection('tab');
-  const legacyType = savedTab === 'reviews' ? 'asset' : savedTab === 'metrics' ? 'metric' : 'all';
-  const tab: Tab = legacyType !== 'all' ? 'changes' : Object.hasOwn(tabs, savedTab) ? savedTab as Tab : 'assets';
+  const tab: Tab = Object.hasOwn(tabs, savedTab) ? savedTab as Tab : 'assets';
   const [visited, setVisited] = useState(() => new Set<Tab>([tab]));
   const [asset, selectAsset] = useSelection('asset');
   const [assetRevision, setAssetRevision] = useState(0);
   const [assetRequest, requestAssetInspector] = useState(0);
   const [objectRevision, setObjectRevision] = useState(0);
-  const legacyMetric = legacyType === 'metric' && readSelection('proposal:metric');
-  const legacyRecord = legacyType === 'asset' ? readSelection('asset-proposal') : legacyMetric ? `metric:${legacyMetric}` : '';
-  const [change, selectChange] = useSelection('change', legacyRecord);
-  const [type, setType] = useSelection('change-type', legacyType);
+  const [change, selectChange] = useSelection('change');
+  const [type, setType] = useSelection('change-type', 'all');
   const [status, setStatus] = useSelection('change-status', 'all');
   const active = usePanelInfo(({ activePanelId }) => activePanelId === workbenchPanelId);
 
   function pick(next: Tab) {
-    // Persist the migrated state before replacing a legacy tab name.
-    selectChange(change);
-    setType(type);
     saveTab(next);
     setVisited((previous) => previous.has(next) ? previous : new Set([...previous, next]));
   }

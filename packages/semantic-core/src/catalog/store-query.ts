@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { basename } from "node:path";
 import { isAssetCreation, type AssetCreationRecord } from "../changes/asset-creation.ts";
-import { isAppliedAssetMetricImport } from "../changes/asset-import.ts";
+import { isAssetImport } from "../changes/asset-import.ts";
 import {
   assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal,
   type AssetEditRecord, type AssetUpdateRecord,
@@ -47,7 +47,7 @@ function requireQuery(query: string) {
 
 function isWorkbenchChange(record: ChangeRecord) {
   return isAssetCreation(record) || isAssetUpdateProposal(record) || isMetricProposal(record) || isAssetEdit(record) ||
-    isKnowledgeProposal(record) || isKnowledgeEdit(record) || record.import_fields !== undefined || isMaintenanceRecord(record) ||
+    isKnowledgeProposal(record) || isKnowledgeEdit(record) || isAssetImport(record) || isMaintenanceRecord(record) ||
     isLineageAttachment(record);
 }
 
@@ -240,7 +240,7 @@ export class KnowledgeQueryStore {
         const plan = this.#deps.updates.assetUpdatePlan(entry, change, undefined, undefined, baseline);
         candidate = plan.candidate ?? candidate;
         diagnostics = plan.diagnostics;
-      } else if (change.import_fields !== undefined) {
+      } else if (isAssetImport(change)) {
         diagnostics = this.#deps.imports.assetImportDetail(entry, change).diagnostics;
       } else if (isLineageAttachment(change)) {
         diagnostics = this.#deps.lineage.lineageDetail(entry, change).diagnostics;
@@ -296,16 +296,16 @@ export class KnowledgeQueryStore {
     if (!entry) return undefined;
     const record = asChange(entry);
     return isMaintenanceRecord(record) || isAssetEdit(record) || isKnowledgeEdit(record) ||
-      isAppliedAssetMetricImport(record) ? record : undefined;
+      (isAssetImport(record) && record.status === "applied" && record.apply?.metrics_after?.length) ? record : undefined;
   }
 
   listDocumentHistory(kind: ChangeDocumentType, id: string): ChangeRecord[] {
     const entries = this.#core.read("change").entries;
-    const edges = validHistoryEdges(entries, this.#core.bundle);
+    const edges = validHistoryEdges(entries);
     const deletions = validHistoryDeletions(entries, this.#core.bundle);
     return entries.map(asChange).filter((record) => {
       if (!isWorkbenchChange(record)) return false;
-      if (record.status === "applied" && record.import_fields !== undefined) {
+      if (record.status === "applied" && isAssetImport(record)) {
         if (kind === "field") return Boolean(record.apply?.fields_after?.some((field) => field.id === id));
         if (kind === "metric") return Boolean(record.apply?.metrics_after?.some((metric) => metric.id === id));
       }

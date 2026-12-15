@@ -10,7 +10,7 @@ import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
 import type {} from '@deepseek-ai/dsh-session-persistence';
 import type {} from '@deepseek-ai/dsh-workspace';
 import {
-  assetUpdateCandidate, generateUlid, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, KnowledgeStore,
+  assetUpdateCandidate, generateUlid, isAssetImport, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, KnowledgeStore,
   KnowledgeStorageError, loadSchemaBundle, metricProposalCandidate, SQLiteSources, type ChangeRecord, type KnowledgeProposalKind,
   type AssetImportPreview, type AssetUpdateDiagnostic, type MaintenanceRequest,
 } from 'dsh-semantic-core';
@@ -315,7 +315,7 @@ function assetHistory(store: KnowledgeStore, id: string): AssetHistoryEntry[] {
     id: record.id,
     kind: record.workflow === 'lineage-attachment' ? 'lineage-attachment'
       : record.workflow === 'document-maintenance' ? 'document-maintenance'
-      : record.import_fields !== undefined ? 'asset-import'
+      : isAssetImport(record) ? 'asset-import'
         : record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
     ...(record.workflow === 'asset-edit' && record.operation === 'create' ? { operation: 'create' } as const : {}),
     ...(record.workflow === 'document-maintenance' ? { operation: record.operation } : {}),
@@ -362,7 +362,7 @@ function changeSummary(record: ChangeRecord): WorkbenchChangeSummary {
     : record.workflow === 'knowledge-edit' ? 'knowledge-edit'
     : document.type !== 'asset' ? document.type
       : record.workflow === 'asset-edit' ? 'asset-edit'
-        : record.import_fields !== undefined ? 'asset-import' : operation === 'create' ? 'asset' : 'asset-update';
+        : isAssetImport(record) ? 'asset-import' : operation === 'create' ? 'asset' : 'asset-update';
   const memberTypes: WorkbenchChangeSummary['memberTypes'] = kind === 'asset-import' ? [
     ...((record.apply?.fields_after ?? record.import_fields)?.length ? ['field' as const] : []),
     ...((record.apply?.metrics_after ?? record.import_metrics)?.length ? ['metric' as const] : []),

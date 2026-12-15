@@ -47,7 +47,7 @@ test("project change records allow optional DSH provenance and reject old host k
   }
   rmSync(path);
   for (const [key, value] of Object.entries({ thread: change.id, tool_call_id: "call", tool_item_index: 0 })) {
-    const record = { ...change, import_fields: [], [key]: value };
+    const record = { ...change, [key]: value };
     assert.equal(validateCandidate("change", record).ok, false, key);
     assert.throws(() => store.create("change", record), (error) =>
       error.diagnostics?.some(({ path }) => path === "/" + key));

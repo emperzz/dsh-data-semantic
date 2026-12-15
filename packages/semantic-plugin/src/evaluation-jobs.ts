@@ -3,7 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { executionIssue, planDigest, type readPlan, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
-import { isStrategy, nativeStrategy, needsDescriptions, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
+import { isStrategy, needsDescriptions, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
 import { managedEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verifyPreview, type EvaluationPair, type JobRecord,
   type PreviewData, type PreviewInput, type Strategy } from './evaluation-control.ts';
@@ -143,7 +143,7 @@ export class EvaluationJobs {
   }
 
   preview(input: PreviewInput) { return this.read('preview', input); }
-  previewDescriptions(batchId: string, original: string, strategy: Strategy = nativeStrategy) {
+  previewDescriptions(batchId: string, original: string, strategy: Strategy) {
     if (!isStrategy(strategy) || !needsDescriptions(strategy)) throw new EvaluationError('invalid_request', 400);
     return this.read('preview-descriptions', { batchId, original, strategy });
   }
@@ -261,8 +261,7 @@ export class EvaluationJobs {
     }
     const { strategy, previewId } = selection;
     const control = this.store();
-    // Existing A receipts omit the strategy. Every other strategy must have its own replay key.
-    const input = JSON.stringify(['add-execution', batchId, ...(strategy === 'A' ? [] : [strategy]), ...(previewId ? [previewId] : [])]);
+    const input = JSON.stringify(['add-execution', batchId, strategy, previewId ?? null]);
     const prior = control.replay(requestId, input);
     if (prior) return this.receipt(prior);
     const worker = this.consumer();

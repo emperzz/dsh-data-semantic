@@ -46,19 +46,12 @@ export function parseManagedEvaluationConfig(raw: ReturnType<typeof readEvaluati
   const datasets = options(raw.datasets, (entry, id, label): Dataset => ({
     id, label, datasetFile: evaluationLocalPath(entry.datasetFile), dbRoot: evaluationLocalPath(entry.dbRoot),
   }));
-  const models = new Map<string, EvaluationModel>();
-  const retiredModelIds = new Set<string>();
-  // Read only registration IDs from retired models so settings can keep the existing sampling pair.
-  options(raw.models, (entry, id, label) => {
-    if (typeof entry.protocol === 'string' && entry.protocol !== 'dsh') {
-      retiredModelIds.add(id);
-      return;
-    }
+  const models = options(raw.models, (entry, id, label): EvaluationModel => {
     if (entry.protocol !== 'dsh' || typeof entry.provider !== 'string' || typeof entry.name !== 'string' ||
         Object.keys(entry).length !== 5) {
       throw new Error('Invalid DSH evaluation model');
     }
-    models.set(id, { id, label, descriptor: dshModel(entry.provider, entry.name) });
+    return { id, label, descriptor: dshModel(entry.provider, entry.name) };
   });
-  return { runRoot, datasets, models, retiredModelIds };
+  return { runRoot, datasets, models };
 }

@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse } from "yaml";
 import type { AssetCreationReviewInput } from "../changes/asset-creation.ts";
-import { isAppliedAssetMetricImport } from "../changes/asset-import.ts";
 import {
   isKnowledgeEdit, isKnowledgeProposal, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, matchesKnowledgeEditSnapshots,
   matchesKnowledgeProposalSnapshots,
@@ -15,7 +14,6 @@ import { generateUlid } from "../changes/ulid.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
 import type { CatalogBaseline, CatalogEntry, CatalogWrite } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
-import type { MetricProposalStore } from "./store-metric-proposal.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, knowledgeYaml, requireText, requireUnoccupiedPath, storageError,
   KnowledgeStorageError, type ProposalContext,
@@ -24,12 +22,10 @@ import {
 /** Knowledge object proposals and human edits, including their recovery paths. */
 export class KnowledgeObjectStore {
   readonly #core: CatalogCore;
-  readonly #metrics: MetricProposalStore;
   readonly #submitForAutomaticReview: AutomaticReviewSubmit;
 
-  constructor(core: CatalogCore, metrics: MetricProposalStore, submitForAutomaticReview: AutomaticReviewSubmit) {
+  constructor(core: CatalogCore, submitForAutomaticReview: AutomaticReviewSubmit) {
     this.#core = core;
-    this.#metrics = metrics;
     this.#submitForAutomaticReview = submitForAutomaticReview;
   }
 
@@ -43,12 +39,6 @@ export class KnowledgeObjectStore {
     const entry = this.#core.read("change").byId.get(id)?.[0];
     const record = entry && asChange(entry);
     return record && isKnowledgeEdit(record) ? record : undefined;
-  }
-
-  getAppliedAssetMetricImport(id: string): ChangeRecord | undefined {
-    const entry = this.#core.read("change").byId.get(id)?.[0];
-    const record = entry && asChange(entry);
-    return record && isAppliedAssetMetricImport(record) ? record : undefined;
   }
 
   submitKnowledgeProposal(input: KnowledgeProposalInput, context?: ProposalContext): KnowledgeProposalRecord {
@@ -143,7 +133,6 @@ export class KnowledgeObjectStore {
 
   applyKnowledgeProposal(entry: CatalogEntry, record: KnowledgeProposalRecord, review: ChangeReview): KnowledgeProposalRecord {
     const candidate = knowledgeProposalCandidate(record);
-    this.#metrics.checkAutomaticUpdate(entry, record, review, candidate);
     const apply = { at: review.at, after: candidate,
       ...(record.operation === "update" ? { before: record.proposal_base } : {}) };
     return this.#publishKnowledgeChange({ ...record, status: "applying", review, apply }, entry, apply);

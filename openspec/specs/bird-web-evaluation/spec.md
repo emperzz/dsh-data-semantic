@@ -3,9 +3,7 @@
 ## Purpose
 
 让 DSH 实例所有者在语义工作台生成冻结批次，按策略执行 BIRD 评测，从整轮策略表现和同题变化进入批次，核对逐题差异与答题证据，并独立重评。
-
 ## Requirements
-
 ### Requirement: Display current BIRD progress and question diagnostics
 
 工作台 SHALL 复用 BIRD 批次报告的指标定义和逐题判定，显示计划数、已发布数、有 EX 数、未完成数和基础设施失败数。三项准确率 SHALL 显示分子、分母及零分母状态。操作者 SHALL 能按目标库、难度、判定和失败原因筛选，展开题干、预测与目标库、预测与参考 SQL、尝试、诊断及已有用量。可用的答题过程 SHALL 从 DSH 会话记录加载。
@@ -54,11 +52,11 @@
 - **WHEN** 所有者在显式宿主登记的实例保存 Web 数据集和选定模型
 - **THEN** 已有的现行登记配对与运行目录仍可使用
 
-#### Scenario: Replace a retired model and preserve an identified sampling pair
+#### Scenario: Match only current DSH registrations
 
-- **WHEN** 所有者为原题集与候选库选择 DSH 模型，且原选定配对可由已保存的设置或唯一登记确定
-- **THEN** 复用对应的评测登记 ID，沿用已保存的每批题数，并从登记移除旧供应商配置
-- **AND** 新批次使用所选 DSH 模型的调用绑定
+- **WHEN** 选择与现行登记提供商和模型相同的 DSH 路由
+- **THEN** 复用该登记 ID 和配对的每批题数。新路由使用其自身的 DSH 标识
+- **AND** 非 DSH 模型登记必须拒绝，不继承或覆盖原模型
 
 #### Scenario: Retry after an unavailable run directory
 
@@ -480,14 +478,14 @@
 
 #### Scenario: Refuse incompatible evaluation storage without migration
 
-- **WHEN** 登记包含外部旧批次、存有批次记录却没有控制库，或控制库缺少现行列、含原执行或无策略补跑
-- **THEN** 宿主明确拒绝启用，不升级、清空、改写旧记录或启动作业。现用登记可省略 `legacyBatches` 或保留空数组。已有 P0 轮次、批次、每批题数及执行可继续使用
+- **WHEN** 登记包含外部旧批次、存有批次记录却没有控制库，或控制库只支持 A/B、含多余的 graded 列、缺少策略非空约束或父批次外键，或存在无绑定执行
+- **THEN** 宿主明确拒绝启用，不升级、清空、改写旧记录或启动作业。现用登记可省略 `legacyBatches` 或保留空数组。
 
 #### Scenario: Check required control and sampling structures before any write
 
-- **WHEN** 已有运行盘缺少控制或抽样必需表、字段（包括 `execution_links.plan_digest`）、主键或单写者唯一约束，或必需的表被视图替代
+- **WHEN** 已有运行盘缺少控制或抽样必需表、字段（包括 `execution_links.plan_digest`）、主键或单写者唯一约束、外键数据不一致，或定义与现行结构不符
 - **THEN** 在更改日志模式、建表、开启消费或恢复作业之前以只读方式拒绝，返回不支持该运行盘的诊断，控制库字节与目录清单保持原样
-- **AND** 合法空目录或空白数据库可初始化，P0 和 P1 的正常结构均可重开，不依赖逐题结果文件可用或联网
+- **AND** 合法空目录或空白数据库可初始化，现行 A/B/C 控制库可以重开并保留设置、轮次、批次、执行及判分，不依赖逐题结果文件可用或联网
 
 #### Scenario: Refuse requests outside the operator boundary
 
@@ -518,6 +516,12 @@
 - **WHEN** 在单批入口对零执行批次选择 A、B 或 C，确认准备，随后显式启动
 - **THEN** 只有所选策略产生执行和答题请求，重放准备请求返回同一回执，重复新建同策略不会产生第二份执行
 - **AND** 可再选择其他策略，暂停、失败重试、补评分和离线重评沿用各自执行
+
+#### Scenario: Replay only an identical preparation request
+
+- **WHEN** 同一请求 ID 在当前宿主或重启后再次准备执行
+- **THEN** A、B、C 都按动作、批次、明确策略和预检 ID 核对回执，A 的预检 ID 为空。全部一致才返回原作业
+- **AND** 更换策略或凭单、沿用未绑定策略的旧请求 ID 均返回冲突，不新增执行，不影响原批次和执行回查
 
 #### Scenario: Keep controls and evidence associated with the active selection
 
@@ -618,16 +622,15 @@
 
 工作台 SHALL 以同一组内置策略确定可选项、顺序、预检要求、执行身份、正式进度、统计与下钻。比较方向 MUST 由明确的策略对确定。内置 A、B、C，按声明顺序以较早一侧为基准。未知策略和不符合策略要求的凭单 MUST 拒绝。
 
-#### Scenario: Reuse a frozen round with an extended built-in definition
+#### Scenario: Add C to a current store with existing results
 
-- **WHEN** 扩展内置定义，并在原 A/B 控制库已有批次上准备一份新增策略执行
-- **THEN** 原题单、快照、原执行及判分保持，新增执行可独立启动、统计、定向对照和重评，同策略不可重复创建。不提供测试入口
-- **AND** 扩展内置集合只放宽已识别的现行策略取值约束，保留各版已有的可空性、外键和索引。无法确认原有约束时写前拒绝，扩展中断时回滚
+- **WHEN** 在现行控制库有 A 或 B 成绩的批次准备 C
+- **THEN** 原题单、快照、原执行及判分保持，C 可独立启动、统计、定向对照和重评，同策略不可重复创建
 
 #### Scenario: Bind a description preview to its intended strategy
 
-- **WHEN** 从策略入口预检原生说明或使用现行 B 的预检请求
-- **THEN** 预检只允许需要原生说明的内置策略。凭单、确认和执行准备的策略须一致。已有未注明策略的原生说明预检只适用于 B
+- **WHEN** 请求原生说明预检、确认执行或准备已受理的执行
+- **THEN** 预检只允许明确指定 B 或 C，请求缺少策略时拒绝。凭单、确认和准备的策略须一致，旧凭单缺少策略时要求重新预检，不发布执行或请求答题
 
 ### Requirement: Keep refreshed BIRD reports consistent with verified evidence
 

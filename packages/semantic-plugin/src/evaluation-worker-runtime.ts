@@ -7,7 +7,7 @@ import { BatchExecutionError, batchRuntime, createBatch, createExecution, planDi
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
 import { DescriptionSourceChanged, inspectDescriptions, publishDescriptions } from '../../semantic-eval/src/descriptions.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
-import { isStrategy, nativeStrategy, needsDescriptions, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { isStrategy, needsDescriptions, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { isSnapshotCheckCode } from '../../semantic-eval/src/report.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
@@ -192,7 +192,7 @@ export function serveEvaluationWorker({
         throw new EvaluationError('plan_stale');
       }
       if (!isStrategy(link.strategy) || needsDescriptions(link.strategy) !== !!ticket.version) throw new EvaluationError('material_stale');
-      if (ticket.version && ((ticket.strategy === undefined ? nativeStrategy : ticket.strategy) !== link.strategy ||
+      if (ticket.version && (ticket.strategy !== link.strategy ||
           ticket.batchId !== link.batch_id || ticket.sourceDigest !== link.source_digest ||
           ticket.image?.id !== answerImage.id || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
         throw new EvaluationError('material_stale');

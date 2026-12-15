@@ -92,7 +92,7 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 
 变更记录位于 `catalog/changes/<ULID>.yaml`，每条记录都必须显式包含 `operation`，可取 `update`、`create` 或 `delete`。`update` 的 `proposal` 是"顶层维度 → 新值"的对象，值为 `null` 表示删除该维度；应用时只写提案覆盖的维度。`create` 的 `proposal` 是完整文档，允许身份字段。发布创建时目标必须不存在，`apply.before` 省略。`evidence[].source` 复用 `EvidenceSource` 枚举：`ddl | documentation | data_owner | query_log | agent_inference | ticket | other`。
 
-记录状态为 `pending | applying | applied | rejected`。受管变更通过专用领域入口写入，批准和人工维护在同一目录写锁内核对基线、写入意图、发布文档并结算记录。
+记录状态为 `pending | applying | applied | rejected | withdrawn`。被替代状态由后继记录推导。受管变更通过专用领域入口写入，批准和人工维护在同一目录写锁内核对基线、写入意图、发布文档并结算记录。
 
 ## 逻辑字段字典
 
@@ -248,22 +248,19 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 
 ## 变更记录约束（schema-level，已实现）
 
-1. `origin: agent` 时必须有 `proposal` 与 `rationale`。DSH 工具从执行上下文保存 `dsh_session_id`，阶段 3A 的记录可以省略该字段。人工记录禁止 `proposal` 和 `dsh_session_id`。
-2. `status: pending` 必须是 agent 提案，且不含 `review` 与 `apply`。
-3. `status: applying | applied` 必须包含 `apply`；agent 记录还必须包含 `review`，结果为 `approved` 或 `approved_with_edits`。
-4. `status: rejected` 必须包含 `review`，结果为 `rejected`，且不含 `apply`。
-6. `apply.after` 必填。新专用资产更新和指标更新的 `apply.before` 保存完整前像。未标识的既有通用更新可按原契约读取。
-7. `operation: create` 时 `proposal` 为完整文档，`apply` 存在时不得包含 `apply.before`。
-8. `operation: update` 时 `proposal` 不得包含身份字段；`create` 允许身份字段。
+1. `operation` 必填。助手提案必须有 `proposal` 与 `rationale`。DSH 工具从执行上下文保存 `dsh_session_id`。普通资产创建允许省略会话标识。人工记录禁止 `proposal` 和 `dsh_session_id`。
+2. 待审提案不含 `review` 与 `apply`。已拒绝的提案保存拒绝决定，不含 `apply`。
+3. 待结算或已应用记录保留应用快照。血缘挂载按成员保存快照。批准的助手提案还必须保存 `review`。
+4. 创建提案包含完整文档，应用时省略 `apply.before`。联合建档必须标明 `workflow: asset-dependency-import`，包含新字段、指标数组和依赖证据。成员快照与发布目标只属于该工作流。
+5. 资产更新、独立指标更新和改名维护使用完整前后像。改名维护还需保存 `workflow: document-maintenance` 和原、目标文件信息。
 
-独立指标 Agent 提案必须记录 `dsh_session_id`，支持创建和更新，由人工批准或拒绝。更新额外保存完整的 3.0 `proposal_base`，批准时 `apply.before` 与基线相同，`apply.after` 保存实际发布的完整指标。
+独立指标 Agent 提案必须记录 `dsh_session_id`，支持创建和更新。更新额外保存完整的 3.0 `proposal_base`，批准时 `apply.before` 与基线相同，`apply.after` 保存实际发布的完整指标。
 
 独立资产更新提案使用 4.1 的 `proposal_base`，记录 DSH 会话和原始补丁。人工直改记录使用 `workflow: asset-edit`，以 `proposer` 记录操作者。两种更新均采用完整的 4.1 前后像，保持身份及资产文件路径。
 
 #### 自定义知识目录升级
 
-变更 1.0 已移除旧宿主字段 `thread`、`tool_call_id`、`tool_item_index`。升级前暂停写入，备份整个知识目录，并用原版本校验。用 YAML 解析器检查 `changes/` 中的非隐藏 YAML。若有旧字段，在目录副本中只移除相应顶层键，并保留原件备份。核对记录数量、ID 和其它字段值，再用新版本运行 `npm run validate:catalog -- "<目录副本>"`。验证通过后将实例切换到校验后的目录。验证失败时继续使用原版本和原目录。
-9. 变更记录缺少 `operation` 时，schema 校验失败。
+升级前暂停写入，备份整个知识目录，按[知识契约校验](../../../README.md#知识契约校验)检查目录副本。变更 1.0 不接收旧宿主字段 `thread`、`tool_call_id`、`tool_item_index`，也不接收缺少标识的联合包、缺基线的资产更新提案和只有 ID 前像的改名。现行版本不自动重写历史。若校验不通过，保留原目录和原版本，按[实例与数据](../../../README.md#实例与数据)为新实例指定空目录。自动审批配置另见[工作台说明](../../../docs/workbench.md#再说明要发布什么)。
 
 ## Catalog-level 约束（由 `validate:catalog` 实现）
 
@@ -285,7 +282,7 @@ store.replace("field", field.id, { ...field, description: "订单的稳定标识
 
 变更记录的文件名必须与 id 一致，目标存在性按操作和状态校验。待审创建通常要求目标不存在，字段及领域卡的专用待审提案在目标变动后仍可保留，由批准操作检查当前目录。已应用的创建和更新要求当前目标或可解释目标缺失的有效后续删除记录。被拒绝的创建和受管更新可以指向不存在的目标。目录校验按目标文档契约检查已应用非删除记录的 `apply.after` 和删除记录的 `apply.before`，并核对删除目标 ID。这些快照中的资产和字段版本为 4.1，指标版本为 3.0。applying 记录会产生待恢复诊断。
 
-变更目标的存在性判断可沿重命名链解析。`applied` 的 update 记录在 `apply.before.id` 与 `apply.after.id` 不同时构成一条重命名边。旧 id 按记录创建时间之后的边逐跳解析到当前 id。后续已应用且快照有效的删除记录可以解释较早记录中目标的缺失。
+更新提案在所有状态下都要符合当前维度清单，不得修改身份字段。资产更新的批准结果和人工编辑后像须与实际前像有差异。目录只沿已应用的有效维护记录解析改名链。后续有效删除可解释较早记录的目标缺失，同名重建从新的生命周期开始。
 
 字段可以暂时没有引用，资产列绑定的字段必须存在且有效。字段删除的写入保护由变更追踪阶段验证。字段 alias 重复不产生错误。
 

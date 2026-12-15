@@ -94,7 +94,7 @@ export class KnowledgeStore {
     }
     this.creations = new AssetCreationStore(this.core, (submit) => this.#submitForAutomaticReview(submit));
     this.metrics = new MetricProposalStore(this.core, (submit) => this.#submitForAutomaticReview(submit));
-    this.knowledge = new KnowledgeObjectStore(this.core, this.metrics, (submit) => this.#submitForAutomaticReview(submit));
+    this.knowledge = new KnowledgeObjectStore(this.core, (submit) => this.#submitForAutomaticReview(submit));
     this.imports = new AssetImportStore(this.core, (submit) => this.#submitForAutomaticReview(submit));
     this.updates = new AssetUpdateStore(this.core, this.creations, (submit) => this.#submitForAutomaticReview(submit));
     this.batches = new ProposalBatchStore(this.core, {
@@ -339,10 +339,6 @@ export class KnowledgeStore {
 
   getKnowledgeEdit(id: string): KnowledgeEditRecord | undefined {
     return this.knowledge.getKnowledgeEdit(id);
-  }
-
-  getAppliedAssetMetricImport(id: string): ChangeRecord | undefined {
-    return this.knowledge.getAppliedAssetMetricImport(id);
   }
 
   submitKnowledgeProposal(input: KnowledgeProposalInput): KnowledgeProposalRecord {

@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
-import { stringify } from 'yaml';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
@@ -30,7 +29,15 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
   store.create('field', field);
   store.create('domain', related);
   store.create('domain', card);
-  store.create('metric', metric);
+  const orderId = { schema_version: '4.1', id: '01K00000000000000000000006', name: 'order_id', semantic_type: 'identifier' };
+  const bundle = store.submitAssetImport({
+    asset: { schema_version: '4.1', id: 'commerce.order_totals', kind: 'table', database: 'commerce',
+      table_name: 'order_totals', source_system: 'mysql', columns: [
+        { name: 'id', data_type: 'bigint', field_id: orderId.id }, { name: 'total', data_type: 'bigint', metric_id: metric.id },
+      ] },
+    fields: [orderId], metrics: [metric], rationale: '登记订单汇总', dshSessionId: 'package-session',
+  });
+  store.reviewAssetImport(bundle.id, 'approve', { by: 'owner' });
   store.create('asset', {
     schema_version: '4.1', id: 'commerce.orders', kind: 'table', database: 'commerce',
     table_name: 'orders', source_system: 'mysql', columns: [{ name: 'state', data_type: 'varchar', field_id: field.id }],
@@ -216,22 +223,11 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
     assert.deepEqual(store.get('metric', nested.id), { ...nested, where: { ...nestedFilter,
       conditions: [nestedFilter.conditions[0], { ...nestedFilter.conditions[1], conjunction: 'OR' }] } });
 
-    const packageAsset = { schema_version: '4.1', id: 'commerce.order_totals', kind: 'table', database: 'commerce',
-      table_name: 'order_totals', source_system: 'mysql', columns: [{ name: 'total', data_type: 'bigint', metric_id: metric.id }] };
-    const packageId = '01K00000000000000000000006';
-    const at = '2026-12-03T03:00:00.000Z';
-    store.create('asset', packageAsset);
-    await mkdir(join(catalogRoot, 'changes'), { recursive: true });
-    await writeFile(join(catalogRoot, 'changes', `${packageId}.yaml`), stringify({
-      schema_version: '1.0', id: packageId, document: { type: 'asset', id: packageAsset.id },
-      operation: 'create', origin: 'agent', status: 'applied', proposer: 'package-assistant', rationale: '登记订单汇总',
-      created_at: at, proposal: packageAsset, import_fields: [], import_metrics: [metric], import_dependencies: [],
-      review: { by: 'owner', at, outcome: 'approved' },
-      apply: { at, after: packageAsset, fields_after: [], metrics_after: [metric], import_dependencies: [] },
-    }));
     await page.getByRole('table', { name: '指标列表' }).getByRole('button', { name: metric.name, exact: true }).click();
     await page.getByRole('region', { name: '指标历史', exact: true }).getByRole('button', { name: '查看资产依赖包', exact: true }).click();
-    await review.getByRole('region', { name: '订单总数', exact: true }).getByText(/count_rows/u).waitFor();
+    const members = review.getByRole('region', { name: '拟新增指标', exact: true });
+    await members.getByText(metric.name, { exact: true }).click();
+    await members.getByText(/count_rows/u).waitFor();
     assert.equal(await review.getByRole('button', { name: /批准|继续/u }).count(), 0);
     await capture('metric-asset-package');
 

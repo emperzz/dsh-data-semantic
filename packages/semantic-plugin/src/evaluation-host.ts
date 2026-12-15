@@ -7,7 +7,7 @@ import { batchSnapshotDirectory, checkedDescriptions, datasetDigest, executionIs
   recoverableScore, workDigest, type BatchFiles } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
 import { canonicalModel, matchesModelReference, strategyPrompt } from '../../semantic-eval/src/model-gateway.ts';
-import { comparisonPairs, isStrategy, nativeStrategy, needsDescriptions, strategyIds, usesQuestionEvidence } from '../../semantic-eval/src/strategies.ts';
+import { comparisonPairs, isStrategy, needsDescriptions, strategyIds, usesQuestionEvidence } from '../../semantic-eval/src/strategies.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
 import { compareReports, type ComparisonBasis, descriptionTrace, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
@@ -1041,9 +1041,9 @@ export class EvaluationReader {
           return response(this.backend().setBatchSize({ datasetId, modelId }, batchSize));
         }
       }
-      if (action === 'preview-descriptions' && typeof batchId === 'string' && managedBatchPattern.test(batchId)) {
-        const strategy = fields('action', 'batchId') ? nativeStrategy :
-          fields('action', 'batchId', 'strategy') ? body.strategy : undefined;
+      if (action === 'preview-descriptions' && fields('action', 'batchId', 'strategy') &&
+          typeof batchId === 'string' && managedBatchPattern.test(batchId)) {
+        const { strategy } = body;
         if (!isStrategy(strategy) || !needsDescriptions(strategy)) throw new EvaluationError('invalid_request', 400);
         const parent = this.managedEntries().find(entry => entry.id === batchId);
         if (!parent) throw new EvaluationError('not_found', 404);

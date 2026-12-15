@@ -8,7 +8,7 @@ import {
   type AssetImportCandidate, type AssetImportInput, type AssetImportPreview, type AssetImportRecord,
 } from "../changes/asset-import.ts";
 import { changedAssetIdentity } from "../changes/asset-update.ts";
-import type { ChangeRecord, ChangeReview, ImportDependency, ImportTarget } from "../changes/types.ts";
+import type { ChangeReview, ImportDependency, ImportTarget } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { formatCatalogYaml } from "../fs/yaml-format.ts";
@@ -90,7 +90,7 @@ export class AssetImportStore {
     const entry = this.#core.read("change").byId.get(id)?.[0];
     if (!entry) return undefined;
     const record = asChange(entry);
-    if (record.import_fields === undefined) return undefined;
+    if (!isAssetImport(record)) return undefined;
     return this.assetImportDetail(entry, record);
   }
 
@@ -153,12 +153,7 @@ export class AssetImportStore {
       metrics: members("metric", record.import_metrics, candidate.metrics) as unknown as MetricDocument[] };
   }
 
-  assetImportDetail(entry: CatalogEntry, record: ChangeRecord, candidate?: AssetImportCandidate): AssetImportPreview {
-    if (!isAssetImport(record)) {
-      return { record, members: [], diagnostics: [], dependencies: (record.import_dependencies ?? []).map((before) => ({
-        before, current: record.apply?.import_dependencies?.find(({ type, id }) => type === before.type && id === before.id) ?? before,
-      })) };
-    }
+  assetImportDetail(entry: CatalogEntry, record: AssetImportRecord, candidate?: AssetImportCandidate): AssetImportPreview {
     const dependencyCheck = this.#inspectImportDependencies(record, candidate);
     const targets = this.#inspectImportMembers(record, dependencyCheck.plan);
     const diagnostics = [...targets.diagnostics, ...dependencyCheck.diagnostics];

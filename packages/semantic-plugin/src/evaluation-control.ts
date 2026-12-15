@@ -3,11 +3,11 @@ import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { expandsStrategies, installEvaluationSchema, supportsEvaluationSchema } from './evaluation-schema.ts';
+import { evaluationSchema, supportsEvaluationSchema } from './evaluation-schema.ts';
 import { verifyBatchSource, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
 import { snapshotCheckLabels } from '../../semantic-eval/src/report.ts';
-import { nativeStrategy, strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import type { EvaluationModel, managedEvaluationConfig } from './evaluation-config.ts';
 import type { PlanTicket } from './evaluation-plan.ts';
@@ -23,7 +23,7 @@ export type SamplingAllocation = { scope: string; settingsRevision: number; prev
   assigned: number; order?: number[] };
 export type PreviewData = PreviewInput & { source: BatchSource; model: DshModelDescriptor; sampling?: SamplingAllocation };
 export type DescriptionTicket = {
-  batchId: string; sourceDigest: string; version: string; usable: boolean; strategy?: Strategy;
+  batchId: string; sourceDigest: string; version: string; usable: boolean; strategy: Strategy;
   model: DshModelDescriptor; image: { id: string; tag: string };
 };
 export type EvaluationAction = 'create' | 'add-execution' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
@@ -33,7 +33,7 @@ export type BatchState = 'frozen' | 'preparing' | 'ready' | 'prepare_failed' | '
 
 export const messages = {
   ...snapshotCheckLabels,
-  unsupported_store: '不支持旧版评测记录。请使用仅含冻结批次与独立策略执行的运行目录，或配置新的空目录。',
+  unsupported_store: '不支持旧版或损坏的评测记录。请使用现行 A/B/C 控制库或配置新的空目录。',
   unverified_execution: '无法核实原批次的题单、策略或运行契约。',
   execution_model: '没有登记与该批次匹配的 DSH 模型。',
   strategy_exists: '该批次已有此策略，请选择已有执行。',
@@ -144,7 +144,9 @@ export function checkEvaluationStore(root: string) {
       WHERE b.state != 'prepare_failed' GROUP BY e.batch_id, e.strategy HAVING COUNT(*) > 1 LIMIT 1`).get();
     if (unbound || repeated) throw new EvaluationError('unsupported_store');
   } catch (error) {
-    if ((error as { errcode?: number }).errcode === 1) throw new EvaluationError('unsupported_store');
+    // SQLITE_ERROR, SQLITE_CORRUPT and SQLITE_NOTADB. Leave I/O and lock failures retryable.
+    const code = ((error as { errcode?: number }).errcode ?? 0) & 0xff;
+    if ([1, 11, 26].includes(code)) throw new EvaluationError('unsupported_store');
     throw error;
   } finally { db.close(); }
 }
@@ -158,12 +160,8 @@ export class EvaluationControl {
     checkEvaluationStore(root);
     this.db = new DatabaseSync(join(root, 'control.sqlite'));
     try {
-      this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL');
-      // A replacement of the referenced links table must be atomic. Check its
-      // foreign keys inside the transaction before enabling normal writes.
-      if (expandsStrategies) this.db.exec('PRAGMA foreign_keys = OFF');
-      this.transaction(() => installEvaluationSchema(this.db));
-      this.db.exec('PRAGMA foreign_keys = ON');
+      this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL');
+      this.transaction(() => this.db.exec(evaluationSchema));
     } catch (error) {
       this.db.close();
       throw error;
@@ -264,7 +262,7 @@ export class EvaluationControl {
   descriptionTicket(id: string, batchId: string, sourceDigest: string, strategy: Strategy) {
     const data = this.storedPreview(id);
     if (!('version' in data) || data.batchId !== batchId || data.sourceDigest !== sourceDigest ||
-        (data.strategy === undefined ? nativeStrategy : data.strategy) !== strategy) {
+        data.strategy !== strategy) {
       throw new EvaluationError('material_stale', 409);
     }
     if (!data.usable) throw new EvaluationError('material_empty');
