@@ -2040,9 +2040,10 @@ test('resume scores a saved prediction with no usable model credential or contai
   assert.equal(await readFile(join(f.runRoot, 'entered-37'), 'utf8'), '1');
 });
 
-test('recovery cleans only the container matching the persisted daemon and ownership label', async (t) => {
-  const image = await localAnswerImage().catch(() => undefined);
-  if (!image) return t.skip('Local locked BIRD image unavailable');
+test('recovery cleans only the container matching the persisted daemon and ownership label', {
+  skip: process.env.BIRD_TEST_CONTAINER !== '1',
+}, async (t) => {
+  const image = await localAnswerImage();
   const identity = await identifyAnswerContainer(image.id);
   const docker = async (...args) => (await promisify(execFile)('docker', [...identity.target.args, ...args], { timeout: 10_000 })).stdout.trim();
   const id = await docker('create', '--name', identity.name, '--network=none', '--label',
@@ -2218,7 +2219,9 @@ test('round plan queues both strategies in order and requires consent to continu
   assert.equal(await readFile(join(runRoot, 'entered-' + second), 'utf8'), '11');
 });
 
-test('round plan on 1534 questions schedules only 934 B answers and preserves 2134 completed grades', { timeout: 180_000 }, async t => {
+test('round plan on 1534 questions schedules only 934 B answers and preserves 2134 completed grades', {
+  skip: process.env.BIRD_TEST_SCALE !== '1', timeout: 180_000,
+}, async t => {
   const f = await fixture(t, true);
   const { jobs, runRoot } = f;
   const [row] = JSON.parse(await readFile(f.dataset, 'utf8'));

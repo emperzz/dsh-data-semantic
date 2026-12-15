@@ -85,7 +85,40 @@ npm run dev -- --port 0
 
 ## 验证
 
-先完成[安装与构建](#本地开发)。按[改动范围](AGENTS.md#按改动选择验证)选择检查项。测试会自行启动所需的宿主，无需另开开发服务器。
+先完成[安装与构建](#本地开发)。**日常运行 `npm test`，再按[改动范围](AGENTS.md#按改动选择验证)补测。集成或发布前运行 `npm run test:all`**，先准备好[浏览器](#浏览器测试)。测试会自行启动所需的临时宿主。
+
+| 回归范围 | 命令 | 覆盖内容 |
+| --- | --- | --- |
+| 日常快测 | `npm test` 或 `npm run test:fast` | 契约、目录、指标、审阅差异、助手上下文、技能、来源权限、样式注入及 BIRD 报告分组计算 |
+| 核心 | `npm run test:core` | 快测中的知识、助手和样式检查，另含 SQLite 只读查询、取消与文件边界 |
+| 存储与审批 | `npm run test:storage` | 写入、并发、证据、审批、重试和完整中断恢复矩阵 |
+| 宿主 | `npm run test:host` | DSH 装配、端口冲突、重启、接口与会话权限 |
+| BIRD | `npm run test:bird` | 离线评分、报告、作业、Worker 和恢复。耗时较长，默认跳过整轮规模验收 |
+| 浏览器 | `npm run test:browser` | 全部 Playwright 文件，含 BIRD 页面 |
+| 完整回归 | `npm run test:all` | 依次运行核心、存储、宿主、BIRD、浏览器，含整轮规模验收。每组末尾显示耗时，失败即停 |
+
+快测从核心和 BIRD 中选取文件，完整回归不会重复跑快测。**所有入口默认关闭 Docker**，需要时[显式开启容器验收](#容器验收)。
+
+新增测试放在 `tests/` 下。`*.browser.mjs`、`bird-*.test.mjs` 和 `semantic-eval*.test.mjs` 自动收录，其余 `*.test.mjs` 在[分组清单](scripts/run-tests.mjs)中指定一组。漏分或重复分组会在启动时失败。
+
+### 定向回归
+
+从[开发索引](docs/development.md)找相邻文件。用 Node 的 `--test-name-pattern` 筛选场景，也可以在分组命令的 `--` 后传入。核对输出中确实出现了目标用例。
+
+```sh
+node --test tests/semantic-source-access.test.mjs
+node --test --test-name-pattern="resumes a partially|diverged published" tests/asset-dependency-import.test.mjs
+npm run test:bird -- --test-name-pattern="round plan binds only"
+```
+
+只检查 BIRD 分组计算可运行 `node --test tests/bird-evaluation-groups.test.mjs`。单独验收 1,534 题整轮补跑时，在新 PowerShell 终端执行以下命令。该用例使用合成数据。
+
+```powershell
+$env:BIRD_TEST_SCALE = '1'
+node --test --test-name-pattern="round plan on 1534" tests/bird-evaluation-jobs.test.mjs
+```
+
+### 其他检查
 
 | 检查项 | 命令 | 看什么 |
 | --- | --- | --- |
@@ -93,8 +126,6 @@ npm run dev -- --port 0
 | 类型和打包 | `npm run typecheck` 和 `npm run build` | TypeScript、宿主与浏览器构建 |
 | 知识契约 | `npm run validate:schema` | 五类文档正反例、资产与字段模型覆盖 |
 | 工作台样式 | `npm run validate:styles` | 共享样式、组件类和设计令牌 |
-| 单个测试文件 | `node --test tests/dev.test.mjs` | profile 装配、端口占用和重启。可替换为[开发索引](docs/development.md)中的目标文件 |
-| 全部 `*.test.mjs` | `npm test` | 领域规则、宿主、工具、SQLite 与评测等回归，浏览器用例单独运行 |
 
 ### 知识契约校验
 
@@ -141,11 +172,12 @@ docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v1 -f packages/semantic
 
 ### 容器验收
 
-构建工作台和上面的镜像后，在装有 Chrome 的新 PowerShell 终端运行。用例使用临时目录和本地合成模型。普通浏览器测试在缺少镜像时会跳过部分用例，这里显式要求镜像可用。
+构建工作台和上面的镜像后，在装有 Chrome 的新 PowerShell 终端运行。用例使用临时目录和本地合成模型。只有 `BIRD_TEST_CONTAINER=1` 才会检查镜像并启用容器，镜像不可读时测试失败。此开关也适用于完整回归。关闭时仍验证设置保存与重启。
 
 ```powershell
 $env:SEMANTIC_BROWSER_CHANNEL = 'chrome'
 $env:BIRD_TEST_CONTAINER = '1'
+node --test --test-name-pattern="recovery cleans only the container" tests/bird-evaluation-jobs.test.mjs
 node --test tests/bird-docker-snapshot.test.mjs tests/bird-evaluation.browser.mjs
 ```
 

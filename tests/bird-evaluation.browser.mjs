@@ -22,6 +22,7 @@ import { proposalModel } from './support/proposal-model.mjs';
 const cli = async (...args) => JSON.parse((await promisify(execFile)(process.execPath, ['packages/semantic-eval/src/cli.ts', ...args])).stdout);
 const api = 'api/semantic-workbench.evaluation';
 const launch = () => chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+const skipContainer = process.env.BIRD_TEST_CONTAINER !== '1';
 
 async function controlledBirdModel(questions, { outputLimit, truncateId, compareNative, nativeOnly, simpleNative } = {}) {
   const counts = new Map();
@@ -257,8 +258,7 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
     await view.getByLabel('题号', { exact: true }).fill('37,1');
     await view.getByRole('button', { name: '预检', exact: true }).click();
     await view.getByText('2 题 · 11 个候选库', { exact: true }).waitFor();
-    const image = await localAnswerImage().catch(() => undefined);
-    if (process.env.BIRD_TEST_CONTAINER === '1') assert.ok(image, 'The rebuilt local DSH answer image is required');
+    const image = skipContainer ? undefined : await localAnswerImage();
     if (image) {
       const received = Promise.withResolvers();
       const release = Promise.withResolvers();
@@ -396,9 +396,10 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
   }
 });
 
-test('locked DSH strategy C sends only the current hint and keeps the selected comparison on return', { timeout: 300_000 }, async t => {
-  const image = await localAnswerImage().catch(() => undefined);
-  if (!image) return t.skip('Local locked BIRD image unavailable');
+test('locked DSH strategy C sends only the current hint and keeps the selected comparison on return', {
+  skip: skipContainer, timeout: 300_000,
+}, async t => {
+  await localAnswerImage();
   const f = await birdFixture(t);
   const questions = JSON.parse(await readFile(f.dataset, 'utf8'));
   questions[0].evidence = 'Green = 0\nUse the value column.  ';
@@ -497,9 +498,10 @@ test('locked DSH strategy C sends only the current hint and keeps the selected c
   }
 });
 
-test('locked DSH samples B first then A, compares both sessions and restores the selected run', { timeout: 240_000 }, async t => {
-  const image = await localAnswerImage().catch(() => undefined);
-  if (!image) return t.skip('Local locked BIRD image unavailable');
+test('locked DSH samples B first then A, compares both sessions and restores the selected run', {
+  skip: skipContainer, timeout: 240_000,
+}, async t => {
+  await localAnswerImage();
   const f = await birdFixture(t);
   const questions = JSON.parse(await readFile(f.dataset, 'utf8'));
   questions[1].db_id = 'db1';
@@ -669,9 +671,10 @@ test('locked DSH samples B first then A, compares both sessions and restores the
   }
 });
 
-test('locked DSH A/B previews native CSV, isolates both contracts and replays visible descriptions after refresh', { timeout: 300_000 }, async t => {
-  const image = await localAnswerImage().catch(() => undefined);
-  if (!image) return t.skip('Local locked BIRD image unavailable');
+test('locked DSH A/B previews native CSV, isolates both contracts and replays visible descriptions after refresh', {
+  skip: skipContainer, timeout: 300_000,
+}, async t => {
+  const image = await localAnswerImage();
   const f = await birdFixture(t);
   const questions = JSON.parse(await readFile(f.dataset, 'utf8'));
   questions[0].evidence = 'private evidence SCORE_ONLY';
@@ -835,9 +838,10 @@ test('locked DSH A/B previews native CSV, isolates both contracts and replays vi
   }
 });
 
-test('locked DSH continues and pauses managed batches across page and host lifetimes', { timeout: 420_000 }, async (t) => {
-  const image = await localAnswerImage().catch(() => undefined);
-  if (!image) return t.skip('Local locked BIRD image unavailable');
+test('locked DSH continues and pauses managed batches across page and host lifetimes', {
+  skip: skipContainer, timeout: 420_000,
+}, async (t) => {
+  const image = await localAnswerImage();
   const fixture = await birdFixture(t);
   const dataset = JSON.parse(await readFile(fixture.dataset, 'utf8'));
   dataset[1].db_id = 'db1';
@@ -1085,9 +1089,10 @@ test('locked DSH continues and pauses managed batches across page and host lifet
   }
 });
 
-test('locked DSH freezes samples without executions, runs B alone and restores strategy progress', { timeout: 360_000 }, async (t) => {
-  const image = await localAnswerImage().catch(() => undefined);
-  if (!image) return t.skip('Local locked BIRD image unavailable');
+test('locked DSH freezes samples without executions, runs B alone and restores strategy progress', {
+  skip: skipContainer, timeout: 360_000,
+}, async (t) => {
+  const image = await localAnswerImage();
   const fixture = await birdFixture(t);
   const dataset = JSON.parse(await readFile(fixture.dataset, 'utf8'));
   dataset[1].db_id = 'db1';
@@ -2819,8 +2824,10 @@ test('locked DSH opens a managed execution, refreshes published scores and prote
   } finally { await browser.close(); }
 });
 
-test('locked DSH round plan previews once, replays a lost receipt, pauses and continues B across pages', { timeout: 250_000 }, async t => {
-  if (!await localAnswerImage().catch(() => undefined)) return t.skip('Local locked BIRD image unavailable');
+test('locked DSH round plan previews once, replays a lost receipt, pauses and continues B across pages', {
+  skip: skipContainer, timeout: 250_000,
+}, async t => {
+  await localAnswerImage();
   const f = await birdFixture(t);
   const dataset = JSON.parse(await readFile(f.dataset, 'utf8'));
   dataset[1].db_id = 'db1';
