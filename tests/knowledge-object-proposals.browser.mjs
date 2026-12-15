@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 test('locked DSH submits field and domain proposals in one session and reviews stale and fresh domain updates', { timeout: 150_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
@@ -23,7 +24,7 @@ test('locked DSH submits field and domain proposals in one session and reviews s
     ...related, id: '01K00000000000000000000013', title: '结算流程', summary: '支付完成后的订单结算',
     tags: ['billing'], related_cards: [related.id], body: '## 范围\n\n订单支付后结算。',
   };
-  store.create('domain', related);
+  seedDocument(catalogRoot, 'domain', related);
   const evidence = [{ source: 'documentation', locator: 'settlement.md#范围' }];
   const updatedBody = card.body + '\n\n结算由账务团队确认。';
   const proposedUpdate = { operation: 'update', domain_id: card.id, proposal: { body: updatedBody }, evidence };

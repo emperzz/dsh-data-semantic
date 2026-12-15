@@ -66,12 +66,9 @@ export type AssetEditRecord = ChangeRecord & {
   { operation: "create"; apply: ChangeApply & { before?: never } }
 );
 
-export function isAssetUpdateRecord(record: ChangeRecord): boolean {
-  return record.document?.type === "asset" && record.operation === "update";
-}
-
 export function isAssetUpdateProposal(record: ChangeRecord): record is AssetUpdateRecord {
-  return isAssetUpdateRecord(record) && record.origin === "agent" && record.proposal_base !== undefined;
+  return record.document?.type === "asset" && record.operation === "update" &&
+    record.origin === "agent" && record.proposal_base !== undefined;
 }
 
 export function isAssetEdit(record: ChangeRecord): record is AssetEditRecord {

@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 const orderId = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
 const returnStatus = { schema_version: '4.1', id: '01K00000000000000000000002', name: 'return_status', semantic_type: 'identifier' };
@@ -40,8 +41,8 @@ test('locked DSH edits both asset import shapes, reconfirms changed dependencies
     const { home, start } = await hostFixture(t);
     const root = join(home, 'catalog');
     const store = new KnowledgeStore(root);
-    store.create('field', orderId);
-    store.create('metric', orderCount);
+    seedDocument(root, 'field', orderId);
+    seedDocument(root, 'metric', orderCount);
     const model = await proposalModel(t, {
       'returns-import': { asset: returns, fields: [returnStatus], metrics: [], rationale: '登记退货表及逻辑字段' },
       'shipments-import': { asset: shipments, fields: [shipmentId], metrics: [shipmentCount],
@@ -181,7 +182,8 @@ test('locked DSH edits both asset import shapes, reconfirms changed dependencies
     await decision('批准修正方案').click();
     await confirmation.check();
     const updatedCount = { ...orderCount, description: '复核后更新订单总数定义' };
-    store.replace('metric', orderCount.id, updatedCount);
+    store.editKnowledgeObject({ kind: 'metric', id: '01K00000000000000000000035', documentId: orderCount.id,
+      before: orderCount, after: updatedCount, by: 'second-owner' });
     await decision('确认批准').click();
     await detail.getByRole('alert').getByText(/候选、目标或复用依赖与确认依据不一致/u).waitFor();
     await decision('预览修正方案').click();

@@ -8,6 +8,10 @@ import { parse, stringify } from 'yaml';
 import { IDENTITY_KEYS } from '../packages/semantic-core/src/changes/keys.ts';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
+import { isAssetCreation } from '../packages/semantic-core/src/changes/asset-creation.ts';
+import { isAssetUpdateProposal, isAssetEdit } from '../packages/semantic-core/src/changes/asset-update.ts';
+import { isMetricProposal } from '../packages/semantic-core/src/changes/metric-proposal.ts';
 
 const changeAction = (view, target, status) => {
   const rows = view.getByRole('row').filter({ hasText: target });
@@ -30,7 +34,7 @@ test('creates a manual asset from the empty Web catalog and opens its audit', { 
   const catalogRoot = join(home, 'isolated-catalog');
   const store = new KnowledgeStore(catalogRoot);
   const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'return_id', semantic_type: 'identifier' };
-  store.create('field', field);
+  seedDocument(catalogRoot, 'field', field);
   const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot });
   const url = await host.ready;
   const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
@@ -74,7 +78,8 @@ test('creates a manual asset from the empty Web catalog and opens its audit', { 
     assert.equal(preview.id, 'analytics.returns');
     assert.equal(preview.table_name, 'returns');
     await capture('yaml-preview');
-    store.create('asset', { ...preview, id: 'analytics.reserved', table_name: 'reserved' });
+    store.createAsset({ id: generateUlid(Date.now()), by: 'second-owner',
+      after: { ...preview, id: 'analytics.reserved', table_name: 'reserved' } });
     await tableName.fill('reserved');
     const conflict = page.waitForResponse((response) =>
       new URL(response.url()).pathname.endsWith('/api/semantic-workbench.asset-edits') && response.request().method() === 'POST');
@@ -111,7 +116,7 @@ test('creates a manual asset from the empty Web catalog and opens its audit', { 
     await capture('creation-audit');
     await backToChanges(changes);
     await changes.getByRole('row').filter({ hasText: 'analytics.returns' }).getByText('人工创建', { exact: true }).waitFor();
-    const [record] = new KnowledgeStore(catalogRoot).listAssetEdits(preview.id);
+    const [record] = new KnowledgeStore(catalogRoot).listDocumentHistory('asset', preview.id).filter(isAssetEdit);
     assert.equal(record.operation, 'create');
     assert.equal(record.proposer, 'dsh-owner');
     assert.deepEqual(record.apply.after, preview);
@@ -138,8 +143,8 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     upstream: [{ locator: 'raw.orders', note: 'Legacy feed' }],
     known_issues: [{ description: 'Known synthetic issue', severity: 'low', since: '2026-12-02', reference: 'ticket-1' }],
   };
-  store.create('field', field);
-  store.create('asset', asset);
+  seedDocument(catalogRoot, 'field', field);
+  seedDocument(catalogRoot, 'asset', asset);
   const updated = { ...asset, display_name: 'Audited human title', columns: [
     { ...asset.columns[0], notes: 'Reviewed primary identifier' },
     ...asset.columns.slice(1),
@@ -216,7 +221,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await input.fill('submit-first-update');
     await input.press('Enter');
     await turnFinished.nth(0).waitFor();
-    const [original] = store.listAssetUpdates();
+    const [original] = store.listWorkbenchChanges().filter(isAssetUpdateProposal);
     assert.ok(original, JSON.stringify({ turns: model.turns, results: model.results, errors: model.errors }));
     assert.equal(original.dsh_session_id, session.slice('session:'.length));
     assert.deepEqual(store.get('asset', asset.id), asset);
@@ -339,7 +344,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await editor.getByRole('button', { name: '保存资产' }).click();
     await editor.getByRole('button', { name: '定位 /columns/0/field_id', exact: true }).click();
     await firstColumn.getByLabel('逻辑字段 ID', { exact: true }).and(page.locator(':focus')).waitFor();
-    assert.deepEqual(store.listAssetEdits(asset.id), []);
+    assert.deepEqual(store.listDocumentHistory('asset', asset.id).filter(isAssetEdit), []);
     assert.deepEqual(store.get('asset', asset.id), asset);
     await writeFile(fieldPath, originalField);
     await editor.getByRole('button', { name: '重新校验' }).click();
@@ -361,7 +366,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await history.getByRole('rowheader', { name: '字段列表 · id · 本表说明 新增', exact: true }).waitFor();
     await history.getByRole('rowheader', { name: '字段列表 · order_id_copy 新增', exact: true }).waitFor();
     assert.equal(await history.getByRole('rowheader', { name: '字段列表顺序 修改', exact: true }).count(), 0);
-    const [manual] = store.listAssetEdits(asset.id);
+    const [manual] = store.listDocumentHistory('asset', asset.id).filter(isAssetEdit);
     assert.equal(manual.proposer, 'dsh-owner');
     assert.deepEqual(manual.apply.before, asset);
     assert.deepEqual(manual.apply.after, updated);
@@ -384,7 +389,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await history.getByRole('button', { name: '查看变更', exact: true }).click();
     await detail.getByRole('button', { name: '继续保存', exact: true }).click();
     await detail.getByText('已保存', { exact: true }).waitFor();
-    assert.deepEqual(store.listAssetEdits(asset.id), [manual]);
+    assert.deepEqual(store.listDocumentHistory('asset', asset.id).filter(isAssetEdit), [manual]);
 
     await backToChanges(reviews);
     await changeAction(reviews, asset.id, '待审').click();
@@ -424,7 +429,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await input.fill('submit-fresh-update');
     await input.press('Enter');
     await turnFinished.nth(1).waitFor();
-    const fresh = store.listAssetUpdates().find(({ rationale }) => rationale === 'Refreshed evidence');
+    const fresh = store.listWorkbenchChanges().filter(isAssetUpdateProposal).find(({ rationale }) => rationale === 'Refreshed evidence');
     assert.ok(fresh, JSON.stringify({ turns: model.turns, results: model.results, errors: model.errors }));
     assert.equal(fresh.dsh_session_id, session.slice('session:'.length));
     await collapse.click();
@@ -464,8 +469,8 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await detail.getByText('完整快照与原提案', { exact: true }).click();
     const publishedSnapshot = await detail.getByRole('region', { name: '发布结果', exact: true }).locator('pre').textContent();
     assert.deepEqual(JSON.parse(publishedSnapshot), { ...updated, ...proposal });
-    assert.equal(store.listAssetUpdates().length, 2);
-    const applied = store.listAssetUpdates().find(({ status }) => status === 'applied');
+    assert.equal(store.listWorkbenchChanges().filter(isAssetUpdateProposal).length, 2);
+    const applied = store.listWorkbenchChanges().filter(isAssetUpdateProposal).find(({ status }) => status === 'applied');
     assert.deepEqual(applied.apply.before, updated);
     assert.deepEqual(applied.apply.after, { ...updated, ...proposal });
     const approvalsFile = join(catalogRoot, 'changes', applied.id + '.yaml');
@@ -483,7 +488,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     assert.deepEqual(store.getAssetUpdate(applied.id), applied);
     assert.deepEqual(await readFile(assetPath), published);
     assert.equal((await readdir(join(catalogRoot, 'changes'))).filter((name) => name.endsWith('.yaml')).length, 3);
-    assert.equal(store.listAssetEdits(asset.id).length, 1);
+    assert.equal(store.listDocumentHistory('asset', asset.id).filter(isAssetEdit).length, 1);
     assert.equal(validateCatalog(catalogRoot).ok, true);
     assert.deepEqual(model.errors, []);
     assert.equal(model.results.filter(({ is_error }) => is_error !== true).length, 2);
@@ -525,8 +530,8 @@ test('DSH preflights and edits a targeted update, then reviews its replacement a
   const column = { name: 'id', data_type: 'bigint', field_id: field.id };
   const asset = { schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
     table_name: 'orders', source_system: 'mysql', columns: [column] };
-  store.create('field', field);
-  store.create('asset', asset);
+  seedDocument(root, 'field', field);
+  seedDocument(root, 'asset', asset);
   const target = (before, after, rationale) => ({
     asset_id: asset.id, proposal: { columns: [{ ...column, notes: after }] },
     column_patch: [{ name: 'id', property: 'notes', before, after }], rationale,
@@ -562,7 +567,7 @@ test('DSH preflights and edits a targeted update, then reviews its replacement a
   const collapse = page.getByRole('button', { name: '收起会话', exact: true });
   await collapse.waitFor();
   await submitTurn('targeted-update', 0);
-  const [original] = store.listAssetUpdates();
+  const [original] = store.listWorkbenchChanges().filter(isAssetUpdateProposal);
   assert.ok(original, JSON.stringify({ turns: model.turns, results: model.results }));
   assert.equal(original.dsh_session_id, session);
   const live = { ...asset, display_name: 'Audited title' };
@@ -587,7 +592,7 @@ test('DSH preflights and edits a targeted update, then reviews its replacement a
   await capture('candidate');
   await button('编辑后批准').click();
   await detail.getByLabel('审阅意见（可选）').fill('Checked against source');
-  store.create('field', { ...field, id: '01K00000000000000000000002', name: 'customer_id' });
+  seedDocument(root, 'field', { ...field, id: '01K00000000000000000000002', name: 'customer_id' });
   await button('确认批准').click();
   await detail.getByText('预检已过期', { exact: true }).waitFor();
   assert.equal(await button('确认批准').isDisabled(), true);
@@ -616,7 +621,7 @@ test('DSH preflights and edits a targeted update, then reviews its replacement a
   await collapse.waitFor();
   assert.equal(await currentSession(page), `session:${session}`);
   await submitTurn('conflicting-update', 1);
-  const conflict = store.listAssetUpdates().find(({ rationale }) => rationale === 'Conflicting notes');
+  const conflict = store.listWorkbenchChanges().filter(isAssetUpdateProposal).find(({ rationale }) => rationale === 'Conflicting notes');
   assert.ok(conflict, JSON.stringify(model.results));
   store.editAsset({ id: generateUlid(Date.now()), assetId: asset.id, before: applied.apply.after,
     after: { ...live, columns: [{ ...column, notes: 'Concurrent notes' }] }, by: 'fixture-owner' });
@@ -662,9 +667,9 @@ test('the asset catalog keeps filters and audits field and metric picks after an
   const { modifiedAt, fields, metrics, assets } = JSON.parse(await readFile(fixtureUrl, 'utf8'));
   const catalogRoot = join(home, 'catalog');
   const store = new KnowledgeStore(catalogRoot);
-  for (const field of fields) store.create('field', field);
-  for (const metric of metrics) store.create('metric', metric);
-  for (const asset of assets) store.create('asset', asset);
+  for (const field of fields) seedDocument(catalogRoot, 'field', field);
+  for (const metric of metrics) seedDocument(catalogRoot, 'metric', metric);
+  for (const asset of assets) seedDocument(catalogRoot, 'asset', asset);
   for (const file of await readdir(join(catalogRoot, 'assets'))) {
     const timestamp = new Date(modifiedAt);
     await utimes(join(catalogRoot, 'assets', file), timestamp, timestamp);
@@ -746,7 +751,7 @@ test('the asset catalog keeps filters and audits field and metric picks after an
     await bindingSearch.press('Enter');
     await bindingSearch.press('Escape');
     await editor.getByRole('button', { name: '保存资产' }).waitFor();
-    assert.deepEqual(store.listAssetEdits(assets[0].id), []);
+    assert.deepEqual(store.listDocumentHistory('asset', assets[0].id).filter(isAssetEdit), []);
     await yaml.click();
     const draft = parse(await editor.getByLabel('资产草稿 YAML').textContent());
     const expected = { ...assets[0], columns: [
@@ -762,7 +767,7 @@ test('the asset catalog keeps filters and audits field and metric picks after an
     await editor.getByRole('button', { name: '保存资产' }).click();
     const locate = editor.getByRole('button', { name: '定位 /columns/1/metric_id', exact: true });
     await locate.waitFor();
-    assert.deepEqual(store.listAssetEdits(assets[0].id), []);
+    assert.deepEqual(store.listDocumentHistory('asset', assets[0].id).filter(isAssetEdit), []);
     assert.deepEqual(store.get('asset', assets[0].id), assets[0]);
     await capture('validation');
     await page.setViewportSize({ width: 390, height: 850 });
@@ -785,7 +790,7 @@ test('the asset catalog keeps filters and audits field and metric picks after an
     await inspector.getByText('人工编辑 · 已保存', { exact: true }).click();
     await inspector.getByRole('rowheader', { name: /字段列表 · order_total/u }).first().waitFor();
     await capture('narrow-history');
-    const [record] = store.listAssetEdits(assets[0].id);
+    const [record] = store.listDocumentHistory('asset', assets[0].id).filter(isAssetEdit);
     assert.deepEqual(record.apply.before, assets[0]);
     assert.deepEqual(record.apply.after, expected);
     assert.deepEqual(store.get('asset', assets[0].id), expected);
@@ -887,7 +892,7 @@ test('two asset creations from a real DSH session can be reviewed in full-page a
   const catalogRoot = join(home, 'isolated-catalog');
   const store = new KnowledgeStore(catalogRoot);
   const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
-  store.create('field', field);
+  seedDocument(catalogRoot, 'field', field);
   function candidate(table) {
     return {
       asset: {
@@ -926,7 +931,7 @@ test('two asset creations from a real DSH session can be reviewed in full-page a
       await input.fill(prompt);
       await input.press('Enter');
       await page.getByText('Synthetic model turn finished.', { exact: true }).nth(prompt === 'submit-orders' ? 0 : 1).waitFor();
-      const record = store.listAssetCreations().find(({ document }) => document.id === expected.asset.id);
+      const record = store.listWorkbenchChanges().filter(isAssetCreation).find(({ document }) => document.id === expected.asset.id);
       assert.ok(record, `tool did not save ${expected.asset.id}: ${JSON.stringify({ turns: model.turns, results: model.results, errors: model.errors })}`);
       assert.deepEqual(record.proposal, expected.asset);
       assert.deepEqual(record.evidence, expected.evidence);
@@ -1018,7 +1023,7 @@ test('two asset creations from a real DSH session can be reviewed in full-page a
     await detail.getByText('暂缓登记', { exact: true }).waitFor();
 
     const reopened = new KnowledgeStore(catalogRoot);
-    const records = reopened.listAssetCreations();
+    const records = reopened.listWorkbenchChanges().filter(isAssetCreation);
     const applied = records.find(({ document }) => document.id === accepted.asset.id);
     const rejected = records.find(({ document }) => document.id === declined.asset.id);
     assert.equal(records.length, 2);
@@ -1056,8 +1061,8 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     },
   };
   const recoveryCandidate = { ...baseline, id: '01K00000000000000000000004', name: 'Shipment count' };
-  store.create('metric', baseline);
-  store.create('metric', unrelated);
+  seedDocument(catalogRoot, 'metric', baseline);
+  seedDocument(catalogRoot, 'metric', unrelated);
   const proposals = {
     'create-metric': {
       operation: 'create', metric: candidate, rationale: 'Count orders and returns',
@@ -1102,8 +1107,8 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     assert.deepEqual(model.errors, []);
     assert.deepEqual(model.turns, Object.keys(proposals).map((key) => ({ key, declared: true })));
     assert.equal(model.results.filter(({ is_error }) => is_error !== true).length, 4, JSON.stringify(model.results));
-    assert.equal(store.listMetricProposals().length, 4);
-    assert.ok(store.listMetricProposals().every(({ status, dsh_session_id }) =>
+    assert.equal(store.listWorkbenchChanges().filter(isMetricProposal).length, 4);
+    assert.ok(store.listWorkbenchChanges().filter(isMetricProposal).every(({ status, dsh_session_id }) =>
       status === 'pending' && dsh_session_id === session.slice('session:'.length)));
     assert.equal(store.get('metric', candidate.id), undefined);
     assert.deepEqual(store.get('metric', baseline.id), baseline);
@@ -1158,7 +1163,8 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     await backToChanges(panel);
     await openDetail(unrelated.id);
     const manual = { ...unrelated, description: 'Manually verified' };
-    store.replace('metric', unrelated.id, manual);
+    store.editKnowledgeObject({ kind: 'metric', id: generateUlid(Date.now()), documentId: unrelated.id,
+      before: unrelated, after: manual, by: 'second-owner' });
     await detail.getByRole('button', { name: '批准更新', exact: true }).click();
     await detail.getByRole('button', { name: '确认批准', exact: true }).click();
     await detail.getByRole('alert').filter({ hasText: 'does not match the reviewed baseline' }).waitFor();
@@ -1166,7 +1172,7 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     await decide('拒绝提案', '退货口径待确认', '确认拒绝', '已拒绝');
 
     // Simulate the persisted-intent boundary produced by an interrupted approval.
-    const pending = store.listMetricProposals().find(({ document }) => document.id === recoveryCandidate.id);
+    const pending = store.listWorkbenchChanges().filter(isMetricProposal).find(({ document }) => document.id === recoveryCandidate.id);
     assert.ok(pending);
     const firstReview = { by: 'dsh-owner', at: pending.created_at, outcome: 'approved', note: '发运口径已审阅' };
     const applying = {
@@ -1199,9 +1205,10 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     await detail.getByText('已核对订单口径', { exact: true }).waitFor();
     await backToChanges(panel);
     assert.equal(await documentType.inputValue(), 'metric');
-    await openDetail(unrelated.id);
+    await changeAction(panel, unrelated.id, '人工编辑').waitFor();
+    await changeAction(panel, unrelated.id, '已拒绝').click();
     await detail.getByText('退货口径待确认', { exact: true }).waitFor();
-    const records = new Map(store.listMetricProposals().map((record) => [record.document.id, record]));
+    const records = new Map(store.listWorkbenchChanges().filter(isMetricProposal).map((record) => [record.document.id, record]));
     assert.deepEqual(records.get(candidate.id).apply.after, candidate);
     assert.deepEqual(records.get(baseline.id).apply.before, baseline);
     assert.deepEqual(records.get(baseline.id).apply.after, updated);

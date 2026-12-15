@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { parse, stringify } from "yaml";
+import { seedDocument } from "./support/seed-document.mjs";
 
 const field = (suffix, name) => ({
   schema_version: "4.1", id: "01K000000000000000000000" + suffix, name, semantic_type: "identifier",
@@ -23,7 +24,7 @@ function setup(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "semantic-import-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
-  store.create("field", existing);
+  seedDocument(root, "field", existing);
   const metric = parse(readFileSync(new URL("../packages/semantic-core/schema/examples/metric/valid/atomic-order-count.yaml", import.meta.url), "utf8"));
   metric.calculation.expression = { function_id: "count", operands: [{ field_id: fresh.id }] };
   const request = (metrics = []) => ({
@@ -117,8 +118,8 @@ test("keeps shared calculation, filter and window fields when a result branch sw
     calculation: { type: "aggregate", expression: { function_id: "count", operands: [{ field_id: existing.id }] } } };
   const publishedDerived = { ...filtered, id: field("23").id, name: "Published filtered total",
     parent_metric_ids: [published.id], where: metricExample("derived-order-count").where };
-  store.create("metric", published);
-  store.create("metric", publishedDerived);
+  seedDocument(root, "metric", published);
+  seedDocument(root, "metric", publishedDerived);
   const input = request([metric, branch, filtered, window, composite]);
   input.fields.push(branchField);
   const record = store.submitAssetImport(input);
@@ -198,7 +199,6 @@ test("validates recorded import outcomes, member identities and paths", (t) => {
   assert.equal(validateCandidate("change", unmarked).ok, false);
   const unsupported = { ...applied, workflow: undefined, apply: { ...applied.apply, import_targets: undefined } };
   assert.equal(validateCandidate("change", unsupported).ok, false);
-  assert.throws(() => store.create("change", { ...unmarked, id: field("29").id }));
   writeFileSync(path, stringify(unsupported));
   assert.equal(validateCatalog(root).ok, false);
   assert.throws(() => new KnowledgeStore(root).getAssetImport(applied.id));
@@ -281,7 +281,7 @@ test("requires a fresh confirmation of changed evidence and rejects occupied tar
   assert.deepEqual(applied.apply.import_dependencies, next.dependencies.map(({ current }) => current));
 });
 
-test("rejects invalid input and prevents generic creation or replacement of import records", (t) => {
+test("rejects invalid imports and requires the correct review workflow", (t) => {
   const { store, request } = setup(t);
   assert.throws(() => store.submitAssetImport({ ...request(), dshSessionId: "" }), diagnostic("ASSET_IMPORT_INPUT"));
   assert.throws(() => store.submitAssetImport({ ...request(), fields: [] }), diagnostic("ASSET_IMPORT_INPUT"));
@@ -289,8 +289,6 @@ test("rejects invalid input and prevents generic creation or replacement of impo
   assert.throws(() => store.submitAssetImport({ ...request(), fields: [fresh, another, field("04", "unused")] }),
     diagnostic("ASSET_IMPORT_UNUSED_MEMBER"));
   const record = store.submitAssetImport(request());
-  assert.throws(() => store.create("change", { ...record, id: "01K00000000000000000000006" }), diagnostic("ASSET_IMPORT_WORKFLOW_REQUIRED"));
-  assert.throws(() => store.replace("change", record.id, { ...record, rationale: "Other" }), diagnostic("ASSET_IMPORT_WORKFLOW_REQUIRED"));
   assert.throws(() => store.approveAssetCreation(record.id, review), diagnostic("ASSET_CREATION_NOT_FOUND"));
   const rejected = store.reviewAssetImport(record.id, "reject", review);
   assert.equal(rejected.status, "rejected");
@@ -399,7 +397,9 @@ test("recovers at each publication boundary and keeps the original decision and 
       writeFileSync(path, original);
       return original;
     });
-    assert.throws(() => restarted.create("field", field("04", "blocked")), diagnostic("CHANGE_NOT_SETTLED"));
+    const blocked = field("04", "blocked");
+    assert.throws(() => restarted.editKnowledgeObject({ kind: "field", documentId: blocked.id, after: blocked,
+      id: field("29").id, by: "owner" }), diagnostic("CHANGE_NOT_SETTLED"));
     const result = restarted.reviewAssetImport(record.id, "approve", { by: "resuming-owner" });
     assert.equal(result.review.by, "original-owner");
     published.forEach(({ path }, i) => assert.deepEqual(readFileSync(path), bytes[i]));
@@ -459,8 +459,8 @@ test("binds confirmation and recovery to the transitive definitions of reused me
   const { root, store, metric, request } = setup(t);
   metric.calculation.expression.operands[0].field_id = existing.id;
   const derived = parse(readFileSync(new URL("../packages/semantic-core/schema/examples/metric/valid/derived-order-count.yaml", import.meta.url), "utf8"));
-  store.create("metric", metric);
-  store.create("metric", derived);
+  seedDocument(root, "metric", metric);
+  seedDocument(root, "metric", derived);
   const input = request();
   input.asset.columns.push({ name: "total", data_type: "bigint", metric_id: derived.id });
   const record = store.submitAssetImport(input);

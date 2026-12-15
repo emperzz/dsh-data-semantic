@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { KnowledgeStorageError, KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { stringify } from "yaml";
 import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
+import { seedDocument } from "./support/seed-document.mjs";
+import { isMetricProposal } from "../packages/semantic-core/src/changes/metric-proposal.ts";
 
 const atomic = {
   schema_version: "3.0", id: "01K00000000000000000000001", name: "Orders",
@@ -45,9 +47,9 @@ function catalog(t) {
   const root = mkdtempSync(join(tmpdir(), "semantic-metric-review-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
-  store.create("metric", atomic);
-  store.create("metric", extra);
-  store.create("change", audit);
+  seedDocument(root, "metric", atomic);
+  seedDocument(root, "metric", extra);
+  seedDocument(root, "change", audit);
   return { root, store };
 }
 
@@ -93,7 +95,7 @@ test("reopens a pending creation and update, approves the update, and rejects th
   const created = create(store);
   const updated = update(store);
   const reopened = new KnowledgeStore(root);
-  assert.deepEqual(new Map(reopened.listMetricProposals().map((record) => [record.id, record])),
+  assert.deepEqual(new Map(reopened.listWorkbenchChanges().filter(isMetricProposal).map((record) => [record.id, record])),
     new Map([[created.id, created], [updated.id, updated]]));
   assert.deepEqual(reopened.getMetricProposal(updated.id), updated);
   assert.equal(reopened.getMetricProposal(audit.id), undefined);
@@ -123,11 +125,11 @@ test("checks projected metric definitions, calculation and dependency rules befo
   assert.throws(() => create(store, atomic), hasCode("METRIC_PROPOSAL_TARGET_EXISTS"));
   assert.throws(() => update(store, { id: composite.id }), KnowledgeStorageError);
   assert.throws(() => store.submitMetricProposal({ ...metadata, operation: "update", metricId: composite.id, proposal: { name: "Missing" } }), hasCode("METRIC_PROPOSAL_TARGET_MISSING"));
-  store.create("metric", composite);
+  seedDocument(root, "metric", composite);
   assert.throws(() => update(store, { type: "composite", calculation: null, formula: sumWithExtra(composite.id) }), hasCode("METRIC_DEPENDENCY_CYCLE"));
   update(store);
   assert.throws(() => update(store, { name: "Duplicate pending" }), hasCode("METRIC_PROPOSAL_PENDING"));
-  assert.equal(store.listMetricProposals().length, 1);
+  assert.equal(store.listWorkbenchChanges().filter(isMetricProposal).length, 1);
   assert.deepEqual(store.get("metric", atomic.id), atomic);
   assert.equal(validateCatalog(root).ok, true);
 });
@@ -137,7 +139,8 @@ test("reports a stale update or unavailable dependency and keeps records pending
   const updated = update(store);
   const draft = create(store);
   const changed = { ...atomic, name: "Manual name" };
-  store.replace("metric", atomic.id, changed);
+  store.editKnowledgeObject({ kind: "metric", id: "01K00000000000000000000008",
+    documentId: atomic.id, before: atomic, after: changed, by: "owner" });
   const path = join(root, "changes", updated.id + ".yaml");
   const original = readFileSync(path);
   assert.throws(() => store.approveMetricProposal(updated.id, review), hasCode("METRIC_PROPOSAL_BASE_CONFLICT"));
@@ -151,22 +154,6 @@ test("reports a stale update or unavailable dependency and keeps records pending
     return true;
   });
   assert.equal(store.getMetricProposal(draft.id).status, "pending");
-});
-
-test("rejects a direct generic change write or replacement of an agent record", (t) => {
-  const { root, store } = catalog(t);
-  const pending = update(store);
-  const path = join(root, "changes", pending.id + ".yaml");
-  const initial = readFileSync(path);
-  const forged = {
-    ...pending, id: "01K00000000000000000000008", status: "applied",
-    review: { ...review, at: audit.created_at, outcome: "approved" },
-    apply: { at: audit.created_at, before: atomic, after: next },
-  };
-  assert.throws(() => store.create("change", forged), hasCode("METRIC_PROPOSAL_WORKFLOW_REQUIRED"));
-  assert.throws(() => store.replace("change", pending.id, { ...audit, id: pending.id }), hasCode("METRIC_PROPOSAL_WORKFLOW_REQUIRED"));
-  assert.deepEqual(readFileSync(path), initial);
-  assert.deepEqual(store.get("metric", atomic.id), atomic);
 });
 
 test("can reject an update after the target disappears, preserving its baseline", (t) => {

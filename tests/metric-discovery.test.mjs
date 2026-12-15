@@ -10,7 +10,7 @@ function fixture(t, metrics) {
   const root = mkdtempSync(join(tmpdir(), "semantic-metric-discovery-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
-  seedMetrics(store, metrics);
+  seedMetrics(root, metrics);
   return { root, store };
 }
 
@@ -28,7 +28,8 @@ test("discovery and publishing agree on equivalence across names, parent order a
     derived(20, "", [atomic], group(...branded.where.conditions, ...urban.where.conditions)),
   ]) {
     assert.deepEqual(match(store, draft).identical.map(({ id }) => id), [combined.id]);
-    assert.throws(() => store.create("metric", { ...draft, name: "换名的草稿" }),
+    assert.throws(() => store.editKnowledgeObject({ kind: "metric", id: id(30), documentId: draft.id,
+      after: { ...draft, name: "换名的草稿" }, by: "owner" }),
       (error) => error.diagnostics.some(({ code, relatedId }) => code === "METRIC_DUPLICATE_DERIVATION" && relatedId === combined.id));
   }
   assert.deepEqual(match(store, combined, combined.id).identical, []);
@@ -41,7 +42,8 @@ test("discovery and publishing compare metric IN values as a typed set", (t) => 
   const { store } = fixture(t, [atomic, selected]);
   const duplicate = derived(20, "Equivalent selection", [atomic], membership("number", ["2.0", "1e0", "+2"]));
   assert.deepEqual(match(store, duplicate).identical.map(({ id }) => id), [selected.id]);
-  assert.throws(() => store.create("metric", duplicate), (error) =>
+  assert.throws(() => store.editKnowledgeObject({ kind: "metric", id: id(30), documentId: duplicate.id,
+    after: duplicate, by: "owner" }), (error) =>
     error.diagnostics.some(({ code, relatedId }) => code === "METRIC_DUPLICATE_DERIVATION" && relatedId === selected.id));
   assert.deepEqual(store.get("metric", selected.id), selected);
   for (const where of [membership("number", ["1", "3"]), membership("text", ["1", "2"])]) {
@@ -98,7 +100,8 @@ test("structure records actual ordered edges and updates inferred relationships 
     .map(({ to_metric_id, paths }) => [to_metric_id, ...paths]),
   [[branded.id, "/formula/left/metric_id"], [atomic.id, "/formula/right/metric_id"]]);
   assert.deepEqual(store.getMetricStructure(branded.id).inferred_children.map(({ id }) => id), [east.id]);
-  store.replace("metric", branded.id, { ...branded, where: group(condition(brand, "银河")) });
+  store.editKnowledgeObject({ kind: "metric", id: id(30), documentId: branded.id, before: branded,
+    after: { ...branded, where: group(condition(brand, "银河")) }, by: "owner" });
   assert.deepEqual(store.getMetricStructure(branded.id).inferred_children, []);
   assert.deepEqual(store.getMetricStructure(branded.id).used_by.map(({ from_metric_id }) => from_metric_id), [ratio.id]);
 

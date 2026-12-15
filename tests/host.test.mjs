@@ -19,6 +19,8 @@ import addFormats from 'ajv-formats';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
 import { atomic, branded, brand, condition, group, id, seedMetrics } from './support/metric-discovery.mjs';
 import { birdFixture } from './support/bird-evaluation-fixture.mjs';
+import { seedDocument } from './support/seed-document.mjs';
+import { isAssetEdit } from '../packages/semantic-core/src/changes/asset-update.ts';
 
 test('only the owner can add BIRD settings while preserving an existing registry', async (t) => {
   const { connection, shared, mount, root } = await setup(t);
@@ -92,7 +94,7 @@ test('metric discovery serves the same read-only receipt to the workbench and a 
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
   await mount().await();
   const store = new KnowledgeStore(catalogRoot);
-  seedMetrics(store);
+  seedMetrics(catalogRoot);
   const session = { agent: { session: { id: 'metric-discovery-session' } }, signal: new AbortController().signal };
   const run = (body) => tools.get('match_metric').execute(body, session);
   const request = (body, peer = connection.browserPeer) => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.metric-match', {
@@ -127,11 +129,11 @@ test('the owner previews and confirms a lineage attachment with a host-bound act
   await mount().await();
   const store = new KnowledgeStore(catalogRoot);
   const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
-  store.create('field', field);
+  seedDocument(catalogRoot, 'field', field);
   const orders = { schema_version: '4.1', id: 'analytics.orders', database: 'analytics', table_name: 'orders',
     kind: 'table', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] };
   const returns = { ...orders, id: 'analytics.returns', table_name: 'returns', upstream: [{ locator: orders.id }] };
-  store.create('asset', orders);
+  seedDocument(catalogRoot, 'asset', orders);
   await writeFile(join(catalogRoot, 'assets', assetFileName(returns.kind, returns.id)), stringify(returns));
 
   const guest = connection.createPeer({ principal: { kind: 'guest' } });
@@ -167,9 +169,8 @@ test('the owner previews and confirms a lineage attachment with a host-bound act
 test('the owner can preview and settle document maintenance through the DSH connection', async (t) => {
   const { catalogRoot, connection, shared, mount } = await setup(t);
   await mount().await();
-  const store = new KnowledgeStore(catalogRoot);
   const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
-  store.create('field', field);
+  seedDocument(catalogRoot, 'field', field);
   const guest = connection.createPeer({ principal: { kind: 'guest' } });
   const base = 'http://127.0.0.1/api/semantic-workbench.';
   const read = (path, peer = connection.browserPeer) => shared.fetch(new Request(base + path), peer);
@@ -258,12 +259,11 @@ const discoveryMetric = { schema_version: '3.0', id: '01K00000000000000000000003
 test('asking about a published object checks only its definition with owner permissions', async (t) => {
   const { catalogRoot, connection, shared, mount } = await setup(t);
   await mount().await();
-  const store = new KnowledgeStore(catalogRoot);
   const guest = connection.createPeer({ principal: { kind: 'guest' } });
   const read = (path, peer = connection.browserPeer) => shared.fetch(
     new Request('http://127.0.0.1/api/semantic-workbench.' + path + '&exists=1'), peer);
   for (const [kind, document] of [['field', discoveryField], ['asset', discoveryAsset],
-    ['domain', discoveryDomain], ['metric', discoveryMetric]]) store.create(kind, document);
+    ['domain', discoveryDomain], ['metric', discoveryMetric]]) seedDocument(catalogRoot, kind, document);
   await writeFile(join(catalogRoot, 'changes', 'broken.yaml'), '{ broken');
   const changeScans = countChangeScans(t, catalogRoot);
   const asset = 'asset-edits?id=' + discoveryAsset.id;
@@ -294,7 +294,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
     { ...discoveryAsset.columns[0], name: 'return_order_key' },
   ], display_name: '退货订单' };
   for (const [kind, document] of [['field', discoveryField], ['field', other], ['asset', discoveryAsset], ['asset', second],
-    ['domain', discoveryDomain], ['metric', discoveryMetric]]) store.create(kind, document);
+    ['domain', discoveryDomain], ['metric', discoveryMetric]]) seedDocument(catalogRoot, kind, document);
   const pending = { ...discoveryField, id: '01K00000000000000000000005', name: 'pending_field' };
   const receipt = await run('submit_field_proposal', { operation: 'create', field: pending, rationale: 'Synthetic proposal' });
   const changeScans = countChangeScans(t, catalogRoot);
@@ -309,7 +309,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   const table = 'x'.repeat(513);
   const longAsset = { ...discoveryAsset, id: `analytics.${table}`, table_name: table, display_name: 'Long object',
     columns: [{ ...discoveryAsset.columns[0], field_id: other.id }] };
-  store.create('asset', longAsset);
+  seedDocument(catalogRoot, 'asset', longAsset);
   assert.equal((await run('search_knowledge', { kind: 'asset', query: longAsset.id })).matches[0].id, longAsset.id);
   assert.deepEqual((await run('get_knowledge', { kind: 'asset', id: longAsset.id })).document, longAsset);
   const { matches } = await run('search_knowledge', { kind: 'asset', query: '订单编号' });
@@ -370,7 +370,7 @@ test('DSH contract and candidate tools reuse proposal rules without writing even
   const validate = (args) => run('validate_knowledge_candidate', args);
   const existing = { asset: discoveryAsset, field: discoveryField, domain: discoveryDomain, metric: discoveryMetric };
   for (const kind of ['field', 'asset', 'domain', 'metric']) {
-    store.create(kind, existing[kind]);
+    seedDocument(catalogRoot, kind, existing[kind]);
     const { version, schema, references, model, examples } = await run('get_knowledge_schema', { kind });
     assert.equal(version, existing[kind].schema_version);
     assert.equal(!!model, kind === 'field' || kind === 'asset');
@@ -463,8 +463,9 @@ test('the DSH Connection exposes the read-only asset list only while the plugin 
 
 test('DSH tool and owner review route use the same catalog and bind trusted actors', async (t) => {
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
-  const api = 'http://127.0.0.1/api/semantic-workbench.asset-creations';
-  const query = (id) => shared.fetch(new Request(id ? `${api}?id=${id}` : api), connection.browserPeer);
+  const base = 'http://127.0.0.1/api/semantic-workbench.';
+  const api = base + 'asset-creations';
+  const query = id => shared.fetch(new Request(api + '?id=' + id), connection.browserPeer);
   const decision = (body, peer = connection.browserPeer) => shared.fetch(new Request(api, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }), peer);
@@ -474,7 +475,7 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   assert.ok(tool, 'the host registered the proposal tool');
   const store = new KnowledgeStore(catalogRoot);
   const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
-  store.create('field', field);
+  seedDocument(catalogRoot, 'field', field);
   const asset = {
     schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
     table_name: 'orders', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
@@ -486,7 +487,7 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   await assert.rejects(tool.execute({ ...args, dsh_session_id: 'session-forged' }, exec), /dsh_session_id/u);
   await assert.rejects(tool.execute({ ...args, evidence: [{ source: 'made_up' }] }, exec), /evidence/u);
   await assert.rejects(tool.execute({ ...args, asset: { ...asset, columns: [] } }, exec), /columns/u);
-  assert.deepEqual(store.listAssetCreations(), []);
+  assert.deepEqual(store.list('change'), []);
   assert.deepEqual(store.list('asset'), []);
 
   const changeScans = countChangeScans(t, catalogRoot);
@@ -499,7 +500,14 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   assert.match(id, /^[0-9A-HJKMNP-TV-Z]{26}$/u);
   assert.equal(receipt.status, 'pending');
   assert.equal((await query('does-not-exist')).status, 404);
-  const list = await (await query()).json();
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  for (const route of ['asset-creations', 'asset-updates', 'metric-proposals', 'field-proposals', 'domain-proposals']) {
+    const path = base + route;
+    assert.equal((await shared.fetch(new Request(path), guest)).status, 403, route);
+    assert.equal((await shared.fetch(new Request(path), connection.browserPeer)).status, 400, route);
+  }
+  const list = await (await shared.fetch(new Request(base + 'changes'), connection.browserPeer)).json();
+  assert.equal(list[0].kind, 'asset');
   assert.deepEqual(list.map(({ id, document, status }) => ({ id, document, status })), [
     { id, document: { type: 'asset', id: asset.id }, status: 'pending' },
   ]);
@@ -513,7 +521,6 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   assert.equal(store.get('asset', asset.id), undefined);
 
   const approve = { id, decision: 'approve', note: 'Verified against DDL' };
-  const guest = connection.createPeer({ principal: { kind: 'guest' } });
   assert.equal((await decision(approve, guest)).status, 403);
   assert.equal((await assetQuery(undefined, guest)).status, 403);
   assert.equal((await decision({ ...approve, by: 'forged' })).status, 400);
@@ -542,7 +549,7 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   }]);
 
   await plugin.dispose();
-  assert.equal((await query()).status, 404);
+  assert.equal((await query(id)).status, 404);
   assert.equal(tools.get('submit_asset_creation'), undefined);
 });
 
@@ -551,7 +558,7 @@ test('owner approval resumes an applying record with the original review', async
   await mount().await();
   const store = new KnowledgeStore(catalogRoot);
   const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
-  store.create('field', field);
+  seedDocument(catalogRoot, 'field', field);
   const asset = {
     schema_version: '4.1', id: 'orders', kind: 'table', table_name: 'orders',
     source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
@@ -592,7 +599,7 @@ test('metric tool only proposes in a session and metric review requires the owne
   await assert.rejects(tool.execute({ ...args, review: { outcome: 'approved' } }, exec), /review/u);
   await assert.rejects(tool.execute({ ...args, operation: 'delete' }, exec), /operation/u);
   await assert.rejects(tool.execute({ ...args, operation: 'update', metric_id: metric.id }, exec), /update/u);
-  assert.deepEqual(store.listMetricProposals(), []);
+  assert.deepEqual(store.list('change'), []);
 
   const receipt = await tool.execute(args, exec);
   const { id } = receipt;
@@ -629,8 +636,8 @@ test('the DSH owner controls global auto-review for both single and batch propos
   const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
   const asset = { schema_version: '4.1', id: 'analytics.orders', table_name: 'orders', kind: 'table', database: 'analytics',
     source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] };
-  store.create('field', field);
-  store.create('asset', asset);
+  seedDocument(catalogRoot, 'field', field);
+  seedDocument(catalogRoot, 'asset', asset);
   const { version, enabled } = await (await get(policyPath)).json();
   assert.equal(enabled, false);
   const body = { version, scope: { enabled: true } };
@@ -719,13 +726,13 @@ test('the owner can query binding availability and validate an asset draft witho
     schema_version: '3.0', id: '01K00000000000000000000002', name: 'Order count', type: 'atomic',
     calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } },
   };
-  store.create('field', field);
-  store.create('metric', metric);
+  seedDocument(catalogRoot, 'field', field);
+  seedDocument(catalogRoot, 'metric', metric);
   const asset = {
     schema_version: '4.1', id: 'orders', kind: 'table', table_name: 'orders', source_system: 'mysql',
     columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
   };
-  store.create('asset', asset);
+  seedDocument(catalogRoot, 'asset', asset);
   const guest = connection.createPeer({ principal: { kind: 'guest' } });
   const call = (path, init, peer = connection.browserPeer) =>
     shared.fetch(new Request(`http://127.0.0.1/api/semantic-workbench.${path}`, init), peer);
@@ -760,7 +767,7 @@ test('the owner can query binding availability and validate an asset draft witho
   assert.equal(errors.find(({ source }) => source === 'other.yaml').candidate, undefined);
   assert.equal(errors.find(({ source }) => source !== 'other.yaml').candidate, true);
   assert.deepEqual(store.get('asset', asset.id), asset);
-  assert.deepEqual(store.listAssetEdits(asset.id), []);
+  assert.deepEqual(store.listDocumentHistory('asset', asset.id).filter(isAssetEdit), []);
 });
 
 test('field and domain tools use trusted sessions and the owner can edit and review knowledge objects', async (t) => {
@@ -796,7 +803,7 @@ test('field and domain tools use trusted sessions and the owner can edit and rev
     assert.equal((await fetch(api, { id: receipt.id, decision: 'approve', by: 'forged' })).status, 400);
     assert.equal((await fetch(api, { id: receipt.id, decision: 'approve' })).status, 200);
     if (kind === 'field') {
-      new KnowledgeStore(catalogRoot).create('asset', { schema_version: '4.1', id: 'commerce.orders', database: 'commerce',
+      seedDocument(catalogRoot, 'asset', { schema_version: '4.1', id: 'commerce.orders', database: 'commerce',
         kind: 'table', table_name: 'orders', source_system: 'mysql',
         columns: [{ name: 'order_id', data_type: 'bigint', field_id: documentId }] });
       const list = await (await fetch('knowledge-objects?kind=field')).json();
@@ -851,7 +858,7 @@ test('standalone metrics are maintained over HTTP and an interrupted edit resume
   const before = { schema_version: '3.0', id: resumedDocumentId, name: '留存指标', type: 'atomic',
     calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } };
   const after = { ...before, description: '中断后续做的口径' };
-  new KnowledgeStore(catalogRoot).create('metric', after);
+  seedDocument(catalogRoot, 'metric', after);
   await writeFile(join(catalogRoot, 'changes', resumedId + '.yaml'), stringify({
     schema_version: '1.0', id: resumedId, document: { type: 'metric', id: resumedDocumentId },
     operation: 'update', origin: 'human', workflow: 'knowledge-edit', status: 'applying',
@@ -1019,7 +1026,7 @@ test('only the DSH owner can validate and publish a manual asset creation', asyn
   await mount().await();
   const store = new KnowledgeStore(catalogRoot);
   const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
-  store.create('field', field);
+  seedDocument(catalogRoot, 'field', field);
   const asset = {
     schema_version: '4.1', id: 'raw.orders', kind: 'table', table_name: 'orders', database: 'raw', source_system: 'mysql',
     columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
@@ -1052,14 +1059,13 @@ test('only the DSH owner can validate and publish a manual asset creation', asyn
 test('asset update and manual edit bind the DSH session and owner separately', async (t) => {
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
   await mount().await();
-  const store = new KnowledgeStore(catalogRoot);
   const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
-  store.create('field', field);
+  seedDocument(catalogRoot, 'field', field);
   const asset = {
     schema_version: '4.1', id: 'orders', kind: 'table', table_name: 'orders', source_system: 'mysql',
     columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
   };
-  store.create('asset', asset);
+  seedDocument(catalogRoot, 'asset', asset);
   const tool = tools.get('submit_asset_update');
   assert.ok(tool);
   const args = { asset_id: asset.id, proposal: { description: 'Assistant proposal' }, rationale: 'Verified orders' };

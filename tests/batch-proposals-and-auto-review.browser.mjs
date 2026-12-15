@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 test('the locked DSH workbench reports mixed proposal batches, controls automation and resumes an original decision',
   { timeout: 90_000 }, async (t) => {
@@ -14,9 +15,9 @@ test('the locked DSH workbench reports mixed proposal batches, controls automati
     const root = join(home, 'catalog');
     const store = new KnowledgeStore(root);
     const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
-    store.create('field', field);
+    seedDocument(root, 'field', field);
     for (const name of ['orders', 'disabled', 'outside', 'blocked', 'recover']) {
-      store.create('asset', { schema_version: '4.1', id: `analytics.${name}`, table_name: name, kind: 'table',
+      seedDocument(root, 'asset', { schema_version: '4.1', id: `analytics.${name}`, table_name: name, kind: 'table',
         database: 'analytics', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] });
     }
     const entry = (key, name, description = 'Confirmed source facts') => ({ key, kind: 'asset', operation: 'update',

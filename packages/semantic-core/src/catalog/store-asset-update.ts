@@ -44,10 +44,6 @@ export class AssetUpdateStore {
     this.#submitForAutomaticReview = submitForAutomaticReview;
   }
 
-  listAssetUpdates(): AssetUpdateRecord[] {
-    return this.#core.read("change").entries.map(asChange).filter(isAssetUpdateProposal);
-  }
-
   getAssetUpdate(id: string): AssetUpdateRecord | undefined {
     const entry = this.#core.read("change").byId.get(id)?.[0];
     const record = entry && asChange(entry);
@@ -167,16 +163,6 @@ export class AssetUpdateStore {
       this.#core.publish(write, "replace");
       return withdrawn;
     });
-  }
-
-  listAssetEdits(id: string): AssetEditRecord[] {
-    return this.#core.read("change").entries.map(asChange).filter(isAssetEdit).filter(({ document }) => document.id === id);
-  }
-
-  getAssetEdit(id: string): AssetEditRecord | undefined {
-    const entry = this.#core.read("change").byId.get(id)?.[0];
-    const record = entry && asChange(entry);
-    return record && isAssetEdit(record) ? record : undefined;
   }
 
   createAsset(input: Omit<AssetEditInput, "assetId" | "before">): AssetEditRecord {

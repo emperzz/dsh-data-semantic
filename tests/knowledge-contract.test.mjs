@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stringify } from "yaml";
+import { seedDocument } from "./support/seed-document.mjs";
 
 const schemaDir = fileURLToPath(new URL("../packages/semantic-core/schema/", import.meta.url));
 const fieldId = "01K00000000000000000000001";
@@ -48,12 +49,11 @@ test("project change records allow optional DSH provenance and reject old host k
   rmSync(path);
   for (const [key, value] of Object.entries({ thread: change.id, tool_call_id: "call", tool_item_index: 0 })) {
     const record = { ...change, [key]: value };
-    assert.equal(validateCandidate("change", record).ok, false, key);
-    assert.throws(() => store.create("change", record), (error) =>
-      error.diagnostics?.some(({ path }) => path === "/" + key));
-    assert.equal(store.get("change", change.id), undefined);
+    const located = ({ path }) => path === "/" + key;
+    assert.ok(validateCandidate("change", record).diagnostics.some(located), key);
     writeFileSync(path, stringify(record));
-    assert.equal(validateCatalog(root).ok, false, key);
+    assert.ok(validateCatalog(root).diagnostics.some(located), key);
+    assert.throws(() => store.get("change", change.id), (error) => error.diagnostics?.some(located));
     rmSync(path);
   }
 });
@@ -89,8 +89,8 @@ test("metric IN requires a nonempty typed list and validates each nested member"
   const root = mkdtempSync(join(tmpdir(), "semantic-metric-in-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
-  store.create("field", field);
-  store.create("metric", metric);
+  seedDocument(root, "field", field);
+  seedDocument(root, "metric", metric);
 
   const nested = (operator, value) => ({
     schema_version: "3.0", id: "01K00000000000000000000005", name: "Selected orders", type: "derived",
@@ -109,7 +109,8 @@ test("metric IN requires a nonempty typed list and validates each nested member"
   for (const [type, invalid, code] of [
     ["text", " ", "METRIC_VALUE_REQUIRED"], ["number", "1e309", "METRIC_INVALID_NUMBER"],
   ]) {
-    assert.throws(() => store.create("metric", nested("IN", { type, literals: ["1", invalid] })), (error) =>
+    const after = nested("IN", { type, literals: ["1", invalid] });
+    assert.throws(() => store.editKnowledgeObject({ kind: "metric", id: fieldId, documentId: after.id, after, by: "owner" }), (error) =>
       error.diagnostics.some((item) => item.code === code && item.path === valuePath + "/literals/1"));
   }
   assert.equal(store.list("metric").length, 1);
@@ -120,7 +121,7 @@ test("metric IN requires a nonempty typed list and validates each nested member"
   ].entries()) {
     const doc = { ...nested("IN", value), id: `01K0000000000000000000000${index + 5}`, name: `Selected orders ${index}` };
     assert.deepEqual(validateCandidate("metric", doc).diagnostics, []);
-    store.create("metric", doc);
+    store.editKnowledgeObject({ kind: "metric", id: doc.id, documentId: doc.id, after: doc, by: "owner" });
     assert.deepEqual(store.get("metric", doc.id), doc);
   }
   assert.equal(validateCatalog(root).ok, true);
@@ -171,24 +172,53 @@ test("candidate repair hints show the current metric types", async () => {
   assert.equal(issue.example, "atomic");
 });
 
-test("both model manifests cover their schema including nested array fields", async () => {
-  const { loadKnowledgeModels } = await import("dsh-semantic-core");
-  const { asset: assetModel, field: fieldModel } = loadKnowledgeModels();
-  for (const model of [assetModel, fieldModel]) {
-    assert.deepEqual(model.coverage.unmapped, []);
-    assert.deepEqual(model.coverage.stale, []);
-    assert.equal(model.coverage.mapped, model.coverage.total);
+test("coverage does not duplicate the original model help or accept invalid semantic types", async (t) => {
+  const { loadKnowledgeModels, KnowledgeStore, parseFieldModelManifest } = await import("dsh-semantic-core");
+  const models = loadKnowledgeModels();
+  const root = mkdtempSync(join(tmpdir(), "semantic-model-help-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new KnowledgeStore(root);
+  for (const [kind, file] of [["asset", "model.json"], ["field", "field-model.json"]]) {
+    const manifest = JSON.parse(readFileSync(join(schemaDir, file), "utf8"));
+    const total = manifest.groups.flatMap(group => group.fields).length;
+    assert.deepEqual(models[kind], { coverage: { mapped: total, total, unmapped: [], stale: [] } });
+    assert.deepEqual(store.getKnowledgeSchema(kind).model, manifest);
   }
-  assert.deepEqual(assetModel.groups.map(({ id }) => id), ["identity", "semantic", "structure", "lifecycle", "lineage", "quality"]);
-  const columns = assetModel.groups.flatMap(({ fields }) => fields);
-  assert.equal(columns.find(({ path }) => path === "columns[].name").required, true);
-  assert.match(columns.find(({ path }) => path === "columns[].name").pattern, /A-Za-z/);
-  assert.deepEqual(columns.find(({ path }) => path === "kind").enum, ["table", "view"]);
-  assert.equal(columns.find(({ path }) => path === "deprecated_at").format, "date");
-  const fields = fieldModel.groups.flatMap((group) => group.fields);
-  assert.equal(fields.find(({ path }) => path === "enum_values[].value").required, true);
-  assert.equal(fields.find(({ path }) => path === "enum_values[].label").required, false);
-  assert.equal(fieldModel.semanticTypes.length, 7);
+  const invalid = store.getKnowledgeSchema("field").model;
+  invalid.semantic_types.pop();
+  assert.throws(() => parseFieldModelManifest(invalid), /semantic_types/);
+});
+
+test("coverage and diagnostics follow the owning root across local references and escaped pointers", async () => {
+  const { computeModelCoverage, validateCandidate } = await import("dsh-semantic-core");
+  const { schemaAtPath } = await import("../packages/semantic-core/src/validation/schema-pointer.ts");
+  const commonSchema = { $id: "urn:common", $defs: { "a/b~c": { properties: { code: { $ref: "#/$defs/type" } } },
+    type: { type: "integer" } } };
+  const fieldSchema = { $id: "urn:field", properties: { "x/y": { items: { $ref: "urn:common#/$defs/a~1b~0c" } } } };
+  const assetSchema = { properties: { byName: { additionalProperties: { $ref: "urn:field" } } } };
+  const bundle = { assetSchema, fieldSchema, commonSchema };
+  const paths = ["byName", "byName.*", "byName.*.x/y", "byName.*.x/y[].code"];
+  const manifest = { groups: [{ fields: paths.map(path => ({ path })) }] };
+  assert.deepEqual(computeModelCoverage(bundle, manifest).coverage, { mapped: 4, total: 4, unmapped: [], stale: [] });
+  assert.deepEqual(schemaAtPath(assetSchema, "/byName//x~1y/0/code", bundle), { schema: commonSchema.$defs.type, root: commonSchema });
+
+  const { diagnostics } = validateCandidate("change", { ...change, import_fields: [{ ...field, name: 7 }], "odd/key~": 42 });
+  const issue = diagnostics.find(item => item.path === "/import_fields/0/name");
+  assert.deepEqual([issue.expected, issue.received, issue.example], ["string", "7", "text"]);
+  assert.equal(diagnostics.find(item => item.path === "/odd~1key~0").received, "42");
+});
+
+test("unresolved, cyclic and excessive schema references never produce a resolved type", async () => {
+  const { resolveSchema, getByPointer, describeType } = await import("../packages/semantic-core/src/validation/schema-pointer.ts");
+  const defs = Array.from({ length: 21 }, (_, i) => ({ $ref: "#/$defs/" + (i + 1) }));
+  defs.push({ type: "integer" });
+  const root = { $defs: defs, loop: { $ref: "#/loop" }, array: { type: "array", items: { $ref: "#/array" } } };
+  const resolve = ref => resolveSchema({ $ref: ref }, root, {});
+  assert.equal(resolve("#/$defs/2").schema.type, "integer");
+  for (const ref of ["#/$defs/1", "#/loop", "urn:unknown", "#/not~2valid", "#/%xx"]) assert.equal(resolve(ref), undefined);
+  assert.equal(resolve("#").root, root);
+  assert.equal(getByPointer(root, "/$defs/01"), undefined);
+  assert.match(describeType(resolve("#/array"), {}), /unknown/);
 });
 
 test("model coverage reports removed and stale paths in each copied manifest", async () => {

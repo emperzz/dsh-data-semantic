@@ -29,10 +29,6 @@ export class MetricProposalStore {
     this.#submitForAutomaticReview = submitForAutomaticReview;
   }
 
-  listMetricProposals(): MetricProposalRecord[] {
-    return this.#core.read("change").entries.map(asChange).filter(isMetricProposal);
-  }
-
   getMetricProposal(id: string): MetricProposalRecord | undefined {
     const entry = this.#core.read("change").byId.get(id)?.[0];
     const record = entry && asChange(entry);

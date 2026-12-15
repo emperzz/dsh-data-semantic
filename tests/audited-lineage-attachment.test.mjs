@@ -8,6 +8,7 @@ import { KnowledgeStore, validateCatalog } from "dsh-semantic-core";
 import { stringify } from "yaml";
 import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
 import { assetFileName } from "../packages/semantic-core/src/fs/file-names.ts";
+import { seedDocument } from "./support/seed-document.mjs";
 
 const upstream = "analytics.orders";
 const owner = "catalog-owner";
@@ -23,7 +24,7 @@ function setup(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "semantic-lineage-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
-  store.create("field", { schema_version: "4.1", id: fieldId, name: "order_id", semantic_type: "identifier" });
+  seedDocument(root, "field", { schema_version: "4.1", id: fieldId, name: "order_id", semantic_type: "identifier" });
   const orders = asset("orders");
   const returns = asset("returns", { upstream: [{ locator: "external.payments" }, orderLocator] });
   const shipments = asset("shipments", { upstream: [orderLocator] });
@@ -63,8 +64,6 @@ test("publishes two selected files in place, preserves notes and records both sn
   for (const doc of [orders, returns, shipments]) assert.deepEqual(store.listDocumentHistory("asset", doc.id), [record]);
   assert.deepEqual(store.attachLineage(input, owner), record);
   assert.deepEqual(store.resumeLineageAttachment(record.id), record);
-  assert.throws(() => store.replace("change", record.id, { ...record, proposer: "replacement" }),
-    diagnostic("ASSET_UPDATE_WORKFLOW_REQUIRED"));
   assert.throws(() => store.attachLineage({ ...input, selected: input.selected.slice(0, 1) }, owner),
     diagnostic("LINEAGE_REQUEST_CONFLICT"));
   assert.equal(store.list("change").length, 1);

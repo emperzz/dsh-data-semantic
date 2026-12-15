@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 test('DSH object navigation connects specialized forms, diagnostic locations and edit history', { timeout: 150_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
@@ -26,9 +27,9 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
     schema_version: '3.0', id: '01K00000000000000000000003', name: '订单总数', type: 'atomic',
     calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } },
   };
-  store.create('field', field);
-  store.create('domain', related);
-  store.create('domain', card);
+  seedDocument(catalogRoot, 'field', field);
+  seedDocument(catalogRoot, 'domain', related);
+  seedDocument(catalogRoot, 'domain', card);
   const orderId = { schema_version: '4.1', id: '01K00000000000000000000006', name: 'order_id', semantic_type: 'identifier' };
   const bundle = store.submitAssetImport({
     asset: { schema_version: '4.1', id: 'commerce.order_totals', kind: 'table', database: 'commerce',
@@ -38,7 +39,7 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
     fields: [orderId], metrics: [metric], rationale: '登记订单汇总', dshSessionId: 'package-session',
   });
   store.reviewAssetImport(bundle.id, 'approve', { by: 'owner' });
-  store.create('asset', {
+  seedDocument(catalogRoot, 'asset', {
     schema_version: '4.1', id: 'commerce.orders', kind: 'table', database: 'commerce',
     table_name: 'orders', source_system: 'mysql', columns: [{ name: 'state', data_type: 'varchar', field_id: field.id }],
   });
@@ -213,7 +214,7 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
     };
     const nested = { schema_version: '3.0', id: '01K00000000000000000000005', name: '分组状态订单',
       type: 'derived', parent_metric_ids: [metric.id], where: nestedFilter };
-    store.create('metric', nested);
+    seedDocument(catalogRoot, 'metric', nested);
     await open('指标');
     const nestedEditor = await edit('指标', nested.name, false);
     await nestedEditor.getByLabel('组合条件', { exact: true }).nth(1).selectOption('OR');

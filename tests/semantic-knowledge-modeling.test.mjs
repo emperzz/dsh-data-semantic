@@ -7,6 +7,7 @@ import { metricProposalTool } from '../packages/semantic-plugin/src/metric-propo
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { atomic, condition, derived, group, id, ratio } from './support/metric-discovery.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 test('metric creation keeps the preflight scope, distinguishes detail counts and checks ratio inputs', async (t) => {
   const { home } = await hostFixture(t);
@@ -28,8 +29,8 @@ test('metric creation keeps the preflight scope, distinguishes detail counts and
   const refunded = derived(22, '全额退款订单数', [paid], group(condition(refund, 'Y')));
   const rate = { ...ratio, id: id(23), name: '退款率', formula: { ...ratio.formula,
     left: { kind: 'metric', metric_id: refunded.id }, right: { kind: 'metric', metric_id: paid.id } } };
-  store.create('field', refund);
-  for (const metric of [rows, orders]) store.create('metric', metric);
+  seedDocument(root, 'field', refund);
+  for (const metric of [rows, orders]) seedDocument(root, 'metric', metric);
   const { id: paidId, ...noId } = paid;
   assert.equal((await preview(noId)).ok, false);
   const rationale = '按已确认的完整订单编号去重';
@@ -64,7 +65,7 @@ test('metric creation keeps the preflight scope, distinguishes detail counts and
   assert.equal(result.parents[0].id, paidId);
   assert.deepEqual(result.parents[0].binding.where, refunded.where);
   assert.equal((await preview(rate)).ok, false);
-  store.create('metric', refunded);
+  seedDocument(root, 'metric', refunded);
   assert.equal((await match(refunded, paid.where, paidId)).status, 'unresolved');
   const cycle = await run('validate_knowledge_candidate', { kind: 'metric', operation: 'update', metric_id: paidId,
     proposal: { parent_metric_ids: [refunded.id] } });

@@ -1,10 +1,9 @@
 import { lstatSync } from "node:fs";
 import { basename } from "node:path";
-import { isAssetCreation, type AssetCreationRecord } from "../changes/asset-creation.ts";
+import { isAssetCreation } from "../changes/asset-creation.ts";
 import { isAssetImport } from "../changes/asset-import.ts";
 import {
   assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal,
-  type AssetEditRecord, type AssetUpdateRecord,
 } from "../changes/asset-update.ts";
 import { validHistoryDeletions, validHistoryEdges } from "../changes/catalog-validation.ts";
 import { isMaintenanceRecord } from "../changes/document-maintenance.ts";
@@ -325,15 +324,6 @@ export class KnowledgeQueryStore {
       const deleted = findHistoryDeletion(edges, deletions, record);
       return deleted ? deleted.document.id === id : recordBelongsToDocument(edges, record, id);
     });
-  }
-
-  listKnowledgeObjectChanges(kind: KnowledgeObjectKind, id: string) {
-    return this.listDocumentHistory(kind, id);
-  }
-
-  listAssetWorkflow(id: string): (AssetCreationRecord | AssetUpdateRecord | AssetEditRecord)[] {
-    return this.listDocumentHistory("asset", id)
-      .filter((record) => isAssetCreation(record) || isAssetUpdateProposal(record) || isAssetEdit(record));
   }
 }
 

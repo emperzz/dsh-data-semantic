@@ -9,6 +9,7 @@ import { stringify } from 'yaml';
 import { assetFileName } from '../packages/semantic-core/src/fs/file-names.ts';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
 const asset = (name, upstream) => ({
@@ -27,8 +28,8 @@ test('locked DSH selects and confirms downstreams, then reports and resumes an i
     const shipments = asset('shipments', orders);
     const file = (doc) => join(root, 'assets', assetFileName(doc.kind, doc.id));
     const write = (doc) => writeFile(file(doc), stringify(doc));
-    store.create('field', field);
-    store.create('asset', orders);
+    seedDocument(root, 'field', field);
+    seedDocument(root, 'asset', orders);
     await write(returns);
     await write(shipments);
     const model = await proposalModel(t, {});
@@ -104,7 +105,7 @@ test('locked DSH selects and confirms downstreams, then reports and resumes an i
     const invoices = asset('invoices');
     const adjustments = asset('adjustments', invoices);
     const payments = asset('payments', invoices);
-    store.create('asset', invoices);
+    seedDocument(root, 'asset', invoices);
     await write(adjustments);
     await write(payments);
     const { id, upstreamRevision, members } = store.getLineageCandidates(invoices.id);

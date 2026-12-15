@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 test('locked DSH discovers, preflights and submits knowledge in the same native session', { timeout: 150_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
@@ -16,9 +17,9 @@ test('locked DSH discovers, preflights and submits knowledge in the same native 
   const second = { ...field, id: '01K00000000000000000000002', name: 'return_id', aliases: ['共享编号'] };
   const asset = { schema_version: '4.1', id: 'analytics.orders', database: 'analytics', table_name: 'orders',
     kind: 'table', source_system: 'mysql', columns: [{ name: 'physical_order_key', data_type: 'bigint', field_id: field.id }] };
-  store.create('field', field);
-  store.create('field', second);
-  store.create('asset', asset);
+  seedDocument(catalogRoot, 'field', field);
+  seedDocument(catalogRoot, 'field', second);
+  seedDocument(catalogRoot, 'asset', asset);
   const candidate = { ...asset, id: 'analytics.order_items', table_name: 'order_items' };
   const invalid = { ...candidate, columns: [{ ...candidate.columns[0], field_id: '01K00000000000000000000099' }] };
   const pending = { kind: 'asset', document_id: candidate.id };

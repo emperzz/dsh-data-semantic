@@ -7,6 +7,8 @@ import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
+import { isAssetUpdateProposal } from '../packages/semantic-core/src/changes/asset-update.ts';
 
 const sharedStylesheet = await readFile(
   fileURLToPath(new URL('../packages/semantic-plugin/src/workbench.css', import.meta.url)), 'utf8');
@@ -149,7 +151,7 @@ test('the full-page workbench follows the DSH theme beside the native session', 
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'isolated-catalog');
   const store = new KnowledgeStore(catalogRoot);
-  store.create('field', { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' });
+  seedDocument(catalogRoot, 'field', { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' });
   const asset = {
     schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
     table_name: 'orders', source_system: 'mysql', description: 'Legacy order description',
@@ -158,7 +160,7 @@ test('the full-page workbench follows the DSH theme beside the native session', 
       { name: 'parent_id', data_type: 'bigint', field_id: '01K00000000000000000000001', nullable: true },
     ],
   };
-  store.create('asset', asset);
+  seedDocument(catalogRoot, 'asset', asset);
   const model = await proposalModel(t, {
     'submit-update': {
       asset_id: asset.id, proposal: {
@@ -186,7 +188,7 @@ test('the full-page workbench follows the DSH theme beside the native session', 
     await input.fill('submit-update');
     await input.press('Enter');
     await page.getByText('Synthetic model turn finished.', { exact: true }).nth(0).waitFor();
-    assert.equal(store.listAssetUpdates().length, 1);
+    assert.equal(store.listWorkbenchChanges().filter(isAssetUpdateProposal).length, 1);
 
     const navigation = page.getByRole('navigation', { name: '语义工作台导航' });
     const changes = navigation.getByRole('button', { name: '变更', exact: true });

@@ -33,9 +33,9 @@ import { instanceSummary } from './instance-summary.ts';
 import { sqlitePath } from './sqlite-api.ts';
 import { sqliteRequest, sqliteTools } from './sqlite-host.ts';
 import {
-  assetCreationsPath, assetImportsPath, lineageAttachmentsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath, type AssetCreationSummary,
-  type AssetUpdateCheck, type AssetUpdateDetail, type AssetUpdateRequest, type AssetUpdateSummary, type AssetEditorDetail,
-  type MetricProposalDetail, type MetricProposalSummary, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
+  assetCreationsPath, assetImportsPath, lineageAttachmentsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath,
+  type AssetUpdateCheck, type AssetUpdateDetail, type AssetUpdateRequest, type AssetEditorDetail,
+  type MetricProposalDetail, type ReviewRequest, assetsPath, type AssetSummary, type AssetHistoryEntry,
   changesPath, maintenancePath, proposalBatchesPath, autoReviewPolicyPath, type WorkbenchChangeSummary,
   assetBindingsPath, assetValidationPath,
   knowledgeObjectsPath, knowledgeObjectValidationPath, knowledgeProposalPaths, metricMatchPath, type KnowledgeObjectKind,
@@ -141,40 +141,24 @@ async function reviewRequest(request: Request, store: KnowledgeStore,
   try {
     if (request.method === 'GET') {
       const id = new URL(request.url).searchParams.get('id');
+      if (!id) return json({ message: '请提供提案 ID。' }, 400);
       if (kind === 'field' || kind === 'domain') {
-        if (id === null) return json(store.listWorkbenchChanges().filter((record) =>
-          record.workflow === 'knowledge-proposal' && record.document.type === kind).map(changeSummary));
         const record = store.getKnowledgeProposal(kind, id);
         return record
           ? json({ ...record, candidate: record.apply?.after ?? knowledgeProposalCandidate(record) } satisfies KnowledgeProposalDetail)
           : json({ message: '找不到知识提案。' }, 404);
       }
       if (kind === 'asset-update') {
-        if (id === null) {
-          const records: AssetUpdateSummary[] = store.listAssetUpdates().map(({ id, document, status, created_at, operation }) =>
-            ({ id, document, status, created_at, operation }));
-          return json(records);
-        }
         const record = store.getAssetUpdate(id);
         return record
           ? json({ ...record, candidate: assetUpdateCandidate(record) } satisfies AssetUpdateDetail)
           : json({ message: '找不到资产更新提案。' }, 404);
       }
       if (kind === 'metric') {
-        if (id === null) {
-          const records: MetricProposalSummary[] = store.listMetricProposals().map(({ id, document, status, created_at, operation }) =>
-            ({ id, document, status, created_at, operation }));
-          return json(records);
-        }
         const record = store.getMetricProposal(id);
         return record
           ? json({ ...record, candidate: metricProposalCandidate(record) } satisfies MetricProposalDetail)
           : json({ message: '找不到指标提案。' }, 404);
-      }
-      if (id === null) {
-        const records: AssetCreationSummary[] = store.listAssetCreations().map(({ id, document, status, created_at }) =>
-          ({ id, document, status, created_at }));
-        return json(records);
       }
       const record = store.getAssetCreation(id);
       return record ? json(record) : json({ message: '找不到创建提案。' }, 404);
@@ -457,7 +441,7 @@ async function knowledgeObjectsRequest(request: Request, store: KnowledgeStore):
         const structure = kind === 'metric' ? store.getMetricStructure(id) : undefined;
         const document = structure ? { ...structure.document } : store.get(kind, id);
         if (!document) return json({ message: '找不到知识对象。' }, 404);
-        const history = store.listKnowledgeObjectChanges(kind, id).map(changeSummary);
+        const history = store.listDocumentHistory(kind, id).map(changeSummary);
         const usage = knowledgeObjectUsage(store, kind).get(id) ?? [];
         const metricStructure = structure && {
           issues: structure.issues, nodes: structure.nodes, edges: structure.edges, used_by: structure.used_by,

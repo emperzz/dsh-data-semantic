@@ -1,3 +1,5 @@
+import { seedDocument } from "./seed-document.mjs";
+
 export const id = (number) => "01K".padEnd(23, "0") + String(number).padStart(3, "0");
 export const brand = { schema_version: "4.1", id: id(1), name: "brand", semantic_type: "dimension" };
 export const city = { ...brand, id: id(2), name: "city" };
@@ -18,7 +20,7 @@ export const ratio = { schema_version: "3.0", id: id(14), name: "星河占比", 
 export const resultAsset = { schema_version: "4.1", id: "analytics.sales", table_name: "sales", database: "analytics",
   kind: "table", source_system: "mysql", columns: [{ name: "brand_share", data_type: "double", metric_id: ratio.id }] };
 
-export function seedMetrics(store, metrics = [atomic, branded, urban]) {
-  for (const field of [brand, city]) store.create("field", field);
-  for (const metric of metrics) store.create("metric", metric);
+export function seedMetrics(root, metrics = [atomic, branded, urban]) {
+  for (const field of [brand, city]) seedDocument(root, "field", field);
+  for (const metric of metrics) seedDocument(root, "metric", metric);
 }

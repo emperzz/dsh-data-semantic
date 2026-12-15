@@ -1,15 +1,13 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { CreateNodeOptions } from "yaml";
-import { isAssetCreation, type AssetCreationReviewInput } from "../changes/asset-creation.ts";
+import type { AssetCreationReviewInput } from "../changes/asset-creation.ts";
 import { isAssetImport } from "../changes/asset-import.ts";
-import { isAssetUpdateRecord } from "../changes/asset-update.ts";
 import { isKnowledgeEdit, isKnowledgeProposal } from "../changes/knowledge-object.ts";
 import { isLineageAttachment } from "../changes/lineage-attachment.ts";
-import { isMetricProposal } from "../changes/metric-proposal.ts";
 import type { ProposalDiagnostic } from "../changes/proposal-batch.ts";
 import type { ChangeRecord, ChangeReview } from "../changes/types.ts";
-import { asString, isPlainObject, type JsonObject } from "../document.ts";
+import { isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
 import { readYamlDirectory } from "../fs/yaml-directory.ts";
 import { formatCatalogYaml } from "../fs/yaml-format.ts";
@@ -17,7 +15,7 @@ import { validateCandidate, type KnowledgeKind } from "../validation/candidate.t
 import type { SchemaBundle } from "../validation/types.ts";
 import { catalogDirectories, scanDocuments, type CatalogBaseline, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import {
-  asChange, codeOf, fileNameFor, invalidMetadata, knowledgeKinds, knowledgeYaml, requireDirectory, requireText,
+  asChange, codeOf, invalidMetadata, knowledgeKinds, knowledgeYaml, requireDirectory, requireText,
   requireUnoccupiedPath, reviewYaml, storageError, withWriteLock, KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
@@ -162,60 +160,6 @@ export class CatalogCore {
   writeProposal<T>(context: ProposalContext | undefined, prepare: (context: ProposalContext) => T): T {
     // Managed submissions already hold the lock. Preflight projects into its in-memory baseline.
     return context ? prepare(context) : this.withCatalogWrite(() => prepare(this.proposalContext()));
-  }
-
-  write(operation: "create" | "replace", kind: KnowledgeKind, document: unknown, expectedId?: string): void {
-    const directory = this.directory(kind);
-    const snapshot = this.validateDocument(kind, this.copy(kind, document));
-    const id = asString(snapshot.id);
-    if (operation === "replace" && id !== expectedId) {
-      throw storageError(kind, directory, "STORAGE_ID_CHANGED", `Cannot replace document "${expectedId}" with ID "${id}"`);
-    }
-
-    this.withCatalogWrite(() => {
-      const scan = scanDocuments(this.root, kind, this.bundle);
-      if (kind === "change") this.requireReadable(kind, scan);
-      const matches = scan.byId.get(id) ?? [];
-      if (matches.length > (operation === "create" ? 0 : 1)) throw this.duplicate(kind, id, matches);
-      const existing = matches[0];
-      if (operation === "replace" && !existing) {
-        throw storageError(kind, directory, "STORAGE_NOT_FOUND", `Document "${id}" does not exist`);
-      }
-      if ((kind === "asset" && operation === "replace") ||
-          (kind === "change" && (snapshot.workflow === "asset-edit" || existing?.document.workflow === "asset-edit" ||
-            isAssetUpdateRecord(snapshot as unknown as ChangeRecord) || (existing && isAssetUpdateRecord(asChange(existing)))))) {
-        throw storageError(kind, existing?.source ?? directory, "ASSET_UPDATE_WORKFLOW_REQUIRED",
-          "Use the asset update proposal or human edit workflow");
-      }
-      if (kind === "change" && (isAssetCreation(snapshot as unknown as ChangeRecord) ||
-          (existing?.schemaValid && isAssetCreation(asChange(existing))))) {
-        throw storageError(kind, existing?.source ?? directory, "ASSET_CREATION_WORKFLOW_REQUIRED",
-          "Use the asset creation proposal and review workflow to write this record");
-      }
-      if (kind === "change" && [snapshot, existing?.document].some((record) => record?.workflow === "asset-dependency-import")) {
-        throw storageError(kind, existing?.source ?? directory, "ASSET_IMPORT_WORKFLOW_REQUIRED",
-          "Use the asset dependency import proposal and review workflow to write this record");
-      }
-      if (kind === "change" && (isMetricProposal(snapshot as unknown as ChangeRecord) ||
-          (existing?.schemaValid && isMetricProposal(asChange(existing))))) {
-        throw storageError("change", existing?.source ?? directory, "METRIC_PROPOSAL_WORKFLOW_REQUIRED",
-          "Use the metric proposal and review workflow to write this record");
-      }
-      if (kind === "change" && [snapshot, existing?.document].some((record) =>
-        record?.workflow === "knowledge-edit" || record?.workflow === "knowledge-proposal")) {
-        throw storageError(kind, existing?.source ?? directory, "KNOWLEDGE_WORKFLOW_REQUIRED",
-          "Use the knowledge object workflow to write this record");
-      }
-      if (kind === "change" && [snapshot, existing?.document].some((record) => record?.workflow === "document-maintenance")) {
-        throw storageError(kind, existing?.source ?? directory, "MAINTENANCE_WORKFLOW_REQUIRED",
-          "Use the document maintenance workflow to write this record");
-      }
-      const fileName = existing?.fileName ?? fileNameFor(kind, id, snapshot);
-      if (operation === "create") requireUnoccupiedPath(kind, join(directory, fileName));
-      const write = this.projection(kind, fileName, snapshot);
-      this.validateProjection(write);
-      this.publish(write, operation);
-    });
   }
 
   reviewDecision(

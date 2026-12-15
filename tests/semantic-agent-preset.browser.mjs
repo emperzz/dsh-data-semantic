@@ -6,13 +6,15 @@ import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
+import { isAssetCreation } from '../packages/semantic-core/src/changes/asset-creation.ts';
 
 test('Semantic uses the native session, scoped instructions and lazy Office tools', { timeout: 210_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const root = join(home, 'catalog');
   const id = '01K00000000000000000000001';
   const store = new KnowledgeStore(root);
-  store.create('field', { schema_version: '4.1', id, name: 'order_key', semantic_type: 'identifier' });
+  seedDocument(root, 'field', { schema_version: '4.1', id, name: 'order_key', semantic_type: 'identifier' });
   const requests = [];
   const model = await proposalModel(t, {
     lookup: { kind: 'field', id }, load: { name: 'office-xlsx' },
@@ -87,9 +89,9 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   await page.reload();
   await composer.waitFor();
   assert.equal(await session(), semantic);
-  assert.deepEqual(store.listAssetCreations(), []);
+  assert.deepEqual(store.listWorkbenchChanges().filter(isAssetCreation), []);
   await send('propose', 2);
-  const [pending] = store.listAssetCreations();
+  const [pending] = store.listWorkbenchChanges().filter(isAssetCreation);
   assert.equal(pending.status, 'pending');
   assert.equal(pending.dsh_session_id, semantic);
   assert.ok(JSON.stringify(requests.at(-1).system).includes('你是 Semantic'));

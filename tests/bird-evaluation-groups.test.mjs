@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { projectReport } from '../packages/semantic-eval/src/report.ts';
+import { comparisonPairs } from '../packages/semantic-eval/src/strategies.ts';
 import { scorer } from '../packages/semantic-eval/src/run.ts';
 import { analyze, batchSegment, dimensions, groupAnalysis, inPairFilter } from '../packages/semantic-fullpage/src/evaluation-groups.ts';
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
@@ -105,7 +106,8 @@ test('selected sides govern batch, round and evidence groups even when another s
   const first = batch('first', [0, 1, 2], { A: [1, 1, 1], B: [0, 1, 0], C: [1, 0, 1] });
   const last = batch('last', [3], { A: [1], C: [1] });
   const round = { total: 5, assigned: 4, batches: [first, last] };
-  const pair = { left: 'B', right: 'C' };
+  assert.deepEqual(comparisonPairs.map(({ left, right }) => [left, right]), [['A', 'B'], ['A', 'C'], ['B', 'C']]);
+  const pair = comparisonPairs[2];
   assert.equal(batchStrategies(first, 'current', pair).comparison.net, 1);
   const scope = roundStrategies(round, 'current', pair);
   assert.deepEqual(scope.comparison.counts, { both: 0, leftOnly: 1, rightOnly: 2, neither: 0, unpaired: 2 });
@@ -117,7 +119,7 @@ test('selected sides govern batch, round and evidence groups even when another s
   assert.deepEqual(groups.map(g => [g.label, g.comparison.net, g.comparison.counts.unpaired]),
     [['有题目提示', 2, 0], ['无题目提示', -1, 1], ['无可读摘要', null, 1]]);
   assert.deepEqual(groups[0].segments[0].rows.map(r => r.questionId).sort(), [0, 2]);
-  assert.equal(roundStrategies(round, 'current', { left: 'A', right: 'C' }).comparison.net, -1);
+  assert.equal(roundStrategies(round, 'current', comparisonPairs[1]).comparison.net, -1);
   assert.equal(roundStrategies(round, 'current').comparison.net, -2);
   checkPartition(scope);
 });

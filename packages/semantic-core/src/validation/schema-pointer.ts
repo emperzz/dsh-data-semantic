@@ -1,11 +1,9 @@
-import { isPlainObject } from "../document.ts";
+import { isPlainObject, type JsonObject } from "../document.ts";
+import { parseJsonPointer } from "../model-path.ts";
 import type { SchemaBundle } from "./types.ts";
 
-export type JsonObject = Record<string, unknown>;
-
-const COMMON_PREFIX = "https://myceloom.local/schema/common.schema.json#";
-const ASSET_PREFIX = "https://myceloom.local/schema/data-asset.schema.json#";
-const FIELD_PREFIX = "https://myceloom.local/schema/field.schema.json#";
+const maxDepth = 20;
+const arrayIndex = /^(0|[1-9][0-9]*)$/u;
 
 export interface ResolvedSchema {
   schema: JsonObject;
@@ -13,90 +11,44 @@ export interface ResolvedSchema {
   root: JsonObject;
 }
 
-/** Alias of the shared document predicate; kept for existing imports. */
-export const isObject = isPlainObject;
-
-function decodePointerSegment(segment: string): string {
-  return segment.replace(/~1/g, "/").replace(/~0/g, "~");
-}
-
 export function getByPointer(root: unknown, pointer: string): unknown {
-  if (!pointer) {
-    return root;
-  }
-  let current: unknown = root;
-  for (const raw of pointer.split("/")) {
-    if (!raw) {
-      continue;
-    }
-    const key = decodePointerSegment(raw);
+  const segments = parseJsonPointer(pointer);
+  if (!segments) return undefined;
+  let current = root;
+  for (const key of segments) {
     if (Array.isArray(current)) {
-      const index = Number(key);
-      if (!Number.isInteger(index)) {
-        return undefined;
-      }
-      current = current[index];
-    } else if (isObject(current)) {
+      if (!arrayIndex.test(key)) return undefined;
+      current = current[Number(key)];
+    } else if (isPlainObject(current) && Object.hasOwn(current, key)) {
       current = current[key];
     } else {
-      return undefined;
-    }
-    if (current === undefined) {
       return undefined;
     }
   }
   return current;
 }
 
-function resolveRef(
-  ref: string,
-  root: JsonObject,
-  bundle: SchemaBundle,
-): { target: unknown; root: JsonObject } | undefined {
-  if (ref.startsWith("#/")) {
-    return { target: getByPointer(root, ref.slice(2)), root };
-  }
-  if (ref.startsWith(COMMON_PREFIX)) {
-    return {
-      target: getByPointer(
-        bundle.commonSchema,
-        ref.slice(COMMON_PREFIX.length),
-      ),
-      root: bundle.commonSchema,
-    };
-  }
-  if (ref.startsWith(ASSET_PREFIX)) {
-    return {
-      target: getByPointer(bundle.assetSchema, ref.slice(ASSET_PREFIX.length)),
-      root: bundle.assetSchema,
-    };
-  }
-  if (ref.startsWith(FIELD_PREFIX)) {
-    return {
-      target: getByPointer(bundle.fieldSchema, ref.slice(FIELD_PREFIX.length)),
-      root: bundle.fieldSchema,
-    };
-  }
-  return undefined;
-}
-
 export function resolveSchema(
   node: unknown,
   root: JsonObject,
-  bundle: SchemaBundle,
-  depth = 0,
+  bundle: Partial<SchemaBundle>,
 ): ResolvedSchema | undefined {
-  if (depth > 20) {
-    return isObject(node) ? { schema: node, root } : undefined;
-  }
-  if (isObject(node) && typeof node.$ref === "string") {
-    const resolved = resolveRef(node.$ref, root, bundle);
-    if (!resolved) {
-      return undefined;
+  for (let depth = 0; isPlainObject(node); depth++) {
+    if (typeof node.$ref !== "string") return { schema: node, root };
+    if (depth >= maxDepth) return undefined;
+    const [uri, fragment = "", extra] = node.$ref.split("#");
+    if (extra !== undefined) return undefined;
+    if (uri) {
+      const target = [bundle.commonSchema, bundle.assetSchema, bundle.fieldSchema, bundle.domainSchema,
+        bundle.metricSchema, bundle.changeSchema].find(doc => doc?.$id === uri);
+      if (!target) return undefined;
+      root = target;
     }
-    return resolveSchema(resolved.target, resolved.root, bundle, depth + 1);
+    let pointer: string;
+    try { pointer = decodeURIComponent(fragment); }
+    catch { return undefined; }
+    node = getByPointer(root, pointer);
   }
-  return isObject(node) ? { schema: node, root } : undefined;
 }
 
 export function schemaTypes(schema: JsonObject): string[] {
@@ -108,7 +60,7 @@ export function schemaTypes(schema: JsonObject): string[] {
       (value): value is string => typeof value === "string",
     );
   }
-  if (isObject(schema.properties)) {
+  if (isPlainObject(schema.properties)) {
     return ["object"];
   }
   if (schema.items !== undefined) {
@@ -122,25 +74,26 @@ export function schemaAtPath(
   pointer: string,
   bundle: SchemaBundle,
 ): ResolvedSchema | undefined {
+  const segments = parseJsonPointer(pointer);
+  if (!segments) return undefined;
   let current = resolveSchema(root, root, bundle);
-  for (const segment of pointer.split("/").filter(Boolean)) {
-    const raw = decodePointerSegment(segment);
+  for (const raw of segments) {
     if (!current) {
       return undefined;
     }
     const { schema, root: owningRoot } = current;
-    const properties = isObject(schema.properties)
+    const properties = isPlainObject(schema.properties)
       ? schema.properties
       : undefined;
-    if (properties && raw in properties) {
+    if (properties && Object.hasOwn(properties, raw)) {
       current = resolveSchema(properties[raw], owningRoot, bundle);
       continue;
     }
-    if (schemaTypes(schema).includes("array") && /^\d+$/.test(raw)) {
+    if (schemaTypes(schema).includes("array") && arrayIndex.test(raw)) {
       current = resolveSchema(schema.items, owningRoot, bundle);
       continue;
     }
-    if (isObject(schema.additionalProperties)) {
+    if (isPlainObject(schema.additionalProperties)) {
       current = resolveSchema(schema.additionalProperties, owningRoot, bundle);
       continue;
     }
@@ -152,8 +105,9 @@ export function schemaAtPath(
 export function describeType(
   resolved: ResolvedSchema | undefined,
   bundle: SchemaBundle,
+  depth = 0,
 ): string | undefined {
-  if (!resolved) {
+  if (!resolved || depth >= maxDepth) {
     return undefined;
   }
   const { schema, root } = resolved;
@@ -171,7 +125,7 @@ export function describeType(
     .map((type) => {
       if (type === "array") {
         const items = resolveSchema(schema.items, root, bundle);
-        const itemType = items ? describeType(items, bundle) : undefined;
+        const itemType = items ? describeType(items, bundle, depth + 1) : undefined;
         return `array<${itemType ?? "unknown"}>`;
       }
       return type;

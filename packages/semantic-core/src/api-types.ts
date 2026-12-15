@@ -43,58 +43,6 @@ export interface ValidateResponse {
   errors: ValidationError[];
 }
 
-export type FieldType = string | string[];
-
-export interface FieldMetadata {
-  path: string;
-  label: string;
-  description: string;
-  required: boolean;
-  type: FieldType;
-  enum?: unknown[];
-  pattern?: string;
-  format?: string;
-  const?: unknown;
-  /** True for wildcard paths such as `a.*`. */
-  dynamic?: boolean;
-  /** `propertyNames.pattern` from the JSON Schema, when present. */
-  propertyNamePattern?: string;
-  /** `propertyNames.enum` from the JSON Schema, when present. */
-  propertyNameEnum?: unknown[];
-  /** True when the manifest lists a path the schema no longer defines. */
-  stale?: boolean;
-}
-
-export interface ModelGroup {
-  id: string;
-  label: string;
-  label_en: string;
-  description: string;
-  fields: FieldMetadata[];
-}
-
-export interface Coverage {
-  mapped: number;
-  total: number;
-  unmapped: string[];
-  stale: string[];
-}
-
-export interface FieldModelResponse {
-  schemaVersion: string;
-  groups: ModelGroup[];
-  semanticTypes: SemanticTypeMetadata[];
-  coverage: Coverage;
-}
-
-export interface SemanticTypeMetadata {
-  id: string;
-  label: string;
-  description: string;
-  examples: string[];
-  data_type_hints: string[];
-}
-
 export type AssetDocument = Record<string, unknown>;
 
 export interface CatalogError {

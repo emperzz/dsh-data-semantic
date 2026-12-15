@@ -8,6 +8,7 @@ import { instanceSummary } from '../packages/semantic-plugin/src/instance-summar
 import { apply } from '../packages/semantic-fullpage/semantic-context.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 test('exact by binding can pass catalog validation despite conflicting shipment semantics', async (t) => {
   const { home } = await hostFixture(t);
@@ -23,7 +24,7 @@ test('exact by binding can pass catalog validation despite conflicting shipment 
   assert.deepEqual(await rows('SELECT status FROM shipments ORDER BY shipment_id'), [['in_transit'], ['delivered']]);
   assert.deepEqual(await rows('SELECT count(*), count(distinct order_id), count(note) FROM orders'), [[3, 2, 1]]);
   assert.deepEqual(await rows('SELECT order_id,line_no FROM orders GROUP BY order_id,line_no HAVING count(*)>1'), []);
-  store.create('asset', wrongBinding);
+  seedDocument(root, 'asset', wrongBinding);
   assert.equal(validateCatalog(root).ok, true);
 });
 

@@ -7,6 +7,7 @@ import { KnowledgeStore } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { atomic, brand, branded, city, condition, derived, group, id, ratio, resultAsset, seedMetrics, urban } from './support/metric-discovery.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 test('locked DSH matches metric drafts, rechecks binding, preserves conflicts and navigates saved relationships', { timeout: 150_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
@@ -16,8 +17,8 @@ test('locked DSH matches metric drafts, rechecks binding, preserves conflicts an
     type: 'window', expression: { function_id: 'row_number', operands: [] },
     window: { partition_by: [brand.id], order_by: { field_id: city.id, direction: 'DESC' } },
   } };
-  seedMetrics(store, [atomic, branded, urban, ratio, ranking]);
-  store.create('asset', resultAsset);
+  seedMetrics(catalogRoot, [atomic, branded, urban, ratio, ranking]);
+  seedDocument(catalogRoot, 'asset', resultAsset);
   const model = await proposalModel(t, { 'match-scope': { draft: { parent_metric_ids: [atomic.id], where: branded.where } } }, 'match_metric');
   const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'metric-test-key' });
   const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
@@ -112,12 +113,13 @@ test('locked DSH matches metric drafts, rechecks binding, preserves conflicts an
   await confirmation.getByText(/本层保留/u).waitFor();
   await capture('parent-confirmation', confirmation);
 
-  store.replace('metric', branded.id, { ...branded, where: group(condition(brand, '银河')) });
+  const changed = { ...branded, where: group(condition(brand, '银河')) };
+  store.editKnowledgeObject({ kind: 'metric', id: id(30), documentId: branded.id, before: branded, after: changed, by: 'owner' });
   await confirmation.getByRole('button', { name: '确认绑定' }).click();
   await match.getByRole('alert').getByText(/来源口径已更新/u).waitFor();
   assert.equal(await literal.inputValue(), '星河');
   assert.equal(await editor.getByLabel('父指标', { exact: true }).count(), 1);
-  store.replace('metric', branded.id, branded);
+  store.editKnowledgeObject({ kind: 'metric', id: id(31), documentId: branded.id, before: changed, after: branded, by: 'owner' });
   await editor.getByRole('button', { name: '重新校验', exact: true }).click();
   await choose.click();
   await confirmation.getByRole('button', { name: '确认绑定' }).click();
@@ -131,7 +133,7 @@ test('locked DSH matches metric drafts, rechecks binding, preserves conflicts an
   await capture('parent-bound', inherited);
 
   const conflict = derived(20, '抢先发布的口径', [atomic], group(condition(brand, '星河'), condition(city, '北京')));
-  store.create('metric', conflict);
+  store.editKnowledgeObject({ kind: 'metric', id: id(32), documentId: conflict.id, after: conflict, by: 'owner' });
   await editor.getByRole('button', { name: '保存指标', exact: true }).click();
   const existing = editor.getByRole('button', { name: /^打开同口径指标/u });
   await existing.waitFor();
@@ -148,7 +150,7 @@ test('locked DSH matches metric drafts, rechecks binding, preserves conflicts an
   const saved = store.list('metric').find(({ name }) => name === '星河城市成交量');
   assert.deepEqual(saved.parent_metric_ids, [atomic.id, branded.id]);
   assert.deepEqual(saved.where, group(condition(city, '杭州')));
-  assert.equal(store.listKnowledgeObjectChanges('metric', saved.id)[0].status, 'applied');
+  assert.equal(store.listDocumentHistory('metric', saved.id)[0].status, 'applied');
   await capture('saved', detail.getByRole('region', { name: '指标历史' }));
 
   await detail.getByRole('button', { name: '编辑指标', exact: true }).click();

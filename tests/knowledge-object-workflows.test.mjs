@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
+import { seedDocument } from "./support/seed-document.mjs";
+import { isMetricProposal } from "../packages/semantic-core/src/changes/metric-proposal.ts";
 
 const id = (number) => "01K".padEnd(23, "0") + String(number).padStart(3, "0");
 const field = { schema_version: "4.1", id: id(1), name: "order_id", semantic_type: "identifier" };
@@ -60,7 +62,7 @@ test("field proposals preserve evidence, enforce uniqueness and retain live asse
   assert.deepEqual(store.reviewKnowledgeProposal("field", pending.id, { by: "another" }, "approved"), approved);
   assert.throws(() => store.editKnowledgeObject({ kind: "field", id: id(101), documentId: id(4), by: "owner",
     after: { ...field, id: id(4) } }), (error) => error.diagnostics?.some(({ path }) => path === "/name"));
-  store.create("asset", asset);
+  seedDocument(root, "asset", asset);
   const update = store.submitKnowledgeProposal({ ...metadata, kind: "field", operation: "update",
     documentId: field.id, proposal: { aliases: ["订单号"] } });
   assert.deepEqual(update.proposal_base, field);
@@ -78,7 +80,7 @@ test("field proposals preserve evidence, enforce uniqueness and retain live asse
 test("domain approval revalidates related cards and preserves unchanged files when approval fails", (t) => {
   const { root, store } = catalog(t);
   const related = { ...domain, id: id(4), title: "客户" };
-  store.create("domain", related);
+  seedDocument(root, "domain", related);
   const pending = store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "create",
     document: { ...domain, related_cards: [related.id] } });
   rmSync(join(root, "domain", related.id + ".yaml"));
@@ -86,7 +88,7 @@ test("domain approval revalidates related cards and preserves unchanged files wh
     (error) => error.diagnostics?.some(({ path }) => path === "/related_cards/0"));
   assert.equal(store.getKnowledgeProposal("domain", pending.id).status, "pending");
   assert.equal(store.get("domain", domain.id), undefined);
-  store.create("domain", related);
+  seedDocument(root, "domain", related);
   const create = store.reviewKnowledgeProposal("domain", pending.id, { by: "owner" }, "approved");
   const update = store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "update",
     documentId: domain.id, proposal: { body: "更新说明", related_cards: null } });
@@ -100,7 +102,7 @@ test("manual metric edits validate dependency graphs and keep C4 proposals disti
   const { root, store } = catalog(t);
   const edit = { kind: "metric", id: id(101), documentId: metric.id, by: "owner", after: metric };
   assert.deepEqual(store.editKnowledgeObject(edit).apply.after, metric);
-  assert.equal(store.listMetricProposals().length, 0);
+  assert.equal(store.listWorkbenchChanges().filter(isMetricProposal).length, 0);
   const proposal = store.submitMetricProposal({ ...metadata, operation: "update", metricId: metric.id,
     proposal: { description: "C4 description" } });
   const before = store.approveMetricProposal(proposal.id, { by: "owner" }).apply.after;
@@ -108,10 +110,10 @@ test("manual metric edits validate dependency graphs and keep C4 proposals disti
   const updated = store.editKnowledgeObject({ ...edit, id: id(102), before, after });
   assert.deepEqual(updated.apply.before, before);
   assert.deepEqual(updated.apply.after, after);
-  assert.equal(store.listMetricProposals().length, 1);
+  assert.equal(store.listWorkbenchChanges().filter(isMetricProposal).length, 1);
   assert.equal(store.listWorkbenchChanges().length, 3);
   const other = { ...metric, id: id(6), name: "另一口径" };
-  store.create("metric", other);
+  seedDocument(root, "metric", other);
   const composite = {
     schema_version: "3.0", id: id(4), name: "复合指标", type: "composite",
     formula: { kind: "binary", operator: "/", left: { kind: "metric", metric_id: id(5) },
@@ -146,10 +148,8 @@ test("human create resumes once after publishing under the original actor and gu
   assert.equal(writing.status, "applying");
   assert.deepEqual(store.get("domain", domain.id), domain);
   assert.equal(validateCandidate("change", { ...writing, apply: { ...writing.apply, after: { id: domain.id } } }).ok, false);
-  assert.throws(() => store.create("change", { ...writing, id: id(103) }), hasCode("KNOWLEDGE_WORKFLOW_REQUIRED"));
   const bytes = readFileSync(join(root, "changes", edit.id + ".yaml"));
-  const { workflow, ...generic } = writing;
-  assert.throws(() => store.replace("change", writing.id, generic), hasCode("KNOWLEDGE_WORKFLOW_REQUIRED"));
+  assert.throws(() => store.editKnowledgeObject({ ...edit, by: "different-owner" }), hasCode("KNOWLEDGE_EDIT_REQUEST_CONFLICT"));
   assert.deepEqual(readFileSync(join(root, "changes", edit.id + ".yaml")), bytes);
   const applied = store.resumeKnowledgeEdit("domain", edit.id);
   assert.equal(applied.proposer, "owner");
@@ -167,9 +167,9 @@ test("human create resumes once after publishing under the original actor and gu
 test("proposals are refused when the catalog already holds the same field name or card relation", (t) => {
   const { root, store } = catalog(t);
   const related = { ...domain, id: id(4), title: "客户" };
-  store.create("field", field);
-  store.create("domain", domain);
-  store.create("domain", related);
+  seedDocument(root, "field", field);
+  seedDocument(root, "domain", domain);
+  seedDocument(root, "domain", related);
   assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "field", operation: "create",
     document: { ...field, id: id(5) } }), hasCode("FIELD_DUPLICATE_NAME", "/name"));
   assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "update",
@@ -189,8 +189,8 @@ test("manual edits are refused when the catalog rules reject the candidate", (t)
   const { root, store } = catalog(t);
   const enumField = { schema_version: "4.1", id: id(7), name: "order_state", semantic_type: "enum",
     aliases: ["status_code"], enum_values: [{ value: "P", label: "Pending" }] };
-  store.create("field", enumField);
-  store.create("metric", metric);
+  seedDocument(root, "field", enumField);
+  seedDocument(root, "metric", metric);
   assert.throws(() => store.editKnowledgeObject({ kind: "metric", id: id(101), documentId: id(4), by: "owner",
     after: { ...metric, id: id(4) } }), hasCode("METRIC_DUPLICATE_NAME", "/name"));
   const derived = { schema_version: "3.0", id: id(5), name: "订单占比", type: "derived",
@@ -223,7 +223,7 @@ for (const [kind, action, stage, published] of [
   test(`resumes a ${kind} ${action} interrupted ${published ? "after" : "before"} publication`, (t) => {
     const { root, store } = catalog(t);
     const { document, changed, other } = interruptionFixtures[kind];
-    store.create(kind, document);
+    seedDocument(root, kind, document);
     const after = { ...document, ...changed };
     const edit = { kind, documentId: document.id, id: id(101), before: document, after, by: "owner" };
     const before = action === "approve" ? store.submitKnowledgeProposal({
@@ -237,7 +237,6 @@ for (const [kind, action, stage, published] of [
     assert.deepEqual(store.get(kind, document.id), published ? after : document);
     assert.throws(() => store.editKnowledgeObject({ ...edit, id: id(102), before: published ? after : document,
       after: { ...after, ...other } }), hasCode("CHANGE_NOT_SETTLED"));
-    assert.throws(() => store.create("change", { ...intent, id: id(103) }), hasCode("KNOWLEDGE_WORKFLOW_REQUIRED"));
     if (action === "approve") {
       assert.throws(() => store.reviewKnowledgeProposal(kind, before.id, reviewer, "rejected"),
         hasCode("KNOWLEDGE_REVIEW_CONFLICT"));

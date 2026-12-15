@@ -59,16 +59,16 @@ const automaticReviewer = "semantic-auto-review";
 
 /** File-backed knowledge storage for domain services. */
 export class KnowledgeStore {
-  readonly core: CatalogCore;
-  readonly creations: AssetCreationStore;
-  readonly metrics: MetricProposalStore;
-  readonly knowledge: KnowledgeObjectStore;
-  readonly imports: AssetImportStore;
-  readonly updates: AssetUpdateStore;
-  readonly batches: ProposalBatchStore;
-  readonly lineage: LineageAttachmentStore;
-  readonly maintenance: MaintenanceStore;
-  readonly queries: KnowledgeQueryStore;
+  readonly #core: CatalogCore;
+  readonly #creations: AssetCreationStore;
+  readonly #metrics: MetricProposalStore;
+  readonly #knowledge: KnowledgeObjectStore;
+  readonly #imports: AssetImportStore;
+  readonly #updates: AssetUpdateStore;
+  readonly #batches: ProposalBatchStore;
+  readonly #lineage: LineageAttachmentStore;
+  readonly #maintenance: MaintenanceStore;
+  readonly #queries: KnowledgeQueryStore;
 
   constructor(catalogRoot: string, { bundle = getSchemaBundle() }: { bundle?: SchemaBundle } = {}) {
     if (!catalogRoot.trim()) {
@@ -82,9 +82,9 @@ export class KnowledgeStore {
     } catch (error) {
       throw storageError("catalog", root, "STORAGE_ROOT", "Cannot initialize the catalog directory", error);
     }
-    this.core = new CatalogCore(resolved, bundle);
+    this.#core = new CatalogCore(resolved, bundle);
     for (const kind of knowledgeKinds) {
-      const directory = this.core.directory(kind);
+      const directory = this.#core.directory(kind);
       try {
         mkdirSync(directory, { recursive: true });
       } catch (error) {
@@ -92,346 +92,306 @@ export class KnowledgeStore {
       }
       requireDirectory(directory, kind);
     }
-    this.creations = new AssetCreationStore(this.core, (submit) => this.#submitForAutomaticReview(submit));
-    this.metrics = new MetricProposalStore(this.core, (submit) => this.#submitForAutomaticReview(submit));
-    this.knowledge = new KnowledgeObjectStore(this.core, (submit) => this.#submitForAutomaticReview(submit));
-    this.imports = new AssetImportStore(this.core, (submit) => this.#submitForAutomaticReview(submit));
-    this.updates = new AssetUpdateStore(this.core, this.creations, (submit) => this.#submitForAutomaticReview(submit));
-    this.batches = new ProposalBatchStore(this.core, {
-      creations: this.creations, metrics: this.metrics, knowledge: this.knowledge, updates: this.updates,
+    this.#creations = new AssetCreationStore(this.#core, (submit) => this.#submitForAutomaticReview(submit));
+    this.#metrics = new MetricProposalStore(this.#core, (submit) => this.#submitForAutomaticReview(submit));
+    this.#knowledge = new KnowledgeObjectStore(this.#core, (submit) => this.#submitForAutomaticReview(submit));
+    this.#imports = new AssetImportStore(this.#core, (submit) => this.#submitForAutomaticReview(submit));
+    this.#updates = new AssetUpdateStore(this.#core, this.#creations, (submit) => this.#submitForAutomaticReview(submit));
+    this.#batches = new ProposalBatchStore(this.#core, {
+      creations: this.#creations, metrics: this.#metrics, knowledge: this.#knowledge, updates: this.#updates,
       tryAutomaticReview: (record) => this.#tryAutomaticReview(record),
     });
-    this.lineage = new LineageAttachmentStore(this.core);
-    this.maintenance = new MaintenanceStore(this.core);
-    this.queries = new KnowledgeQueryStore(this.core, {
-      creations: this.creations, updates: this.updates, imports: this.imports, lineage: this.lineage,
+    this.#lineage = new LineageAttachmentStore(this.#core);
+    this.#maintenance = new MaintenanceStore(this.#core);
+    this.#queries = new KnowledgeQueryStore(this.#core, {
+      creations: this.#creations, updates: this.#updates, imports: this.#imports, lineage: this.#lineage,
     });
   }
 
   list(kind: KnowledgeKind): JsonObject[] {
-    return this.queries.list(kind);
+    return this.#queries.list(kind);
   }
 
   listAssetsWithMetadata() {
-    return this.queries.listAssetsWithMetadata();
+    return this.#queries.listAssetsWithMetadata();
   }
 
   listDocumentsWithMetadata(kind: "asset" | KnowledgeObjectKind) {
-    return this.queries.listDocumentsWithMetadata(kind);
+    return this.#queries.listDocumentsWithMetadata(kind);
   }
 
   listMetricDocumentsWithMetadata() {
-    return this.queries.listMetricDocumentsWithMetadata();
+    return this.#queries.listMetricDocumentsWithMetadata();
   }
 
   listAssetBindings() {
-    return this.queries.listAssetBindings();
+    return this.#queries.listAssetBindings();
   }
 
   matchMetricDraft(scope: unknown, editingId?: string) {
-    return this.queries.matchMetricDraft(scope, editingId);
+    return this.#queries.matchMetricDraft(scope, editingId);
   }
 
   getMetricStructure(id: string) {
-    return this.queries.getMetricStructure(id);
+    return this.#queries.getMetricStructure(id);
   }
 
   validateAssetDraft(assetId: string | undefined, after: unknown): void {
-    this.queries.validateAssetDraft(assetId, after);
+    this.#queries.validateAssetDraft(assetId, after);
   }
 
   get(kind: KnowledgeKind, id: string): JsonObject | undefined {
-    return this.queries.get(kind, id);
+    return this.#queries.get(kind, id);
   }
 
   hasPublishedObject(kind: ChangeDocumentType, id: string): boolean {
-    return this.queries.hasPublishedObject(kind, id);
+    return this.#queries.hasPublishedObject(kind, id);
   }
 
   searchKnowledge(kind: ChangeDocumentType, query: string, limit = 20) {
-    return this.queries.searchKnowledge(kind, query, limit);
+    return this.#queries.searchKnowledge(kind, query, limit);
   }
 
   resolveKnowledgeFields(queries: readonly FieldQuery[]) {
-    return this.queries.resolveKnowledgeFields(queries);
+    return this.#queries.resolveKnowledgeFields(queries);
   }
 
   getPublishedKnowledge(kind: ChangeDocumentType, id: string) {
-    return this.queries.getPublishedKnowledge(kind, id);
+    return this.#queries.getPublishedKnowledge(kind, id);
   }
 
   getKnowledgeSchema(kind: ChangeDocumentType) {
-    return this.queries.getKnowledgeSchema(kind);
+    return this.#queries.getKnowledgeSchema(kind);
   }
 
   listPendingChanges(options?: { kind?: ChangeDocumentType; documentId?: string; limit?: number }) {
-    return this.queries.listPendingChanges(options);
+    return this.#queries.listPendingChanges(options);
   }
 
   getKnowledgeChange(id: string) {
-    return this.queries.getKnowledgeChange(id);
+    return this.#queries.getKnowledgeChange(id);
   }
 
   listWorkbenchChanges(): ChangeRecord[] {
-    return this.queries.listWorkbenchChanges();
+    return this.#queries.listWorkbenchChanges();
   }
 
   getWorkbenchChangeDetail(id: string): ChangeRecord | undefined {
-    return this.queries.getWorkbenchChangeDetail(id);
+    return this.#queries.getWorkbenchChangeDetail(id);
   }
 
   listDocumentHistory(kind: ChangeDocumentType, id: string): ChangeRecord[] {
-    return this.queries.listDocumentHistory(kind, id);
-  }
-
-  listKnowledgeObjectChanges(kind: KnowledgeObjectKind, id: string) {
-    return this.queries.listKnowledgeObjectChanges(kind, id);
-  }
-
-  listAssetWorkflow(id: string): (AssetCreationRecord | AssetUpdateRecord | AssetEditRecord)[] {
-    return this.queries.listAssetWorkflow(id);
+    return this.#queries.listDocumentHistory(kind, id);
   }
 
   previewMaintenance(request: MaintenanceRequest): MaintenancePreview {
-    return this.maintenance.previewMaintenance(request);
+    return this.#maintenance.previewMaintenance(request);
   }
 
   getMaintenance(id: string): MaintenanceRecord | undefined {
-    return this.maintenance.getMaintenance(id);
+    return this.#maintenance.getMaintenance(id);
   }
 
   applyMaintenance(input: MaintenanceInput): MaintenanceRecord {
-    return this.maintenance.applyMaintenance(input);
+    return this.#maintenance.applyMaintenance(input);
   }
 
   resumeMaintenance(id: string): MaintenanceRecord {
-    return this.maintenance.resumeMaintenance(id);
+    return this.#maintenance.resumeMaintenance(id);
   }
 
   getLineageCandidates(upstreamId: string): LineageCandidates {
-    return this.lineage.getLineageCandidates(upstreamId);
+    return this.#lineage.getLineageCandidates(upstreamId);
   }
 
   previewLineageAttachment(input: unknown): LineagePreview {
-    return this.lineage.previewLineageAttachment(input);
+    return this.#lineage.previewLineageAttachment(input);
   }
 
   attachLineage(input: unknown, by: string): LineageRecord {
-    return this.lineage.attachLineage(input, by);
+    return this.#lineage.attachLineage(input, by);
   }
 
   getLineageAttachment(id: string): LineageDetail | undefined {
-    return this.lineage.getLineageAttachment(id);
+    return this.#lineage.getLineageAttachment(id);
   }
 
   resumeLineageAttachment(id: string): LineageRecord {
-    return this.lineage.resumeLineageAttachment(id);
+    return this.#lineage.resumeLineageAttachment(id);
   }
 
   getAutoReviewPolicy(): AutoReviewPolicy {
-    return this.batches.getAutoReviewPolicy();
+    return this.#batches.getAutoReviewPolicy();
   }
 
   saveAutoReviewPolicy(scope: unknown, version: string | null, actor: AssetUpdateActor): AutoReviewPolicy {
-    return this.batches.saveAutoReviewPolicy(scope, version, actor);
+    return this.#batches.saveAutoReviewPolicy(scope, version, actor);
   }
 
   submitProposalBatch(sessionId: string, requestId: string, entries: unknown[]): ProposalBatchResult {
-    return this.batches.submitProposalBatch(sessionId, requestId, entries);
+    return this.#batches.submitProposalBatch(sessionId, requestId, entries);
   }
 
   validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false) {
-    return this.batches.validateKnowledgeProposalCandidate(input, includeCandidate);
+    return this.#batches.validateKnowledgeProposalCandidate(input, includeCandidate);
   }
 
   validateKnowledgeProposalBatch(entries: unknown, includeCandidate = false) {
-    return this.batches.validateKnowledgeProposalBatch(entries, includeCandidate);
+    return this.#batches.validateKnowledgeProposalBatch(entries, includeCandidate);
   }
 
   listProposalBatches(): ProposalBatchResult[] {
-    return this.batches.listProposalBatches();
+    return this.#batches.listProposalBatches();
   }
 
   getProposalBatch(id: string): ProposalBatchResult | undefined {
-    return this.batches.getProposalBatch(id);
+    return this.#batches.getProposalBatch(id);
   }
 
   retryProposalBatchItem(id: string, key: string): ProposalBatchResult {
-    return this.batches.retryProposalBatchItem(id, key);
-  }
-
-  listAssetUpdates(): AssetUpdateRecord[] {
-    return this.updates.listAssetUpdates();
+    return this.#batches.retryProposalBatchItem(id, key);
   }
 
   getAssetUpdate(id: string): AssetUpdateRecord | undefined {
-    return this.updates.getAssetUpdate(id);
+    return this.#updates.getAssetUpdate(id);
   }
 
   submitAssetUpdate(input: AssetUpdateInput, owner?: { by: string; owner: true }): AssetUpdateRecord {
-    return this.updates.submitAssetUpdate(input, owner);
+    return this.#updates.submitAssetUpdate(input, owner);
   }
 
   submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">) {
-    return this.updates.submitAssistantAssetUpdate(input);
+    return this.#updates.submitAssistantAssetUpdate(input);
   }
 
   preflightAssetUpdate(id: string, candidate?: unknown, draftBase?: unknown): AssetUpdatePreflight {
-    return this.updates.preflightAssetUpdate(id, candidate, draftBase);
+    return this.#updates.preflightAssetUpdate(id, candidate, draftBase);
   }
 
   approveAssetUpdate(id: string, review: AssetUpdateApproval): AssetUpdateRecord {
-    return this.updates.approveAssetUpdate(id, review);
+    return this.#updates.approveAssetUpdate(id, review);
   }
 
   rejectAssetUpdate(id: string, review: AssetCreationReviewInput): AssetUpdateRecord {
-    return this.updates.rejectAssetUpdate(id, review);
+    return this.#updates.rejectAssetUpdate(id, review);
   }
 
   withdrawAssetUpdate(id: string, actor: AssetUpdateActor, note?: string): AssetUpdateRecord {
-    return this.updates.withdrawAssetUpdate(id, actor, note);
-  }
-
-  listAssetEdits(id: string): AssetEditRecord[] {
-    return this.updates.listAssetEdits(id);
-  }
-
-  getAssetEdit(id: string): AssetEditRecord | undefined {
-    return this.updates.getAssetEdit(id);
+    return this.#updates.withdrawAssetUpdate(id, actor, note);
   }
 
   createAsset(input: Omit<AssetEditInput, "assetId" | "before">): AssetEditRecord {
-    return this.updates.createAsset(input);
+    return this.#updates.createAsset(input);
   }
 
   editAsset(input: AssetEditInput): AssetEditRecord {
-    return this.updates.editAsset(input);
+    return this.#updates.editAsset(input);
   }
 
   resumeAssetEdit(id: string): AssetEditRecord {
-    return this.updates.resumeAssetEdit(id);
+    return this.#updates.resumeAssetEdit(id);
   }
 
   submitAssetImport(input: AssetImportInput): AssetImportRecord {
-    return this.imports.submitAssetImport(input);
+    return this.#imports.submitAssetImport(input);
   }
 
   submitAssistantAssetImport(input: AssetImportInput) {
-    return this.imports.submitAssistantAssetImport(input);
+    return this.#imports.submitAssistantAssetImport(input);
   }
 
   getAssetImport(id: string): AssetImportPreview | undefined {
-    return this.imports.getAssetImport(id);
+    return this.#imports.getAssetImport(id);
   }
 
   previewAssetImport(id: string, input: unknown): AssetImportPreview {
-    return this.imports.previewAssetImport(id, input);
+    return this.#imports.previewAssetImport(id, input);
   }
 
   reviewAssetImport(id: string, decision: "approve" | "reject",
     input: AssetCreationReviewInput & { confirmation?: string; candidate?: unknown }): AssetImportRecord {
-    return this.imports.reviewAssetImport(id, decision, input);
+    return this.#imports.reviewAssetImport(id, decision, input);
   }
 
   getKnowledgeProposal(kind: KnowledgeProposalKind, id: string): KnowledgeProposalRecord | undefined {
-    return this.knowledge.getKnowledgeProposal(kind, id);
-  }
-
-  getKnowledgeEdit(id: string): KnowledgeEditRecord | undefined {
-    return this.knowledge.getKnowledgeEdit(id);
+    return this.#knowledge.getKnowledgeProposal(kind, id);
   }
 
   submitKnowledgeProposal(input: KnowledgeProposalInput): KnowledgeProposalRecord {
-    return this.knowledge.submitKnowledgeProposal(input);
+    return this.#knowledge.submitKnowledgeProposal(input);
   }
 
   submitAssistantKnowledgeProposal(input: KnowledgeProposalInput) {
-    return this.knowledge.submitAssistantKnowledgeProposal(input);
+    return this.#knowledge.submitAssistantKnowledgeProposal(input);
   }
 
   reviewKnowledgeProposal(kind: KnowledgeProposalKind, id: string, input: AssetCreationReviewInput,
     outcome: "approved" | "rejected"): KnowledgeProposalRecord {
-    return this.knowledge.reviewKnowledgeProposal(kind, id, input, outcome);
+    return this.#knowledge.reviewKnowledgeProposal(kind, id, input, outcome);
   }
 
   validateKnowledgeDraft(kind: KnowledgeObjectKind, documentId: string, after: unknown, before?: unknown): void {
-    this.knowledge.validateKnowledgeDraft(kind, documentId, after, before);
+    this.#knowledge.validateKnowledgeDraft(kind, documentId, after, before);
   }
 
   editKnowledgeObject(input: KnowledgeEditInput): KnowledgeEditRecord {
-    return this.knowledge.editKnowledgeObject(input);
+    return this.#knowledge.editKnowledgeObject(input);
   }
 
   resumeKnowledgeEdit(kind: KnowledgeObjectKind, id: string): KnowledgeEditRecord {
-    return this.knowledge.resumeKnowledgeEdit(kind, id);
-  }
-
-  listMetricProposals(): MetricProposalRecord[] {
-    return this.metrics.listMetricProposals();
+    return this.#knowledge.resumeKnowledgeEdit(kind, id);
   }
 
   getMetricProposal(id: string): MetricProposalRecord | undefined {
-    return this.metrics.getMetricProposal(id);
+    return this.#metrics.getMetricProposal(id);
   }
 
   submitMetricProposal(input: MetricProposalInput): MetricProposalRecord {
-    return this.metrics.submitMetricProposal(input);
+    return this.#metrics.submitMetricProposal(input);
   }
 
   submitAssistantMetricProposal(input: MetricProposalInput) {
-    return this.metrics.submitAssistantMetricProposal(input);
+    return this.#metrics.submitAssistantMetricProposal(input);
   }
 
   approveMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {
-    return this.metrics.approveMetricProposal(id, review);
+    return this.#metrics.approveMetricProposal(id, review);
   }
 
   rejectMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {
-    return this.metrics.rejectMetricProposal(id, review);
-  }
-
-  listAssetCreations(): AssetCreationRecord[] {
-    return this.creations.listAssetCreations();
+    return this.#metrics.rejectMetricProposal(id, review);
   }
 
   getAssetCreation(id: string): AssetCreationRecord | undefined {
-    return this.creations.getAssetCreation(id);
+    return this.#creations.getAssetCreation(id);
   }
 
   submitAssetCreation(input: AssetCreationInput): AssetCreationRecord {
-    return this.creations.submitAssetCreation(input);
+    return this.#creations.submitAssetCreation(input);
   }
 
   submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">) {
-    return this.creations.submitAssistantAssetCreation(input);
+    return this.#creations.submitAssistantAssetCreation(input);
   }
 
   approveAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {
-    return this.creations.approveAssetCreation(id, review);
+    return this.#creations.approveAssetCreation(id, review);
   }
 
   rejectAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {
-    return this.creations.rejectAssetCreation(id, review);
-  }
-
-  create(kind: KnowledgeKind, document: unknown): void {
-    this.core.write("create", kind, document);
-  }
-
-  replace(kind: KnowledgeKind, id: string, document: unknown): void {
-    this.core.write("replace", kind, document, id);
+    return this.#creations.rejectAssetCreation(id, review);
   }
 
   #submitForAutomaticReview<T extends ChangeRecord>(submit: (context: ProposalContext) => T): { record: T; diagnostics: ProposalDiagnostic[] } {
-    return this.core.withCatalogWrite(() => {
-      const context = this.core.proposalContext();
+    return this.#core.withCatalogWrite(() => {
+      const context = this.#core.proposalContext();
       const record = submit(context);
       const previous = context.changes.byId.get(record.id)?.[0];
       if (previous) return { record: asChange(previous) as T, diagnostics: [] };
       const diagnostics = this.#tryAutomaticReview(record);
       if (diagnostics === undefined) return { record, diagnostics: [] };
-      const entry = this.core.read("change").byId.get(record.id)?.[0];
-      if (!entry) throw storageError("change", this.core.directory("change"), "STORAGE_NOT_FOUND", "无法读取已提交的提案。");
+      const entry = this.#core.read("change").byId.get(record.id)?.[0];
+      if (!entry) throw storageError("change", this.#core.directory("change"), "STORAGE_NOT_FOUND", "无法读取已提交的提案。");
       return { record: asChange(entry) as T, diagnostics };
     });
   }
@@ -440,29 +400,29 @@ export class KnowledgeStore {
   #tryAutomaticReview(record: ChangeRecord): ProposalDiagnostic[] | undefined {
     if (record.origin !== "agent" || record.status !== "pending") return;
     try {
-      const policy = this.batches.getAutoReviewPolicy();
+      const policy = this.#batches.getAutoReviewPolicy();
       if (!policy.enabled || !policy.version || !policy.configuredBy || !policy.configuredAt) return;
-      const changes = this.core.read("change");
+      const changes = this.#core.read("change");
       const entry = changes.byId.get(record.id)?.[0];
       if (!entry || !isDeepStrictEqual(entry.document, record)) {
-        throw storageError("change", this.core.directory("change"), "AUTO_REVIEW_CONFLICT", "已提交的提案发生变化，无法自动审批。");
+        throw storageError("change", this.#core.directory("change"), "AUTO_REVIEW_CONFLICT", "已提交的提案发生变化，无法自动审批。");
       }
       const review: ChangeReview = {
-        ...this.core.reviewDecision({ by: automaticReviewer }, entry.source, "approved", undefined, changes.entries),
+        ...this.#core.reviewDecision({ by: automaticReviewer }, entry.source, "approved", undefined, changes.entries),
         automatic: true,
         policy: { version: policy.version, configured_by: policy.configuredBy, configured_at: policy.configuredAt },
       };
       if (isAssetUpdateProposal(record)) {
-        this.updates.requirePendingAssetUpdate(entry, record);
-        this.updates.applyAssetUpdatePlan(entry, record, this.updates.assetUpdatePlan(entry, record), review);
+        this.#updates.requirePendingAssetUpdate(entry, record);
+        this.#updates.applyAssetUpdatePlan(entry, record, this.#updates.assetUpdatePlan(entry, record), review);
       } else if (isAssetCreation(record)) {
-        this.creations.applyAssetCreation(entry, record, review);
+        this.#creations.applyAssetCreation(entry, record, review);
       } else if (isAssetImport(record)) {
-        this.imports.approveAssetImport(entry, record, review);
+        this.#imports.approveAssetImport(entry, record, review);
       } else if (isMetricProposal(record)) {
-        this.metrics.applyMetricProposal(entry, record, review);
+        this.#metrics.applyMetricProposal(entry, record, review);
       } else if (isKnowledgeProposal(record)) {
-        this.knowledge.applyKnowledgeProposal(entry, record, review);
+        this.#knowledge.applyKnowledgeProposal(entry, record, review);
       }
       return [];
     } catch (error) {

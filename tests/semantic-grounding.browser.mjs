@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 test('Semantic reads the instance and only sent references through native DSH', { timeout: 210_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
@@ -127,7 +128,7 @@ test('Semantic reads the instance and only sent references through native DSH', 
   sources.configure({ kind: 'directory', path: empty });
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
   assert.deepEqual(await snapshot(), before);
-  store.create('field', { schema_version: '4.1', id: '01K00000000000000000000003', name: 'other_id',
+  seedDocument(root, 'field', { schema_version: '4.1', id: '01K00000000000000000000003', name: 'other_id',
     semantic_type: 'identifier' });
   const updated = await snapshot();
   await page.reload();

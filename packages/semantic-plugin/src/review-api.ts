@@ -1,5 +1,5 @@
 import type {
-  AssetCreationRecord, AssetUpdateDiagnostic, AssetUpdatePreflight, AssetUpdateRecord,
+  AssetUpdateDiagnostic, AssetUpdatePreflight, AssetUpdateRecord,
   KnowledgeObjectKind, KnowledgeProposalRecord, KnowledgeStore, MetricProposalRecord, ProposalBatchStatus,
 } from 'dsh-semantic-core';
 import type { metricMatchReceipt } from './knowledge-discovery-tools.ts';
@@ -45,10 +45,7 @@ export interface WorkbenchChangeSummary extends Pick<AssetHistoryEntry, 'id' | '
   outcome?: NonNullable<AssetHistoryEntry['review']>['outcome'];
 }
 
-export type AssetCreationSummary = Pick<AssetCreationRecord, 'id' | 'document' | 'status' | 'created_at'>;
-export type AssetUpdateSummary = Pick<AssetUpdateRecord, 'id' | 'document' | 'status' | 'created_at' | 'operation'>;
 export type AssetUpdateDetail = AssetUpdateRecord & { candidate: Record<string, unknown> };
-export type MetricProposalSummary = Pick<MetricProposalRecord, 'id' | 'document' | 'status' | 'created_at' | 'operation'>;
 export type MetricProposalDetail = MetricProposalRecord & { candidate: Record<string, unknown> };
 export type KnowledgeProposalDetail = KnowledgeProposalRecord & { candidate: Record<string, unknown> };
 export type ReviewDecision = 'approve' | 'reject';

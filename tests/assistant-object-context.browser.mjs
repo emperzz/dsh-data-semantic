@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 const objects = {
   asset: { schema_version: '4.1', id: 'analytics.orders', database: 'analytics', table_name: 'orders',
@@ -26,7 +27,7 @@ async function setup(t) {
   const { home, start } = await hostFixture(t);
   const root = join(home, 'catalog');
   const store = new KnowledgeStore(root);
-  for (const kind of ['field', 'asset', 'domain', 'metric']) store.create(kind, objects[kind]);
+  for (const kind of ['field', 'asset', 'domain', 'metric']) seedDocument(root, kind, objects[kind]);
   const model = await proposalModel(t, Object.fromEntries(Object.entries(objects).map(([kind, { id }]) =>
     [reference(kind), { kind, id }])), 'get_knowledge', (text, key) => text?.trimEnd().endsWith(key));
   const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key' });

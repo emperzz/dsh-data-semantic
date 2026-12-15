@@ -1,3 +1,4 @@
+import { CatalogCore } from '../packages/semantic-core/src/catalog/store-core.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -6,6 +7,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
 import { parse, stringify } from 'yaml';
+import { seedDocument } from './support/seed-document.mjs';
+import { isAssetUpdateProposal } from '../packages/semantic-core/src/changes/asset-update.ts';
 
 const session = 'test-session';
 const asset = {
@@ -22,8 +25,8 @@ function setup(t) {
   const root = mkdtempSync(join(tmpdir(), 'semantic-batch-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
-  store.create('field', { ...field, id: asset.columns[0].field_id, name: 'id' });
-  store.create('asset', asset);
+  seedDocument(root, 'field', { ...field, id: asset.columns[0].field_id, name: 'id' });
+  seedDocument(root, 'asset', asset);
   return { root, store };
 }
 
@@ -56,8 +59,8 @@ test('owner policy is opt-in, approves creations and updates globally, and prese
   const { root, store } = setup(t);
   const other = { ...asset, id: 'analytics.returns', table_name: 'returns' };
   const third = { ...asset, id: 'analytics.items', table_name: 'items' };
-  store.create('asset', other);
-  store.create('asset', third);
+  seedDocument(root, 'asset', other);
+  seedDocument(root, 'asset', third);
   const original = store.getAutoReviewPolicy();
   assert.equal(original.enabled, false);
   const pending = store.submitProposalBatch(session, 'disabled', [{ ...update, asset_id: third.id }]);
@@ -125,9 +128,9 @@ test('a new assistant replacement is reviewed without re-evaluating the replaced
 test('automatic review stops if the published proposal changed after submission', (t) => {
   const { store, root } = setup(t);
   store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
-  const publish = store.core.publish.bind(store.core);
-  t.mock.method(store.core, 'publish', (write, operation) => {
-    publish(write, operation);
+  const publish = CatalogCore.prototype.publish;
+  t.mock.method(CatalogCore.prototype, 'publish', function (write, operation) {
+    publish.call(this, write, operation);
     if (write.kind === 'change' && operation === 'create') {
       writeFileSync(join(root, 'changes', write.fileName), stringify({ ...parse(write.text), rationale: 'Edited externally' }));
     }
@@ -144,10 +147,10 @@ test('failed automatic publication returns the stored intent and retries keep it
   const { store } = setup(t);
   store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
   const input = { assetId: asset.id, dshSessionId: session, requestId: 'intent', proposal: update.proposal, rationale: update.rationale };
-  const publish = store.core.publish.bind(store.core);
-  const intercept = t.mock.method(store.core, 'publish', (write, operation) => {
+  const publish = CatalogCore.prototype.publish;
+  const intercept = t.mock.method(CatalogCore.prototype, 'publish', function (write, operation) {
     if (write.kind === 'asset') throw new Error('publication interrupted');
-    return publish(write, operation);
+    return publish.call(this, write, operation);
   });
   const { record, diagnostics } = store.submitAssistantAssetUpdate(input);
   intercept.mock.restore();
@@ -187,12 +190,12 @@ function interruptBatch(root, stage) {
 test('a published proposal without its receipt is recovered without re-evaluating it against a later policy', (t) => {
   const { root, store } = setup(t);
   interruptBatch(root, 'receipt');
-  const [original] = store.listAssetUpdates();
+  const [original] = store.listWorkbenchChanges().filter(isAssetUpdateProposal);
   store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
   const batch = store.submitProposalBatch(session, 'interrupted', [update]);
   assert.equal(batch.items[0].status, 'pending');
   assert.equal(batch.items[0].changeId, original.id);
-  assert.deepEqual(store.listAssetUpdates(), [original]);
+  assert.deepEqual(store.listWorkbenchChanges().filter(isAssetUpdateProposal), [original]);
   assert.deepEqual(store.get('asset', asset.id), asset);
 });
 
@@ -214,7 +217,7 @@ for (const stage of ['before-asset', 'before-settlement']) {
     assert.deepEqual(applied.apply, original.apply);
     assert.deepEqual(store.approveAssetUpdate(item.changeId, { by: 'different owner' }), applied);
     assert.equal(store.getProposalBatch(batch.id).items[0].status, 'automatic-applied');
-    assert.equal(store.listAssetUpdates().length, 1);
+    assert.equal(store.listWorkbenchChanges().filter(isAssetUpdateProposal).length, 1);
     assert.equal(validateCatalog(root).ok, true);
   });
 }
@@ -253,6 +256,6 @@ test('batch normalizes JSON equally on first submission and replay, and can retr
   assert.equal(batch.items[1].retryable, false);
   const restarted = new KnowledgeStore(root);
   assert.deepEqual(restarted.submitProposalBatch(session, 'normalize', entries), batch);
-  store.create('domain', related);
+  seedDocument(root, 'domain', related);
   assert.equal(restarted.retryProposalBatchItem(batch.id, 'domain').items[0].status, 'pending');
 });

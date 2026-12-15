@@ -35,12 +35,6 @@ export class KnowledgeObjectStore {
     return record && isKnowledgeProposal(record) && record.document.type === kind ? record : undefined;
   }
 
-  getKnowledgeEdit(id: string): KnowledgeEditRecord | undefined {
-    const entry = this.#core.read("change").byId.get(id)?.[0];
-    const record = entry && asChange(entry);
-    return record && isKnowledgeEdit(record) ? record : undefined;
-  }
-
   submitKnowledgeProposal(input: KnowledgeProposalInput, context?: ProposalContext): KnowledgeProposalRecord {
     const source = this.#core.directory("change");
     const code = "KNOWLEDGE_PROPOSAL_METADATA";

@@ -28,10 +28,6 @@ export class AssetCreationStore {
     this.#submitForAutomaticReview = submitForAutomaticReview;
   }
 
-  listAssetCreations(): AssetCreationRecord[] {
-    return this.#core.read("change").entries.map(asChange).filter(isAssetCreation);
-  }
-
   getAssetCreation(id: string): AssetCreationRecord | undefined {
     const entry = this.#core.read("change").byId.get(id)?.[0];
     const record = entry && asChange(entry);

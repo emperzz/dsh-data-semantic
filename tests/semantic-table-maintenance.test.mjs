@@ -9,6 +9,7 @@ import { assetUpdateTool } from '../packages/semantic-plugin/src/asset-update-to
 import { proposalBatchTool } from '../packages/semantic-plugin/src/proposal-batch-tool.ts';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 function toolsFor(store) {
   const tools = [...knowledgeDiscoveryTools(store), assetProposalTool(store), assetUpdateTool(store), proposalBatchTool(store)];
@@ -79,7 +80,7 @@ test('all dependencies published, create once and inspect pending by target, rej
   const root = join(home, 'reuse');
   const store = new KnowledgeStore(root);
   const run = toolsFor(store);
-  for (const field of [...original.list('field'), ...entries.map(({ field }) => field)]) store.create('field', field);
+  for (const field of [...original.list('field'), ...entries.map(({ field }) => field)]) seedDocument(root, 'field', field);
   const baseline = original.get('asset', asset_id);
   const asset = { ...baseline, columns: completeColumns(baseline.columns), grain_columns };
   assert.ok((await run('validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset })).ok);

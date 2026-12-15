@@ -610,8 +610,8 @@ test('locked DSH samples B first then A, compares both sessions and restores the
     assert.equal(await view.getByText(/原生说明 · 0 次调用/).count(), 0);
     const guest = await browser.newContext();
     const endpoint = new URL(api, url);
-    for (const query of ['view=overview&batchId=' + batchId, 'view=executions&batchId=' + batchId, 'view=compare&batchId=' + batchId +
-      '&left=' + nativeId + '&right=' + executionId + '&basis=bird']) {
+    for (const query of ['view=overview&batchId=' + batchId, 'view=executions&batchId=' + batchId,
+      'view=report&batchId=' + batchId + '&executionId=' + nativeId]) {
       assert.ok([302, 401, 403].includes((await guest.request.get(endpoint.href + '?' + query, { maxRedirects: 0 })).status()));
     }
     assert.ok([302, 401, 403].includes((await guest.request.post(endpoint.href, { maxRedirects: 0,
@@ -2760,7 +2760,7 @@ test('locked DSH opens a managed execution, refreshes published scores and prote
 
     const guestContext = await browser.newContext();
     const scope = 'batchId=' + batchId + '&executionId=' + executionId;
-    for (const query of ['view=batches', 'view=results', 'view=round-overview&resultId=' + batchId, 'view=result&resultId=' + executionId + '&strategy=A',
+    for (const query of ['view=batches', 'view=results', 'view=round-overview&resultId=' + batchId, 'view=executions&batchId=' + batchId,
       'view=result-regrade&resultId=' + executionId + '&strategy=A', 'view=overview&batchId=' + batchId,
       'view=report&' + scope, 'view=question&' + scope + '&questionId=37']) {
       const address = endpoint.href + '?' + query;

@@ -10,6 +10,8 @@ import { promisify } from "node:util";
 import { KnowledgeStore, KnowledgeStorageError, validateCatalog } from "dsh-semantic-core";
 import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
 import { stringify } from "yaml";
+import { seedDocument } from "./support/seed-document.mjs";
+import { isAssetCreation } from "../packages/semantic-core/src/changes/asset-creation.ts";
 
 const field = {
   schema_version: "4.1", id: "01K00000000000000000000001",
@@ -31,7 +33,7 @@ function catalog(t) {
   const root = mkdtempSync(join(tmpdir(), "semantic-review-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
-  store.create("field", field);
+  seedDocument(root, "field", field);
   return { root, store };
 }
 
@@ -115,7 +117,7 @@ test("persists the candidate, rationale and evidence for review without publishi
   const reopened = new KnowledgeStore(root);
   assert.deepEqual(reopened.getAssetCreation(pending.id), pending);
   assert.deepEqual(reopened.getAssetCreation("missing"), undefined);
-  assert.deepEqual(reopened.listAssetCreations(), [pending]);
+  assert.deepEqual(reopened.listWorkbenchChanges().filter(isAssetCreation), [pending]);
   assert.equal(reopened.get("asset", pending.document.id), undefined);
   assert.equal(validateCatalog(root).ok, true);
 });
@@ -147,7 +149,7 @@ test("rejects malformed proposals, dangling references and duplicate targets bef
   assert.deepEqual(readdirSync(join(root, "changes")), []);
   assert.deepEqual(readdirSync(join(root, "assets")), []);
 
-  store.create("asset", asset("existing"));
+  seedDocument(root, "asset", asset("existing"));
   assert.throws(() => store.submitAssetCreation(proposal(asset("existing"))),
     diagnostic("ASSET_CREATION_TARGET_EXISTS"));
   const pending = store.submitAssetCreation(proposal());
@@ -211,37 +213,6 @@ test("repeated decisions return the first record and opposite decisions leave it
   assert.throws(() => store.rejectAssetCreation("missing", review), diagnostic("ASSET_CREATION_NOT_FOUND"));
 });
 
-test("generic record writes cannot bypass the asset creation workflow or replace its review", (t) => {
-  const { root, store } = catalog(t);
-  const draft = store.submitAssetCreation(proposal());
-  const path = recordPath(root, draft);
-  const draftBytes = readFileSync(path);
-  assert.throws(() => store.create("change", { ...draft, id: "01K00000000000000000000005" }),
-    diagnostic("ASSET_CREATION_WORKFLOW_REQUIRED"));
-  assert.throws(() => store.replace("change", draft.id, { ...draft, rationale: "Changed after submission" }),
-    diagnostic("ASSET_CREATION_WORKFLOW_REQUIRED"));
-  assert.deepEqual(readFileSync(path), draftBytes);
-
-  const rejected = store.rejectAssetCreation(draft.id, review);
-  const rejectedBytes = readFileSync(path);
-  assert.throws(() => store.replace("change", draft.id, draft), diagnostic("ASSET_CREATION_WORKFLOW_REQUIRED"));
-  assert.throws(() => store.replace("change", draft.id, {
-    ...rejected, document: { type: "field", id: field.id }, operation: "update",
-    proposal: { description: "Field notes" },
-  }), diagnostic("ASSET_CREATION_WORKFLOW_REQUIRED"));
-  const approvedDraft = store.submitAssetCreation(proposal(asset("second")));
-  const approved = store.approveAssetCreation(approvedDraft.id, review);
-  const approvedPath = recordPath(root, approved);
-  const approvedBytes = readFileSync(approvedPath);
-  assert.throws(() => store.replace("change", approved.id, {
-    ...approved, review: { ...approved.review, by: "Different reviewer" },
-  }), diagnostic("ASSET_CREATION_WORKFLOW_REQUIRED"));
-  assert.throws(() => store.approveAssetCreation(draft.id, review), diagnostic("ASSET_CREATION_REVIEW_CONFLICT"));
-  assert.deepEqual(readFileSync(path), rejectedBytes);
-  assert.deepEqual(readFileSync(approvedPath), approvedBytes);
-  assert.deepEqual(store.list("asset"), [asset("second")]);
-});
-
 test("opposite decisions from distinct processes settle the proposal once", async (t) => {
   const { root, store } = catalog(t);
   const draft = store.submitAssetCreation(proposal());
@@ -278,7 +249,7 @@ test("approval rechecks available references and conflicting targets against the
   assert.throws(() => store.approveAssetCreation(draft.id, review), diagnostic("CATALOG_MISSING_FIELD"));
   assert.deepEqual(readdirSync(join(root, "assets")), []);
   assert.deepEqual(readFileSync(change), before);
-  store.create("field", field);
+  seedDocument(root, "field", field);
 
   const path = assetPath(root);
   mkdirSync(path);
@@ -316,13 +287,13 @@ for (const stage of ["before-asset", "before-settlement"]) {
     const bytes = alreadyPublished ? readFileSync(path) : undefined;
     assert.throws(() => reopened.approveAssetCreation(draft.id, review), diagnostic("CATALOG_BUSY"));
     rmdirSync(join(root, ".write-lock"));
-    assert.throws(() => reopened.create("asset", asset("other")), diagnostic("CHANGE_NOT_SETTLED"));
-    assert.throws(() => reopened.replace("change", draft.id, draft), diagnostic("ASSET_CREATION_WORKFLOW_REQUIRED"));
+    assert.throws(() => reopened.createAsset({ id: "01K00000000000000000000005", after: asset("other"), by: "owner" }),
+      diagnostic("CHANGE_NOT_SETTLED"));
     assert.throws(() => reopened.rejectAssetCreation(draft.id, review), diagnostic("ASSET_CREATION_REVIEW_CONFLICT"));
     const applied = reopened.approveAssetCreation(draft.id, { by: "retry" });
     assert.deepEqual(applied, { ...applying, status: "applied" });
     assert.deepEqual(reopened.list("asset"), [asset()]);
-    assert.deepEqual(reopened.listAssetCreations(), [applied]);
+    assert.deepEqual(reopened.listWorkbenchChanges().filter(isAssetCreation), [applied]);
     if (bytes) assert.deepEqual(readFileSync(path), bytes);
     assert.equal(validateCatalog(root).ok, true);
   });

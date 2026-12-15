@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 import { KnowledgeStore, generateUlid, validateCatalog } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 test('the locked DSH workbench previews blocked deletion, renames and recovers deletion from history', { timeout: 90_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
@@ -16,11 +17,11 @@ test('the locked DSH workbench previews blocked deletion, renames and recovers d
   const asset = { schema_version: '4.1', id: 'analytics.orders', table_name: 'orders', database: 'analytics',
     kind: 'table', source_system: 'mysql', columns: [{ name: 'order_id', data_type: 'bigint', field_id: field.id }] };
   const linked = { ...asset, id: 'analytics.daily_orders', table_name: 'daily_orders', upstream: [{ asset_id: asset.id }] };
-  store.create('field', field);
+  seedDocument(catalogRoot, 'field', field);
   const unused = { ...field, id: '01K00000000000000000000002', name: 'unused_id' };
-  store.create('field', unused);
+  seedDocument(catalogRoot, 'field', unused);
   store.createAsset({ id: generateUlid(Date.now()), after: asset, by: 'owner' });
-  store.create('asset', linked);
+  seedDocument(catalogRoot, 'asset', linked);
   const model = await proposalModel(t, {}, 'submit_field_proposal');
   const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot,
     DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-maintenance-browser-key' });

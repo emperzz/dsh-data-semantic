@@ -72,17 +72,15 @@ try {
   const batch = batchStrategies(scope, 'current', pair);
   assert.equal(batch.C.batch.executionId, right);
   assert.equal(batch.comparison.net, 1);
-  const compare = { view: 'compare', batchId, left, right, basis: 'current' };
-  assert.equal((await get(compare)).counts.rightOnly, 1);
-  await get({ ...compare, left: right, right: left }, 422);
+  assert.equal(batch.comparison.counts.rightOnly, 1);
+  assert.equal(batch.comparison.leftBatch.executionId, left);
   const whole = roundStrategies(await get({ view: 'round-overview', resultId }), 'current', pair);
   assert.equal(whole.C.summary.endToEnd.numerator, 2);
   assert.equal(whole.A.summary.endToEnd.numerator, 1);
   assert.equal(whole.comparison.paired, 2);
   assert.equal(whole.comparison.net, 1);
   assert.equal(groupAnalysis(whole, 'target').find(g => g.label === 'db0').comparison.net, 1);
-  for (const view of ['result', 'result-regrade']) {
-    const report = await get({ view, resultId, strategy: 'C' });
+  for (const report of [whole.C, await get({ view: 'result-regrade', resultId, strategy: 'C' })]) {
     assert.equal(report.rows.length, 2);
     assert.ok(report.rows.every(row => row.executionId === right));
   }

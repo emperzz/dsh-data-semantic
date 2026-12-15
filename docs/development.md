@@ -16,7 +16,7 @@
 | 助手提出更新 | [工具](../packages/semantic-plugin/src/asset-update-tool.ts) `submit_asset_update` → `submitAssistantAssetUpdate` |
 | 「变更」中审阅更新 | [审阅接口](../packages/semantic-plugin/src/review-api.ts)的 `assetUpdatesPath` → `reviewRequest` → `preflightAssetUpdate` 或 `approveAssetUpdate` |
 
-这三条路径的资产写入都能在 [AssetUpdateStore](../packages/semantic-core/src/catalog/store-asset-update.ts) 找到。涉及目标列冲突时，再看 [column-patch.ts](../packages/semantic-core/src/changes/column-patch.ts)。查历史展示问题时，从 `changesPath` 到 `listWorkbenchChanges` 和 [store-query.ts](../packages/semantic-core/src/catalog/store-query.ts)。
+这三条路径的资产写入都能在 [AssetUpdateStore](../packages/semantic-core/src/catalog/store-asset-update.ts) 找到。涉及目标列冲突时，再看 [column-patch.ts](../packages/semantic-core/src/changes/column-patch.ts)。查变更列表时，从 `changesPath` 追到 [store-query.ts](../packages/semantic-core/src/catalog/store-query.ts) 的 `listWorkbenchChanges`。资产创建、资产更新、指标、字段和领域卡提案按 ID 读取详情。文档历史使用 `listDocumentHistory(kind, id)`，人工编辑的快照按变更 ID 从 `getWorkbenchChangeDetail` 读取。人工写入示例见[文件仓储](../packages/semantic-core/schema/README.md#文件仓储)。
 
 ## 宿主与会话
 
@@ -57,7 +57,7 @@
 
 ## BIRD 评测
 
-复现页面操作看[评测指南](bird-evaluation.md)。先区分问题出现在[工作台调度与展示](../openspec/specs/bird-web-evaluation/spec.md)，还是[数据、答题和判分](../openspec/specs/bird-offline-evaluation/spec.md)。工作台界面入口为 [evaluation.tsx](../packages/semantic-fullpage/src/evaluation.tsx)，跨层类型在 [evaluation-api.ts](../packages/semantic-plugin/src/evaluation-api.ts)。
+复现页面操作看[评测指南](bird-evaluation.md)。先区分问题出现在[工作台调度与展示](../openspec/specs/bird-web-evaluation/spec.md)，还是[数据、答题和判分](../openspec/specs/bird-offline-evaluation/spec.md)。工作台界面入口为 [evaluation.tsx](../packages/semantic-fullpage/src/evaluation.tsx)，跨层类型在 [evaluation-api.ts](../packages/semantic-plugin/src/evaluation-api.ts)。从 `results` 选择来源后，单批和整轮分别读取 `overview`、`round-overview`，在 [evaluation-strategies.ts](../packages/semantic-fullpage/src/evaluation-strategies.ts) 汇总并对照。单执行报告、逐题证据和独立重评分别查 `report`、`question`、`result-regrade`。
 
 | 问题 | 实现入口 | 相邻测试 |
 | --- | --- | --- |

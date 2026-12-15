@@ -51,13 +51,14 @@ npm run typecheck          # 校验脚本的 TypeScript 类型
 
 `data-asset.schema.json`、`field.schema.json`、`domain.schema.json`、`change.schema.json` 和 `metric.schema.json` 通过逻辑 `$id` 跨文件引用 `common.schema.json`。外部校验器需要在编译前注册所有本地 schema。
 
-在本工作区可通过 Node.js 模块入口加载全部契约和清单。
+在本工作区可通过 Node.js 模块入口加载契约并检查清单覆盖。`loadKnowledgeModels(bundle)` 的 `asset.coverage` 和 `field.coverage` 分别给出映射数、总数、未映射和过时路径。分组与字段帮助从原始清单读取。
 
 ```js
 import { loadSchemaBundle, loadKnowledgeModels, validateCandidate } from "dsh-semantic-core";
 
 const bundle = loadSchemaBundle();
-const models = loadKnowledgeModels(bundle);
+const { asset, field } = loadKnowledgeModels(bundle);
+console.log(asset.coverage, field.coverage);
 const report = validateCandidate("asset", {}, { bundle, source: "asset draft" });
 ```
 
@@ -67,15 +68,22 @@ JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致；4.1 的 `ColumnName`
 
 ## 文件仓储
 
-`new KnowledgeStore(catalogRoot)` 在显式目录下初始化五类子目录。`list(kind)` 和 `get(kind, id)` 从磁盘读取。找不到 ID 时 `get` 返回 `undefined`。调用方按现行契约提供 ID。资产替换通过提案审阅或人工编辑进行。
+`new KnowledgeStore(catalogRoot)` 在显式目录下初始化五类子目录。`list(kind)` 和 `get(kind, id)` 从磁盘读取。找不到 ID 时 `get` 返回 `undefined`。通过 `getKnowledgeSchema("field").model` 可读取分组和 `semantic_types`，资产模型同理可查分组。候选约束由 schema 和校验诊断给出。
+
+人工创建和更新字段、领域卡或指标使用 `editKnowledgeObject`，资产使用 `createAsset` 和 `editAsset`。每次新操作生成一个变更 ID，重试沿用原 ID 与请求内容。操作者由可信宿主提供。更新时传入读取时的完整文档作为基线。助手提交提案后由相应工作流审阅和发布。
 
 ```js
-import { KnowledgeStore } from "dsh-semantic-core";
+import { generateUlid, KnowledgeStore } from "dsh-semantic-core";
 
 const store = new KnowledgeStore(catalogRoot);
-store.create("field", fieldDocument);
-const field = store.get("field", fieldDocument.id);
-store.replace("field", field.id, { ...field, description: "订单的稳定标识" });
+const target = { kind: "field", documentId: fieldDocument.id, by: owner };
+store.editKnowledgeObject({ ...target, id: generateUlid(Date.now()), after: fieldDocument });
+const before = store.get("field", fieldDocument.id);
+store.editKnowledgeObject({
+  ...target, id: generateUlid(Date.now()), before,
+  after: { ...before, description: "订单的稳定标识" },
+});
+const history = store.listDocumentHistory("field", fieldDocument.id);
 ```
 
 仓储在发布单个 YAML 前验证拟更新的整个目录。校验和写入冲突通过 `KnowledgeStorageError.diagnostics` 报告。并发调用者收到 `CATALOG_BUSY` 时可在锁释放后重试。`STORAGE_COMMITTED_LOCK` 表示文档已发布，写锁仍需处理。写入要求文件系统支持同目录硬链接和重命名。

@@ -2,16 +2,16 @@ import type {
   ValidationError,
   ValidationReceivedType,
 } from "../api-types.ts";
+import { isPlainObject as isObject, type JsonObject } from "../document.ts";
+import { formatJsonPointer } from "../model-path.ts";
 import type { KnowledgeKind } from "./candidate.ts";
 import type { SchemaBundle } from "./types.ts";
 import {
   describeType,
   getByPointer,
-  isObject,
   resolveSchema,
   schemaAtPath,
   schemaTypes,
-  type JsonObject,
   type ResolvedSchema,
 } from "./schema-pointer.ts";
 
@@ -198,7 +198,7 @@ function summarizeValue(value: unknown): string {
 }
 
 function propertyPath(base: string, property: string): string {
-  return base + "/" + property.replaceAll("~", "~0").replaceAll("/", "~1");
+  return base + formatJsonPointer([property]);
 }
 
 function forbiddenProperties(constraint: unknown, value: unknown): string[] {

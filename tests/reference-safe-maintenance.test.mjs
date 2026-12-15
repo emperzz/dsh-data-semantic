@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { generateUlid, KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
+import { seedDocument } from "./support/seed-document.mjs";
 
 const field = { schema_version: "4.1", id: "01K00000000000000000000001", name: "order_id", semantic_type: "identifier" };
 const asset = { schema_version: "4.1", id: "analytics.orders", table_name: "orders", database: "analytics",
@@ -17,11 +18,11 @@ function catalog(t) {
 }
 
 test("delete rechecks live bindings and reports the exact referring column", (t) => {
-  const { store } = catalog(t);
-  store.create("field", field);
+  const { root, store } = catalog(t);
+  seedDocument(root, "field", field);
   const preview = store.previewMaintenance({ kind: "field", documentId: field.id });
   assert.deepEqual(preview.blockers, []);
-  store.create("asset", asset);
+  seedDocument(root, "asset", asset);
   const blocked = store.previewMaintenance({ kind: "field", documentId: field.id });
   assert.deepEqual(blocked.blockers.map(({ id, path }) => [id, path]), [["analytics.orders", "/columns/0/field_id"]]);
   assert.throws(() => store.applyMaintenance({ kind: "field", documentId: field.id, id: preview.id,
@@ -33,7 +34,7 @@ test("delete rechecks live bindings and reports the exact referring column", (t)
 
 test("manual delete keeps the first audit and full snapshot after a repeated request", (t) => {
   const { root, store } = catalog(t);
-  store.create("field", field);
+  seedDocument(root, "field", field);
   const { id, revision } = store.previewMaintenance({ kind: "field", documentId: field.id });
   const input = { id, revision, kind: "field", documentId: field.id, reason: "Unused", by: "owner" };
   const deletion = store.applyMaintenance(input);
@@ -50,7 +51,7 @@ test("manual delete keeps the first audit and full snapshot after a repeated req
 test("asset rename settles two consecutive moves and resolves older workbench history", (t) => {
   const { root, store } = catalog(t);
   t.mock.method(Date, "now", () => Date.parse("2026-12-04T01:00:00.000Z"));
-  store.create("field", field);
+  seedDocument(root, "field", field);
   const created = store.createAsset({ id: generateUlid(Date.now()), after: asset, by: "owner" });
   const rename = (documentId, tableName) => {
     const target = { database: "analytics", tableName };
@@ -71,9 +72,9 @@ test("asset rename settles two consecutive moves and resolves older workbench hi
 });
 
 test("renaming a recreated asset keeps the deleted lifecycle under its original ID", (t) => {
-  const { store } = catalog(t);
+  const { root, store } = catalog(t);
   t.mock.method(Date, "now", () => Date.parse("2026-12-04T01:00:00.000Z"));
-  store.create("field", field);
+  seedDocument(root, "field", field);
   const write = (request, reason) => {
     const { id, revision } = store.previewMaintenance(request);
     return store.applyMaintenance({ ...request, id, revision, by: "owner", reason });
@@ -90,7 +91,7 @@ test("renaming a recreated asset keeps the deleted lifecycle under its original 
 
 test("deletion rejects a same-size source edit that preserves modification time", (t) => {
   const { root, store } = catalog(t);
-  store.create("field", field);
+  seedDocument(root, "field", field);
   const file = join(root, "fields", field.id + ".yaml");
   const timestamp = new Date("2026-12-04T01:00:00.000Z");
   utimesSync(file, timestamp, timestamp);
@@ -105,13 +106,13 @@ test("deletion rejects a same-size source edit that preserves modification time"
 });
 
 test("rename rechecks target occupation and pending locator paths at settlement", (t) => {
-  const { store } = catalog(t);
-  store.create("field", field);
-  store.create("asset", asset);
+  const { root, store } = catalog(t);
+  seedDocument(root, "field", field);
+  seedDocument(root, "asset", asset);
   const request = { kind: "asset", documentId: asset.id, target: { tableName: "next_orders", database: "analytics" } };
   const { id, revision } = store.previewMaintenance(request);
   const target = { ...asset, id: "analytics.next_orders", table_name: "next_orders" };
-  store.create("asset", target);
+  seedDocument(root, "asset", target);
   assert.throws(() => store.applyMaintenance({ ...request, id, revision, by: "owner" }), (error) =>
     error.diagnostics?.some(({ code, relatedId }) => code === "MAINTENANCE_TARGET_OCCUPIED" && relatedId === target.id));
   const next = { ...request, target: { ...request.target, tableName: "archived_orders" } };
@@ -155,7 +156,7 @@ function interrupt(root, input, boundary) {
 for (const boundary of ["before-remove", "after-remove"]) {
   test(`delete resumes ${boundary} with the first reason and actor`, (t) => {
     const { root, store } = catalog(t);
-    store.create("field", field);
+    seedDocument(root, "field", field);
     const subject = { kind: "field", documentId: field.id };
     const { id, revision } = store.previewMaintenance(subject);
     interrupt(root, { ...subject, id, revision, reason: "Duplicate entry", by: "first-owner" }, boundary);
@@ -174,8 +175,8 @@ for (const boundary of ["before-remove", "after-remove"]) {
 for (const boundary of ["before-target", "after-target", "before-settlement"]) {
   test(`rename resumes ${boundary} and preserves the .yml extension`, (t) => {
     const { root, store } = catalog(t);
-    store.create("field", field);
-    store.create("asset", asset);
+    seedDocument(root, "field", field);
+    seedDocument(root, "asset", asset);
     const folder = join(root, "assets");
     const original = readdirSync(folder)[0];
     renameSync(join(folder, original), join(folder, original.replace(/\.yaml$/u, ".yml")));
@@ -192,8 +193,8 @@ for (const boundary of ["before-target", "after-target", "before-settlement"]) {
 
 test("resume refuses a byte-identical replacement target with different file identity", (t) => {
   const { root, store } = catalog(t);
-  store.create("field", field);
-  store.create("asset", asset);
+  seedDocument(root, "field", field);
+  seedDocument(root, "asset", asset);
   const request = { kind: "asset", documentId: asset.id, target: { database: "analytics", tableName: "archived_orders" } };
   const { id, revision } = store.previewMaintenance(request);
   interrupt(root, { ...request, id, revision, by: "owner" }, "after-target");
@@ -210,20 +211,20 @@ test("resume refuses a byte-identical replacement target with different file ide
 });
 
 test("preview identifies lineage, domain-card links, metric dependencies and references in open proposals", (t) => {
-  const { store } = catalog(t);
-  store.create("field", field);
-  store.create("asset", asset);
+  const { root, store } = catalog(t);
+  seedDocument(root, "field", field);
+  seedDocument(root, "asset", asset);
   const downstream = { ...asset, id: "analytics.daily_orders", table_name: "daily_orders", upstream: [{ asset_id: asset.id }] };
-  store.create("asset", downstream);
+  seedDocument(root, "asset", downstream);
   const metric = { schema_version: "3.0", id: "01K00000000000000000000002", name: "Order count", type: "atomic",
     calculation: { type: "aggregate", expression: { function_id: "count_rows", operands: [] } } };
   const derived = { schema_version: "3.0", id: "01K00000000000000000000003", name: "Paid orders", type: "derived",
     parent_metric_ids: [metric.id], where: { conjunction: "AND", conditions: [{ field_id: field.id, operator: "IS NOT NULL" }] } };
-  store.create("metric", metric);
-  store.create("metric", derived);
+  seedDocument(root, "metric", metric);
+  seedDocument(root, "metric", derived);
   const domain = { schema_version: "1.0", id: "01K00000000000000000000004", title: "Orders", summary: "Order terms",
     status: "active", body: "Orders" };
-  store.create("domain", domain);
+  seedDocument(root, "domain", domain);
   const pending = store.submitKnowledgeProposal({ kind: "domain", operation: "create", proposer: "assistant",
     rationale: "Document billing", dshSessionId: "session", document: { ...domain, id: "01K00000000000000000000005",
       title: "Billing", related_cards: [domain.id] } });
