@@ -212,10 +212,11 @@ async function assetEditRequest(request: Request, store: KnowledgeStore): Promis
       if (id === null) return params.get('draft') === '1'
         ? json({ editId: generateUlid(Date.now()) })
         : json(store.list('asset').map((asset) => asset.id));
+      if (params.get('exists') === '1') return store.hasPublishedObject('asset', id)
+        ? json({ exists: true }) : json({ message: '找不到资产。' }, 404);
       const asset = store.get('asset', id);
-      return asset
-        ? json({ asset, editId: generateUlid(Date.now()), edits: store.listAssetEdits(id) } satisfies AssetEditorDetail)
-        : json({ message: '找不到资产。' }, 404);
+      if (!asset) return json({ message: '找不到资产。' }, 404);
+      return json({ asset, editId: generateUlid(Date.now()), history: assetHistory(store, id) } satisfies AssetEditorDetail);
     }
 
     if (!isJsonRequest(request)) return json({ message: '需要 JSON 编辑请求。' }, 415);
@@ -309,23 +310,26 @@ async function lineageAttachmentRequest(request: Request, store: KnowledgeStore)
   }
 }
 
+function assetHistory(store: KnowledgeStore, id: string): AssetHistoryEntry[] {
+  return store.listDocumentHistory('asset', id).map((record) => ({
+    id: record.id,
+    kind: record.workflow === 'lineage-attachment' ? 'lineage-attachment'
+      : record.workflow === 'document-maintenance' ? 'document-maintenance'
+      : record.import_fields !== undefined ? 'asset-import'
+        : record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
+    ...(record.workflow === 'asset-edit' && record.operation === 'create' ? { operation: 'create' } as const : {}),
+    ...(record.workflow === 'document-maintenance' ? { operation: record.operation } : {}),
+    status: record.status, created_at: record.created_at, proposer: record.proposer,
+    rationale: record.rationale, review: record.review,
+  }));
+}
+
 function assetDirectoryRequest(request: Request, store: KnowledgeStore): Response {
   try {
     const id = new URL(request.url).searchParams.get('id');
     if (id !== null) {
       if (!store.get('asset', id)) return json({ message: '找不到资产。' }, 404);
-      return json(store.listDocumentHistory('asset', id)
-        .map((record): AssetHistoryEntry => ({
-          id: record.id,
-          kind: record.workflow === 'lineage-attachment' ? 'lineage-attachment'
-            : record.workflow === 'document-maintenance' ? 'document-maintenance'
-            : record.import_fields !== undefined ? 'asset-import'
-              : record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
-          ...(record.workflow === 'asset-edit' && record.operation === 'create' ? { operation: 'create' } as const : {}),
-          ...(record.workflow === 'document-maintenance' ? { operation: record.operation } : {}),
-          status: record.status, created_at: record.created_at, proposer: record.proposer,
-          rationale: record.rationale, review: record.review,
-        })));
+      return json(assetHistory(store, id));
     }
     return json(store.listAssetsWithMetadata().map(({
       document: { id, table_name, kind, database, display_name, description, status }, updatedAt,
@@ -448,6 +452,8 @@ async function knowledgeObjectsRequest(request: Request, store: KnowledgeStore):
       if (!isKnowledgeKind(kind)) return json({ message: '知识对象类型无效。' }, 400);
       const id = query.get('id');
       if (id !== null) {
+        if (query.get('exists') === '1') return store.hasPublishedObject(kind, id)
+          ? json({ exists: true }) : json({ message: '找不到知识对象。' }, 404);
         const structure = kind === 'metric' ? store.getMetricStructure(id) : undefined;
         const document = structure ? { ...structure.document } : store.get(kind, id);
         if (!document) return json({ message: '找不到知识对象。' }, 404);

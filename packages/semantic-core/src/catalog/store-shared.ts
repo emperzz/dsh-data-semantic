@@ -6,9 +6,8 @@ import type { ProposalDiagnostic } from "../changes/proposal-batch.ts";
 import type { ChangeRecord } from "../changes/types.ts";
 import type { JsonObject } from "../document.ts";
 import { assetFileName } from "../fs/file-names.ts";
-import type { YamlDirectoryScan } from "../fs/yaml-directory.ts";
 import type { KnowledgeKind } from "../validation/candidate.ts";
-import { catalogDirectories, type CatalogEntry } from "./scan.ts";
+import { catalogDirectories, type CatalogBaseline, type CatalogEntry, type scanDocuments } from "./scan.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 
 export const knowledgeKinds = Object.keys(catalogDirectories) as KnowledgeKind[];
@@ -18,9 +17,11 @@ export const reviewYaml = { aliasDuplicateObjects: false };
 export const knowledgeYaml = { ...reviewYaml, blockQuote: false } as const;
 export const assistant = "dsh-assistant";
 
-export interface ProposalPreview {
-  baseline: ReadonlyMap<KnowledgeKind, YamlDirectoryScan>;
-  candidate?: JsonObject;
+export interface ProposalContext {
+  baseline: CatalogBaseline;
+  changes: ReturnType<typeof scanDocuments>;
+  reservedId?: string;
+  preview?: { candidate?: JsonObject };
 }
 
 export class KnowledgeStorageError extends Error {

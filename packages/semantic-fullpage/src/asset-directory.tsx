@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { resolveAssetPath } from '../../semantic-plugin/src/asset-metadata.ts';
 import { ProposalDocument, reviewStatus, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import {
-  assetEditsPath, assetsPath, type AssetEditorDetail, type AssetHistoryEntry, type AssetSummary, type ChangeSelection,
+  assetEditsPath, assetsPath, changesPath, isApplyingAssetEdit, type AssetEditorDetail, type AssetHistoryEntry, type AssetSummary, type ChangeSelection,
 } from '../../semantic-plugin/src/review-api.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { AssetForm, initialAssetDraft, MutationError } from './asset-form.tsx';
@@ -12,7 +12,7 @@ import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-ed
 import { AssetImportStatus } from './asset-import-review.tsx';
 import { MaintenanceActions } from './document-maintenance.tsx';
 import { AssetLineage, LineageStatus } from './lineage-attachment.tsx';
-import type { MaintenanceRecord } from 'dsh-semantic-core';
+import type { AssetEditRecord, MaintenanceRecord } from 'dsh-semantic-core';
 
 type Values = Record<string, unknown>;
 const kindLabel: Record<string, string> = { table: '表', view: '视图' };
@@ -199,7 +199,7 @@ function NewAssetEditor({ busy, setBusy, onSave, onCancel }: {
           action="重试" onAction={() => setAttempt((value) => value + 1)} />
       : <p role="status">正在准备新建表单…</p>}
   </>;
-  return <AssetForm detail={{ asset: initialAssetDraft, editId: draft.data.editId, edits: [] }}
+  return <AssetForm detail={{ asset: initialAssetDraft, editId: draft.data.editId, history: [] }}
     creating busy={busy} setBusy={setBusy} onSave={onSave} onCancel={onCancel} />;
 }
 
@@ -216,7 +216,6 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
   const recordHeading = useRef<HTMLHeadingElement>(null);
   const historyHeading = useRef<HTMLHeadingElement>(null);
   const detail = useWorkbenchQuery<AssetEditorDetail>(assetEditsPath, viewRevision + reloadRevision, id, true);
-  const history = useWorkbenchQuery<AssetHistoryEntry[]>(assetsPath, revision, id);
   const ready = Boolean(detail.data);
   useEffect(() => {
     if (!editing) setViewRevision(revision);
@@ -224,7 +223,7 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
   useEffect(() => {
     if (focusOnLoad && ready) recordHeading.current?.focus();
   }, [focusOnLoad, ready]);
-  const applying = detail.data?.edits.some(({ status }) => status === 'applying') ?? false;
+  const applying = detail.data?.history.some(isApplyingAssetEdit);
   const leaveEditor = () => {
     setEditing(false);
     requestAnimationFrame(() => recordHeading.current?.focus());
@@ -235,7 +234,7 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
     onUpdated();
   };
   const reload = () => {
-    setReloadRevision((value) => value + 1);
+    if (editing) setReloadRevision((value) => value + 1);
     onUpdated();
   };
 
@@ -255,7 +254,7 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
   if (!detail.data) return detail.error
     ? <WorkbenchEmpty title="无法读取资产详情。" description={detail.error} error action="重试读取详情" onAction={reload} />
     : <p role="status">正在读取资产详情…</p>;
-  const { asset } = detail.data;
+  const { asset, history, editId } = detail.data;
   if (editing) {
     return <AssetForm key={detail.data.editId} detail={detail.data} busy={busy} setBusy={setBusy} onCancel={leaveEditor}
       reloading={detail.refreshing} reloadError={detail.error} onReload={reload} onSave={() => finish('资产已保存。')} />;
@@ -288,38 +287,57 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
       onUpdated={onUpdated} onOpenChange={onOpenReview} />
     <section className="sw-history" aria-label="资产历史">
       <h4 ref={historyHeading} tabIndex={-1}>资产历史</h4>
-      {history.error && <p role="alert">{history.error}</p>}
-      {!history.data && !history.error && <p role="status">正在读取历史…</p>}
-      {history.data?.length === 0 && <p>暂无资产变更记录。</p>}
+      {history.length === 0 && <p>暂无资产变更记录。</p>}
       {error && <MutationError error={error} />}
-      {history.data?.toSorted((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)).map((entry) => {
-        const edit = detail.data?.edits.find(({ id }) => id === entry.id);
-        const label = entry.kind === 'asset-edit' && entry.operation === 'create' ? '人工创建' : historyLabels[entry.kind];
-        const status = entry.kind === 'asset-edit' || entry.kind === 'document-maintenance'
-          ? assetEditStatus(entry.status) : reviewStatus[entry.status];
-        return <details key={entry.id} className="sw-history-entry">
-          <summary><strong>{label} · {entry.kind === 'asset-import' ? <AssetImportStatus status={entry.status} outcome={entry.review?.outcome} />
-            : entry.kind === 'lineage-attachment' ? <LineageStatus status={entry.status === 'applying' ? 'applying' : 'applied'} />
-            : <span className="sw-status" data-status={entry.status}>{status}</span>}</strong><span>{entry.proposer}</span>
-            <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time></summary>
-          <p className="sw-id"><code>{entry.id}</code></p>
-          {entry.rationale && <p>{entry.rationale}</p>}
-          {entry.review && <p>{entry.review.by} · <time dateTime={entry.review.at}>{new Date(entry.review.at).toLocaleString()}</time>
-            {entry.review.note && <> · {entry.review.note}</>}</p>}
-          {edit && <>
-            <AssetEditSnapshots edit={edit} />
-            {edit.status === 'applying' && <Button variant="outline" size="sm" disabled={busy}
-              onClick={() => void resume(edit.id)}>继续保存</Button>}
-          </>}
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenReview(`${entry.kind}:${entry.id}`)}>
-            {entry.kind === 'asset-import' ? '查看资产依赖包'
-              : entry.kind === 'lineage-attachment' ? '查看血缘挂载'
-              : entry.kind === 'asset-edit' || entry.kind === 'document-maintenance' ? '查看变更' : '查看提案'}
-          </Button>
-        </details>;
-      })}
+      {history.toSorted((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)).map((entry) =>
+        <HistoryItem key={entry.id} entry={entry} editId={editId} busy={busy}
+          canResume={!detail.refreshing && !detail.error} resume={resume} onOpenReview={onOpenReview} />)}
     </section>
   </>;
+}
+
+function HistoryItem({ entry, editId, busy, canResume, resume, onOpenReview }: {
+  entry: AssetHistoryEntry; editId: string; busy: boolean; canResume: boolean; resume: (id: string) => void;
+  onOpenReview: (selection: ChangeSelection) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const label = entry.kind === 'asset-edit' && entry.operation === 'create' ? '人工创建' : historyLabels[entry.kind];
+  const status = entry.kind === 'asset-edit' || entry.kind === 'document-maintenance'
+    ? assetEditStatus(entry.status) : reviewStatus[entry.status];
+  return <details className="sw-history-entry" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary><strong>{label} · {entry.kind === 'asset-import' ? <AssetImportStatus status={entry.status} outcome={entry.review?.outcome} />
+      : entry.kind === 'lineage-attachment' ? <LineageStatus status={entry.status === 'applying' ? 'applying' : 'applied'} />
+      : <span className="sw-status" data-status={entry.status}>{status}</span>}</strong><span>{entry.proposer}</span>
+      <time dateTime={entry.created_at}>{new Date(entry.created_at).toLocaleString()}</time></summary>
+    <p className="sw-id"><code>{entry.id}</code></p>
+    {entry.rationale && <p>{entry.rationale}</p>}
+    {entry.review && <p>{entry.review.by} · <time dateTime={entry.review.at}>{new Date(entry.review.at).toLocaleString()}</time>
+      {entry.review.note && <> · {entry.review.note}</>}</p>}
+    {open && entry.kind === 'asset-edit' &&
+      <EditSnapshot key={editId} entry={entry} resume={resume} disabled={busy || !canResume} />}
+    <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenReview(`${entry.kind}:${entry.id}`)}>
+      {entry.kind === 'asset-import' ? '查看资产依赖包'
+        : entry.kind === 'lineage-attachment' ? '查看血缘挂载'
+        : entry.kind === 'asset-edit' || entry.kind === 'document-maintenance' ? '查看变更' : '查看提案'}
+    </Button>
+  </details>;
+}
+
+function EditSnapshot({ entry, resume, disabled }: {
+  entry: AssetHistoryEntry; resume: (id: string) => void; disabled: boolean;
+}) {
+  const [attempt, setAttempt] = useState(0);
+  const { data, error } = useWorkbenchQuery<AssetEditRecord>(changesPath, attempt, entry.id);
+  if (data?.id === entry.id && data.workflow === 'asset-edit' && data.status === entry.status) {
+    return <>
+      <AssetEditSnapshots edit={data} />
+      {data.status === 'applying' && <Button variant="outline" size="sm" disabled={disabled}
+        onClick={() => resume(data.id)}>继续保存</Button>}
+    </>;
+  }
+  if (!error && !data) return <p role="status">正在读取编辑快照…</p>;
+  return <WorkbenchEmpty title="无法读取编辑快照。" description={error ?? '记录已变化，请刷新资产列表。'} error
+    action="重试读取快照" onAction={() => setAttempt((value) => value + 1)} />;
 }
 
 function AssetDefinition({ asset }: { asset: Values }) {

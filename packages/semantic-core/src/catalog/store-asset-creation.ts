@@ -15,7 +15,7 @@ import type { CatalogEntry, CatalogWrite } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, requireText, requireUnoccupiedPath, reviewYaml, storageError,
-  type ProposalPreview,
+  type ProposalContext,
 } from "./store-shared.ts";
 
 /** Asset creation proposals, their review decisions and the manual creation guard. */
@@ -38,7 +38,7 @@ export class AssetCreationStore {
     return record && isAssetCreation(record) ? record : undefined;
   }
 
-  submitAssetCreation(input: AssetCreationInput, reservedId?: string, preview?: ProposalPreview): AssetCreationRecord {
+  submitAssetCreation(input: AssetCreationInput, context?: ProposalContext): AssetCreationRecord {
     const source = this.#core.directory("change");
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset creation request");
     const { asset, proposer, rationale, evidence, dshSessionId } = this.#core.copy("change", input);
@@ -49,9 +49,8 @@ export class AssetCreationStore {
     const id = asString(candidate.id);
     const assetWrite = this.assetCreationWrite(candidate);
 
-    return this.#core.writeProposal(reservedId, () => {
-      this.#core.checkAssetTarget(id, assetWrite, undefined, preview?.baseline);
-      const changes = this.#core.read("change", preview?.baseline);
+    return this.#core.writeProposal(context, ({ baseline, changes, reservedId, preview }) => {
+      this.#core.checkAssetTarget(id, assetWrite, undefined, baseline);
       if (changes.entries.map(asChange).some((record) =>
         record.operation === "create" && record.status === "pending" &&
         record.document.type === "asset" && record.document.id === id)) {
@@ -75,17 +74,17 @@ export class AssetCreationStore {
       this.#core.validateDocument("change", record);
       const changeWrite = this.#core.projection("change", record.id + ".yaml", record, reviewYaml);
       if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#core.verifyProposalProjection(assetWrite, preview);
-      this.#core.verifyProposalProjection(changeWrite, preview);
+      this.#core.verifyProposalProjection(assetWrite, baseline);
+      this.#core.verifyProposalProjection(changeWrite, baseline);
       const persisted = parse(changeWrite.text) as AssetCreationRecord;
       if (preview) preview.candidate = persisted.proposal;
       else this.#core.publish(changeWrite, "create");
       return persisted;
-    }, preview);
+    });
   }
 
   submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">) {
-    return this.#submitForAutomaticReview((id) => this.submitAssetCreation({ ...input, proposer: assistant }, id));
+    return this.#submitForAutomaticReview((context) => this.submitAssetCreation({ ...input, proposer: assistant }, context));
   }
 
   approveAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {

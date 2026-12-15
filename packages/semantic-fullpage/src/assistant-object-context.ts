@@ -37,6 +37,7 @@ export function createSemanticSession(sessions: ISessions, workspace: WorkspaceS
 async function checkPublishedObject({ kind, id }: AssistantObject) {
   const url = new URL(kind === 'asset' ? assetEditsPath : knowledgeObjectsPath, document.baseURI);
   url.searchParams.set('id', id);
+  url.searchParams.set('exists', '1');
   if (kind !== 'asset') url.searchParams.set('kind', kind);
   try {
     const response = await fetch(url, { cache: 'no-store' });

@@ -77,7 +77,11 @@ test('the locked DSH workbench previews blocked deletion, renames and recovers d
     await rename.getByRole('button', { name: '确认改名' }).click();
     await inspector.getByRole('heading', { name: 'analytics.archived_orders' }).waitFor();
     const history = inspector.getByRole('region', { name: '资产历史' });
-    await history.getByText('人工创建', { exact: false }).waitFor();
+    const created = history.getByText('人工创建', { exact: false });
+    await created.click();
+    await history.getByText('完整保存快照', { exact: true }).click();
+    await history.getByRole('region', { name: '保存结果' }).getByText(/analytics\.orders/u).waitFor();
+    await created.click();
     await history.getByText('资产改名', { exact: false }).click();
     await history.getByRole('button', { name: '查看变更' }).filter({ visible: true }).click();
     await review.getByText('已改名', { exact: true }).waitFor();

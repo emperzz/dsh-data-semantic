@@ -112,6 +112,7 @@ test('an object removed while the host creates a session is checked again before
   lookup.mock.mockImplementationOnce(async () => new Response(null, { status: 404 }), 1);
   assert.equal(await ask(), 'missing');
   assert.equal(lookup.mock.callCount(), 2);
+  for (const { arguments: [url] } of lookup.mock.calls) assert.equal(url.searchParams.get('exists'), '1');
   assert.equal(append.mock.callCount(), 0);
   assert.equal(open.mock.callCount(), 0);
 });

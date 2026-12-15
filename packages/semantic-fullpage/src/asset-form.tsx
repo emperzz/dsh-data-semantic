@@ -9,7 +9,7 @@ import { assetModel, resolveAssetPath } from '../../semantic-plugin/src/asset-me
 import {
   requestWorkbench, useWorkbenchQuery, WorkbenchRequestError, type ReviewEditorProps, type WorkbenchDiagnostic,
 } from '../../semantic-plugin/src/proposal-reviews.tsx';
-import { assetBindingsPath, assetEditsPath, assetValidationPath, type AssetBindings, type AssetEditorDetail } from '../../semantic-plugin/src/review-api.ts';
+import { assetBindingsPath, assetEditsPath, assetValidationPath, isApplyingAssetEdit, type AssetBindings, type AssetEditorDetail } from '../../semantic-plugin/src/review-api.ts';
 import { AskAssistant } from './ask-assistant.tsx';
 import { AssetBindingPicker } from './asset-binding-picker.tsx';
 
@@ -351,7 +351,7 @@ export function AssetForm({ detail, creating = false, busy, setBusy, reloading, 
   const pendingCheck = checked?.candidate !== candidate || checked.revision !== checkRevision;
   const checkError = pendingCheck ? undefined : checked.error;
   const changed = !sameValue(values, detail.asset);
-  const blocked = detail.edits.some((record) => record.status === 'applying');
+  const blocked = detail.history.some(isApplyingAssetEdit);
 
   useEffect(() => {
     heading.current?.focus();

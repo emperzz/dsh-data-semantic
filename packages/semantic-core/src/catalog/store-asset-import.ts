@@ -13,11 +13,11 @@ import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { formatCatalogYaml } from "../fs/yaml-format.ts";
 import type { MetricDocument } from "../metrics/metric.ts";
-import { scanDocuments, type CatalogEntry, type CatalogWrite } from "./scan.ts";
+import type { CatalogBaseline, CatalogEntry, CatalogWrite, scanDocuments } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, invalidMetadata, knowledgeYaml, requireText, requireUnoccupiedPath, storageError,
-  KnowledgeStorageError,
+  KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 
@@ -36,10 +36,10 @@ export class AssetImportStore {
   }
 
   submitAssistantAssetImport(input: AssetImportInput) {
-    return this.#submitForAutomaticReview((id) => this.#submitAssetImport(input, id));
+    return this.#submitForAutomaticReview((context) => this.#submitAssetImport(input, context));
   }
 
-  #submitAssetImport(input: AssetImportInput, reservedId?: string): AssetImportRecord {
+  #submitAssetImport(input: AssetImportInput, context?: ProposalContext): AssetImportRecord {
     const source = this.#core.directory("change");
     const code = "ASSET_IMPORT_INPUT";
     const request = this.#core.copy("change", input);
@@ -60,10 +60,9 @@ export class AssetImportStore {
         new Set(newMetrics.map(({ id }) => id)).size !== newMetrics.length) {
       throw invalidMetadata(source, "/import_fields", "联合包内的新建成员 ID 重复。", "ASSET_IMPORT_DUPLICATE_MEMBER");
     }
-    return this.#core.writeProposal(reservedId, () => {
-      const dependencies = this.#readImportDependencies(proposal, newFields, newMetrics);
+    return this.#core.writeProposal(context, ({ baseline, changes: { entries } }) => {
+      const dependencies = this.#readImportDependencies(proposal, newFields, newMetrics, false, baseline);
       this.#requireImportDiagnostics(dependencies.diagnostics);
-      const entries = this.#core.read("change").entries;
       const assetId = asString(proposal.id);
       if (entries.map(asChange).some((record) => record.operation === "create" &&
           record.status === "pending" && record.document.type === "asset" && record.document.id === assetId)) {
@@ -71,17 +70,17 @@ export class AssetImportStore {
       }
       const now = this.#core.nextChangeTime(entries);
       const record: AssetImportRecord = {
-        schema_version: "1.0", id: reservedId ?? generateUlid(now), workflow: "asset-dependency-import", operation: "create",
+        schema_version: "1.0", id: generateUlid(now), workflow: "asset-dependency-import", operation: "create",
         origin: "agent", document: { type: "asset", id: assetId }, status: "pending", proposer: assistant,
         dsh_session_id: dshSessionId, rationale, ...(evidence === undefined ? {} : { evidence }),
         created_at: new Date(now).toISOString(), proposal, import_fields: newFields, import_metrics: newMetrics,
         import_dependencies: dependencies.current,
       };
-      const targets = this.#inspectImportMembers(record);
+      const targets = this.#inspectImportMembers(record, undefined, baseline);
       this.#requireImportDiagnostics(targets.diagnostics);
       const changeWrite = this.#core.projection("change", record.id + ".yaml", record, knowledgeYaml);
       requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#core.validateProjection([...targets.writes, changeWrite]);
+      this.#core.verifyProposalProjection([...targets.writes, changeWrite], baseline);
       this.#core.publish(changeWrite, "create");
       return parse(changeWrite.text) as AssetImportRecord;
     });
@@ -293,10 +292,10 @@ export class AssetImportStore {
     ];
   }
 
-  #readImportDependencies(asset: JsonObject, fields: JsonObject[], metrics: MetricDocument[], editing = false) {
+  #readImportDependencies(asset: JsonObject, fields: JsonObject[], metrics: MetricDocument[], editing = false, baseline?: CatalogBaseline) {
     const scans = {
-      field: scanDocuments(this.#core.root, "field", this.#core.bundle),
-      metric: scanDocuments(this.#core.root, "metric", this.#core.bundle),
+      field: this.#core.scan("field", baseline),
+      metric: this.#core.scan("metric", baseline),
     };
     const current: ImportDependency[] = [];
     const definitions = new Map<string, JsonObject>();
@@ -368,7 +367,7 @@ export class AssetImportStore {
     return { current, diagnostics, differences: compare(original), plan: candidate ? plan : snapshot, references };
   }
 
-  #inspectImportMembers(record: AssetImportRecord, plan = this.#importSnapshotFromRecord(record)) {
+  #inspectImportMembers(record: AssetImportRecord, plan = this.#importSnapshotFromRecord(record), baseline?: CatalogBaseline) {
     const members: AssetImportPreview["members"] = [];
     const writes: CatalogWrite[] = [];
     const diagnostics: CatalogDiagnostic[] = [];
@@ -388,7 +387,7 @@ export class AssetImportStore {
       }
       let scan = scans.get(type);
       if (!scan) {
-        scan = scanDocuments(this.#core.root, type, this.#core.bundle);
+        scan = this.#core.scan(type, baseline);
         scans.set(type, scan);
       }
       const existing = scan.byId.get(id) ?? [];

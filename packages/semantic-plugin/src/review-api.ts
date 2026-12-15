@@ -1,5 +1,5 @@
 import type {
-  AssetCreationRecord, AssetEditRecord, AssetUpdateDiagnostic, AssetUpdatePreflight, AssetUpdateRecord,
+  AssetCreationRecord, AssetUpdateDiagnostic, AssetUpdatePreflight, AssetUpdateRecord,
   KnowledgeObjectKind, KnowledgeProposalRecord, KnowledgeStore, MetricProposalRecord, ProposalBatchStatus,
 } from 'dsh-semantic-core';
 import type { metricMatchReceipt } from './knowledge-discovery-tools.ts';
@@ -83,7 +83,11 @@ export type AssetUpdateRequest = { id: string } & (
 export interface AssetEditorDetail {
   asset: Record<string, unknown>;
   editId: string;
-  edits: AssetEditRecord[];
+  history: AssetHistoryEntry[];
+}
+
+export function isApplyingAssetEdit(entry: AssetHistoryEntry) {
+  return entry.kind === 'asset-edit' && entry.status === 'applying';
 }
 
 export interface AssetSummary {

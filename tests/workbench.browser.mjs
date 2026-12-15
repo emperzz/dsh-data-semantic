@@ -84,14 +84,26 @@ test('creates a manual asset from the empty Web catalog and opens its audit', { 
     assert.equal(await tableName.inputValue(), 'reserved');
     assert.equal(await column.getByLabel('表内字段名', { exact: true }).inputValue(), 'id');
     await tableName.fill('returns');
+    const reads = [];
+    page.on('request', (request) => {
+      const { pathname, searchParams } = new URL(request.url());
+      if (request.method() === 'GET' && searchParams.has('id') && /semantic-workbench\.(assets|asset-edits|changes)$/u.test(pathname)) {
+        reads.push(pathname.split('.').at(-1));
+      }
+    });
     await save.press('Enter');
     await directory.getByRole('table', { name: '资产列表' }).getByRole('button', { name: 'analytics.returns', exact: true }).waitFor();
     const detail = directory.getByRole('region', { name: '资产详情' });
     await detail.getByRole('heading', { name: '退款明细' }).waitFor();
     await page.waitForFunction(() => document.activeElement?.textContent === '退款明细');
     const audit = detail.getByRole('region', { name: '资产历史' }).getByText('人工创建', { exact: false });
+    assert.deepEqual(reads, ['asset-edits']);
+    await page.route((url) => url.pathname.endsWith('semantic-workbench.changes') && url.searchParams.has('id'),
+      (route) => route.fulfill({ status: 503 }), { times: 1 });
     await audit.click();
+    await detail.getByRole('button', { name: '重试读取快照' }).click();
     await detail.getByText('完整保存快照', { exact: true }).click();
+    assert.deepEqual(reads, ['asset-edits', 'changes', 'changes']);
     await detail.getByRole('region', { name: '保存结果' }).getByText(/analytics\.returns/u).waitFor();
     await detail.getByRole('button', { name: '查看变更', exact: true }).click();
     const changes = page.getByRole('region', { name: '变更' });
@@ -359,7 +371,16 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     await page.reload();
     await inspector.getByRole('heading', { name: updated.display_name }).waitFor();
     await darkTheme.waitFor({ state: evidenceDir ? 'detached' : 'attached' });
+    await page.route((url) => url.pathname.endsWith('semantic-workbench.changes') && url.searchParams.get('id') === manual.id,
+      (route) => route.fulfill({ status: 503 }), { times: 1 });
     await history.getByText('人工编辑 · 待结算', { exact: true }).click();
+    assert.equal(await inspector.getByRole('button', { name: '编辑资产', exact: true }).isDisabled(), true);
+    const retrySnapshot = history.getByRole('button', { name: '重试读取快照' });
+    await retrySnapshot.waitFor();
+    const resumeSave = history.getByRole('button', { name: '继续保存', exact: true });
+    assert.equal(await resumeSave.count(), 0);
+    await retrySnapshot.click();
+    await resumeSave.waitFor();
     await history.getByRole('button', { name: '查看变更', exact: true }).click();
     await detail.getByRole('button', { name: '继续保存', exact: true }).click();
     await detail.getByText('已保存', { exact: true }).waitFor();

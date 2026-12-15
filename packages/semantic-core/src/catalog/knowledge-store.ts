@@ -1,5 +1,6 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   isAssetCreation,
   type AssetCreationInput,
@@ -33,7 +34,6 @@ import type {
   MaintenanceInput, MaintenancePreview, MaintenanceRecord, MaintenanceRequest,
 } from "../changes/document-maintenance.ts";
 import type { ChangeDocumentType, ChangeRecord, ChangeReview } from "../changes/types.ts";
-import { generateUlid } from "../changes/ulid.ts";
 import type { JsonObject } from "../document.ts";
 import type { KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
@@ -49,7 +49,9 @@ import { ProposalBatchStore } from "./store-batch.ts";
 import { LineageAttachmentStore } from "./store-lineage.ts";
 import { MaintenanceStore } from "./store-maintenance.ts";
 import { KnowledgeQueryStore } from "./store-query.ts";
-import { asChange, knowledgeKinds, proposalDiagnostics, requireDirectory, storageError, KnowledgeStorageError } from "./store-shared.ts";
+import {
+  asChange, knowledgeKinds, proposalDiagnostics, requireDirectory, storageError, KnowledgeStorageError, type ProposalContext,
+} from "./store-shared.ts";
 
 export { KnowledgeStorageError };
 
@@ -102,7 +104,7 @@ export class KnowledgeStore {
     this.lineage = new LineageAttachmentStore(this.core);
     this.maintenance = new MaintenanceStore(this.core);
     this.queries = new KnowledgeQueryStore(this.core, {
-      creations: this.creations, updates: this.updates, batches: this.batches, imports: this.imports, lineage: this.lineage,
+      creations: this.creations, updates: this.updates, imports: this.imports, lineage: this.lineage,
     });
   }
 
@@ -140,6 +142,10 @@ export class KnowledgeStore {
 
   get(kind: KnowledgeKind, id: string): JsonObject | undefined {
     return this.queries.get(kind, id);
+  }
+
+  hasPublishedObject(kind: ChangeDocumentType, id: string): boolean {
+    return this.queries.hasPublishedObject(kind, id);
   }
 
   searchKnowledge(kind: ChangeDocumentType, query: string, limit = 20) {
@@ -420,25 +426,33 @@ export class KnowledgeStore {
     this.core.write("replace", kind, document, id);
   }
 
-  #submitForAutomaticReview<T extends ChangeRecord>(submit: (id: string) => T): { record: T; diagnostics: ProposalDiagnostic[] } {
+  #submitForAutomaticReview<T extends ChangeRecord>(submit: (context: ProposalContext) => T): { record: T; diagnostics: ProposalDiagnostic[] } {
     return this.core.withCatalogWrite(() => {
-      const id = generateUlid(this.core.nextChangeTime());
-      const record = submit(id);
-      const diagnostics = record.id === id ? this.#tryAutomaticReview(record) : [];
+      const context = this.core.proposalContext();
+      const record = submit(context);
+      const previous = context.changes.byId.get(record.id)?.[0];
+      if (previous) return { record: asChange(previous) as T, diagnostics: [] };
+      const diagnostics = this.#tryAutomaticReview(record);
+      if (diagnostics === undefined) return { record, diagnostics: [] };
       const entry = this.core.read("change").byId.get(record.id)?.[0];
-      return { record: entry ? asChange(entry) as T : record, diagnostics };
+      if (!entry) throw storageError("change", this.core.directory("change"), "STORAGE_NOT_FOUND", "无法读取已提交的提案。");
+      return { record: asChange(entry) as T, diagnostics };
     });
   }
 
-  #tryAutomaticReview(record: ChangeRecord): ProposalDiagnostic[] {
-    if (record.origin !== "agent" || record.status !== "pending") return [];
+  // Only a skipped review can return the submitted snapshot without a fresh read.
+  #tryAutomaticReview(record: ChangeRecord): ProposalDiagnostic[] | undefined {
+    if (record.origin !== "agent" || record.status !== "pending") return;
     try {
       const policy = this.batches.getAutoReviewPolicy();
-      if (!policy.enabled || !policy.version || !policy.configuredBy || !policy.configuredAt) return [];
-      const entry = this.core.read("change").byId.get(record.id)?.[0];
-      if (!entry) return [];
+      if (!policy.enabled || !policy.version || !policy.configuredBy || !policy.configuredAt) return;
+      const changes = this.core.read("change");
+      const entry = changes.byId.get(record.id)?.[0];
+      if (!entry || !isDeepStrictEqual(entry.document, record)) {
+        throw storageError("change", this.core.directory("change"), "AUTO_REVIEW_CONFLICT", "已提交的提案发生变化，无法自动审批。");
+      }
       const review: ChangeReview = {
-        ...this.core.reviewDecision({ by: automaticReviewer }, entry.source, "approved"),
+        ...this.core.reviewDecision({ by: automaticReviewer }, entry.source, "approved", undefined, changes.entries),
         automatic: true,
         policy: { version: policy.version, configured_by: policy.configuredBy, configured_at: policy.configuredAt },
       };

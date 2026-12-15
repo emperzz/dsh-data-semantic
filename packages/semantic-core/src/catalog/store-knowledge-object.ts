@@ -13,12 +13,12 @@ import { checkProposalKeys } from "../changes/proposal-keys.ts";
 import type { ChangeOperation, ChangeRecord, ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
-import type { CatalogEntry, CatalogWrite } from "./scan.ts";
+import type { CatalogBaseline, CatalogEntry, CatalogWrite } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import type { MetricProposalStore } from "./store-metric-proposal.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, knowledgeYaml, requireText, requireUnoccupiedPath, storageError,
-  KnowledgeStorageError, type ProposalPreview,
+  KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 
 /** Knowledge object proposals and human edits, including their recovery paths. */
@@ -51,7 +51,7 @@ export class KnowledgeObjectStore {
     return record && isAppliedAssetMetricImport(record) ? record : undefined;
   }
 
-  submitKnowledgeProposal(input: KnowledgeProposalInput, reservedId?: string, preview?: ProposalPreview): KnowledgeProposalRecord {
+  submitKnowledgeProposal(input: KnowledgeProposalInput, context?: ProposalContext): KnowledgeProposalRecord {
     const source = this.#core.directory("change");
     const code = "KNOWLEDGE_PROPOSAL_METADATA";
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected a knowledge proposal", code);
@@ -73,14 +73,13 @@ export class KnowledgeObjectStore {
       kind: "change", source, code, path: "/proposal/" + key, message,
     })));
 
-    return this.#core.writeProposal(reservedId, () => {
-      const changes = this.#core.read("change", preview?.baseline);
+    return this.#core.writeProposal(context, ({ baseline, changes, reservedId, preview }) => {
       if (changes.entries.map(asChange).some((record) => isKnowledgeProposal(record) &&
           record.document.type === kind && record.document.id === target &&
           (record.status === "pending" || record.status === "applying"))) {
         throw storageError("change", source, "KNOWLEDGE_PROPOSAL_PENDING", `"${target}" already has an open proposal`);
       }
-      const existing = this.#core.read(kind, preview?.baseline).byId.get(target)?.[0];
+      const existing = this.#core.read(kind, baseline).byId.get(target)?.[0];
       if (operation === "update" && !existing) {
         throw this.#knowledgeConflict(kind, "KNOWLEDGE_BASE_CONFLICT", "The proposal target does not exist");
       }
@@ -95,19 +94,19 @@ export class KnowledgeObjectStore {
         ? { ...common, operation, proposal_base: existing.document }
         : { ...common, operation: "create" };
       const candidate = this.#core.validateDocument(kind, knowledgeProposalCandidate(record));
-      const documentWrite = this.#knowledgeDocumentWrite(kind, target, operation, record.proposal_base, candidate, false, preview?.baseline);
-      if (documentWrite) this.#core.verifyProposalProjection(documentWrite, preview);
+      const documentWrite = this.#knowledgeDocumentWrite(kind, target, operation, record.proposal_base, candidate, false, baseline);
+      if (documentWrite) this.#core.verifyProposalProjection(documentWrite, baseline);
       const changeWrite = this.#core.projection("change", record.id + ".yaml", record, knowledgeYaml);
       if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#core.verifyProposalProjection(changeWrite, preview);
+      this.#core.verifyProposalProjection(changeWrite, baseline);
       if (preview) preview.candidate = documentWrite ? parse(documentWrite.text) as JsonObject : candidate;
       else this.#core.publish(changeWrite, "create");
-      return record;
-    }, preview);
+      return parse(changeWrite.text) as KnowledgeProposalRecord;
+    });
   }
 
   submitAssistantKnowledgeProposal(input: KnowledgeProposalInput) {
-    return this.#submitForAutomaticReview((id) => this.submitKnowledgeProposal({ ...input, proposer: assistant }, id));
+    return this.#submitForAutomaticReview((context) => this.submitKnowledgeProposal({ ...input, proposer: assistant }, context));
   }
 
   reviewKnowledgeProposal(kind: KnowledgeProposalKind, id: string, input: AssetCreationReviewInput,
@@ -224,7 +223,7 @@ export class KnowledgeObjectStore {
   }
 
   #knowledgeDocumentWrite(kind: KnowledgeObjectKind, id: string, operation: ChangeOperation,
-    before: JsonObject | undefined, after: JsonObject, continuing = false, baseline?: ProposalPreview["baseline"]): CatalogWrite | undefined {
+    before: JsonObject | undefined, after: JsonObject, continuing = false, baseline?: CatalogBaseline): CatalogWrite | undefined {
     if (after.id !== id || (before && before.id !== id)) {
       throw this.#knowledgeConflict(kind, "KNOWLEDGE_IDENTITY", "The document ID must remain stable");
     }

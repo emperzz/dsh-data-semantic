@@ -22,15 +22,14 @@ import type { MetricDocument } from "../metrics/metric.ts";
 import { readKnowledgeContract } from "../validation/knowledge-contract.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { createKnowledgeSearch, discoveryLimit, normalizeKnowledgeQuery, type FieldQuery } from "./knowledge-discovery.ts";
-import { scanDocuments, type CatalogEntry } from "./scan.ts";
+import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
 import type { AssetImportStore } from "./store-asset-import.ts";
 import type { AssetUpdateStore } from "./store-asset-update.ts";
-import type { ProposalBatchStore } from "./store-batch.ts";
 import { CatalogCore } from "./store-core.ts";
 import type { LineageAttachmentStore } from "./store-lineage.ts";
 import {
-  asChange, knowledgeKinds, requireDirectory, reviewYaml, storageError, KnowledgeStorageError, type ProposalPreview,
+  asChange, reviewYaml, storageError, KnowledgeStorageError,
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 import { inspectAssetBindings, inspectCatalog } from "./validate-catalog.ts";
@@ -55,7 +54,6 @@ function isWorkbenchChange(record: ChangeRecord) {
 export interface QueryDependencies {
   creations: AssetCreationStore;
   updates: AssetUpdateStore;
-  batches: ProposalBatchStore;
   imports: AssetImportStore;
   lineage: LineageAttachmentStore;
 }
@@ -83,8 +81,7 @@ export class KnowledgeQueryStore {
   }
 
   listMetricDocumentsWithMetadata() {
-    requireDirectory(this.#core.directory("metric"), "metric");
-    const scan = scanDocuments(this.#core.root, "metric", this.#core.bundle);
+    const scan = this.#core.scan("metric");
     const unreadable = scan.diagnostics.filter((item) => "code" in item && item.code === "CATALOG_READ_DIRECTORY");
     if (unreadable.length) throw new KnowledgeStorageError(unreadable);
     return this.#documentsWithMetadata(scan.entries.filter(({ schemaValid, id }) => schemaValid && scan.byId.get(id)?.length === 1));
@@ -104,9 +101,8 @@ export class KnowledgeQueryStore {
   }
 
   listAssetBindings() {
-    for (const kind of ["field", "metric"] as const) requireDirectory(this.#core.directory(kind), kind);
-    const fields = scanDocuments(this.#core.root, "field", this.#core.bundle);
-    const metrics = scanDocuments(this.#core.root, "metric", this.#core.bundle);
+    const fields = this.#core.scan("field");
+    const metrics = this.#core.scan("metric");
     for (const scan of [fields, metrics]) {
       const unreadable = scan.diagnostics.filter((diagnostic) =>
         "code" in diagnostic && diagnostic.code === "CATALOG_READ_DIRECTORY");
@@ -119,9 +115,8 @@ export class KnowledgeQueryStore {
   }
 
   #readMetricCatalog() {
-    for (const kind of ["field", "metric"] as const) requireDirectory(this.#core.directory(kind), kind);
-    const fields = scanDocuments(this.#core.root, "field", this.#core.bundle);
-    const scan = scanDocuments(this.#core.root, "metric", this.#core.bundle);
+    const fields = this.#core.scan("field");
+    const scan = this.#core.scan("metric");
     const { fieldIds, metrics, diagnostics } = inspectAssetBindings(fields, scan.entries);
     return { fieldIds, metrics, diagnostics: [...fields.diagnostics, ...scan.diagnostics, ...diagnostics] };
   }
@@ -168,6 +163,15 @@ export class KnowledgeQueryStore {
     return this.#core.read(kind).byId.get(id)?.[0]?.document;
   }
 
+  hasPublishedObject(kind: ChangeDocumentType, id: string): boolean {
+    const scan = this.#core.scan(kind);
+    const matches = scan.byId.get(id);
+    // Metric details remain available when another metric is malformed.
+    if (kind === "metric" && matches?.length === 1 && matches[0].schemaValid) return true;
+    this.#core.requireReadable(kind, scan);
+    return !!matches?.length;
+  }
+
   searchKnowledge(kind: ChangeDocumentType, query: string, limit = 20) {
     boundedLimit(limit, discoveryLimit.search);
     requireQuery(query);
@@ -204,7 +208,7 @@ export class KnowledgeQueryStore {
   listPendingChanges({ kind, documentId, limit = 20 }: { kind?: ChangeDocumentType; documentId?: string; limit?: number } = {}) {
     boundedLimit(limit, discoveryLimit.search);
     if (documentId !== undefined && !documentId.trim()) throw new RangeError("document_id must be non-blank");
-    const { entries, diagnostics } = this.#discoveryCatalog(["change"]);
+    const { entries, diagnostics } = this.#discoveryCatalog("change");
     const errors = diagnostics.filter((item) => !isUnsettled(item));
     if (errors.length) throw new KnowledgeStorageError(errors);
     const changes = (entries.get("change") ?? []).map(asChange).filter((record) =>
@@ -219,7 +223,7 @@ export class KnowledgeQueryStore {
   }
 
   getKnowledgeChange(id: string) {
-    const baseline = this.#deps.batches.proposalBaseline();
+    const baseline = this.#core.proposalBaseline();
     const { entry, unsettled } = this.#discoveryEntry("change", id, baseline);
     const change = asChange(entry);
     // Lineage stores snapshots per member and checks them in lineageDetail below.
@@ -248,24 +252,26 @@ export class KnowledgeQueryStore {
     return { change, ...(candidate ? { candidate } : {}), diagnostics: [...unsettled, ...diagnostics] };
   }
 
-  #discoveryCatalog(kinds: readonly KnowledgeKind[], baseline?: ProposalPreview["baseline"]) {
-    if (!baseline) for (const kind of knowledgeKinds) requireDirectory(this.#core.directory(kind), kind);
+  #discoveryCatalog(kind: KnowledgeKind, baseline?: CatalogBaseline, bindings = false) {
     const entries = new Map<KnowledgeKind, readonly CatalogEntry[]>();
-    const { diagnostics } = inspectCatalog(this.#core.root, this.#core.bundle, [], undefined, (type, found) => entries.set(type, found), baseline);
-    return { entries, diagnostics: diagnostics.filter((item) => item.kind === "catalog" || kinds.includes(item.kind)) };
+    const { diagnostics } = inspectCatalog(this.#core.root, this.#core.bundle, {
+      discovery: bindings ? "asset" : kind, baseline, onScan: (type, found) => entries.set(type, found),
+    });
+    return { entries, diagnostics: diagnostics.filter((item) => item.kind === "catalog" || item.kind === kind ||
+      (bindings && (item.kind === "asset" || item.kind === "field"))) };
   }
 
   #publishedKnowledgeSearch(kind: ChangeDocumentType) {
     const hasBindings = kind === "asset" || kind === "field";
-    const { entries, diagnostics } = this.#discoveryCatalog(hasBindings ? ["asset", "field"] : [kind]);
+    const { entries, diagnostics } = this.#discoveryCatalog(kind, undefined, hasBindings);
     if (diagnostics.length) throw new KnowledgeStorageError(diagnostics);
     const of = (type: KnowledgeKind) => (entries.get(type) ?? []).filter(({ schemaValid }) => schemaValid);
     return createKnowledgeSearch(kind, of(kind), hasBindings ? of("asset") : [], kind === "asset" ? of("field") : []);
   }
 
-  #discoveryEntry(kind: KnowledgeKind, id: string, baseline?: ProposalPreview["baseline"]) {
+  #discoveryEntry(kind: KnowledgeKind, id: string, baseline?: CatalogBaseline) {
     if (!id.trim() || /[/\\]/u.test(id)) throw new RangeError("id must be a stable knowledge ID");
-    const { entries, diagnostics } = this.#discoveryCatalog([kind], baseline);
+    const { entries, diagnostics } = this.#discoveryCatalog(kind, baseline);
     const matches = entries.get(kind)?.filter((entry) => entry.id === id) ?? [];
     const sources = new Set(matches.map(({ source }) => source));
     const issues = diagnostics.filter(({ source }) => {

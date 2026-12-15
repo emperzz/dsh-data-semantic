@@ -16,7 +16,7 @@ import type { CatalogEntry } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, requireText, requireUnoccupiedPath, reviewYaml, storageError,
-  type ProposalPreview,
+  type ProposalContext,
 } from "./store-shared.ts";
 
 /** Metric create and update proposals, their review decisions and recovery. */
@@ -39,7 +39,7 @@ export class MetricProposalStore {
     return record && isMetricProposal(record) ? record : undefined;
   }
 
-  submitMetricProposal(input: MetricProposalInput, reservedId?: string, preview?: ProposalPreview): MetricProposalRecord {
+  submitMetricProposal(input: MetricProposalInput, context?: ProposalContext): MetricProposalRecord {
     const source = this.#core.directory("change");
     const code = "METRIC_PROPOSAL_METADATA";
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected a metric proposal", code);
@@ -56,15 +56,14 @@ export class MetricProposalStore {
     const id = operation === "create" ? asString(proposal.id) : draft.metricId;
     requireText(id, source, "/document/id", code);
 
-    return this.#core.writeProposal(reservedId, () => {
-      const existing = this.#core.read("metric", preview?.baseline).byId.get(id)?.[0];
+    return this.#core.writeProposal(context, ({ baseline, changes, reservedId, preview }) => {
+      const existing = this.#core.read("metric", baseline).byId.get(id)?.[0];
       if (operation === "create" && existing) {
         throw storageError("metric", existing.source, "METRIC_PROPOSAL_TARGET_EXISTS", `Metric "${id}" already exists`);
       }
       if (operation === "update" && !existing) {
         throw storageError("metric", source, "METRIC_PROPOSAL_TARGET_MISSING", `Metric "${id}" does not exist`);
       }
-      const changes = this.#core.read("change", preview?.baseline);
       if (changes.entries.map(asChange).filter(isMetricProposal).some((record) =>
         record.document.id === id && (record.status === "pending" || record.status === "applying"))) {
         throw storageError("change", source, "METRIC_PROPOSAL_PENDING", `Metric "${id}" already has an open proposal`);
@@ -82,20 +81,20 @@ export class MetricProposalStore {
       this.#core.validateDocument("change", record);
       const candidate = this.#core.validateDocument("metric", metricProposalCandidate(record));
       const fileName = existing?.fileName ?? fileNameFor("metric", id, candidate);
-      if (!existing) this.#core.requireProposalTargetAvailable("metric", fileName, preview?.baseline);
+      if (!existing) this.#core.requireProposalTargetAvailable("metric", fileName, baseline);
       const changeWrite = this.#core.projection("change", record.id + ".yaml", record, reviewYaml);
       if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
       const documentWrite = this.#core.projection("metric", fileName, candidate, reviewYaml);
-      this.#core.verifyProposalProjection(documentWrite, preview);
-      this.#core.verifyProposalProjection(changeWrite, preview);
+      this.#core.verifyProposalProjection(documentWrite, baseline);
+      this.#core.verifyProposalProjection(changeWrite, baseline);
       if (preview) preview.candidate = parse(documentWrite.text) as JsonObject;
       else this.#core.publish(changeWrite, "create");
       return parse(changeWrite.text) as MetricProposalRecord;
-    }, preview);
+    });
   }
 
   submitAssistantMetricProposal(input: MetricProposalInput) {
-    return this.#submitForAutomaticReview((id) => this.submitMetricProposal({ ...input, proposer: assistant }, id));
+    return this.#submitForAutomaticReview((context) => this.submitMetricProposal({ ...input, proposer: assistant }, context));
   }
 
   approveMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {

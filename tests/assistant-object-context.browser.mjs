@@ -137,7 +137,8 @@ test('stale objects and changes to the draft or active page leave the native dra
   await page.getByRole('button', { name: 'New session', exact: true }).last().click();
   await composer.fill('已有草稿');
   const inspector = await detail('asset');
-  const lookup = (url) => url.pathname.endsWith('semantic-workbench.asset-edits') && url.searchParams.get('id') === objects.asset.id;
+  const lookup = (url) => url.pathname.endsWith('semantic-workbench.asset-edits') &&
+    url.searchParams.get('id') === objects.asset.id && url.searchParams.get('exists') === '1';
   async function whileChecking(action, status) {
     let release;
     let started;

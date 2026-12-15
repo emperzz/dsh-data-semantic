@@ -11,17 +11,15 @@ import type { ChangeEvidence, ChangeRecord } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
-import { readYamlDirectory, type YamlDirectoryScan } from "../fs/yaml-directory.ts";
-import type { KnowledgeKind } from "../validation/candidate.ts";
-import type { CatalogEntry } from "./scan.ts";
+import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
 import type { AssetUpdateStore } from "./store-asset-update.ts";
 import { CatalogCore } from "./store-core.ts";
 import type { KnowledgeObjectStore } from "./store-knowledge-object.ts";
 import type { MetricProposalStore } from "./store-metric-proposal.ts";
 import {
-  asChange, assistant, invalidMetadata, knowledgeKinds, proposalDiagnostics, requireDirectory, requireText, storageError,
-  KnowledgeStorageError, type ProposalPreview,
+  asChange, assistant, invalidMetadata, proposalDiagnostics, requireDirectory, requireText, storageError,
+  KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 
 const batchIdPattern = /^[a-f0-9]{64}$/u;
@@ -84,7 +82,7 @@ export interface BatchDependencies {
   metrics: MetricProposalStore;
   knowledge: KnowledgeObjectStore;
   updates: AssetUpdateStore;
-  tryAutomaticReview: (record: ChangeRecord) => ProposalDiagnostic[];
+  tryAutomaticReview: (record: ChangeRecord) => ProposalDiagnostic[] | undefined;
 }
 
 /** Proposal batches, their receipts, and the auto review policy record. */
@@ -153,11 +151,12 @@ export class ProposalBatchStore {
         }
         return this.#processBatch(existing);
       }
-      const now = this.#core.nextChangeTime();
+      const first = this.#core.proposalContext();
+      const now = this.#core.nextChangeTime(first.changes.entries);
       const batch: StoredProposalBatch = { id, sessionId, requestId, createdAt: new Date(now).toISOString(),
         entries: input.map((entry) => ({ ...entry, changeId: generateUlid(now) })) };
       this.#writeBatch(batch, "create");
-      return this.#processBatch(batch);
+      return this.#processBatch(batch, undefined, first);
     });
   }
 
@@ -185,29 +184,21 @@ export class ProposalBatchStore {
   }
 
   validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false) {
-    const baseline = this.proposalBaseline();
+    const baseline = this.#core.proposalBaseline();
     return this.#previewIndependentEntry(input, baseline, includeCandidate);
   }
 
   validateKnowledgeProposalBatch(entries: unknown, includeCandidate = false) {
     const items = this.#independentEntries(entries, this.#core.directory("change"));
-    const baseline = this.proposalBaseline();
+    const baseline = this.#core.proposalBaseline();
     return { items: items.map(({ key, input }) => ({ key, ...this.#previewIndependentEntry(input, baseline, includeCandidate) })) };
   }
 
-  proposalBaseline() {
-    return new Map(knowledgeKinds.map((kind): [KnowledgeKind, YamlDirectoryScan] => {
-      const directory = this.#core.directory(kind);
-      requireDirectory(directory, kind);
-      return [kind, readYamlDirectory(directory, kind)];
-    }));
-  }
-
-  #previewIndependentEntry(input: JsonObject, baseline: ProposalPreview["baseline"], includeCandidate: boolean) {
+  #previewIndependentEntry(input: JsonObject, baseline: CatalogBaseline, includeCandidate: boolean) {
     const target = batchTarget(input);
-    const preview: ProposalPreview = { baseline };
+    const preview: { candidate?: JsonObject } = {};
     try {
-      const record = this.#submitBatchEntry("candidate-preflight", { input }, preview);
+      const record = this.#submitBatchEntry("candidate-preflight", input, { ...this.#core.proposalContext(baseline), preview });
       return { ...target, document: record.document, ok: true, diagnostics: [],
         ...(includeCandidate && preview.candidate ? { candidate: preview.candidate } : {}) };
     } catch (error) {
@@ -280,10 +271,12 @@ export class ProposalBatchStore {
     return { ...summary, counts, items };
   }
 
-  #processBatch(batch: StoredProposalBatch, key?: string): ProposalBatchResult {
+  #processBatch(batch: StoredProposalBatch, key?: string, first?: ProposalContext): ProposalBatchResult {
     for (const entry of batch.entries) {
       if ((key !== undefined && key !== entry.key) || entry.accepted || entry.failure?.retryable === false) continue;
-      const existing = this.#core.read("change").byId.get(entry.changeId)?.[0];
+      const context = first ?? this.#core.proposalContext();
+      first = undefined;
+      const existing = context.changes.byId.get(entry.changeId)?.[0];
       if (existing) {
         // The proposal was published before its receipt. Its first decision, if any, is authoritative.
         entry.accepted = true;
@@ -292,12 +285,12 @@ export class ProposalBatchStore {
         continue;
       }
       try {
-        const record = this.#submitBatchEntry(batch.sessionId, entry);
+        const record = this.#submitBatchEntry(batch.sessionId, entry.input, { ...context, reservedId: entry.changeId });
         entry.accepted = true;
         delete entry.failure;
         if (record.id === entry.changeId) {
           const diagnostics = this.#deps.tryAutomaticReview(record);
-          if (diagnostics.length) entry.reviewDiagnostics = diagnostics;
+          if (diagnostics?.length) entry.reviewDiagnostics = diagnostics;
         }
       } catch (error) {
         const diagnostics = proposalDiagnostics(error);
@@ -308,7 +301,8 @@ export class ProposalBatchStore {
     return this.#batchResult(batch, this.#core.read("change").byId);
   }
 
-  #submitBatchEntry(sessionId: string, { input, changeId }: { input: JsonObject; changeId?: string }, preview?: ProposalPreview): ChangeRecord {
+  #submitBatchEntry(sessionId: string, input: JsonObject, context: ProposalContext): ChangeRecord {
+    const { preview } = context;
     const { key, kind, operation, rationale, evidence, ...payload } = input;
     const source = this.#core.directory("change");
     const invalid = (path: string, message: string) => invalidMetadata(source, path, message, "BATCH_ITEM_INVALID");
@@ -322,9 +316,9 @@ export class ProposalBatchStore {
       throw invalid("/kind", "请选择资产、字段、领域卡或指标。");
     }
     if (operation === "create" && Object.keys(payload).every((name) => name === kind)) {
-      if (kind === "asset") return this.#deps.creations.submitAssetCreation({ ...args, asset: payload.asset }, changeId, preview);
-      if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation, metric: payload.metric }, changeId, preview);
-      return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation, document: payload[kind] }, changeId, preview);
+      if (kind === "asset") return this.#deps.creations.submitAssetCreation({ ...args, asset: payload.asset }, context);
+      if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation, metric: payload.metric }, context);
+      return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation, document: payload[kind] }, context);
     }
     const idKey = kind + "_id";
     const target = payload[idKey];
@@ -334,8 +328,8 @@ export class ProposalBatchStore {
     }
     requireText(target, source, "/" + idKey, "BATCH_ITEM_INVALID");
     const { proposal } = payload;
-    if (kind === "asset") return this.#deps.updates.submitAssetUpdate({ ...args, assetId: target, proposal, columnPatch: payload.column_patch }, undefined, changeId, preview);
-    if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation, metricId: target, proposal }, changeId, preview);
-    return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation, documentId: target, proposal }, changeId, preview);
+    if (kind === "asset") return this.#deps.updates.submitAssetUpdate({ ...args, assetId: target, proposal, columnPatch: payload.column_patch }, undefined, context);
+    if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation, metricId: target, proposal }, context);
+    return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation, documentId: target, proposal }, context);
   }
 }

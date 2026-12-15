@@ -14,12 +14,12 @@ import type { ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
-import type { CatalogEntry } from "./scan.ts";
+import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, invalidMetadata, requireText, requireUnoccupiedPath, reviewYaml, storageError,
-  KnowledgeStorageError, type ProposalPreview,
+  KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
 
@@ -54,8 +54,7 @@ export class AssetUpdateStore {
     return record && isAssetUpdateProposal(record) ? record : undefined;
   }
 
-  submitAssetUpdate(input: AssetUpdateInput, owner?: { by: string; owner: true }, reservedId?: string,
-    preview?: ProposalPreview): AssetUpdateRecord {
+  submitAssetUpdate(input: AssetUpdateInput, owner?: { by: string; owner: true }, context?: ProposalContext): AssetUpdateRecord {
     const source = this.#core.directory("change");
     const code = "ASSET_UPDATE_METADATA";
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset update proposal", code);
@@ -72,9 +71,8 @@ export class AssetUpdateStore {
       requireText(requestId, source, "/request_id", code);
     }
 
-    return this.#core.writeProposal(reservedId, () => {
-      const entries = this.#core.read("change", preview?.baseline);
-      const updates = entries.entries.map(asChange).filter(isAssetUpdateProposal);
+    return this.#core.writeProposal(context, ({ baseline, changes, reservedId, preview }) => {
+      const updates = changes.entries.map(asChange).filter(isAssetUpdateProposal);
       const previous = requestId === undefined ? undefined : updates.find((record) =>
         record.request_id === requestId && record.dsh_session_id === dshSessionId && record.proposer === proposer);
       if (previous) {
@@ -88,13 +86,13 @@ export class AssetUpdateStore {
         return { ...original, status: "pending" };
       }
       if (replaces !== undefined) {
-        const [priorEntry, prior] = this.#requireAssetUpdate(replaces);
+        const [priorEntry, prior] = this.#requireAssetUpdate(replaces, changes.byId);
         this.#authorizeAssetUpdate(prior, owner ?? { by: proposer, sessionId: dshSessionId }, priorEntry.source);
         if (prior.document.id !== assetId || prior.status !== "pending") {
           throw storageError("change", priorEntry.source, "ASSET_UPDATE_REPLACEMENT_CONFLICT", "只能替代同一资产的待审提案。");
         }
       }
-      const existing = this.#core.read("asset", preview?.baseline).byId.get(assetId)?.[0];
+      const existing = this.#core.read("asset", baseline).byId.get(assetId)?.[0];
       if (!existing) {
         throw storageError("asset", this.#core.directory("asset"), "ASSET_UPDATE_TARGET_MISSING", `Asset "${assetId}" does not exist`);
       }
@@ -105,7 +103,7 @@ export class AssetUpdateStore {
         record.document.id === assetId && (record.status === "pending" || record.status === "applying"))) {
         throw storageError("asset", existing.source, "ASSET_UPDATE_PENDING", `Asset "${assetId}" already has an open update proposal`);
       }
-      const now = this.#core.nextChangeTime(entries.entries);
+      const now = this.#core.nextChangeTime(changes.entries);
       const record: AssetUpdateRecord = {
         schema_version: "1.0", id: reservedId ?? generateUlid(now), document: { type: "asset", id: assetId },
         operation: "update", status: "pending", origin: "agent", proposer, rationale, proposal,
@@ -122,17 +120,17 @@ export class AssetUpdateStore {
       }
       const changeWrite = this.#core.projection("change", record.id + ".yaml", record, reviewYaml);
       if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#core.verifyProposalProjection(changeWrite, preview);
+      this.#core.verifyProposalProjection(changeWrite, baseline);
       const documentWrite = this.#core.projection("asset", existing.fileName, candidate, reviewYaml);
-      this.#core.verifyProposalProjection(documentWrite, preview);
+      this.#core.verifyProposalProjection(documentWrite, baseline);
       if (preview) preview.candidate = parse(documentWrite.text) as JsonObject;
       else this.#core.publish(changeWrite, "create");
       return parse(changeWrite.text) as AssetUpdateRecord;
-    }, preview);
+    });
   }
 
   submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">) {
-    return this.#submitForAutomaticReview((id) => this.submitAssetUpdate({ ...input, proposer: assistant }, undefined, id));
+    return this.#submitForAutomaticReview((context) => this.submitAssetUpdate({ ...input, proposer: assistant }, undefined, context));
   }
 
   preflightAssetUpdate(id: string, candidate?: unknown, draftBase?: unknown): AssetUpdatePreflight {
@@ -283,8 +281,8 @@ export class AssetUpdateStore {
     }], undefined, source);
   }
 
-  #requireAssetUpdate(id: string): [CatalogEntry, AssetUpdateRecord] {
-    const entry = this.#core.read("change").byId.get(id)?.[0];
+  #requireAssetUpdate(id: string, byId = this.#core.read("change").byId): [CatalogEntry, AssetUpdateRecord] {
+    const entry = byId.get(id)?.[0];
     const record = entry && asChange(entry);
     if (!entry || !record || !isAssetUpdateProposal(record)) {
       throw storageError("change", this.#core.directory("change"), "ASSET_UPDATE_NOT_FOUND", `Asset update "${id}" does not exist`);
@@ -306,7 +304,7 @@ export class AssetUpdateStore {
   }
 
   assetUpdatePlan(entry: CatalogEntry, record: AssetUpdateRecord, draft?: unknown, draftBase?: unknown,
-    baseline?: ProposalPreview["baseline"]): AssetUpdatePreflight {
+    baseline?: CatalogBaseline): AssetUpdatePreflight {
     const existing = this.#core.read("asset", baseline).byId.get(record.document.id)?.[0];
     const before = existing?.document;
     const source = existing?.source ?? this.#core.directory("asset");
@@ -357,9 +355,9 @@ export class AssetUpdateStore {
       return issue(record.column_patch ? "/columns" : "/", "ASSET_UPDATE_NO_CHANGE", "候选与当前资产相同，无可发布的差异。");
     }
     const catalog: [KnowledgeKind, readonly CatalogEntry[]][] = [];
-    const report = inspectCatalog(this.#core.root, this.#core.bundle, [write], undefined, (kind, entries) => {
-      catalog.push([kind, entries]);
-    }, baseline);
+    const report = inspectCatalog(this.#core.root, this.#core.bundle, {
+      writes: [write], baseline, onScan: (kind, entries) => catalog.push([kind, entries]),
+    });
     if (!report.ok) return invalid(report.diagnostics);
     const hash = createHash("sha256").update(JSON.stringify([record.id, existing.fileName, before]));
     for (const [kind, entries] of catalog) {

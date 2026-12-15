@@ -115,6 +115,9 @@ test('metric discovery serves the same read-only receipt to the workbench and a 
   assert.deepEqual(await run(scope), degraded);
   assert.equal(degraded.diagnostics[0].source, `${id(40)}.yaml`);
   assert.deepEqual(degraded.identical, receipt.identical);
+  const check = await shared.fetch(new Request(
+    'http://127.0.0.1/api/semantic-workbench.knowledge-objects?kind=metric&exists=1&id=' + branded.id), connection.browserPeer);
+  assert.equal(check.status, 200, 'a different broken metric must not hide a readable metric');
   const list = await shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.knowledge-objects?kind=metric'), connection.browserPeer);
   assert.equal((await list.json()).length, 3);
   assert.deepEqual(store.listWorkbenchChanges(), []);
@@ -253,6 +256,33 @@ const discoveryDomain = { schema_version: '1.0', id: '01K00000000000000000000002
 const discoveryMetric = { schema_version: '3.0', id: '01K00000000000000000000003', name: '订单数量', type: 'atomic',
   calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } };
 
+test('asking about a published object checks only its definition with owner permissions', async (t) => {
+  const { catalogRoot, connection, shared, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  const read = (path, peer = connection.browserPeer) => shared.fetch(
+    new Request('http://127.0.0.1/api/semantic-workbench.' + path + '&exists=1'), peer);
+  for (const [kind, document] of [['field', discoveryField], ['asset', discoveryAsset],
+    ['domain', discoveryDomain], ['metric', discoveryMetric]]) store.create(kind, document);
+  await writeFile(join(catalogRoot, 'changes', 'broken.yaml'), '{ broken');
+  const changeScans = countChangeScans(t, catalogRoot);
+  const asset = 'asset-edits?id=' + discoveryAsset.id;
+  for (const path of [asset, 'knowledge-objects?kind=field&id=' + discoveryField.id,
+    'knowledge-objects?kind=domain&id=' + discoveryDomain.id, 'knowledge-objects?kind=metric&id=' + discoveryMetric.id]) {
+    assert.equal((await read(path, guest)).status, 403);
+    const response = await read(path);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { exists: true });
+  }
+  const file = join(catalogRoot, 'assets', assetFileName(discoveryAsset.kind, discoveryAsset.id));
+  await writeFile(file, '{ broken');
+  assert.equal((await read(asset)).status, 500);
+  await unlink(file);
+  assert.equal((await read(asset)).status, 404);
+  assert.equal(changeScans(), 0);
+});
+
 test('DSH tools find only published knowledge, explain binding matches and read existing changes', async (t) => {
   const { catalogRoot, tools, mount } = await setup(t);
   const plugin = mount();
@@ -268,12 +298,14 @@ test('DSH tools find only published knowledge, explain binding matches and read 
     ['domain', discoveryDomain], ['metric', discoveryMetric]]) store.create(kind, document);
   const pending = { ...discoveryField, id: '01K00000000000000000000005', name: 'pending_field' };
   const receipt = await run('submit_field_proposal', { operation: 'create', field: pending, rationale: 'Synthetic proposal' });
+  const changeScans = countChangeScans(t, catalogRoot);
 
   for (const [kind, query, document] of [['asset', 'orders', discoveryAsset], ['field', 'lookup', discoveryField],
     ['domain', '交易术语', discoveryDomain], ['metric', '订单数量', discoveryMetric]]) {
     assert.equal((await run('search_knowledge', { kind, query })).matches[0].id, document.id);
     assert.deepEqual((await run('get_knowledge', { kind, id: document.id })).document, document);
   }
+  assert.equal(changeScans(), 0, 'published search and lookup do not read history');
   assert.equal((await run('search_knowledge', { kind: 'asset', query: '采购订单' })).matches[0].id, discoveryAsset.id);
   const table = 'x'.repeat(513);
   const longAsset = { ...discoveryAsset, id: `analytics.${table}`, table_name: table, display_name: 'Long object',
@@ -324,6 +356,8 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   await writeFile(join(catalogRoot, 'fields', `${other.id}.yaml`), 'schema_version: [\n');
   await assert.rejects(run('get_knowledge', { kind: 'field', id: other.id }), /CATALOG_YAML/u);
   assert.deepEqual((await run('get_knowledge', { kind: 'field', id: discoveryField.id })).document, discoveryField);
+  await writeFile(join(catalogRoot, 'fields', `${other.id}.yaml`), stringify(discoveryField));
+  await assert.rejects(run('get_knowledge', { kind: 'field', id: discoveryField.id }), /FIELD_DUPLICATE_ID/u);
   await plugin.dispose();
   assert.equal(tools.get('search_knowledge'), undefined);
 });
@@ -456,7 +490,9 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   assert.deepEqual(store.listAssetCreations(), []);
   assert.deepEqual(store.list('asset'), []);
 
+  const changeScans = countChangeScans(t, catalogRoot);
   const receipt = await tool.execute(args, exec);
+  assert.equal(changeScans(), 1, 'single pending submission reads one change baseline');
   const { id } = receipt;
   const assetQuery = (id, peer = connection.browserPeer) => shared.fetch(new Request(`http://127.0.0.1/api/semantic-workbench.assets${id ? `?id=${id}` : ''}`), peer);
   assert.deepEqual(await (await assetQuery()).json(), []);
@@ -1040,7 +1076,16 @@ test('asset update and manual edit bind the DSH session and owner separately', a
   const record = await saved.json();
   assert.equal(record.proposer, 'dsh-owner');
   assert.deepEqual(record.apply.after, after);
-  assert.deepEqual((await (await call('asset-edits?id=orders')).json()).edits, [record]);
+  const changeScans = countChangeScans(t, catalogRoot);
+  const detail = await (await call('asset-edits?id=orders')).json();
+  assert.equal(changeScans(), 1);
+  assert.deepEqual(detail.asset, after);
+  assert.ok(!('edits' in detail));
+  assert.deepEqual(detail.history.find((entry) => entry.id === record.id), {
+    id: record.id, kind: 'asset-edit', status: 'applied', created_at: record.created_at,
+    proposer: 'dsh-owner', rationale: edit.note,
+  });
+  assert.deepEqual(await (await call('changes?id=' + record.id)).json(), record);
   const stale = await call('asset-updates', { id, decision: 'approve' });
   assert.equal(stale.status, 409);
   assert.equal((await stale.json()).diagnostics[0].code, 'ASSET_UPDATE_BASE_CONFLICT');

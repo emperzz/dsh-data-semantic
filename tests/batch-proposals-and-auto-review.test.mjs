@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
+import { parse, stringify } from 'yaml';
 
 const session = 'test-session';
 const asset = {
@@ -64,7 +65,8 @@ test('owner policy is opt-in, approves creations and updates globally, and prese
   const policy = store.saveAutoReviewPolicy(enabled, original.version, { by: 'owner', owner: true });
   assert.throws(() => store.saveAutoReviewPolicy(enabled, original.version, { by: 'owner', owner: true }),
     (error) => error.diagnostics[0].code === 'AUTO_REVIEW_POLICY_CONFLICT');
-  const newAsset = { ...asset, id: 'analytics.new_orders', table_name: 'new_orders' };
+  const newAsset = { ...asset, id: 'analytics.new_orders', table_name: 'new_orders',
+    columns: [{ ...asset.columns[0], field_id: field.id }] }; // The preceding item publishes this binding.
   const result = store.submitProposalBatch(session, 'enabled', [update, creation,
     { key: 'new-asset', kind: 'asset', operation: 'create', asset: newAsset, rationale: 'Create asset' },
     { ...update, key: 'other', asset_id: other.id }]);
@@ -114,6 +116,44 @@ test('a new assistant replacement is reviewed without re-evaluating the replaced
   assert.equal(record.review.automatic, true);
   assert.equal(store.getAssetUpdate(prior.id).status, 'superseded');
   assert.deepEqual(store.submitAssistantAssetUpdate(replacement).record, record);
+});
+
+test('automatic review stops if the published proposal changed after submission', (t) => {
+  const { store, root } = setup(t);
+  store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  const publish = store.core.publish.bind(store.core);
+  t.mock.method(store.core, 'publish', (write, operation) => {
+    publish(write, operation);
+    if (write.kind === 'change' && operation === 'create') {
+      writeFileSync(join(root, 'changes', write.fileName), stringify({ ...parse(write.text), rationale: 'Edited externally' }));
+    }
+  });
+  const result = store.submitAssistantAssetUpdate({ assetId: asset.id, dshSessionId: session,
+    proposal: update.proposal, rationale: update.rationale });
+  assert.equal(result.diagnostics[0].code, 'AUTO_REVIEW_CONFLICT');
+  assert.equal(result.record.status, 'pending');
+  assert.equal(result.record.rationale, 'Edited externally');
+  assert.deepEqual(store.get('asset', asset.id), asset);
+});
+
+test('failed automatic publication returns the stored intent and retries keep its decision', (t) => {
+  const { store } = setup(t);
+  store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  const input = { assetId: asset.id, dshSessionId: session, requestId: 'intent', proposal: update.proposal, rationale: update.rationale };
+  const publish = store.core.publish.bind(store.core);
+  const intercept = t.mock.method(store.core, 'publish', (write, operation) => {
+    if (write.kind === 'asset') throw new Error('publication interrupted');
+    return publish(write, operation);
+  });
+  const { record, diagnostics } = store.submitAssistantAssetUpdate(input);
+  intercept.mock.restore();
+  assert.equal(record.status, 'applying');
+  assert.ok(diagnostics.length);
+  assert.deepEqual(store.getAssetUpdate(record.id), record);
+  assert.deepEqual(store.submitAssistantAssetUpdate(input).record, record);
+  const settled = store.approveAssetUpdate(record.id, { by: 'owner' });
+  assert.deepEqual(settled.review, record.review);
+  assert.deepEqual(store.submitAssistantAssetUpdate(input).record, settled);
 });
 
 function interruptBatch(root, stage) {

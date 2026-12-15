@@ -11,13 +11,14 @@ import type { ProposalDiagnostic } from "../changes/proposal-batch.ts";
 import type { ChangeRecord, ChangeReview } from "../changes/types.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
+import { readYamlDirectory } from "../fs/yaml-directory.ts";
 import { formatCatalogYaml } from "../fs/yaml-format.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import type { SchemaBundle } from "../validation/types.ts";
-import { catalogDirectories, scanDocuments, type CatalogEntry, type CatalogWrite } from "./scan.ts";
+import { catalogDirectories, scanDocuments, type CatalogBaseline, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import {
   asChange, codeOf, fileNameFor, invalidMetadata, knowledgeKinds, knowledgeYaml, requireDirectory, requireText,
-  requireUnoccupiedPath, reviewYaml, storageError, withWriteLock, KnowledgeStorageError, type ProposalPreview,
+  requireUnoccupiedPath, reviewYaml, storageError, withWriteLock, KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
@@ -28,7 +29,7 @@ import { inspectCatalog } from "./validate-catalog.ts";
  * clusters stay free of cross-cluster dependencies.
  */
 export type AutomaticReviewSubmit = <T extends ChangeRecord>(
-  submit: (id: string) => T,
+  submit: (context: ProposalContext) => T,
 ) => { record: T; diagnostics: ProposalDiagnostic[] };
 
 /**
@@ -48,14 +49,34 @@ export class CatalogCore {
     return join(this.root, catalogDirectories[kind]);
   }
 
-  read(kind: KnowledgeKind, baseline?: ProposalPreview["baseline"]) {
+  proposalBaseline(): CatalogBaseline {
+    return new Map(knowledgeKinds.map((kind) => {
+      const directory = this.directory(kind);
+      requireDirectory(directory, kind);
+      return [kind, { ...readYamlDirectory(directory, kind), validated: new WeakSet() }];
+    }));
+  }
+
+  proposalContext(baseline = this.proposalBaseline()): ProposalContext {
+    return { baseline, changes: this.read("change", baseline) };
+  }
+
+  scan(kind: KnowledgeKind, baseline?: CatalogBaseline) {
     if (!baseline) requireDirectory(this.directory(kind), kind);
-    const scan = scanDocuments(this.root, kind, this.bundle, undefined, undefined, baseline?.get(kind));
+    return scanDocuments(this.root, kind, this.bundle, undefined, undefined, baseline?.get(kind));
+  }
+
+  read(kind: KnowledgeKind, baseline?: CatalogBaseline) {
+    const scan = this.scan(kind, baseline);
+    this.requireReadable(kind, scan);
+    return scan;
+  }
+
+  requireReadable(kind: KnowledgeKind, scan: ReturnType<typeof scanDocuments>) {
     if (scan.diagnostics.length) throw new KnowledgeStorageError(scan.diagnostics);
     for (const [id, matches] of scan.byId) {
       if (matches.length > 1) throw this.duplicate(kind, id, matches);
     }
-    return scan;
   }
 
   nextChangeTime(entries = this.read("change").entries): number {
@@ -104,9 +125,9 @@ export class CatalogCore {
 
   validateProjection(input: CatalogWrite | CatalogWrite[], candidateSource?: string,
     removal?: Pick<CatalogWrite, "kind" | "fileName">, ignoreDiagnostic?: (item: CatalogDiagnostic) => boolean,
-    baseline?: ProposalPreview["baseline"]): void {
+    baseline?: CatalogBaseline): void {
     const writes = Array.isArray(input) ? input : [input];
-    const report = inspectCatalog(this.root, this.bundle, writes, removal, undefined, baseline);
+    const report = inspectCatalog(this.root, this.bundle, { writes, removal, baseline });
     const diagnostics = ignoreDiagnostic ? report.diagnostics.filter((item) => !ignoreDiagnostic(item)) : report.diagnostics;
     if (diagnostics.length) {
       const candidate = writes.find(({ kind }) => kind !== "change");
@@ -115,8 +136,8 @@ export class CatalogCore {
     }
   }
 
-  verifyProposalProjection(write: CatalogWrite, preview?: ProposalPreview) {
-    this.validateProjection(write, undefined, undefined, undefined, preview?.baseline);
+  verifyProposalProjection(write: CatalogWrite | CatalogWrite[], baseline: CatalogBaseline) {
+    this.validateProjection(write, undefined, undefined, undefined, baseline);
   }
 
   publish({ kind, fileName, text }: CatalogWrite, operation: "create" | "replace"): void {
@@ -138,9 +159,9 @@ export class CatalogCore {
     });
   }
 
-  writeProposal<T>(reservedId: string | undefined, prepare: () => T, preview?: ProposalPreview): T {
+  writeProposal<T>(context: ProposalContext | undefined, prepare: (context: ProposalContext) => T): T {
     // Managed submissions already hold the lock. Preflight projects into its in-memory baseline.
-    return reservedId || preview ? prepare() : this.withCatalogWrite(prepare);
+    return context ? prepare(context) : this.withCatalogWrite(() => prepare(this.proposalContext()));
   }
 
   write(operation: "create" | "replace", kind: KnowledgeKind, document: unknown, expectedId?: string): void {
@@ -201,12 +222,13 @@ export class CatalogCore {
     source: string,
     outcome: "approved" | "rejected",
     code?: string,
+    entries?: CatalogEntry[],
   ): ChangeReview {
     if (!isPlainObject(input)) throw invalidMetadata(source, "/review", "Expected a review request", code);
     const { by, note } = input;
     requireText(by, source, "/review/by", code);
     if (note !== undefined) requireText(note, source, "/review/note", code);
-    return { by, at: new Date(this.nextChangeTime()).toISOString(), outcome, ...(note === undefined ? {} : { note }) };
+    return { by, at: new Date(this.nextChangeTime(entries)).toISOString(), outcome, ...(note === undefined ? {} : { note }) };
   }
 
   settleDocumentChange<T extends ChangeRecord>(
@@ -235,7 +257,7 @@ export class CatalogCore {
     return applied;
   }
 
-  checkAssetTarget(id: string, write: CatalogWrite, recoverySnapshot?: JsonObject, baseline?: ProposalPreview["baseline"]): CatalogEntry | undefined {
+  checkAssetTarget(id: string, write: CatalogWrite, recoverySnapshot?: JsonObject, baseline?: CatalogBaseline): CatalogEntry | undefined {
     const entries = this.read("asset", baseline).byId.get(id) ?? [];
     const existing = entries[0];
     if (existing) {
@@ -251,7 +273,7 @@ export class CatalogCore {
     this.requireProposalTargetAvailable("asset", write.fileName, baseline);
   }
 
-  requireProposalTargetAvailable(kind: KnowledgeKind, fileName: string, baseline?: ProposalPreview["baseline"]) {
+  requireProposalTargetAvailable(kind: KnowledgeKind, fileName: string, baseline?: CatalogBaseline) {
     const target = join(this.directory(kind), fileName);
     const names = baseline?.get(kind)?.directoryNames;
     if (!names) return requireUnoccupiedPath(kind, target);
