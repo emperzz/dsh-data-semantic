@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ManagedSkills, managedSkillsRequest, registerManagedSkills } from '../packages/semantic-plugin/src/managed-skills.ts';
+import { defaultSkillIds, ManagedSkills, managedSkillsRequest, registerManagedSkills } from '../packages/semantic-plugin/src/managed-skills.ts';
 
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), 'managed-skills-'));
@@ -17,20 +17,22 @@ const draft = { name: '订单知识', description: '核对已发布知识', body
 
 test('new defaults preserve overrides, invocation names and deletion across upgrade', (t) => {
   const { dir, store, defaults } = fixture(t);
-  const original = store.create('source-profiling', { ...draft, enabled: false });
+  const originals = ['source-profiling', 'semantic-maintenance'].map((id) => store.create(id, { ...draft, enabled: false }));
   const maintenance = store.create('maintenance', draft);
   const before = readdirSync(dir).map((file) => readFileSync(join(dir, file), 'utf8'));
   const upgraded = new Map(defaults);
-  for (const id of ['source-profiling', 'field-modeling', 'semantic-maintenance']) upgraded.set(id, defaults.get('sample'));
+  for (const id of defaultSkillIds) upgraded.set(id, readFileSync(new URL('../packages/semantic-plugin/skills/' + id + '.md', import.meta.url), 'utf8'));
   const next = new ManagedSkills(dir, upgraded);
-  assert.deepEqual(next.get(original.id), original);
+  for (const original of originals) assert.deepEqual(next.get(original.id), original);
   assert.deepEqual(next.get(maintenance.id), maintenance);
   assert.equal(maintenance.invocationName, 'semantic-maintenance');
   assert.equal(next.get('semantic-maintenance').invocationName, 'semantic-semantic-maintenance');
   assert.equal(new Set(next.list().map((skill) => skill.invocationName)).size, next.list().length);
   assert.deepEqual(readdirSync(dir).map((file) => readFileSync(join(dir, file), 'utf8')), before);
-  next.remove(original.id, original.version);
-  assert.equal(new ManagedSkills(dir, upgraded).get(original.id), undefined);
+  for (const original of originals) next.remove(original.id, original.version);
+  const restarted = new ManagedSkills(dir, upgraded);
+  for (const original of originals) assert.equal(restarted.get(original.id), undefined);
+  assert.deepEqual(restarted.get(maintenance.id), maintenance);
 });
 
 test('managed Markdown survives reload and guards duplicate or stale writes', (t) => {

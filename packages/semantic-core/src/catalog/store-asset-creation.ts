@@ -137,6 +137,10 @@ export class AssetCreationStore {
   }
 
   #publishApproval(entry: CatalogEntry, applying: AssetCreationRecord): AssetCreationRecord {
+    return this.publishAssetCreation(applying, entry, this.validateApprovalSnapshot(entry, applying));
+  }
+
+  validateApprovalSnapshot(entry: CatalogEntry, applying: AssetCreationRecord): JsonObject {
     const { apply, document, review } = applying;
     if (!apply || apply.after.id !== document.id || review?.outcome !== "approved" ||
         (review.automatic && !review.policy) ||
@@ -144,7 +148,7 @@ export class AssetCreationStore {
       throw storageError("change", entry.source, "ASSET_CREATION_RECOVERY_CONFLICT",
         "The stored approval does not match the asset creation proposal");
     }
-    return this.publishAssetCreation(applying, entry, this.#core.validateDocument("asset", apply.after));
+    return this.#core.validateDocument("asset", apply.after);
   }
 
   assetCreationWrite(candidate: JsonObject): CatalogWrite {

@@ -17,12 +17,20 @@ export async function proposalModel(t, proposals, toolName = 'submit_asset_creat
       observe?.(body);
       const content = body.messages.at(-1)?.content;
       const blocks = Array.isArray(content) ? content : [{ type: 'text', text: content }];
-      const key = Object.keys(proposals).find((key) => blocks.some(({ type, text }) => type === 'text' && matches(text, key)));
-      const tool = typeof toolName === 'function' ? toolName(key) : toolName;
-      const call = key && body.tools?.some(({ name }) => name === tool) ? proposals[key] : undefined;
-      if (key) turns.push({ key, declared: !!call });
       const titleRequest = blocks.some(({ type, text }) => type === 'text' && text?.startsWith('Generate the session title'));
-      const answer = titleRequest ? 'Synthetic asset review' : 'Synthetic model turn finished.';
+      let step;
+      if (!titleRequest) {
+        if (typeof proposals === 'function') {
+          step = proposals(blocks, body);
+        } else {
+          const key = Object.keys(proposals).find((key) => blocks.some(({ type, text }) => type === 'text' && matches(text, key)));
+          if (key) step = { key, tool: typeof toolName === 'function' ? toolName(key) : toolName, args: proposals[key] };
+        }
+      }
+      const { key, tool, args } = step ?? {};
+      const call = key && body.tools?.some(({ name }) => name === tool) ? args : undefined;
+      if (key) turns.push({ key, declared: !!call });
+      const answer = titleRequest ? 'Synthetic asset review' : step?.answer ?? 'Synthetic model turn finished.';
       for (const block of blocks) {
         if (block.type === 'tool_result') results.push(block);
       }

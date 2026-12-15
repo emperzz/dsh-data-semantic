@@ -193,7 +193,7 @@ export class KnowledgeQueryStore {
   }
 
   getPublishedKnowledge(kind: ChangeDocumentType, id: string) {
-    const { document } = this.#discoveryEntry(kind, id);
+    const { entry: { document } } = this.#discoveryEntry(kind, id);
     return { kind, id, document };
   }
 
@@ -205,7 +205,8 @@ export class KnowledgeQueryStore {
     boundedLimit(limit, discoveryLimit.search);
     if (documentId !== undefined && !documentId.trim()) throw new RangeError("document_id must be non-blank");
     const { entries, diagnostics } = this.#discoveryCatalog(["change"]);
-    if (diagnostics.length) throw new KnowledgeStorageError(diagnostics);
+    const errors = diagnostics.filter((item) => !isUnsettled(item));
+    if (errors.length) throw new KnowledgeStorageError(errors);
     const changes = (entries.get("change") ?? []).map(asChange).filter((record) =>
       record.status === "pending" && isWorkbenchChange(record) &&
       (kind === undefined || record.document.type === kind) && (documentId === undefined || record.document.id === documentId));
@@ -219,8 +220,13 @@ export class KnowledgeQueryStore {
 
   getKnowledgeChange(id: string) {
     const baseline = this.#deps.batches.proposalBaseline();
-    const entry = this.#discoveryEntry("change", id, baseline);
+    const { entry, unsettled } = this.#discoveryEntry("change", id, baseline);
     const change = asChange(entry);
+    // Lineage stores snapshots per member and checks them in lineageDetail below.
+    if (change.status === "applying" && change.operation !== "delete" && !isLineageAttachment(change)) {
+      if (isAssetCreation(change)) this.#deps.creations.validateApprovalSnapshot(entry, change);
+      else this.#core.validateDocument(change.document.type, change.apply?.after);
+    }
     let candidate = change.apply?.after ?? (isAssetUpdateProposal(change) ? assetUpdateCandidate(change) :
       isMetricProposal(change) ? metricProposalCandidate(change) : isKnowledgeProposal(change) ? knowledgeProposalCandidate(change) :
       change.proposal);
@@ -239,7 +245,7 @@ export class KnowledgeQueryStore {
       if (!(error instanceof KnowledgeStorageError)) throw error;
       diagnostics = error.diagnostics;
     }
-    return { change, ...(candidate ? { candidate } : {}), diagnostics };
+    return { change, ...(candidate ? { candidate } : {}), diagnostics: [...unsettled, ...diagnostics] };
   }
 
   #discoveryCatalog(kinds: readonly KnowledgeKind[], baseline?: ProposalPreview["baseline"]) {
@@ -268,10 +274,11 @@ export class KnowledgeQueryStore {
       return kind === "asset" ? ["table", "view"].some((type) => name === assetFileName(type, id) || name === assetFileName(type, id, ".yml")) :
         isTolerantIdFileName(name, id);
     });
-    if (issues.length) throw new KnowledgeStorageError(issues);
+    const errors = issues.filter((item) => !isUnsettled(item));
+    if (errors.length) throw new KnowledgeStorageError(errors);
     if (matches.length > 1) throw this.#core.duplicate(kind, id, matches);
     if (!matches[0]) throw storageError(kind, this.#core.directory(kind), "KNOWLEDGE_NOT_FOUND", `Knowledge ${kind} "${id}" does not exist`);
-    return matches[0];
+    return { entry: matches[0], unsettled: issues.filter(isUnsettled) };
   }
 
   listWorkbenchChanges(): ChangeRecord[] {
@@ -322,4 +329,8 @@ export class KnowledgeQueryStore {
     return this.listDocumentHistory("asset", id)
       .filter((record) => isAssetCreation(record) || isAssetUpdateProposal(record) || isAssetEdit(record));
   }
+}
+
+function isUnsettled(item: CatalogDiagnostic) {
+  return item.kind === "change" && "code" in item && item.code === "CHANGE_NOT_SETTLED";
 }

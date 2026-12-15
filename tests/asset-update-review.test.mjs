@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
+import { KnowledgeStorageError, KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { stringify } from "yaml";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -401,6 +401,12 @@ test("resumes the first edited approval and blocks withdrawal and replacement du
   assert.equal(applying.review.outcome, "approved_with_edits");
   assert.deepEqual(applying.apply.before, humanAsset);
   assert.deepEqual(applying.apply.after, candidate);
+  assert.deepEqual(store.getKnowledgeChange(pending.id).candidate, candidate);
+  const recordPath = join(root, "changes", pending.id + ".yaml");
+  const saved = readFileSync(recordPath);
+  writeFileSync(recordPath, stringify({ ...applying, apply: { ...applying.apply, after: { ...candidate, display_name: 123 } } }));
+  assert.throws(() => store.getKnowledgeChange(pending.id), KnowledgeStorageError);
+  writeFileSync(recordPath, saved);
   assert.throws(() => store.withdrawAssetUpdate(pending.id, { by: "owner", owner: true }),
     hasCode("ASSET_UPDATE_REVIEW_CONFLICT"));
   assert.throws(() => store.submitAssetUpdate({ ...metadata, proposal: { description: "Replace" },

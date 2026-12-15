@@ -326,6 +326,10 @@ test("resumes a partially published automatic import after disabling the global 
   interrupt(root, request([metric]), "2");
   const [original] = store.listWorkbenchChanges();
   assert.equal(original.status, "applying");
+  const detail = store.getKnowledgeChange(original.id);
+  assert.deepEqual(detail.change, original);
+  assert.deepEqual(detail.candidate, original.apply.after);
+  assert.ok(detail.diagnostics.some(({ code }) => code === "CHANGE_NOT_SETTLED"));
   assert.equal(original.review.policy.version, policy.version);
   assert.deepEqual(store.get("field", fresh.id), fresh);
   assert.equal(store.get("asset", original.document.id), undefined);

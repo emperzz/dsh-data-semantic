@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { KnowledgeStore, validateCatalog } from "dsh-semantic-core";
 import { stringify } from "yaml";
+import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
 import { assetFileName } from "../packages/semantic-core/src/fs/file-names.ts";
 
 const upstream = "analytics.orders";
@@ -168,7 +169,7 @@ test("rejects stale identity and association, ambiguity, repeated selections and
   assert.deepEqual(store.get("asset", returns.id), returns);
 });
 
-test("reports each member of an interrupted intent, preserves divergence and resumes the original decision", (t) => {
+test("reports each member of an interrupted intent, preserves divergence and resumes the original decision", async (t) => {
   const { root, store, shipments, returns, file, write, request } = setup(t);
   const input = request();
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
@@ -191,6 +192,12 @@ test("reports each member of an interrupted intent, preserves divergence and res
   const original = readFileSync(file(shipments));
   const live = new KnowledgeStore(root);
   const first = live.getLineageAttachment(input.id);
+  const tool = knowledgeDiscoveryTools(live).find(({ name }) => name === "get_knowledge_change");
+  const read = () => tool.execute({ id: input.id }, { agent: { session: { id: "check" } }, signal: AbortSignal.timeout(5000) });
+  const detail = await read();
+  assert.equal(detail.change.status, "applying");
+  assert.deepEqual(detail.change, first.record);
+  assert.ok(detail.diagnostics.some(({ code }) => code === "CHANGE_NOT_SETTLED"));
   assert.deepEqual(first.members.map(({ status }) => status), ["published", "pending"]);
   assert.deepEqual(live.listDocumentHistory("asset", shipments.id), [first.record]);
   assert.ok(live.previewMaintenance({ kind: "asset", documentId: shipments.id }).blockers.some(({ id, path }) =>
@@ -198,6 +205,8 @@ test("reports each member of an interrupted intent, preserves divergence and res
   write({ ...shipments, description: "outside write" });
   const conflict = live.getLineageAttachment(input.id);
   assert.deepEqual(conflict.members.map(({ status }) => status), ["published", "conflict"]);
+  assert.ok((await read()).diagnostics.some(({ code, relatedId }) =>
+    code === "LINEAGE_RECOVERY_CONFLICT" && relatedId === shipments.id));
   assert.equal(conflict.diagnostics[0].relatedId, shipments.id);
   assert.equal(conflict.diagnostics[0].path, "/description");
   assert.throws(() => live.resumeLineageAttachment(input.id), diagnostic("LINEAGE_RECOVERY_CONFLICT", "/description"));

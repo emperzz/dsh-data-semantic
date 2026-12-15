@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { KnowledgeStore, KnowledgeStorageError, validateCatalog } from "dsh-semantic-core";
+import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
 import { stringify } from "yaml";
 
 const field = {
@@ -91,6 +92,11 @@ test("refuses to recover an automatic creation without its authorizing policy", 
   assert.throws(() => store.approveAssetCreation(pending.id, review), diagnostic("ASSET_CREATION_RECOVERY_CONFLICT"));
   assert.equal(store.get("asset", pending.document.id), undefined);
   assert.deepEqual(store.getAssetCreation(pending.id), oldIntent);
+  assert.throws(() => store.getKnowledgeChange(pending.id), diagnostic("ASSET_CREATION_RECOVERY_CONFLICT"));
+  const damaged = { ...oldIntent, review: { ...oldIntent.review, automatic: false },
+    apply: { ...oldIntent.apply, after: { ...pending.proposal, columns: [] } } };
+  writeFileSync(recordPath(root, pending), stringify(damaged));
+  assert.throws(() => store.getKnowledgeChange(pending.id), diagnostic("ASSET_CREATION_RECOVERY_CONFLICT"));
 });
 
 test("persists the candidate, rationale and evidence for review without publishing the asset", (t) => {
@@ -288,7 +294,7 @@ test("approval rechecks available references and conflicting targets against the
 });
 
 for (const stage of ["before-asset", "before-settlement"]) {
-  test(`continues an interrupted approval at ${stage} using the first review`, (t) => {
+  test(`continues an interrupted approval at ${stage} using the first review`, async (t) => {
     const { root, store } = catalog(t);
     const draft = store.submitAssetCreation(proposal());
     interruptApproval(root, draft.id, stage);
@@ -296,6 +302,13 @@ for (const stage of ["before-asset", "before-settlement"]) {
     const applying = reopened.getAssetCreation(draft.id);
     assert.equal(applying.status, "applying");
     assert.deepEqual(applying.apply.after, asset());
+    const tools = new Map(knowledgeDiscoveryTools(reopened).map((tool) => [tool.name, tool]));
+    const exec = { agent: { session: { id: "check" } }, signal: AbortSignal.timeout(5000) };
+    const detail = await tools.get("get_knowledge_change").execute({ id: draft.id }, exec);
+    assert.deepEqual(detail.change, applying);
+    assert.deepEqual(detail.candidate, asset());
+    assert.ok(detail.diagnostics.some(({ code }) => code === "CHANGE_NOT_SETTLED"));
+    assert.deepEqual(await tools.get("list_pending_changes").execute({}, exec), { changes: [] });
     const alreadyPublished = stage === "before-settlement";
     assert.deepEqual(reopened.get("asset", asset().id), alreadyPublished ? asset() : undefined);
     assert.ok(validateCatalog(root).diagnostics.some(({ code }) => code === "CHANGE_NOT_SETTLED"));

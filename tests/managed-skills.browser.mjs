@@ -141,7 +141,7 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await writeFile(join(home, 'semantic-skills', 'Bad Name.md'), 'invalid Markdown input');
-  for (const name of ['资产维护', '领域知识', '来源库', '提案工具', '数据探查', '字段建模', 'Bad Name']) {
+  for (const name of ['资产维护', '领域知识', '来源库', '提案工具', '数据探查', '字段建模', '单表语义维护', 'Bad Name']) {
     const remove = region.getByRole('button', { name: '删除' + name, exact: true });
     if (name === 'Bad Name') {
       const bad = region.getByRole('listitem').filter({ hasText: name });

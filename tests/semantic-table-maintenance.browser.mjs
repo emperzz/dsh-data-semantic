@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
+import { hostFixture } from './support/dev-host.mjs';
+import { ordersFixture } from './support/orders-fixture.mjs';
+import { proposalModel } from './support/proposal-model.mjs';
+
+const question = '请帮我维护 orders 表的语义知识';
+const assetId = 'sales.orders';
+const evidence = [
+  { source: 'ddl', locator: 'sales.sqlite#orders', detail: 'order_id 与 line_no 构成联合主键' },
+  { source: 'query_log', locator: 'sales.sqlite#orders', detail: '样本保留前导零，支付含义待确认' },
+];
+
+function toolText(result) {
+  assert.ok(result && !result.is_error, JSON.stringify(result));
+  return typeof result.content === 'string' ? result.content : result.content.map(({ text }) => text).join('\n');
+}
+
+function toolJson(result) {
+  const text = toolText(result);
+  return JSON.parse(text.slice(text.indexOf('{')));
+}
+
+test('locked DSH follows one maintenance request through a published orders import in the native session',
+  { timeout: 150_000 }, async (t) => {
+    const { home, start } = await hostFixture(t);
+    ordersFixture(home);
+    // Keep the configured source and start with an independent, empty knowledge directory.
+    const root = join(home, 'empty-catalog');
+    const store = new KnowledgeStore(root);
+    const policy = store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'fixture-owner', owner: true });
+    assert.deepEqual(store.list('asset'), []);
+    assert.deepEqual(store.list('field'), []);
+
+    let databaseId, asset, fields, changeId;
+    const fieldDrafts = [
+      ['order_id', 'identifier', '文本订单标识，样本包含前导零。'],
+      ['line_no', 'identifier', '联合主键中的行号。'],
+      ['status', 'text', '源状态文本。样本值为 paid 和 unpaid，完整值域和业务口径待确认。'],
+      ['note', 'text', '可为空的源备注文本。'],
+    ].map(([name, semantic_type, description]) => ({ schema_version: '4.1', name, semantic_type, description }));
+    const expectations = [
+      ['maintenance', 'skill', { name: 'semantic-semantic-maintenance' }, (result) => {
+        assert.match(toolText(result), /semantic-source-profiling/u);
+      }],
+      ['profiling', 'skill', { name: 'semantic-source-profiling' }, (result) => toolText(result)],
+      ['modeling', 'skill', { name: 'semantic-field-modeling' }, (result) => toolText(result)],
+      ['discover', 'list_sqlite_databases', {}, (result) => {
+        const { configured, databases: [database] } = toolJson(result);
+        assert.equal(configured, true);
+        assert.match(database.path, /sales\.sqlite$/u);
+        databaseId = database.id;
+      }],
+      ['schema', 'get_sqlite_schema', () => ({ database_id: databaseId }), (result) => {
+        const { relations } = toolJson(result);
+        assert.deepEqual(relations.find(({ name }) => name === 'orders')?.columns.map(
+          ({ name, type, primaryKeyPosition }) => [name, type, primaryKeyPosition]),
+        [['order_id', 'TEXT', 1], ['line_no', 'INTEGER', 2], ['status', 'TEXT', 0], ['note', 'TEXT', 0]]);
+      }],
+      ['sample', 'query_sqlite', () => ({ database_id: databaseId, sql:
+        'SELECT order_id, line_no, status, note FROM orders ORDER BY order_id, line_no LIMIT 10' }), (result) => {
+        assert.deepEqual(toolJson(result).rows, [['0012', 1, 'paid', null], ['0012', 2, 'paid', 'gift'], ['12', 1, 'unpaid', null]]);
+      }],
+      ['search', 'search_knowledge', { kind: 'asset', query: 'orders' }, (result) => {
+        assert.deepEqual(toolJson(result).matches, []);
+      }],
+      ['pending', 'list_pending_changes', { kind: 'asset', document_id: assetId }, (result) => {
+        assert.deepEqual(toolJson(result).changes, []);
+      }],
+      ['resolve-fields', 'resolve_knowledge_fields', { queries: ['order_id', 'line_no', 'status', 'note'].map((name) =>
+        ({ key: name, query: name })) }, (result) => {
+        assert.deepEqual(toolJson(result).items.map(({ status }) => status), Array(4).fill('no_match'));
+      }],
+      ['asset-skill', 'skill', { name: 'asset-maintenance' }, (result) => assert.match(toolText(result), /submit_asset_import/u)],
+      ['proposal-skill', 'skill', { name: 'proposal-tools' }, (result) => assert.match(toolText(result), /get_knowledge_change/u)],
+      ...['asset', 'field'].map((kind) => [`schema-${kind}`, 'get_knowledge_schema', { kind }, (result) => {
+        assert.match(toolText(result), /4\.1/u);
+      }]),
+      ['preflight-order-id', 'validate_knowledge_candidate', { include_candidate: true, kind: 'field', operation: 'create',
+        field: fieldDrafts[0] }, (result) => {
+        const { ok, candidate } = toolJson(result);
+        assert.equal(ok, true);
+        assert.match(candidate.id, /^[0-9A-Z]{26}$/u);
+        fields = [candidate];
+      }],
+      ['preflight-fields', 'validate_knowledge_candidate', { include_candidate: true, entries:
+        fieldDrafts.slice(1).map((field, index) => ({ key: field.name, kind: 'field', operation: 'create', field: {
+          ...field, id: `01K0000000000000000000000${index + 2}`,
+        } })) }, (result) => {
+        fields.push(...toolJson(result).items.map(({ ok, candidate }) => {
+          assert.equal(ok, true);
+          return candidate;
+        }));
+        assert.deepEqual(store.list('field'), []);
+        assert.deepEqual(store.listWorkbenchChanges(), []);
+        asset = { schema_version: '4.1', id: assetId, database: 'sales', table_name: 'orders', kind: 'table',
+          source_system: 'sqlite', grain: '一个订单标识下的一行', grain_columns: [['order_id', 'line_no']],
+          columns: fields.map(({ id, name }, index) => ({ name, data_type: index === 1 ? 'INTEGER' : 'TEXT', field_id: id })) };
+      }],
+      ['submit', 'submit_asset_import', () => ({ asset, fields, metrics: [], evidence,
+        rationale: '登记经 SQLite 结构和样本核对的订单表及四个源字段' }), (result) => {
+        const match = /Asset import ([0-9A-Z]{26}) for sales\.orders · 已自动应用/u.exec(toolText(result));
+        assert.ok(match, toolText(result));
+        changeId = match[1];
+      }],
+      ['read-change', 'get_knowledge_change', () => ({ id: changeId }), (result) => {
+        const { change, candidate, diagnostics } = toolJson(result);
+        assert.equal(change.id, changeId);
+        assert.equal(change.status, 'applied');
+        assert.equal(change.review.automatic, true);
+        assert.deepEqual(change.apply.after, asset);
+        assert.deepEqual(change.apply.fields_after, fields);
+        assert.deepEqual(candidate, asset);
+        assert.deepEqual(diagnostics, []);
+      }],
+      ['read-asset', 'get_knowledge', { kind: 'asset', id: assetId }, (result) => {
+        assert.deepEqual(toolJson(result).document, asset);
+      }],
+      ...fieldDrafts.map(({ name }, index) => [`read-field-${name}`, 'get_knowledge', () => ({ kind: 'field', id: fields[index].id }),
+        (result) => assert.deepEqual(toolJson(result).document, fields[index])]),
+    ];
+    const answer = (id) => `已自动应用 sales.orders（${id}）。已核对四列与联合粒度，状态完整值域和业务口径待确认。`;
+    const model = await proposalModel(t, (blocks) => {
+      const receipt = blocks.find(({ type }) => type === 'tool_result');
+      let next = 0;
+      if (receipt) {
+        const previous = expectations.findIndex(([key]) => receipt.tool_use_id === `semantic-${key}`);
+        assert.notEqual(previous, -1, JSON.stringify(receipt));
+        expectations[previous][3](receipt);
+        next = previous + 1;
+      } else if (!blocks.some(({ type, text }) => type === 'text' && text === question)) {
+        return undefined;
+      }
+      if (next === expectations.length) return { answer: answer(changeId) };
+      const [key, tool, input] = expectations[next];
+      return { key, tool, args: typeof input === 'function' ? input() : input };
+    });
+    const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL,
+      DEEPSEEK_API_KEY: 'semantic-maintenance-browser-key' });
+    const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(20_000);
+    const button = (name) => page.getByRole('button', { name, exact: true }).last();
+    await page.goto((await host.ready).href);
+    await button('Continue').click();
+    const session = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current')).sessionId);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
+    const initialSession = await session();
+    await button('新建 Semantic').click();
+    await page.waitForFunction((initial) => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId !== initial, initialSession);
+    await button('Semantic').waitFor();
+    const current = await session();
+    await button('收起会话').click();
+    await page.locator('.sw-native-sidebar').getByRole('button', { name: '语义工作台', exact: true }).click();
+    await button('展开会话').click();
+    assert.equal(await session(), current);
+    const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
+    await composer.fill(question);
+    await composer.press('Enter');
+    await page.getByText(/^已自动应用 sales\.orders（[0-9A-Z]{26}）/u).waitFor().catch((error) => {
+      throw new Error(JSON.stringify({ turns: model.turns, errors: model.errors }), { cause: error });
+    });
+    await page.getByText(answer(changeId), { exact: true }).waitFor();
+    assert.deepEqual(model.turns, expectations.map(([key]) => ({ key, declared: true })));
+    assert.deepEqual(model.errors, []);
+
+    const [change] = store.listWorkbenchChanges();
+    assert.equal(store.listWorkbenchChanges().length, 1);
+    assert.equal(change.id, changeId);
+    assert.equal(change.origin, 'agent');
+    assert.equal(change.dsh_session_id, current);
+    assert.equal(change.review.policy.version, policy.version);
+    assert.deepEqual(change.evidence, evidence);
+    assert.deepEqual(store.get('asset', assetId), change.apply.after);
+    for (const field of change.apply.fields_after) assert.deepEqual(store.get('field', field.id), field);
+    assert.equal(validateCatalog(root).ok, true);
+
+    await button('收起会话').click();
+    await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '资产', exact: true }).click();
+    await button('刷新资产列表').click();
+    await page.getByRole('table', { name: '资产列表' }).getByRole('button', { name: assetId, exact: true }).click();
+    const audit = page.getByRole('region', { name: '资产历史' }).locator('details').filter({ hasText: changeId });
+    await audit.locator('summary').click();
+    await audit.getByRole('button', { name: '查看资产依赖包', exact: true }).click();
+    const detail = page.getByRole('region', { name: '提案详情', exact: true });
+    await detail.getByRole('button', { name: '打开来源会话', exact: true }).click();
+    await page.getByText(question, { exact: true }).filter({ visible: true }).first().waitFor();
+    assert.equal(await session(), current);
+  });
