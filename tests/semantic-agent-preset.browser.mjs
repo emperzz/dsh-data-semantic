@@ -24,6 +24,12 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   }, (key) => ({ lookup: 'get_knowledge', load: 'skill', propose: 'submit_asset_creation' })[key], undefined, (body) => {
     if (body.tools?.length) requests.push(body);
   });
+  // Seed the Standard comparison before the first native skill discovery.
+  const workspace = join(home, 'deepseek-harness', 'default-workspace');
+  const skill = join(workspace, '.agents', 'skills', 'unrelated');
+  await mkdir(skill, { recursive: true });
+  await writeFile(join(skill, 'SKILL.md'), '---\nname: unrelated\ndescription: UNRELATED_DEVELOPER_SKILL\n---\nSecret body');
+  for (const file of ['AGENTS.md', 'CLAUDE.md']) await writeFile(join(workspace, file), 'LOCAL_DEVELOPER_INSTRUCTION_' + file);
   const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL,
     DEEPSEEK_API_KEY: 'semantic-browser-test-key' });
   const url = await host.ready;
@@ -36,11 +42,6 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const button = (name) => page.getByRole('button', { name, exact: true }).last();
   const session = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
   const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
-  const workspace = join(home, 'deepseek-harness', 'default-workspace');
-  const skill = join(workspace, '.agents', 'skills', 'unrelated');
-  await mkdir(skill, { recursive: true });
-  await writeFile(join(skill, 'SKILL.md'), '---\nname: unrelated\ndescription: UNRELATED_DEVELOPER_SKILL\n---\nSecret body');
-  for (const file of ['AGENTS.md', 'CLAUDE.md']) await writeFile(join(workspace, file), 'LOCAL_DEVELOPER_INSTRUCTION_' + file);
   await page.getByRole('dialog', { name: 'Preview Notice' }).waitFor({ state: 'hidden' });
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
   await button('新建 Semantic').press('Enter');
@@ -58,6 +59,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   await send('lookup', 0);
   const first = requests[0];
   const context = JSON.stringify([first.system, first.messages]);
+  assert.ok(context.includes('查找材料限当前工作区'));
   assert.match(context, /当前语义实例。SQLite 未配置.*字段=1/u);
   for (const term of ['你是 Semantic', 'exact', '待结算', '普通问答不主动提交', 'asset-maintenance', 'office-xlsx']) {
     assert.ok(context.includes(term), term);
@@ -107,6 +109,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const last = requests.at(-1);
   const standardContext = JSON.stringify([last.system, last.messages]);
   assert.ok(!standardContext.includes('你是 Semantic'));
+  assert.ok(!standardContext.includes('查找材料限当前工作区'));
   assert.ok(!standardContext.includes('当前语义实例'));
   for (const term of [...developer, 'asset-maintenance']) assert.ok(standardContext.includes(term), term);
   for (const name of ['write', 'edit', 'get_knowledge', 'skill']) assert.ok(names(last).includes(name), name);

@@ -357,6 +357,10 @@ test('DSH contract and candidate tools reuse proposal rules without writing even
   };
   const before = await snapshot();
   const field = { ...discoveryField, id: '01K00000000000000000000004', name: 'future_order_key' };
+  const numeric = await validate({ kind: 'field', operation: 'create', field: { ...field, schema_version: 4.1 } });
+  assert.equal(numeric.ok, false);
+  assert.ok(numeric.diagnostics.some(({ code, path, message }) =>
+    code === 'const' && path === '/schema_version' && message.includes('JSON string "4.1"')));
   const asset = { ...discoveryAsset, id: 'analytics.future_orders', table_name: 'future_orders' };
   const domain = { ...discoveryDomain, id: '01K00000000000000000000005', title: '新领域卡' };
   const metric = { ...discoveryMetric, id: '01K00000000000000000000006', name: '新指标' };
@@ -923,6 +927,8 @@ test('the import tool binds the source DSH session and only the owner can review
   await assert.rejects(() => tool.execute(input, exec), /requires a DSH agent session/);
   const session = { agent: { session: { id: 'actual-import-session' } }, ...exec };
   await assert.rejects(() => tool.execute({ ...input, dshSessionId: 'forged' }, session), /unexpected argument/);
+  await assert.rejects(() => tool.execute({ ...input, fields: [{ ...field, schema_version: 4.1 }] }, session),
+    /fields.*schema_version.*string/u);
   const receipt = await tool.execute(input, session);
   const guest = connection.createPeer({ principal: { kind: 'guest' } });
   const call = (path, body, peer = connection.browserPeer) => shared.fetch(

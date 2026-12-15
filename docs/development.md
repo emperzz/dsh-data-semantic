@@ -32,6 +32,8 @@
 
 ## 知识建模
 
+核对 Semantic 助手的建模指引时，先看[默认技能](../packages/semantic-plugin/skills/)，再对照[指标口径与回执](../tests/semantic-knowledge-modeling.test.mjs)和[原生 Office 读取及跨对象提案](../tests/semantic-knowledge-modeling.browser.mjs)。
+
 | 任务与规格 | 实现入口 | 相邻测试 |
 | --- | --- | --- |
 | [单文档契约与目录规则](../openspec/specs/knowledge-contract-validation/spec.md) | [契约与样例](../packages/semantic-core/schema/README.md)、[单个候选](../packages/semantic-core/src/validation/candidate.ts)、[目录校验](../packages/semantic-core/src/catalog/validate-catalog.ts)、[公开导出](../packages/semantic-core/src/index.ts) | [契约](../tests/knowledge-contract.test.mjs)、[跨文档引用](../tests/knowledge-catalog.test.mjs) |

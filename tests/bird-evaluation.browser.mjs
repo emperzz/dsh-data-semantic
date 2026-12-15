@@ -296,7 +296,8 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
       const { executions: [execution] } = await (await restartedPage.request.get(executionsUrl)).json();
       assert.equal(execution.controlState, 'ready');
       const { executionId } = execution;
-      const run = join(home, 'semantic-eval', 'batches', executionId);
+      // The persisted parent uses the canonical DSH home. Windows TEMP may use a short alias.
+      const run = join(await realpath(home), 'semantic-eval', 'batches', executionId);
       const { retryPolicy, settingsFingerprint, ...binding } = readPlan(run).model;
       assert.deepEqual(binding, { protocol: 'dsh', provider: 'bird-fixture', name: 'synthetic',
         contextWindow: 65_536, maxTokens: outputLimit });

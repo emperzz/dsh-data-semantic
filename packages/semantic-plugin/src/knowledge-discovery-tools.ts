@@ -19,7 +19,9 @@ function diagnostic(item: CatalogDiagnostic) {
     path,
     source: basename(item.source),
     kind: item.kind,
-    message: item.message,
+    message: 'keyword' in item && item.keyword === 'const' && path === '/schema_version'
+      ? `schema_version must be the JSON string ${JSON.stringify(item.params.allowedValue)}`
+      : item.message,
     ...('relatedId' in item && item.relatedId ? { relatedId: item.relatedId } : {}),
     ...('columnConflict' in item && item.columnConflict ? { columnConflict: item.columnConflict } : {}),
     ...('line' in item && item.line ? { line: item.line } : {}),
@@ -78,7 +80,8 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
   return [
     readTool('match_metric', '匹配派生指标口径',
       'Compare a derived metric scope with published metrics. Pass parent_metric_ids and optional where in draft. For an edit, include editing_id so the metric and its dependents are excluded. Returns identical IDs, provable broader scopes and safe optional bindings. This query does not publish or authorize a definition.',
-      { draft: { ...object, required: true }, editing_id: { type: 'string', description: 'ID of the metric being edited.' } },
+      { draft: { ...object, required: true, description: 'Only parent_metric_ids and optional where. Omit name, type and id.' },
+        editing_id: { type: 'string', description: 'ID of the metric being edited.' } },
       ({ draft, editing_id }) => metricMatchReceipt(store, draft, editing_id),
       ({ status, identical, parents }) => status === 'unresolved' ? '当前草稿口径无法解析。'
         : identical.length ? `同口径指标 · ${identical.map(({ id }) => id).join('、')}`
@@ -122,7 +125,9 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
-        asset: object, field: object, domain: object, metric: object,
+        asset: object,
+        field: { ...object, description: 'For create use schema_version "4.1" (JSON string, never number). Omit id for single-field allocation.' },
+        domain: object, metric: object,
         asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
         column_patch: { type: 'array', items: object, description: 'Optional asset update intents with name, property, before and after. Include complete proposal.columns.' },

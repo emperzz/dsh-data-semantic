@@ -15,9 +15,36 @@ function fixture(t) {
 
 const draft = { name: '订单知识', description: '核对已发布知识', body: '# 示例\n\n完成。\n', enabled: true };
 
+test('all eight bundled skills use stable native names and respect a disabled instance override', async (t) => {
+  const { dir } = fixture(t);
+  const defaults = new Map(defaultSkillIds.map((id) =>
+    [id, readFileSync(new URL('../packages/semantic-plugin/skills/' + id + '.md', import.meta.url), 'utf8')]));
+  const store = new ManagedSkills(dir, defaults);
+  let provider;
+  registerManagedSkills({ registerProvider(create) {
+    provider = create({ signal: new AbortController().signal, invalidate() {} });
+    return () => undefined;
+  } }, store);
+  const catalog = await provider.list({});
+  assert.deepEqual(Object.fromEntries(catalog.map(({ locator, name }) => [locator, name])), {
+    'asset-maintenance': 'asset-maintenance', 'proposal-tools': 'proposal-tools',
+    'source-library': 'source-library', 'domain-knowledge': 'domain-knowledge',
+    'semantic-maintenance': 'semantic-semantic-maintenance', 'field-modeling': 'semantic-field-modeling',
+    'source-profiling': 'semantic-source-profiling', 'metric-modeling': 'semantic-metric-modeling',
+  });
+  const metric = catalog.find(({ locator }) => locator === 'metric-modeling');
+  assert.match((await provider.get(metric, {})).content, /editing_id/u);
+  const override = store.update(metric.locator, store.get(metric.locator).version, draft);
+  assert.equal((await provider.get(metric, {})).content, draft.body);
+  const disabled = store.update(metric.locator, override.version, { ...draft, enabled: false });
+  assert.equal(await provider.get(metric, {}), undefined);
+  assert.equal((await provider.list({})).length, 7);
+  assert.deepEqual(new ManagedSkills(dir, defaults).get(metric.locator), disabled);
+});
+
 test('new defaults preserve overrides, invocation names and deletion across upgrade', (t) => {
   const { dir, store, defaults } = fixture(t);
-  const originals = ['source-profiling', 'semantic-maintenance'].map((id) => store.create(id, { ...draft, enabled: false }));
+  const originals = ['source-profiling', 'semantic-maintenance', 'metric-modeling'].map((id) => store.create(id, { ...draft, enabled: false }));
   const maintenance = store.create('maintenance', draft);
   const before = readdirSync(dir).map((file) => readFileSync(join(dir, file), 'utf8'));
   const upgraded = new Map(defaults);

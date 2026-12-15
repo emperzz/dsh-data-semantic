@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { KnowledgeStorageError, KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { stringify } from "yaml";
+import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
 
 const atomic = {
   schema_version: "3.0", id: "01K00000000000000000000001", name: "Orders",
@@ -238,7 +239,7 @@ function interruptApproval(root, id, stage) {
 }
 
 for (const stage of ["before-create-link", "before-create-settlement"]) {
-  test(`resumes a metric creation interrupted at ${stage}`, (t) => {
+  test(`resumes a metric creation interrupted at ${stage}`, async (t) => {
     const { root, store } = catalog(t);
     const pending = create(store);
     interruptApproval(root, pending.id, stage);
@@ -246,6 +247,14 @@ for (const stage of ["before-create-link", "before-create-settlement"]) {
     const applying = store.getMetricProposal(pending.id);
     assert.equal(applying.status, "applying");
     assert.deepEqual(applying.apply, { at: applying.review.at, after: composite });
+    const lookup = knowledgeDiscoveryTools(store).find(({ name }) => name === "get_knowledge_change");
+    const detail = await lookup.execute({ id: pending.id }, {
+      agent: { session: { id: metadata.dshSessionId } }, signal: new AbortController().signal,
+    });
+    assert.deepEqual(detail.change, applying);
+    assert.deepEqual(detail.change.evidence, metadata.evidence);
+    assert.deepEqual(detail.candidate, composite);
+    assert.ok(detail.diagnostics.some(({ code }) => code === "CHANGE_NOT_SETTLED"));
     const alreadyPublished = stage === "before-create-settlement";
     assert.deepEqual(store.get("metric", composite.id), alreadyPublished ? composite : undefined);
     const path = join(root, "metrics", composite.id + ".yaml");

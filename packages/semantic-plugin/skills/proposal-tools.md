@@ -4,9 +4,11 @@ description: 准备提交知识提案、处理部分失败或核对发布时加�
 ---
 ## 预检、提交与回查
 
+只处理用户指定的对象。仅维护字段就止于字段回查，不延伸到资产。依赖待审或预检失败时，不得试投依赖它的提案。
+
 单表维护专用检查：若多个来源同名且无法从明确引用或用户指定的库唯一定位，先问用户目标库，停止提交。每个拟提交项必须对应新表、真实缺列、缺失绑定或粒度、已证实的错误，或这些改动必需的依赖。逐项剔除可选信息补全、样本观察和润色。没有剩余项就报告无须变更，停止调用提交工具。
 
-1. get_knowledge_schema 查契约。validate_knowledge_candidate 只读，单项给 kind（asset、field、metric、domain）和 operation。create 用同名键装完整文档，update 给对应的 *_id、proposal 和适用的 column_patch。include_candidate 可返回候选。独立批次用 entries（1–50 项，各加唯一 key），不混单项参数。共用已发布目录基线，同批新字段不能供另一项引用。按路径修正诊断再检。
+1. get_knowledge_schema 查契约。validate_knowledge_candidate 只读，单项给 kind（asset、field、metric、domain）和 operation。create 用同名键装完整文档，update 给对应的 *_id、proposal 和适用的 column_patch。include_candidate 可返回候选。独立批次用 entries（1–50 项，各加唯一 key），不混单项参数。共用已发布目录基线，同批新字段不能供另一项引用。单项新字段或领域卡可省略 id 并取回候选，批次预检和新指标须显式带 ID。按路径修正诊断再检，相同错误不重复尝试。
 2. 正式提交才加非空 rationale 和可用 evidence（source、detail、locator，区分 ddl 与 agent_inference）。按工具声明组参。资产见 asset-maintenance，其他单项用 submit_field_proposal、submit_metric_proposal、submit_domain_proposal。多项独立提交用 submit_proposal_batch，给 batch_key，每项含 key、预检主体及理由和证据。例如已有资产缺的两个独立字段可批量提交。新资产联合包的字段只做独立预检，禁止先拆开提交。按 key 核对部分成功，同会话仅对可重试故障沿用原批键和全部原始条目重试。修改输入须用新批键，仅提交仍需处理的项。
-3. 用单项 id 或逐项 changeId 调 get_knowledge_change。pending 待审，applying 待结算并报告恢复诊断，均不算发布。applied 时按 review.automatic 区分 automatic-applied 和 applied。用 get_knowledge 逐一对照实际对象与 apply.after，联合包还核对 fields_after、metrics_after，按实际批准快照而非初稿判断。拒绝、撤回、替代照实说明。
+3. 用单项 id 或逐项 changeId 调 get_knowledge_change。核对目标、dsh_session_id、理由、evidence 与原请求，不一致时报告差异。pending 待审，applying 待结算并报告恢复诊断，均不算发布。applied 时按 review.automatic 区分 automatic-applied 和 applied。用 get_knowledge 逐一对照实际对象与 apply.after，联合包还核对 fields_after、metrics_after，按实际批准快照而非初稿判断。拒绝、撤回、替代照实说明。
 4. 每项报告变更 ID、状态与诊断。失败说明原因，回查失败或快照不符标为无法确认，不盲目重提。自动审批由所有者控制，开关、提交受理、待审列表为空都不能证明发布。不得直接改文件或替用户审批。

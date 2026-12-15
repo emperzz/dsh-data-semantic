@@ -16,6 +16,14 @@ export function metricProposalTool(store: KnowledgeStore) {
           id: { type: 'string', required: true },
           name: { type: 'string', required: true },
           type: { type: 'string', required: true, enum: ['atomic', 'derived', 'composite'] },
+          parent_metric_ids: { type: 'array', items: { type: 'string' }, description: 'Derived only. Published parent IDs.' },
+          where: {
+            type: 'object', additionalProperties: false, description: 'Derived filter group. Preserve the preflight arrays, even for one item.',
+            properties: {
+              conjunction: { type: 'string', required: true, enum: ['AND', 'OR'] },
+              conditions: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } },
+            },
+          },
         },
       },
       metric_id: { type: 'string', description: 'For update, the existing metric ID.' },
