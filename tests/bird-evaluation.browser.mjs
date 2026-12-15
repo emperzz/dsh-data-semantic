@@ -8,12 +8,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { batchSnapshotDirectory, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { localAnswerImage } from '../packages/semantic-eval/src/container.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
+import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { birdFixture, fixtureAnswer, reportFixture } from './support/bird-evaluation-fixture.mjs';
 import { hostFixture } from './support/dev-host.mjs';
@@ -1437,7 +1437,9 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 1200 } });
   try {
     await page.clock.install();
-    const view = await openEvaluation(page, await host.ready);
+    const url = await host.ready;
+    setExecutionState(runRoot, b, 'running');
+    const view = await openEvaluation(page, url);
     const button = name => view.getByRole('button', { name, exact: true });
     const overview = view.getByRole('region', { name: '批次策略总览' });
     const reads = [];
@@ -1445,6 +1447,55 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
       const { pathname, searchParams } = new URL(req.url());
       if (pathname.endsWith('/' + api)) reads.push([req.method(), searchParams.get('view'), searchParams.get('questionId')]);
     });
+    // A gives this round a completion date while B is still publishing.
+    const round = view.getByRole('region', { name: '整轮进度' });
+    await round.getByText('B · 正在运行', { exact: true }).waitFor();
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
+    await button('全部 6').press('Enter');
+    await button('#37').press('Enter');
+    for (const side of ['A', 'B']) await round.getByRole('region', { name: side + ' 详情' }).getByText('题目 #37').waitFor();
+    reads.length = 0;
+    const again = page.waitForResponse('**/' + api + '?view=round-overview&resultId=' + batchId);
+    const detail = page.waitForResponse(response => response.url().includes('questionId=37&executionId=' + b));
+    await page.clock.runFor(2001);
+    await Promise.all((await Promise.all([again, detail])).map(response => response.finished()));
+    const reportReads = () => reads.splice(0).map(([, kind]) => kind)
+      .filter(kind => kind !== 'results' && kind !== 'batches').sort();
+    assert.deepEqual(reportReads(), ['question', 'round-overview']);
+    setExecutionState(runRoot, b, 'paused');
+    await page.clock.runFor(2001);
+    await round.getByText('B · 已暂停', { exact: true }).waitFor();
+    reportReads();
+    const settledList = page.waitForResponse('**/' + api + '?view=batches');
+    await page.clock.runFor(10_001);
+    await (await settledList).finished();
+    assert.deepEqual(reportReads(), [], 'The list catching up must not restart either side');
+    // Only a different batch is busy. Its list update may refresh the catalog,
+    // but must not wake this round unless the catalog actually withdraws A.
+    const list = await (await settledList).json();
+    list.batches.find(entry => entry.batchId === otherBatch).hasActiveExecution = true;
+    await page.route('**/' + api + '?view=batches', route => route.fulfill({ json: list }), { times: 2 });
+    const refreshCatalog = async () => {
+      const next = page.waitForResponse('**/' + api + '?view=results');
+      await page.clock.runFor(5001);
+      return (await next).json();
+    };
+    await refreshCatalog();
+    assert.deepEqual(reportReads(), []);
+    const executionPlan = join(runRoot, 'batches', a, 'batch.json');
+    await rename(executionPlan, executionPlan + '.held');
+    try {
+      await page.route('**/' + api + '?view=round-overview&resultId=' + batchId,
+        route => route.fulfill({ status: 503 }), { times: 1 });
+      const withdrawn = await refreshCatalog();
+      assert.ok(withdrawn.completed.some(item => item.resultId === a && item.unavailable));
+      await round.getByRole('region', { name: 'A 详情' }).waitFor({ state: 'hidden' });
+      await round.getByRole('region', { name: 'B 详情' }).getByText('题目 #37').waitFor();
+      await view.getByText(/上次数据已过时/).waitFor();
+      assert.deepEqual(reportReads(), ['round-overview']);
+    } finally { await rename(executionPlan + '.held', executionPlan); }
+    await page.clock.resume();
+    reads.length = 0;
     await view.getByLabel('评测批次').selectOption(batchId);
     await overview.getByText(/可比 4 \/ 6 题 · 净变化 0.0/).waitFor();
     const region = id => overview.getByRole('region', { name: '策略 ' + id, exact: true });
@@ -1737,6 +1788,12 @@ test('locked DSH switches one round or batch report for results and offline regr
     await view.getByRole('heading', { name: `题目 #${tailQuestion}`, exact: true }).waitFor();
     assert.deepEqual(requests.splice(0), ['question'], 'Expanding a question in the round report');
 
+    async function idle(label) {
+      const list = page.waitForResponse('**/' + api + '?view=batches');
+      await page.clock.runFor(10_001);
+      await (await list).finished();
+      assert.deepEqual(requests.splice(0), ['batches'], label);
+    }
     async function checkSettings(views) {
       await button('评测设置').press('Enter');
       await view.getByRole('region', { name: '评测设置' }).waitFor();
@@ -1748,11 +1805,50 @@ test('locked DSH switches one round or batch report for results and offline regr
       await Promise.all(reads);
       assert.deepEqual(requests.splice(0).sort(), [...views].sort(), 'Immediate round or regrade refresh');
     }
+    await idle('Completed round and expanded question');
     await checkSettings(['batches', 'results', 'round-overview', 'question']);
     await button('离线重评').press('Enter');
     await roundRegrade.getByText('已重评 2 / 2 题', { exact: true }).waitFor();
+    assert.deepEqual(requests.splice(0), ['result-regrade']);
+    await idle('Completed aggregate regrade');
     await checkSettings(['batches', 'results', 'result-regrade']);
-    t.diagnostic('Round detail click issued one detail GET; round result and aggregate regrade issued zero GETs in settings');
+
+    // Finish a regrade from a separate client while this page's clock is frozen.
+    const endpoint = new URL(api, await host.ready).href;
+    const read = async query => (await page.request.get(endpoint + '?view=' + query)).json();
+    const { executions: [execution] } = await read('executions&batchId=' + first);
+    const response = await page.request.post(endpoint, { data: { action: 'regrade', batchId: first,
+      executionId: execution.executionId, requestId: crypto.randomUUID() } });
+    assert.equal(response.status(), 202);
+    const { jobId } = await response.json();
+    let job;
+    for (let i = 0; i < 100; i++) {
+      job = await read('job&jobId=' + jobId);
+      if (job.state !== 'running' && job.state !== 'queued') break;
+      await setTimeout(100);
+    }
+    assert.equal(job.state, 'completed');
+    await page.clock.runFor(5001);
+    await roundRegrade.getByText(new RegExp('重评 ' + jobId.slice(0, 8))).waitFor();
+    assert.deepEqual(requests.splice(0), ['batches', 'result-regrade']);
+    await idle('Completed replacement regrade');
+    await chooseBatch.selectOption(first);
+    await batchRegrade.getByText('已重评 1 / 1 题', { exact: true }).waitFor();
+    requests.length = 0;
+    await idle('Single execution, job and independent regrade');
+    let sampling = 0;
+    await page.route('**/' + api + '?view=sampling&*', route => ++sampling === 1
+      ? route.fulfill({ status: 422, json: { code: 'model_unavailable', message: '模型暂不可用' } })
+      : route.fulfill({ json: { batchSize: 2, rounds: [] } }));
+    await button('运行模型').press('Enter');
+    await view.getByLabel('数据集', { exact: true }).selectOption('dev');
+    await view.getByLabel('模型', { exact: true }).selectOption('fixture');
+    await view.getByText('模型暂不可用', { exact: true }).waitFor();
+    await page.clock.runFor(2500);
+    await view.getByText('当前输入尚未开始抽样轮次。', { exact: true }).waitFor();
+    assert.equal(await button('预检下一批').isEnabled(), true);
+    assert.equal(sampling, 2);
+    t.diagnostic('10 s after completion: list only. External regrade: one aggregate read with the new job ID.');
   } finally {
     await browser.close();
     await host.stop();
@@ -2413,18 +2509,19 @@ test('locked DSH compares an eight-question round by matched scope and returns t
   }
 });
 
+function setExecutionState(directory, executionId, state) {
+  const db = new DatabaseSync(join(directory, 'control.sqlite'));
+  try { assert.equal(db.prepare('UPDATE batches SET state = ? WHERE id = ?').run(state, executionId).changes, 1); }
+  finally { db.close(); }
+}
+
 test('locked DSH polls the BIRD batch list at the selected batch cadence', { timeout: 120_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const fixture = await birdFixture(t);
   const config = join(await realpath(home), 'eval.json');
   const { batchId: history } = await reportFixture(fixture, config, '已选批次');
   const { batchId: active, executionId } = await reportFixture(fixture, config, '活动批次');
-  function updateExecution(state) {
-    const db = new DatabaseSync(join(fixture.directory, 'control.sqlite'));
-    try { assert.equal(db.prepare('UPDATE batches SET state = ? WHERE id = ?').run(state, executionId).changes, 1); }
-    finally { db.close(); }
-  }
-  updateExecution('running');
+  setExecutionState(fixture.directory, executionId, 'running');
   const model = await proposalModel(t, {});
   const host = start(0, { SEMANTIC_EVAL_CONFIG: config, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' });
   const browser = await launch();
@@ -2446,9 +2543,12 @@ test('locked DSH polls the BIRD batch list at the selected batch cadence', { tim
     }, api);
     const listUrl = '**/' + api + '?view=batches';
     let responseNumber = 0;
+    // Read each control state from DSH once. Advance the browser clock against
+    // that snapshot, with a distinct rendered label for every list request.
+    let snapshot;
     await page.route(listUrl, async (route) => {
       const number = ++responseNumber;
-      const response = await route.fetch();
+      const response = await (snapshot ??= route.fetch());
       const json = await response.json();
       for (const batch of json.batches) {
         if (batch.batchId === history) batch.label += ' ' + number;
@@ -2495,7 +2595,8 @@ test('locked DSH polls the BIRD batch list at the selected batch cadence', { tim
     await checkInterval('', 5000);
     await checkInterval(history, 5000);
     await checkInterval(active, 2000);
-    updateExecution('paused');
+    setExecutionState(fixture.directory, executionId, 'paused');
+    snapshot = undefined;
     await checkInterval(active, 5000);
     t.diagnostic('Frozen parent polling: round 5000 ms, other batch 5000 ms, running child 2000 ms, paused child 5000 ms');
   } finally {
@@ -2514,6 +2615,7 @@ test('locked DSH refreshes BIRD reports independently of question clicks and set
   const host = start(0, { SEMANTIC_EVAL_CONFIG: config, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' });
   const browser = await launch();
   const release = Promise.withResolvers();
+  const control = new EvaluationControl(fixture.directory);
   try {
     const page = await browser.newPage({ locale: 'en-US' });
     await page.clock.install();
@@ -2529,7 +2631,11 @@ test('locked DSH refreshes BIRD reports independently of question clicks and set
     });
     const takeRequests = () => requests.splice(0).sort();
     const reportResponse = (response) => response.ok() && new URL(response.url()).searchParams.get('view') === 'overview';
+    const listUrl = '**/' + api + '?view=batches';
+    const nextList = () => page.waitForResponse(listUrl);
+    const openingList = nextList();
     await view.getByLabel('评测批次').selectOption(batchId);
+    const idleList = await (await openingList).json();
     await button('查看 A 逐题结果').click();
     await view.getByRole('region', { name: '批次进度' }).waitFor();
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
@@ -2561,14 +2667,67 @@ test('locked DSH refreshes BIRD reports independently of question clicks and set
     await heading(1).waitFor({ state: 'detached' });
     assert.deepEqual(takeRequests(), [], 'Collapsing a question');
 
-    // Move virtual time separately so automatic requests cannot be attributed to clicks.
-    const polled = page.waitForResponse(reportResponse);
-    await page.clock.runFor(5001);
-    await polled;
-    assert.deepEqual(takeRequests(), ['batches', 'overview'], 'Visible automatic poll');
-
     await button('#1').press('Enter');
     await heading(1).waitFor();
+    assert.deepEqual(takeRequests(), ['question:1']);
+    const onlyList = async (advance, reason) => {
+      const list = nextList();
+      await advance();
+      await (await list).finished();
+      assert.deepEqual(takeRequests(), ['batches'], reason);
+    };
+    // These three events have identical list data. Resume live reads before
+    // the external start so the host, not the test, supplies the job counts.
+    await page.route(listUrl, route => route.fulfill({ json: idleList }), { times: 3 });
+    await onlyList(() => page.clock.runFor(5001), 'No automatic report or detail read while idle');
+    const focus = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await onlyList(focus, 'Focus does not restart a stopped report');
+    const hidden = value => page.evaluate(hidden => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, value);
+    await hidden(true);
+    await page.clock.runFor(20_000);
+    assert.deepEqual(takeRequests(), [], 'No reads while hidden');
+    await onlyList(() => hidden(false), 'Visibility resumes the list alone');
+
+    // An external start is first visible in the list. A delayed report must
+    // neither overlap itself nor prevent the list from making progress.
+    const gate = Promise.withResolvers();
+    const reportUrl = '**/' + api + '?view=overview&batchId=' + batchId;
+    await page.route(reportUrl, async route => { await gate.promise; await route.continue(); }, { times: 1 });
+    // Simulate an admitted job without invoking a worker or model.
+    const job = control.insertJob(executionId, 'start', {}, undefined, 'running');
+    control.updateBatch(executionId, 'running', null, job.id);
+    const started = page.waitForRequest(reportUrl);
+    const resumedDetail = page.waitForResponse(response => response.url().includes('questionId=1'));
+    try {
+      await page.clock.runFor(5001);
+      await started;
+      assert.deepEqual(takeRequests(), ['batches', 'overview']);
+      await onlyList(() => page.clock.runFor(5001), 'Slow overview has a single request in flight');
+    } finally { gate.resolve(); }
+    await (await resumedDetail).finished();
+    assert.deepEqual(takeRequests(), ['question:1']);
+    const activeReads = Promise.all([nextList(), page.waitForResponse(reportResponse),
+      page.waitForResponse(response => response.url().includes('questionId=1'))]);
+    await page.clock.runFor(2001);
+    await Promise.all((await activeReads).map(response => response.finished()));
+    assert.deepEqual(takeRequests(), ['batches', 'overview', 'question:1'], 'Active execution');
+    control.updateJob(job.id, 'paused');
+    control.updateBatch(executionId, 'paused');
+    await button('返回批次总览').press('Enter');
+    await page.route(reportUrl, route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.clock.runFor(2001);
+    const stale = view.getByRole('alert').filter({ hasText: '上次数据已过时' });
+    await stale.waitFor();
+    await page.clock.runFor(5001);
+    await view.getByText('已暂停', { exact: true }).first().waitFor();
+    assert.equal(await stale.count(), 0);
+    await button('查看 A 逐题结果').press('Enter');
+    await heading(1).waitFor();
+    takeRequests();
+    await onlyList(() => page.clock.runFor(10_001), 'Paused execution stops after its final read');
     await button('评测设置').press('Enter');
     await view.getByRole('region', { name: '评测设置' }).waitFor();
     takeRequests(); // The settings panel owns its own reads.
@@ -2618,9 +2777,10 @@ test('locked DSH refreshes BIRD reports independently of question clicks and set
     assert.equal(await view.getByRole('table', { name: '逐题结果' }).count(), 0);
     await button('刷新评测').press('Enter');
     await heading(37).waitFor();
-    t.diagnostic('Additional full batch reports: expand 0, switch 0, collapse 0; visible poll 1, settings poll 0, return 1, manual refresh 1');
+    t.diagnostic('Idle, focus, hidden, paused: 0 report and detail GETs. Active: one of each at 2 s. Return and manual: one of each.');
   } finally {
     release.resolve();
+    control.close();
     await browser.close();
     await host.stop();
   }
@@ -2631,6 +2791,7 @@ test('locked DSH opens a managed execution, refreshes published scores and prote
   const options = await birdFixture(t);
   const config = join(await realpath(home), 'eval.json');
   const { run: path, batchId, executionId } = await reportFixture(options, config, '验收批次');
+  setExecutionState(options.directory, executionId, 'running');
   const planPath = join(path, 'batch.json');
   const snapshot = batchSnapshotDirectory(path, readPlan(path));
   const snapshotPath = join(snapshot, 'db0', 'db0.sqlite');
@@ -2702,7 +2863,7 @@ test('locked DSH opens a managed execution, refreshes published scores and prote
     await table.getByRole('row').filter({ has: page.getByRole('button', { name: '#1', exact: true }) })
       .getByText('宿主故障 · Docker 版本检查（docker version）连续两次超时。', { exact: true }).waitFor();
     await runBatch(path, async () => ({ status: 'model_error', code: 'model_http_429', evidence: {} }));
-    await view.getByRole('button', { name: '刷新评测' }).click();
+    setExecutionState(options.directory, executionId, 'completed_with_failures');
     const failureQuestion = table.getByRole('button', { name: '#1', exact: true });
     await table.getByRole('row').filter({ has: page.getByRole('button', { name: '#1', exact: true }) }).getByText('模型故障 · model_http_429', { exact: false }).waitFor();
     await failureQuestion.press('Enter');
@@ -2743,19 +2904,16 @@ test('locked DSH opens a managed execution, refreshes published scores and prote
     assert.equal(await reason.inputValue(), 'model_http_429');
     assert.equal(await failureQuestion.getAttribute('aria-expanded'), 'true');
 
-    const dashboard = await cli('batch-dashboard', '--run', path, '--out', join(options.directory, 'browser.html'));
-    const { file, ...totals } = dashboard;
+    await progress.getByText('1 / 2', { exact: true }).waitFor();
+    await progress.getByText('有 EX 1 · 未完成 0 · 基础设施失败 1', { exact: true }).waitFor();
+    for (const name of ['选库准确率', '选对库后的 SQL 准确率', '端到端准确率']) {
+      assert.equal(await strategy(name).locator('strong').textContent(), '100.0%');
+      assert.match(await strategy(name).locator('small').textContent(), /^1 \/ 1 · /u);
+    }
     const report = await (await page.request.get(endpoint.href + '?view=report&batchId=' + batchId + '&executionId=' + executionId)).json();
-    assert.deepEqual(report.summary, totals);
-    assert.deepEqual([totals.planned, totals.published, totals.graded, totals.infrastructure, totals.incomplete], [2, 1, 1, 1, 0]);
-    assert.equal((await cli('show', '--run', join(path, 'questions', '37', 'score'), '--question-id', '37')).ex, report.rows[0].ex);
-    assert.match(await readFile(file, 'utf8'), /model_http_429/u);
-    const offline = await browser.newPage();
-    await offline.goto(pathToFileURL(file).href);
-    await offline.locator('#difficulty').selectOption('simple');
-    await offline.locator('#reason').selectOption('model_http_429');
-    await offline.getByText('没有符合筛选条件的题目。', { exact: true }).waitFor();
-    await offline.close();
+    assert.deepEqual(report.rows.map(({ questionId, ex, reason }) => [questionId, ex, reason.key]),
+      [[37, 1, 'correct'], [1, null, 'model_http_429']]);
+    assert.equal((await cli('show', '--run', path, '--question-id', '37')).ex, 1);
     t.diagnostic('At ' + report.observedAt + ': 2 planned, 1 published, 1 EX, 1 infrastructure failure, 0 incomplete');
 
     const guestContext = await browser.newContext();

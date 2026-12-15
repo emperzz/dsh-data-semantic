@@ -6,6 +6,10 @@
 
 ## Requirements
 
+<a name="requirement-read-only-bird-batch-dashboard"></a>
+
+批次准确率的分子、分母及零分母显示规则见[工作台报告指标](../bird-web-evaluation/spec.md#requirement-display-current-bird-progress-and-question-diagnostics)。
+
 ### Requirement: BIRD Dev inputs and database discovery
 
 评测器 SHALL 读取 BIRD Dev JSON 数组，校验题目标识唯一并保留原顺序。默认导出的答题输入 SHALL 每项仅含 `question`。`question_id`、`db_id`、`SQL`、`evidence`、`difficulty` SHALL 保存在独立的私有评分元数据中。数据库 SHALL 由领域层递归发现。相对路径 `<db_id>/<db_id>.sqlite` 映射到对应 BIRD `db_id`，评分以发现 ID 为提交标识。
@@ -220,22 +224,6 @@
 
 - **WHEN** 原始数据和模型服务不可用，批次快照及部分预测仍完整
 - **THEN** 重评为已有预测的题目生成可查询的评分，原批次可继续使用
-
-### Requirement: Read-only BIRD batch dashboard
-
-操作者 SHALL 可打开只读批次 Dashboard 查看进度和逐题记录。报告 SHALL 明示计划数、有判分数、未完成数和基础设施失败数，并为以下指标展示分子、分母及无分母状态。选库准确率以有已发布评分的题目为分母，以选中目标库的题目为分子。选对库后的 SQL 准确率以选对库且 EX 可用的题目为分母。端到端准确率以所有 EX 可用的题目为分母。两个 SQL 指标的分子均为对应集合中 EX 为 1 的题目。
-
-#### Scenario: Filter and inspect a question
-
-- **WHEN** 操作者按目标库、难度或失败原因筛选并展开一题
-- **THEN** 可读取题干、预测与目标库、预测与参考 SQL、工具轨迹、判定和尝试原因
-- **AND** 页面显示可用的耗时与 token，明确标示无法取得的用量
-
-#### Scenario: Show denominators with mixed outcomes
-
-- **WHEN** 批次同时有选错库、选对库且 SQL 错误、基础设施失败和未完成题目
-- **THEN** 报告按指标定义显示分子与分母，基础设施失败可与答错区分
-- **AND** 零分母显示为无可用准确率
 
 ### Requirement: Versioned column projection equivalence
 

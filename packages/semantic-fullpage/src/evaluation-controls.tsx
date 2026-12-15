@@ -45,7 +45,7 @@ export const jobStates = { queued: '已排队', running: '运行中', completed:
 const screens = { report: '查看结果', regrade: '离线重评', model: '运行模型' };
 export type EvaluationScreen = keyof typeof screens;
 const errorText = (error: unknown) => error instanceof EvaluationError ? error.message : '与宿主的连接中断，请重试。';
-const activeJob = (state: EvaluationJob['state']) => state === 'queued' || state === 'running';
+export const activeJob = ({ state }: Pick<EvaluationJob, 'state'>) => state === 'queued' || state === 'running';
 const savedCommand = 'semantic-workbench.evaluation-pending';
 
 type Command =
@@ -78,7 +78,7 @@ function retryTarget({ request, strategy, datasetId, modelId }: PendingCommand) 
 }
 
 type AccessLost = (message: string) => void;
-function pollWhileVisible(interval: number, read: (signal: AbortSignal) => Promise<boolean>) {
+export function pollWhileVisible(read: (signal: AbortSignal) => Promise<number | undefined>) {
   const controller = new AbortController();
   const { signal } = controller;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -88,18 +88,19 @@ function pollWhileVisible(interval: number, read: (signal: AbortSignal) => Promi
     if (fetching || document.hidden || signal.aborted) return;
     fetching = true;
     try {
-      const again = await read(signal);
-      if (again && !document.hidden && !signal.aborted) timer = setTimeout(poll, interval);
+      const delay = await read(signal);
+      if (delay === undefined) controller.abort();
+      else if (!document.hidden && !signal.aborted) timer = setTimeout(poll, delay);
     } finally {
       fetching = false;
     }
   }
   void poll();
-  document.addEventListener('visibilitychange', poll);
+  window.addEventListener('focus', poll, { signal });
+  document.addEventListener('visibilitychange', poll, { signal });
   return () => {
     controller.abort();
     clearTimeout(timer);
-    document.removeEventListener('visibilitychange', poll);
   };
 }
 
@@ -108,46 +109,47 @@ function useJob(onAccessLost: AccessLost, id?: string) {
   const [error, setError] = useState<string>();
   useEffect(() => {
     if (!id) return;
-    return pollWhileVisible(2000, async signal => {
+    return pollWhileVisible(async signal => {
       try {
         const next = await evaluationRequest<EvaluationJob>({ view: 'job', jobId: id }, signal);
         if (!signal.aborted) {
           setJob(next);
           setError(undefined);
         }
-        return activeJob(next.state);
+        return activeJob(next) ? 2000 : undefined;
       } catch (failure) {
-        if (signal.aborted) return false;
+        if (signal.aborted) return;
         if (failure instanceof EvaluationError && failure.status === 401) onAccessLost(failure.message);
         if (failure instanceof EvaluationError && [404, 422].includes(failure.status)) setJob(undefined);
         setError(errorText(failure));
-        return !(failure instanceof EvaluationError && [401, 404].includes(failure.status));
+        if (!(failure instanceof EvaluationError && [401, 404].includes(failure.status))) return 2000;
       }
     });
   }, [id, onAccessLost]);
   return { job: job?.jobId === id ? job : undefined, error };
 }
 
-function useEvaluationProgress<Value>(onAccessLost: AccessLost, params: Record<string, string> | undefined, revision: number,
-  interval = 2500) {
+function useEvaluationProgress<Value>(onAccessLost: AccessLost, params: Record<string, string> | undefined, revision: number) {
   const [result, setResult] = useState<{ params: typeof params; revision: number; value?: Value; error?: string }>();
   useEffect(() => {
     if (!params) return;
-    return pollWhileVisible(interval, async signal => {
+    return pollWhileVisible(async signal => {
       try {
         const value = await evaluationRequest<Value>(params, signal);
         if (!signal.aborted) setResult({ params, revision, value });
+        if (params.view === 'regrade') return;
       } catch (failure) {
-        if (signal.aborted) return false;
+        if (signal.aborted) return;
         setResult({ params, revision, error: errorText(failure) });
         if (failure instanceof EvaluationError && failure.status === 401) {
           onAccessLost(failure.message);
-          return false;
+          return;
         }
+        if (params.view === 'regrade' && failure instanceof EvaluationError && [404, 422].includes(failure.status)) return;
       }
-      return true;
+      return 2500;
     });
-  }, [params, revision, interval, onAccessLost]);
+  }, [params, revision, onAccessLost]);
   return result?.params === params && result?.revision === revision ? result : undefined;
 }
 
@@ -218,7 +220,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
   const completedRegradeId = offline.job?.result?.regradeId;
   const regradeParams = useMemo(() => completedRegradeId ? { view: 'regrade', jobId: completedRegradeId } : undefined,
     [completedRegradeId]);
-  const regraded = useEvaluationProgress<EvaluationRegrade>(onAccessLost, regradeParams, reportRevision, 10_000);
+  const regraded = useEvaluationProgress<EvaluationRegrade>(onAccessLost, regradeParams, reportRevision);
   const predictions = report?.rows.filter(({ predictionSaved }) => predictionSaved).length ?? 0;
   const datasetSelected = options?.datasets.some(({ id }) => id === datasetId);
   const modelSelected = options?.models.some(({ id }) => id === modelId);
@@ -245,23 +247,19 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
 
   useEffect(() => {
     if (!active || screen !== 'model') return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function readOptions() {
+    return pollWhileVisible(async signal => {
       try {
-        const value = await evaluationRequest<EvaluationOptions>({ view: 'options' }, controller.signal);
-        if (controller.signal.aborted) return;
+        const value = await evaluationRequest<EvaluationOptions>({ view: 'options' }, signal);
+        if (signal.aborted) return;
         setOptions(value);
         setOptionsError(undefined);
-        if (!value.available && !controller.signal.aborted) timer = setTimeout(readOptions, 2000);
+        if (!value.available) return 2000;
       } catch (failure) {
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         if (failure instanceof EvaluationError && failure.status === 401) onAccessLost(failure.message);
         setOptionsError(errorText(failure));
       }
-    }
-    void readOptions();
-    return () => { controller.abort(); clearTimeout(timer); };
+    });
   }, [active, screen, settingsRevision, onAccessLost]);
 
   useEffect(() => {
@@ -570,7 +568,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
       <p>已保存预测 {predictions} / {report?.rows.length ?? batch.planned ?? 0} 题。重评使用原批次快照。</p>
       <div className="sw-eval-actions">
         <Button size="sm" disabled={locked || !batch || !report?.batch.actions?.includes('regrade') ||
-          regrades.some(({ state }) => activeJob(state)) || !!(offline.job && activeJob(offline.job.state))}
+          regrades.some(activeJob) || !!(offline.job && activeJob(offline.job))}
           onClick={() => batch && submit({ action: 'regrade', batchId: batch.batchId, executionId })}>发起离线重评</Button>
 
         {!!regrades.length && <label className="sw-field">重评记录<select value={regradeId}

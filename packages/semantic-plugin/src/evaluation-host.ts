@@ -282,7 +282,7 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
       sessionId.startsWith('session-') && uuidPattern.test(sessionId.slice(8)) && { sessionId }) };
   }
 
-  const [row] = projectReport([item], plan.snapshot, true, version).rows;
+  const [row] = projectReport([item], plan.snapshot, version).rows;
   const predicted = answer?.submission;
   const target = plan.snapshot.find(({ db_id }) => db_id === question.db_id);
   return {
@@ -306,7 +306,7 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
         ? answer.duration_ms : undefined,
     },
     result: result && { status: result.status, ex: result.ex, stage: 'stage' in result ? result.stage : undefined,
-      diagnostic: reportReason(item, true).label },
+      diagnostic: reportReason(item).label },
   };
 }
 
@@ -418,7 +418,7 @@ function reportSide({ location, batch, canRegrade }: ReportSide, parent: Plan, g
   catch { batch.message = messages.material_mismatch; }
   Object.assign(batch, { availability: 'available', createdAt: plan.created_at, planned: plan.questions.length });
   if (canRegrade && items.some(({ answer }) => answer)) (batch.actions ??= []).push('regrade');
-  return projectReport(items, plan.snapshot, true, plan.execution.material_version);
+  return projectReport(items, plan.snapshot, plan.execution.material_version);
 }
 
 function datasetLabel(parent: Entry) {
@@ -541,8 +541,10 @@ function readCatalog({ catalog, allocations, parents, executions, times, known }
     if (!rounds.has(roundId)) rounds.set(roundId, identity);
     const result: EvaluationResult = { ...identity, assigned, graded, batchIds,
       ...(strategy ? { strategy } : { unstarted: true }) };
+    let source: string | undefined;
     try {
       for (const batchId of batchIds) {
+        source = batchId;
         const parent = entries.get(batchId);
         if (!parent || parent.roundId !== roundId) throw new EvaluationError('batch_unavailable');
         if (!preparing(parent)) parentPlan(parent, total);
@@ -550,6 +552,7 @@ function readCatalog({ catalog, allocations, parents, executions, times, known }
       }
       for (const run of row.runs) {
         const entry = runs.get(run.executionId);
+        source = entry?.id;
         if (!entry || entry.link.batch_id !== run.batchId || entry.link.strategy !== strategy) {
           throw new EvaluationError('batch_unavailable');
         }
@@ -563,6 +566,7 @@ function readCatalog({ catalog, allocations, parents, executions, times, known }
       }
     } catch (error) {
       result.unavailable = true;
+      result.unavailableSource = source;
       delete result.completedAt;
       if (error instanceof EvaluationError) result.message = error.message;
     }
@@ -595,7 +599,9 @@ function readCatalog({ catalog, allocations, parents, executions, times, known }
     } catch (error) {
       if (!result) continue;
       if (!previous && entry.managed!.state === 'completed_with_failures' && !(error instanceof EvaluationError)) continue;
-      result = { ...result, graded: 0, completedAt: undefined, unavailable: true, message: error instanceof EvaluationError ? error.message : undefined };
+      result = { ...result, graded: 0, completedAt: undefined, unavailable: true,
+        unavailableSource: frozen.get(key) === null ? key : entry.id,
+        message: error instanceof EvaluationError ? error.message : undefined };
       if (!rounds.has(key)) rounds.set(key, { resultId: key, datasetLabel: result.datasetLabel,
         modelLabel: result.modelLabel, total: result.total });
     }
@@ -611,15 +617,18 @@ export function expectedGrades(allocation?: RoundInput['allocation']) {
   return new Map(allocation?.grades.map(row => [row.executionId, new Set<number>(JSON.parse(row.ids))]));
 }
 
-function readRoundOverview({ resultId, batches, allocation }: RoundInput): EvaluationRoundOverview {
-  const first = batches[0].parent;
+function readControl<T>(first: Entry, read: (db: DatabaseSync) => T) {
   // The path comes only from the registered batch store, never from a query.
   const file = join(dirname(dirname(first.path)), 'control.sqlite');
   pathType(file, false);
   const db = new DatabaseSync(file, { readOnly: true });
-  let plans;
-  try { plans = readRoundPlans(db, resultId); }
+  try { return read(db); }
   finally { db.close(); }
+}
+
+function readRoundOverview({ resultId, batches, allocation }: RoundInput): EvaluationRoundOverview {
+  const first = batches[0].parent;
+  const plans = readControl(first, db => readRoundPlans(db, resultId));
   const total = allocation?.round.total ?? first.managed!.planned;
   const assignments = indexAssignments(allocation ? [allocation] : []);
   const grades = expectedGrades(allocation);
@@ -662,12 +671,34 @@ function overviewEntries(sides: ReportSide[], parent: Plan, grades: Map<string, 
 export function readBatchReport(input: BatchReportInput): BatchReportRead {
   try {
     if ('list' in input) {
-      const batches = input.list.map(entry => {
-        if (preparing(entry)) return metadata(entry);
-        try { return metadata(entry, checkedPlan(entry, registeredFiles(entry))); }
+      const batches: EvaluationBatches['batches'] = input.list.map(entry => {
+        const counts = { hasActiveExecution: false, executionJobs: 0, regradeCounts: {} };
+        try { return { ...metadata(entry, preparing(entry) ? undefined : checkedPlan(entry, registeredFiles(entry))), ...counts }; }
         catch (error) {
-          return { ...metadata(entry), availability: 'unavailable' as const,
+          return { ...metadata(entry), ...counts, availability: 'unavailable' as const,
             message: error instanceof LocationMismatch ? moved : unavailable };
+        }
+      });
+      // A job can start after the host collected the parents. Read activity
+      // and admission counts in one snapshot, without loading job payloads.
+      if (batches.length) readControl(input.list[0], db => {
+        const byId = new Map(batches.map(batch => [batch.batchId, batch]));
+        const counts = db.prepare(`SELECT e.batch_id AS batchId, e.strategy,
+          MAX(child.state IN ('preparing', 'queued', 'running', 'pause_requested')) AS active,
+          COUNT(*) FILTER (WHERE j.action IN ('add-execution', 'start', 'resume')) AS executionJobs,
+          COUNT(*) FILTER (WHERE j.action = 'regrade') AS started,
+          COUNT(*) FILTER (WHERE j.action = 'regrade' AND j.state NOT IN ('queued', 'running')) AS settled
+          FROM execution_links e JOIN batches child ON child.id = e.execution_id
+          LEFT JOIN jobs j ON j.batch_id = e.execution_id
+          GROUP BY e.batch_id, e.strategy`).all() as {
+            batchId: string; strategy: Strategy; active: number; executionJobs: number; started: number; settled: number;
+          }[];
+        for (const { batchId, strategy, active, executionJobs, started, settled } of counts) {
+          const batch = byId.get(batchId);
+          if (!batch) continue;
+          batch.hasActiveExecution ||= !!active;
+          batch.executionJobs += executionJobs;
+          if (started) batch.regradeCounts[strategy] = { started, settled };
         }
       });
       return { body: JSON.stringify({ configured: input.configured, batches,
@@ -701,6 +732,9 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
     const report = reportSide(input, parent, grades);
     return { body: JSON.stringify({ batch, ...report, observedAt: new Date().toISOString() } satisfies EvaluationReport) };
   } catch (error) {
+    // Per-parent failures are isolated above. A list-wide read failure is
+    // transient and must not revoke every previously verified parent.
+    if ('list' in input) throw error;
     if (error instanceof EvaluationError && (error.code === 'frozen_batch_unavailable' || error.code === 'not_found')) {
       return { moved: false, code: error.code };
     }

@@ -397,7 +397,7 @@ test('shared preparation refuses noncanonical managed directory spellings on Win
   assert.deepEqual(await readdir(join(sharedRunRoot, 'batches')), []);
 });
 
-test('CLI exports and regrades a shared plan with a saved prediction and no model credentials', async (t) => {
+test('CLI regrades a shared plan and shows the saved prediction score without model credentials', async (t) => {
   const options = await fixture(t, [37]);
   const sharedRunRoot = await realpath(options.directory);
   const run = join(sharedRunRoot, 'batches', 'managed');
@@ -407,9 +407,6 @@ test('CLI exports and regrades a shared plan with a saved prediction and no mode
   await rm(options.dbRoot, { recursive: true });
   const invoke = async (...args) => JSON.parse((await promisify(execFile)(process.execPath,
     ['packages/semantic-eval/src/cli.ts', ...args])).stdout);
-  const dashboard = join(options.directory, 'dashboard.html');
-  await invoke('batch-dashboard', '--run', run, '--out', dashboard);
-  assert.match(await readFile(dashboard, 'utf8'), /Question 0/u);
   const output = join(options.directory, 'cli-regrade');
   await invoke('regrade', '--from', run, '--run', output);
   assert.equal((await invoke('show', '--run', output, '--question-id', '37')).ex, 1);
@@ -458,16 +455,18 @@ test('a verification infrastructure failure preserves the failed attempt and can
   assert.equal(readBatch(options.run).items[0].result.ex, 1);
 });
 
-test('the dashboard counts published rows once and exposes filtered diagnostics as escaped text', async (t) => {
-  const { exportDashboard, summarizeBatch } = await import('../packages/semantic-eval/src/dashboard.ts');
+test('batch metrics count published rows once and exclude unavailable EX from SQL accuracy', async (t) => {
+  const { summarizeBatch } = await import('../packages/semantic-eval/src/report.ts');
   const options = await fixture(t, [37, 1, 2, 3, 4, 5, 6]);
   await createTestExecution(options);
   const pending = summarizeBatch(readBatch(options.run).items);
-  assert.deepEqual(pending.selection, { numerator: 0, denominator: 0 });
+  for (const metric of [pending.selection, pending.sql, pending.endToEnd]) {
+    assert.deepEqual(metric, { numerator: 0, denominator: 0 });
+  }
   await runBatch(options.run, async (input) => {
     const index = Number(/^Question (\d)/u.exec(input.question)[1]);
     if (index === 3) return { status: 'model_error', code: 'model_http_429', evidence: {} };
-    if (index === 5) return { status: 'completed', text: '</script><img src=x onerror=alert(1)>', evidence: {} };
+    if (index === 5) return { status: 'completed', text: 'no submission', evidence: {} };
     return complete(input, index === 1 ? 0 : index, index === 2 ? 'SELECT missing FROM sample' : undefined);
   }, { limit: 6 });
   const { items } = readBatch(options.run);
@@ -480,22 +479,11 @@ test('the dashboard counts published rows once and exposes filtered diagnostics 
     sql: { numerator: 1, denominator: 1 },
     endToEnd: { numerator: 1, denominator: 4 },
   });
-  const file = join(options.directory, 'index.html');
-  exportDashboard(options.run, file);
-  const html = await readFile(file, 'utf8');
-  assert.match(html, /40\.0%/u);
-  assert.match(html, /no such column: missing/u);
-  assert.match(html, /model_http_429/u);
-  assert.match(html, /reference_sql_error/u);
-  assert.match(html, /list_sqlite_databases/u);
-  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/u);
-  assert.doesNotMatch(html, /<img src=x|private evidence/u);
 });
 
 test('the shared report preserves mixed accuracy, timeout stages and optional usage', async (t) => {
   const { projectReport, projectEvidence, projectAttempts } = await import('../packages/semantic-eval/src/report.ts');
   const { scoreAnswer } = await import('../packages/semantic-eval/src/single.ts');
-  const { exportDashboard } = await import('../packages/semantic-eval/src/dashboard.ts');
   const options = await fixture(t, [37, 1, 2, 4, 5, 6]);
   await createTestExecution(options);
   await runBatch(options.run, async (input) => {
@@ -514,10 +502,6 @@ test('the shared report preserves mixed accuracy, timeout stages and optional us
     selection: { numerator: 3, denominator: 4 }, sql: { numerator: 1, denominator: 2 },
     endToEnd: { numerator: 1, denominator: 3 },
   });
-  const file = join(options.directory, 'shared.html');
-  const { file: exported, ...summary } = exportDashboard(options.run, file);
-  assert.equal(exported, file);
-  assert.deepEqual(summary, report.summary);
   assert.deepEqual(report.rows.map(({ questionId, state, ex, predictedDb }) => [questionId, state, ex, predictedDb]), [
     [37, 'graded', 1, 'db0'], [1, 'graded', 0, 'db0'], [2, 'graded', 0, 'db2'],
     [4, 'infrastructure_failure', null, 'db4'], [5, 'infrastructure_failure', null, undefined],

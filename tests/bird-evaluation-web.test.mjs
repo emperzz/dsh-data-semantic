@@ -60,7 +60,7 @@ test('A/B counts actual delivery across retries over all four assignments and pa
     evidence: { material_version: version, model_requests: 1, usage: { input_tokens: 3, requests_with_usage: 0,
       requests_with_input: 1 }, tool_calls: [doc('read', '')] } } });
   const items = [first, item(2, 1, [doc('empty', '')]), item(3, 0, [query]), item(4, null)];
-  const right = () => projectReport(items, plan.snapshot, true, version);
+  const right = () => projectReport(items, plan.snapshot, version);
   const report = compareReports(left, right(), 'current');
   assert.deepEqual(right().rows.map(accessLabel), ['已查阅说明', '调用无有效说明', '未调用说明工具', '尚未运行']);
   assert.deepEqual(report.right.descriptions, { assigned: 4, attempted: 3, incomplete: 1, called: 2, read: 1, unknown: 0 });
@@ -91,12 +91,12 @@ test('A/B counts actual delivery across retries over all four assignments and pa
       usage: { requests_with_usage: 1, input_tokens: 5 } };
     if (damage === 'score-instead-of-answer') broken.attempts[1].start.kind = 'score';
     else broken.attempts.splice(damage === 'missing-retry' ? 0 : 1, 1);
-    const [row] = projectReport([broken], plan.snapshot, true, version).rows;
+    const [row] = projectReport([broken], plan.snapshot, version).rows;
     assert.equal(row.cost.input, undefined, damage);
     assert.equal(row.descriptionAccess.unknown, true, damage);
     assert.equal(accessLabel(row), '已查阅说明', damage);
     broken.answer.evidence.tool_calls = [];
-    assert.equal(accessLabel(projectReport([broken], plan.snapshot, true, version).rows[0]), '查阅未知');
+    assert.equal(accessLabel(projectReport([broken], plan.snapshot, version).rows[0]), '查阅未知');
   }
 });
 
@@ -169,6 +169,36 @@ test('A/B compares six planned rows by ID with independent coverage, costs, vers
     assert.equal(compareReports(projected, missing, 'bird').rows[0].reason, '缺少原版 EX');
     assert.equal(compareReports(projected, missing, 'current').paired, 4);
   }
+});
+
+test('batch list reads activity and admissions together and retries unavailable control storage', async t => {
+  const { options, jobs, config, item } = await registered(t);
+  const executionId = new URL(url + item).searchParams.get('executionId');
+  const reports = new BatchReportReader();
+  const read = reports.read.bind(reports);
+  const reader = new EvaluationReader(config, jobs, reports);
+  const list = () => reader.fetch(new Request(url + 'view=batches'));
+  // The host has obtained the parent rows, but the report worker has not read the job counts yet.
+  reports.read = input => {
+    const db = new DatabaseSync(join(options.directory, 'control.sqlite'));
+    try {
+      db.prepare("INSERT INTO jobs(id, batch_id, action, state, input) VALUES (?, ?, 'start', 'running', '{}')")
+        .run(crypto.randomUUID(), executionId);
+      db.prepare("UPDATE batches SET state = 'running' WHERE id = ?").run(executionId);
+    } finally { db.close(); }
+    return read(input);
+  };
+  const { batches: [active] } = await (await list()).json();
+  assert.equal(active.executionJobs, 1);
+  assert.equal(active.hasActiveExecution, true);
+
+  reports.read = input => read({ ...input, list: input.list.map(entry =>
+    ({ ...entry, path: join(options.directory, 'offline', 'batches', entry.id) })) });
+  const failure = await list();
+  assert.equal(failure.status, 503);
+  assert.equal((await failure.json()).code, 'report_unavailable');
+  reports.read = read;
+  assert.equal((await list()).status, 200);
 });
 
 test('a temporary worker rejection returns a safe 503 and does not hide a later data failure', async t => {

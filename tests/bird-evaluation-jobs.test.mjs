@@ -401,7 +401,7 @@ test('P0 a warm catalog rechecks plan availability without losing an earlier com
     const sample = await jobs.sampleConfirm((await jobs.samplePreview(pair)).previewId, randomUUID());
     await settled(jobs, sample.jobId);
     const id = await runStrategy(jobs, sample.batchId);
-    rounds.push({ id: jobs.roundId(sample.batchId), path: join(jobs.batchPath(id), 'batch.json') });
+    rounds.push({ id: jobs.roundId(sample.batchId), executionId: id, path: join(jobs.batchPath(id), 'batch.json') });
   }
   const [earlier, latest] = rounds;
   const catalog = async () => (await get({ view: 'results' })).completed;
@@ -410,6 +410,7 @@ test('P0 a warm catalog rechecks plan availability without losing an earlier com
   const degraded = await catalog();
   assert.equal(degraded.find(row => !row.unavailable).resultId, earlier.id);
   assert.equal(degraded.find(row => row.resultId === latest.id).unavailable, true);
+  assert.equal(degraded.find(row => row.resultId === latest.id).unavailableSource, latest.executionId);
   const read = async () => roundStrategies(await get({ view: 'round-overview', resultId: latest.id }), 'current').A;
   assert.deepEqual((await read()).rows, []);
   await rename(latest.path + '.held', latest.path);
@@ -578,8 +579,10 @@ test('sampled B runs alone, then A uses the same inputs without sharing grades, 
   const running = jobs.executions(batchId)[0];
   assert.equal(running.active_question, ids[0]);
   const activity = async () => (await get({ view: 'batches' })).batches.find(item => item.batchId === batchId);
-  assert.equal((await activity()).controlState, 'frozen');
-  assert.equal((await activity()).hasActiveExecution, true);
+  const active = await activity();
+  assert.equal(active.controlState, 'frozen');
+  assert.equal(active.hasActiveExecution, true);
+  assert.deepEqual(active.regradeCounts, {});
   assert.equal((await overview()).entries[0].batch.controlState, 'running');
   await post({ action: 'pause', ...target, expectedRevision: running.revision });
   assert.equal((await activity()).hasActiveExecution, true);
@@ -591,11 +594,14 @@ test('sampled B runs alone, then A uses the same inputs without sharing grades, 
   const paused = await whole();
   assert.deepEqual([paused.A.missing, paused.B.summary.graded, paused.B.pending, paused.comparison.net], [2, 1, 1, null]);
   assert.equal(paused.batches[0].B.batch.controlState, 'paused');
-  assert.equal((await activity()).hasActiveExecution, false);
+  const pausedBatch = await activity();
+  assert.equal(pausedBatch.hasActiveExecution, false);
+  assert.equal(pausedBatch.executionJobs, active.executionJobs);
   assert.deepEqual(partial.entries.map(({ batch, report }) => [batch.conditions.strategy, batch.controlState,
     batch.executionId, report.summary.graded, report.descriptions.assigned]), [['B', 'paused', first.executionId, 1, 2]]);
   const resumed = await post({ action: 'resume', ...target, expectedRevision: jobs.executions(batchId)[0].revision });
   assert.equal((await settled(jobs, resumed.jobId)).state, 'completed');
+  assert.equal((await activity()).executionJobs, pausedBatch.executionJobs + 1);
   const original = (await whole()).B;
   assert.deepEqual(original.summary.endToEnd, { numerator: 1, denominator: 2 });
   assert.ok(original.rows.every(row => row.executionId === first.executionId && row.batchId === batchId));
@@ -633,8 +639,12 @@ test('sampled B runs alone, then A uses the same inputs without sharing grades, 
   assert.deepEqual((await whole()).comparison, expected);
   assert.equal((await get({ view: 'question', ...target, questionId: 37 })).question.predictedDb, 'db1');
   assert.equal((await get({ view: 'question', batchId, executionId: second, questionId: 37 })).question.predictedDb, 'db0');
+  const beforeRegrade = await activity();
   const regrade = await post({ action: 'regrade', ...target });
   assert.equal((await settled(jobs, regrade.jobId)).state, 'completed');
+  const afterRegrade = await activity();
+  assert.equal(afterRegrade.executionJobs, beforeRegrade.executionJobs);
+  assert.deepEqual(afterRegrade.regradeCounts, { B: { started: 1, settled: 1 } });
   assert.equal((await get({ view: 'regrade', jobId: regrade.jobId })).executionId, first.executionId);
   const scope = { view: 'result-regrade', resultId: current.roundId };
   assert.equal((await get({ ...scope, strategy: 'A' })).rows.length, 0);
@@ -1018,10 +1028,17 @@ test('full fixed directory flags a missing execution plan on cold and warm reads
       assert.equal(data.rounds[0].completedAt, undefined);
       const source = data.completed.find(r => r.resultId === id);
       assert.equal(source?.unavailable, true, phase);
+      assert.equal(source.unavailableSource, id);
       assert.equal(source?.strategy, 'A');
     } finally { await rename(path + '.held', path); }
     assert.ok((await get({ view: 'results' })).rounds[0].completedAt);
   }
+  const parent = join(f.jobs.batchPath(batchId), 'batch.json');
+  await rename(parent, parent + '.held');
+  try {
+    const { completed } = await get({ view: 'results' });
+    assert.equal(completed.find(row => row.resultId === id).unavailableSource, batchId);
+  } finally { await rename(parent + '.held', parent); }
 });
 
 test('fixed B first has no implicit run and concurrent A creation accepts only one writer', async t => {

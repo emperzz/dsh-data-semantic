@@ -1,4 +1,4 @@
-import type { EvaluationBatch, EvaluationBatches, EvaluationExecutions, EvaluationOverview, EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
+import type { EvaluationBatch, EvaluationBatches, EvaluationExecutions, EvaluationOverview, EvaluationResults, EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 
 function unavailable(batch: EvaluationBatch) {
   return batch.availability === 'unavailable' ? [batch.executionId ?? batch.batchId] : [];
@@ -11,6 +11,10 @@ function failedEntries(entries: EvaluationOverview['entries']) {
 export function unavailableSources(view: string, value: unknown) {
   switch (view) {
     case 'batches': return (value as EvaluationBatches).batches.flatMap(unavailable);
+    case 'results': {
+      const { completed, inProgress } = value as EvaluationResults;
+      return [...completed, ...inProgress].flatMap(result => result.unavailableSource ?? []);
+    }
     case 'executions': return (value as EvaluationExecutions).executions.flatMap(unavailable);
     case 'overview': return failedEntries((value as EvaluationOverview).entries);
     case 'round-overview': return (value as EvaluationRoundOverview).batches.flatMap(({ parent, entries }) =>

@@ -164,7 +164,7 @@ docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v1 -f packages/semantic
 
 ### 在工作台浏览 BIRD 批次
 
-从「评测 → 查看结果」进入[整轮或单批结果](docs/bird-evaluation.md#在工作台浏览-bird-批次)，按[分组与逐题证据](docs/bird-evaluation.md#从同题差异定位改善和退化)定位改善与退化。也可[导出静态 Dashboard](docs/bird-evaluation.md#导出工作台批次)。
+从「评测 → 查看结果」进入[整轮或单批结果](docs/bird-evaluation.md#在工作台浏览-bird-批次)，按[分组与逐题证据](docs/bird-evaluation.md#从同题差异定位改善和退化)定位改善与退化。也可用命令行[查询单题或重评批次](docs/bird-evaluation.md#查询单题或重评批次)。
 
 ### 离线重评与备份
 

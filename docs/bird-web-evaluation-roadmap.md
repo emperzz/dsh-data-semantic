@@ -46,7 +46,7 @@ P0、P1、P2、P3 已归档。现行行为见[工作台规格](../openspec/specs
 
 ## 当前基线
 
-- [BIRD 现行规格](../openspec/specs/bird-offline-evaluation/spec.md) 管理离线评分、受限单题、批次记录和续跑、重评与静态报告。DSH 版本、安装、启动和容器验收命令见 [README](../README.md)，离线 CLI 用法见[评测指南](bird-evaluation.md#离线重评)。
-- 三阶段的既有证据依次为[离线评分](../openspec/changes/archive/2026-12-08-add-bird-offline-evaluation/verification.md)、[受限单题](../openspec/changes/archive/2026-12-08-run-single-bird-headless/verification.md)和[跨库两题续跑、重评与 Dashboard](../openspec/changes/archive/2026-12-08-run-bird-batches/verification.md)。批次归档记录了真实数据下两题共用的磁盘规模、模型用量和验收镜像来源。
+- [BIRD 现行规格](../openspec/specs/bird-offline-evaluation/spec.md) 管理离线评分、受限单题、批次记录、续跑与重评。DSH 版本、安装、启动和容器验收命令见 [README](../README.md)，离线 CLI 用法见[评测指南](bird-evaluation.md#离线重评)。
+- 三阶段的既有证据依次为[离线评分](../openspec/changes/archive/2026-12-08-add-bird-offline-evaluation/verification.md)、[受限单题](../openspec/changes/archive/2026-12-08-run-single-bird-headless/verification.md)和[跨库两题续跑与重评](../openspec/changes/archive/2026-12-08-run-bird-batches/verification.md)。批次归档记录了真实数据下两题共用的磁盘规模、模型用量和验收镜像来源。
 - 单题及批次归档后的 [SQL 发布前验证变更](../openspec/changes/archive/2026-12-08-verify-semantic-eval-answers/design.md) 更新了指令和验证要求。实现需以现行规格与代码为准。续跑仍需匹配创建时的运行契约。
-- 普通数据源用于交互式只读查询，继续遵守 [SQLite 数据源规格](../openspec/specs/sqlite-data-source/spec.md)。BIRD 在稳定快照上比较完整结果，遵守 [完整结果 EX 规格](../openspec/specs/bird-offline-evaluation/spec.md#requirement-full-bird-execution-accuracy)。评测页沿用工作台导航和主题，详情参考静态 Dashboard。本功能属现有 BIRD 评测入口延伸。Myceloom 对照验收适用于迁移批次。见[全页交付路线](workbench-visual-roadmap.md)。
+- 普通数据源用于交互式只读查询，继续遵守 [SQLite 数据源规格](../openspec/specs/sqlite-data-source/spec.md)。BIRD 在稳定快照上比较完整结果，遵守 [完整结果 EX 规格](../openspec/specs/bird-offline-evaluation/spec.md#requirement-full-bird-execution-accuracy)。评测页沿用工作台导航和主题。本功能属现有 BIRD 评测入口延伸。Myceloom 对照验收适用于迁移批次。见[全页交付路线](workbench-visual-roadmap.md)。

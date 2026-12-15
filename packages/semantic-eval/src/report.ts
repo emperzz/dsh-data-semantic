@@ -7,7 +7,6 @@ import { descriptionScope } from './telemetry.ts';
 
 type Item = ReturnType<typeof readBatch>['items'][number];
 type Databases = ReturnType<typeof readBatch>['plan']['snapshot'];
-export type Metric = { numerator: number; denominator: number };
 
 type SummaryItem = { state: Item['state']; result?: Pick<NonNullable<Item['result']>, 'ex' | 'selected_db_id' | 'target_db_id'> };
 
@@ -67,7 +66,7 @@ export function publicAttemptCode(value: unknown) {
     ? value : undefined;
 }
 
-export function reportReason(item: Item, publicOnly = false) {
+export function reportReason(item: Item) {
   if (item.result) {
     const { status } = item.result;
     if ((status === 'timeout' || status === 'resource_limit') && 'stage' in item.result) {
@@ -78,21 +77,21 @@ export function reportReason(item: Item, publicOnly = false) {
   }
   const last = item.attempts.findLast(({ end }) => end)?.end;
   if (item.state === 'infrastructure_failure' && last) {
-    const code = publicOnly ? publicAttemptCode(last.code) : last.code;
+    const code = publicAttemptCode(last.code);
     return { status: last.status, key: code ?? last.status,
       label: code ? outcomeLabels[last.status] + ' · ' + (outcomeLabels[code as keyof typeof outcomeLabels] ?? code) : outcomeLabels[last.status] };
   }
   return { status: item.state, key: item.state, label: outcomeLabels[item.state] };
 }
 
-export function predictedDatabase(item: Item, databases: Databases) {
+function predictedDatabase(item: Item, databases: Databases) {
   const picked = item.answer?.scoring_submission;
   if (picked && 'database_id' in picked) return databases.find(({ database_id }) => database_id === picked.database_id)?.db_id ?? undefined;
   const selected = item.result?.selected_db_id;
   return databases.find(({ db_id }) => db_id !== null && db_id === selected)?.db_id ?? undefined;
 }
 
-export function projectReport(items: Item[], databases: Databases, publicOnly = true, materialVersion?: string | null) {
+export function projectReport(items: Item[], databases: Databases, materialVersion?: string | null) {
   const access = materialVersion ? items.map(item => descriptionAccess(item, materialVersion)) : undefined;
   return {
     summary: summarizeBatch(items),
@@ -108,7 +107,7 @@ export function projectReport(items: Item[], databases: Databases, publicOnly = 
       hasEvidence: Boolean(item.question.evidence?.trim()),
       predictedDb: predictedDatabase(item, databases), state: item.state,
       verdict: item.result?.ex === 1 ? 'correct' as const : item.result?.ex === 0 ? 'incorrect' as const : null,
-      reason: reportReason(item, publicOnly), ex: item.result?.ex ?? null,
+      reason: reportReason(item), ex: item.result?.ex ?? null,
       ...(item.result && item.result.scorer_version !== scorer.version && { unknownScorer: true }),
       birdEx: item.result?.scorer_version === scorer.version && (item.result.bird_ex === 0 || item.result.bird_ex === 1)
         ? item.result.bird_ex : null,
@@ -133,7 +132,6 @@ export function projectEvidence(evidence: Record<string, unknown> | undefined) {
       cacheApplicable: numberField(cache_creation_input_tokens) !== undefined || numberField(cache_read_input_tokens) !== undefined,
       requestsWithUsage: numberField(requests_with_usage), requests: numberField(evidence?.model_requests),
     },
-    tools: Array.isArray(evidence?.tool_calls) ? evidence.tool_calls.filter(isRecord) : [],
   };
 }
 

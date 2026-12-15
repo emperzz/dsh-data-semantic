@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { strategies, strategyIds, usesQuestionEvidence, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { EvaluationRoundOverview, PlanConfirmation, PlanPreview, PlanRow, RoundPlan } from '../../semantic-plugin/src/evaluation-api.ts';
-import { EvaluationError, evaluationRequest, jobStates, states } from './evaluation-controls.tsx';
+import { activeJob, EvaluationError, evaluationRequest, jobStates, states } from './evaluation-controls.tsx';
 import { requestId, roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
 import type { roundStrategies } from './evaluation-strategies.ts';
 
@@ -15,7 +15,6 @@ const stateNames = { ...states, preparing: '准备中', prepare_failed: '准备�
 const optional = (row: PlanRow) => row.action === 'resume' || row.action === 'retry';
 const actionable = (row: PlanRow) => row.action !== 'blocked' && row.action !== 'skip';
 const selected = (row: PlanRow, ids: string[]) => actionable(row) && (!optional(row) || ids.includes(row.executionId!));
-const activeJob = (item: RoundPlan['items'][number]) => item.state === 'running' || item.state === 'queued';
 
 function pendingPlan(storage: string, roundId: string) {
   try {

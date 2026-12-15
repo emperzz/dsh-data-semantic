@@ -69,10 +69,16 @@ export type EvaluationResultRegrade = {
   strategy?: Strategy;
   summary: EvaluationRegrade['summary']; rows: (EvaluationRegrade['rows'][number] & { batchId: string; executionId: string; jobId: string })[];
 };
-export type EvaluationBatches = { configured: boolean; batches: EvaluationBatch[]; observedAt: string };
+export type EvaluationBatches = {
+  configured: boolean; observedAt: string;
+  batches: (EvaluationBatch & {
+    executionJobs: number;
+    regradeCounts: Partial<Record<Strategy, { started: number; settled: number }>>;
+  })[];
+};
 export type EvaluationResult = {
   resultId: string; strategy?: Strategy; datasetLabel: string; modelLabel: string; total: number; graded: number;
-  batchIds: string[]; assigned?: number; unstarted?: boolean; completedAt?: string; unavailable?: boolean; message?: string;
+  batchIds: string[]; assigned?: number; unstarted?: boolean; completedAt?: string; unavailable?: boolean; unavailableSource?: string; message?: string;
 };
 export type EvaluationRoundOption = {
   resultId: string; datasetLabel: string; modelLabel: string; total: number;

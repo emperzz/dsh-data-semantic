@@ -2,14 +2,12 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isBatch, regradeBatch } from './batch.ts';
 import { loadDataset, readText } from './bird.ts';
-import { exportDashboard } from './dashboard.ts';
 import { discoverDatabases, regradeRun, scoreRun, showResult, writeJson } from './run.ts';
 
 const options = {
   prepare: ['dataset', 'out'],
   databases: ['db-root'],
   score: ['dataset', 'db-root', 'predictions', 'run'],
-  'batch-dashboard': ['run', 'out'],
   show: ['run', 'question-id'],
   regrade: ['from', 'run'],
 } as const;
@@ -43,9 +41,6 @@ async function main(command: string | undefined, args: string[]) {
       result = await scoreRun(run, { ...discovery, questions }, predictions);
       break;
     }
-    case 'batch-dashboard':
-      result = exportDashboard(required('run'), required('out'));
-      break;
     case 'show': {
       const run = required('run');
       const id = required('question-id');
