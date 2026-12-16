@@ -88,7 +88,7 @@ test('locked DSH follows one maintenance request through a published orders impo
         fields = [candidate];
       }],
       ['preflight-fields', 'validate_knowledge_candidate', { include_candidate: true, entries:
-        fieldDrafts.slice(1).map(field => ({ key: field.name, kind: 'field', operation: 'create', field })) }, (result) => {
+        fieldDrafts.slice(1, -1).map(field => ({ key: field.name, kind: 'field', operation: 'create', field })) }, (result) => {
         fields.push(...toolJson(result).items.map(({ ok, candidate, document }) => {
           assert.equal(ok, true);
           assert.equal(document.id, candidate.id);
@@ -97,6 +97,7 @@ test('locked DSH follows one maintenance request through a published orders impo
         }));
         assert.deepEqual(store.list('field'), []);
         assert.deepEqual(store.listWorkbenchChanges(), []);
+        fields.push({ ...fieldDrafts.at(-1), id: '@note' });
         asset = { id: assetId, database: 'sales', table_name: 'orders', kind: 'table',
           source_system: 'sqlite', grain: '一个订单标识下的一行', grain_columns: [['order_id', 'line_no']],
           columns: fields.map(({ id, name }, index) => ({ name, data_type: index === 1 ? 'INTEGER' : 'TEXT', field_id: id })) };
@@ -105,6 +106,10 @@ test('locked DSH follows one maintenance request through a published orders impo
         const check = toolJson(result);
         assert.ok(check.ok, JSON.stringify(check.diagnostics));
         candidate = check.candidate;
+        const noteId = candidate.fields.at(-1).id;
+        assert.match(noteId, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u);
+        fields.at(-1).id = noteId;
+        asset.columns.at(-1).field_id = noteId;
         assert.deepEqual(candidate, { asset, fields, metrics: [] });
         assert.deepEqual(store.list('field'), []);
         assert.deepEqual(store.listWorkbenchChanges(), []);

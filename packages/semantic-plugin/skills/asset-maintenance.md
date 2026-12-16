@@ -17,9 +17,9 @@ description: 已明确表、列与业务语义后，选择资产创建、联合�
 按预检诊断纠正参数，勿创建测试字段或单独提交来探路。相同错误纠正一次仍失败时，报告阻塞，不为取 ID 拆包。
 
 - 引用全已发布且定义相符，预检完整资产后 submit_asset_creation。
-- 至少一个新字段与表一起登记时，先取成员 ID，再整包预检。不要仿照已有编号自编 ID。新成员在单项或 entries 预检时省略 id，设 include_candidate 为 true，取回带 ID 的 candidate，批次按 key 对应。包内指标逐级取 ID 见 semantic-metric-modeling。已有等价待审则报告原变更 ID 并等待，不能重新打包。
+- 至少一个新字段与表一起登记时，直接整包预检。新成员已有正式 ID 就沿用，未取号时可用包内唯一的 @短名，两种写法可以混用。例如字段 id 为 @status，列的 field_id 也填 @status。已发布对象只引用原 ID。已有等价待审则报告原变更 ID 并等待，不能重新打包。
 - 用 validate_knowledge_candidate 直接传完整 asset、非空 fields、metrics（无新指标传 []）和 include_candidate=true。不要带 kind、operation 或 entries。fields、metrics 只放由资产直接或间接用到的新定义，每个都带 id。逐一核对列、指标输入和父指标的引用，已发布对象只引用原 ID。
-- 整包 ok=true 并核实 warnings 后，将 candidate 的 asset、fields、metrics 原样传 submit_asset_import，另附理由和可用证据。提交会重新校验。按 proposal-tools 回查整包，不拆开提交。
+- 依据 local_ids 对照诊断或相似提示中的正式 ID 与短名。整包 ok=true 并核实 warnings 后，将本目标最近通过的 candidate 的 asset、fields、metrics 原样传 submit_asset_import，另附理由和可用证据。提交只用正式 ID。引用报错先逐字比对原候选，纠正抄写错误时保留原口径。定义或绑定有变则重新整包预检，短名会重新取号。按 proposal-tools 回查整包，不拆开提交。
 - 已授权且只缺新指标时先走指标提案，确认发布后再预检、创建资产。不能传空 fields 凑包。
 
 ### 已有资产

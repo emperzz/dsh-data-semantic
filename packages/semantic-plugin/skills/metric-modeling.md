@@ -20,7 +20,7 @@ description: 解释、核对或维护指标时加载。区分度量字段、结�
 
 ## 派生查重与提交
 
-- 联合建档按依赖顺序取 ID，先取计算字段、原子指标的 ID，再填入上层指标。如果独立预检只报同包新对象未发布，逐项核对 relatedId，沿用回执 document.id 和原定义参加整包预检。只有整包通过后才按 asset-maintenance 一起提交。
+- 联合建档直接整包预检。同包新字段和新指标可用正式 ID 或包内唯一的 @短名，计算、父指标、筛选、窗口和公式中沿用对应标识。已发布对象只用正式 ID。按 asset-maintenance 提交预检返回的正式候选。纠正 ID 时不要改动去重键、筛选或其他口径。
 - 仅来源已发布、可解析的派生草稿调用 match_metric。draft 只含 parent_metric_ids 和可选 where，编辑另传顶层 editing_id 排除自身与下游。条件或来源改变后重查。原子与复合用定义和依赖逐项比较。
 - ready 时核对 effective 与 identical，同字段同类型 IN 按集合比较，换序不能另建。业务一致复用原 ID。parents 仅表示可证明的上级，逐项核对 inherited 和 binding 中剩余条件。只有安全绑定、有效范围等价且用户确认才调整父级。无 binding、无命中或 unresolved 不推定等价或不等价，不强行改写。
 - 沿每条引用检查缺失、自引和间接循环。待审依赖不能用于独立提交。只在用户明确要求维护且有实质差异时按 proposal-tools 预检和提交。独立创建用 submit_metric_proposal，operation 为 create，metric 包含 name、type 和对应结构。预检设 include_candidate 为 true，提交时把返回的 candidate 原样放入 metric，沿用其中的 id。更新用 update、metric_id 和不含身份字段的顶层 proposal，切换类型时清理互斥项。无需用户编写 ID、引用或 YAML。

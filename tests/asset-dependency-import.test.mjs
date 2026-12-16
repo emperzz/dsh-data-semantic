@@ -67,6 +67,90 @@ function importTools(store) {
   };
 }
 
+test("joint preflight resolves typed local IDs without rewriting literal values or submission inputs", async t => {
+  const { root, store, request, metric } = setup(t);
+  const { validate, submit } = importTools(store);
+  const derived = metricExample("derived-order-count");
+  const ratio = metricExample("composite-order-rate");
+  const rank = metricExample("window-ranking");
+  metric.id = "@count";
+  metric.calculation.expression.operands[0].field_id = "@order";
+  derived.id = "@paid";
+  derived.parent_metric_ids = ["@count"];
+  derived.where.conditions[0].field_id = "@shop";
+  derived.where.conditions[0].value.literal = "@order";
+  ratio.id = "@ratio";
+  ratio.formula.left.metric_id = "@paid";
+  ratio.formula.right.metric_id = "@count";
+  rank.id = "@rank";
+  rank.calculation.window.partition_by = ["@shop"];
+  rank.calculation.window.order_by.field_id = "@order";
+  const { asset } = request([ratio, rank]);
+  asset.columns[0].field_id = "@order";
+  asset.columns[2].field_id = "@shop";
+  const input = { asset, fields: [{ ...fresh, id: "@order", aliases: ["@shop"] },
+    { ...another, id: "@shop", description: "@count" }], metrics: [ratio, rank, derived, metric] };
+  const original = structuredClone(input);
+  const check = await validate({ ...input, include_candidate: true });
+  assert.ok(check.ok, JSON.stringify(check.diagnostics));
+  const { candidate } = check;
+  assert.equal(check.local_ids, undefined);
+  const [order, shop] = candidate.fields;
+  const [rate, window, paid, count] = candidate.metrics;
+  assert.deepEqual(candidate.asset.columns.map(c => c.field_id ?? c.metric_id), [order.id, existing.id, shop.id, rate.id, window.id]);
+  assert.deepEqual(order.aliases, ["@shop"]);
+  assert.equal(shop.description, "@count");
+  assert.equal(paid.where.conditions[0].value.literal, "@order");
+  assert.equal(paid.where.conditions[0].field_id, shop.id);
+  assert.deepEqual(paid.parent_metric_ids, [count.id]);
+  assert.equal(count.calculation.expression.operands[0].field_id, order.id);
+  assert.equal(rate.formula.left.metric_id, paid.id);
+  assert.equal(rate.formula.right.metric_id, count.id);
+  assert.equal(window.calculation.window.order_by.field_id, order.id);
+  assert.deepEqual(window.calculation.window.partition_by, [shop.id]);
+  assert.deepEqual(input, original);
+  const next = await validate({ ...input, include_candidate: true });
+  assert.notEqual(next.candidate.fields[0].id, order.id);
+  await assert.rejects(submit(input), /\/fields|\/asset/u);
+  assert.deepEqual(store.list("change"), []);
+  const receipt = await submit(candidate);
+  const { record } = store.getAssetImport(receipt.id);
+  assert.deepEqual(candidateFor(record), candidate);
+  await assert.rejects(submit(candidate), /ASSET_CREATION_PENDING/u);
+  assert.equal(store.list("change").length, 1);
+  assert.equal(store.reviewAssetImport(receipt.id, "approve", review).status, "applied");
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+test("local IDs cannot mask duplicate, missing, wrong-type or cyclic references", async t => {
+  const { store, request, metric } = setup(t);
+  const { validate } = importTools(store);
+  metric.id = "@m";
+  const { asset, fields, metrics } = request([metric]);
+  const pack = { asset, fields, metrics };
+  const duplicate = await validate({ ...pack, metrics: [metric, { ...metric, name: "Other" }] });
+  assert.equal(duplicate.diagnostics[0].code, "DUPLICATE_LOCAL_ID");
+  assert.equal(duplicate.diagnostics[0].path, "/metrics/1/id");
+  const sameLabel = await validate({ ...pack, fields: [{ ...fresh, id: "@m" }, another] });
+  assert.equal(sameLabel.diagnostics[0].code, "DUPLICATE_LOCAL_ID");
+  const invalid = await validate({ ...pack, metrics: [{ ...metric, id: "@bad name" }] });
+  assert.equal(invalid.diagnostics[0].code, "INVALID_LOCAL_ID");
+  const wrong = structuredClone(pack);
+  wrong.asset.columns[0].field_id = "@m";
+  const first = { ...metricExample("derived-order-count"), id: "@m", parent_metric_ids: ["@other"] };
+  const missing = await validate({ ...wrong, metrics: [first] });
+  assert.deepEqual(missing.diagnostics.map(d => [d.code, d.path]), [
+    ["INVALID_LOCAL_REFERENCE", "/asset/columns/0/field_id"],
+    ["INVALID_LOCAL_REFERENCE", "/metrics/0/parent_metric_ids/0"],
+  ]);
+  const cycle = await validate({ ...pack, metrics: [first, { ...first, name: "Tier", id: "@other", parent_metric_ids: ["@m"] }] });
+  assert.ok(cycle.diagnostics.some(item => item.code === "METRIC_DEPENDENCY_CYCLE"));
+  assert.equal((await validate({ kind: "metric", operation: "create", metric })).ok, false);
+  const batch = await validate({ entries: [{ key: "outside", kind: "field", operation: "create", field: { ...fresh, id: "@order" } }] });
+  assert.equal(batch.items[0].ok, false);
+  assert.deepEqual(store.list("change"), []);
+});
+
 test("joint preflight resolves a chain in input order and rechecks live dependencies on submission", async t => {
   const { store, root, metric, request } = setup(t);
   const { validate, submit } = importTools(store);
@@ -179,7 +263,18 @@ test("joint preflight separates similar members from pending duplicates and neve
   assert.ok(conflict.diagnostics.some(item => item.path === "/fields/1/id" && item.relatedId === pending.document.id &&
     item.message.includes(pending.id)));
   assert.equal(conflict.warnings[0].candidateId, fresh.id);
+  const local = structuredClone(input);
+  local.asset.columns[0].field_id = local.fields[0].id = "@order";
+  local.asset.columns[2].field_id = local.fields[1].id = "@shop";
+  const failed = await validate({ ...local, include_candidate: true });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.local_ids["@order"], failed.warnings[0].candidateId);
+  assert.deepEqual(Object.keys(failed.local_ids), ["@order"]);
+  assert.equal(failed.diagnostics[0].relatedId, pending.document.id);
   store.reviewKnowledgeProposal("field", pending.id, review, "rejected");
+  const notice = await validate(local);
+  assert.equal(notice.ok, true);
+  assert.equal(notice.local_ids["@order"], notice.warnings[0].candidateId);
   const check = await validate(input);
   assert.ok(check.ok);
   assert.equal(check.warnings[0].code, "POSSIBLE_DUPLICATE");

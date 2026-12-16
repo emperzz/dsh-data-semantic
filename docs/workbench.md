@@ -107,10 +107,12 @@ ORDER BY rows_per_status DESC
 | 查待审与待结算 | `list_pending_changes`、`get_knowledge_change` | 默认只查待审。传 `status=open` 同查待结算，或用 `applying` 单查待结算。按 `kind` 和 `document_id` 可找到联合包，查看 `matched_documents`。若 `truncated` 为真，用原条件将 `next_cursor` 传给 `cursor` 续查，游标失效从首页重查。 |
 | 准备候选 | `get_knowledge_schema`、`validate_knowledge_candidate` | 只传 `kind` 看概要。加 `path`（如 `/columns/0`）查局部约束，或用 `view=example` 看示例、`view=full` 取原完整契约。单项和独立批次预检新字段、领域卡和指标可省略 `id`。设 `include_candidate: true` 取回带 ID 的完整候选。`entries` 各项只能引用已发布对象。 |
 | 创建资产 | `submit_asset_creation` | 提交完整 `asset`，引用的字段或指标已登记。 |
-| 联合建档 | `validate_knowledge_candidate`、`submit_asset_import` | 预检直接传新资产 `asset`、至少一个新字段 `fields`、新指标 `metrics`（无则 `[]`），不带 `kind`、`operation` 或 `entries`。新成员必须带 ID，已有对象只引用。用 `include_candidate: true` 取回整包。按路径修正错误，复核相似提示。通过后沿用包内三项并附理由和可用证据提交。预检不预留 ID，提交时重新核对。 |
+| 联合建档 | `validate_knowledge_candidate`、`submit_asset_import` | 预检直接传新资产 `asset`、至少一个新字段 `fields`、新指标 `metrics`（无则 `[]`），不带 `kind`、`operation` 或 `entries`。包内新成员可混用正式 ID 和 `@短名`，已发布对象只引用正式 ID。用 `include_candidate: true` 取回完整候选。 |
 | 更新资产 | `submit_asset_update`、`withdraw_asset_update` | 用 `asset_id` 和 `proposal` 或 `column_patch` 提交。原会话可撤回待审更新，或用 `replaces` 和稳定的 `request_id` 提交替代。 |
 | 字段、指标、领域卡 | `submit_field_proposal`、`submit_metric_proposal`、`submit_domain_proposal` | `create` 传 `field`、`metric` 或 `domain`，直接创建时省略 `id` 由宿主分配。别名用字符串数组。`update` 传对应的 `*_id` 与 `proposal`。 |
 | 批量提交独立变更 | `submit_proposal_batch` | 每项都要带理由，创建项须带对象 ID。用成功项的 `changeId` 回查。同一会话原样重试时沿用 `batch_key` 和各项 `key`。修正内容后用新批次键只提交剩余项。 |
+
+联合预检时，例如把新字段的 `id` 写成 `@status`，绑定它的列或指标条件也写 `"field_id": "@status"`。`@` 后可用 1–64 个字母、数字、下划线、点或短横线，区分大小写，字段和指标之间也不能重名。按路径修正错误，遇到 `local_ids` 时用它核对诊断和相似提示中的正式 ID。短名只在当次预检生效，重新预检会重新分配。提交时原样使用本目标通过预检的 `candidate` 中的 `asset`、`fields`、`metrics` 和正式 ID。
 
 提交时说明理由 `rationale`，按实际来源附上 `evidence`。普通更新的 `proposal` 只写有变化的顶层维度，数组整体替换，`null` 移除可选维度。新增列、删除列或调整列顺序时给完整 `proposal.columns`。
 

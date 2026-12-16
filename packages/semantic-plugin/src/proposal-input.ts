@@ -28,6 +28,50 @@ export function importCandidate(asset: JsonObject, fields: JsonObject[], metrics
   return { asset, fields: fields.map(normalizeAliases), metrics: metrics.map(normalizeAliases) };
 }
 
+// Expand only typed binding slots, leaving descriptions and filter literals untouched.
+export function preflightImport(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[]) {
+  const pack = structuredClone(importCandidate(asset, fields, metrics));
+  const labels = new Map<string, { kind: string; id: string }>();
+  const diagnostics: { code: string; path: string; message: string }[] = [];
+  for (const kind of ['field', 'metric'] as const) {
+    for (const [i, member] of pack[`${kind}s`].entries()) {
+      const label = member.id;
+      if (typeof label !== 'string' || !label.startsWith('@')) continue;
+      const path = `/${kind}s/${i}/id`;
+      if (!/^@[\p{L}\p{N}_.-]{1,64}$/u.test(label)) {
+        diagnostics.push({ code: 'INVALID_LOCAL_ID', path, message: '请在 @ 后使用 1–64 个字母、数字、点、下划线或短横线。' });
+      } else if (labels.has(label)) {
+        diagnostics.push({ code: 'DUPLICATE_LOCAL_ID', path, message: `包内临时标识 ${label} 重复。` });
+      } else {
+        const id = generateUlid(Date.now());
+        labels.set(label, { kind, id });
+        pack[`${kind}s`][i] = { ...member, id };
+      }
+    }
+  }
+  function resolve(value: unknown, kind: string, path: string) {
+    if (typeof value !== 'string' || !value.startsWith('@')) return value;
+    const ref = labels.get(value);
+    if (ref?.kind === kind) return ref.id;
+    diagnostics.push({ code: 'INVALID_LOCAL_REFERENCE', path, message: `未在本包声明 ${kind} 临时标识 ${value}。` });
+    return value;
+  }
+  function bind(node: unknown, path: string) {
+    if (Array.isArray(node)) return node.forEach((item, i) => bind(item, `${path}/${i}`));
+    if (!isPlainObject(node)) return;
+    for (const [key, value] of Object.entries(node)) {
+      const at = path + '/' + key;
+      if (key === 'field_id' || key === 'metric_id') node[key] = resolve(value, key === 'field_id' ? 'field' : 'metric', at);
+      else if ((key === 'parent_metric_ids' || key === 'partition_by') && Array.isArray(value)) {
+        node[key] = value.map((id, i) => resolve(id, key === 'partition_by' ? 'field' : 'metric', `${at}/${i}`));
+      } else bind(value, at);
+    }
+  }
+  bind(pack.asset.columns, '/asset/columns');
+  bind(pack.metrics, '/metrics');
+  return { pack, labels, diagnostics };
+}
+
 // Only the outer aliases of a new definition have this alternate spelling.
 // References, conditions, evidence and update patches retain their exact shapes.
 export function normalizeAliases(document: JsonObject): JsonObject {

@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
-import { importCandidate, importFields, importMetrics, newDefinition, prepareEntry } from './proposal-input.ts';
+import { preflightImport, importFields, importMetrics, newDefinition, prepareEntry } from './proposal-input.ts';
 import { columnPatchParameter } from './proposal-tool-parameters.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
@@ -73,6 +73,17 @@ type Preflight = ReturnType<KnowledgeStore['validateKnowledgeProposalCandidate' 
 
 function preflightReceipt({ diagnostics, ...result }: Preflight) {
   return { ...result, diagnostics: diagnostics.map(diagnostic) };
+}
+
+function importReceipt(store: KnowledgeStore, { pack, labels, diagnostics }: ReturnType<typeof preflightImport>, include?: boolean) {
+  if (diagnostics.length) return { ok: false, diagnostics };
+  const result = preflightReceipt(store.validateAssetImportCandidate(pack, include));
+  if (!labels.size || (result.ok && !result.warnings?.length)) return result;
+  // A warning can refer to a generated ID even when no candidate was returned.
+  const ids = new Set(result.diagnostics.map(item => item.relatedId));
+  for (const item of result.warnings ?? []) ids.add(item.candidateId);
+  const matches = [...labels].filter(([, ref]) => ids.has(ref.id));
+  return matches.length ? { ...result, local_ids: Object.fromEntries(matches.map(([key, ref]) => [key, ref.id])) } : result;
 }
 
 export function metricMatchReceipt(store: KnowledgeStore, draft: unknown, editingId?: string) {
@@ -150,7 +161,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`, { compact: true }),
     readTool('validate_knowledge_candidate', '预检知识候选',
-      'Read-only. Choose one: single kind + operation, 1–50 independent entries (published references only), or a joint import with just asset + fields + metrics (internal references allowed). Single/entries: create under the kind name, omit new field, domain or metric id for document.id. Update with target ID and proposal or column_patch. Set include_candidate for the full result. Add rationale and evidence only on submission.',
+      'Read-only. Choose a single kind + operation, 1–50 independent entries (published references only), or a joint import with asset + fields + metrics. Joint preflight accepts real IDs and unique @labels for new members. Reference the same label, e.g. field id @status and column field_id @status. Use include_candidate=true and submit the returned real IDs. Single/entries: create under the kind name, omit new field, domain or metric id for document.id. Update with target ID and proposal or column_patch. Add rationale and evidence only on submission.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
@@ -171,7 +182,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
             throw new ToolArgsError(['Use asset, fields and metrics without single arguments or entries']);
           }
           if (!asset || !fields || !metrics) throw new ToolArgsError(['Joint imports require asset, fields and metrics (use [] for no metrics)']);
-          return preflightReceipt(store.validateAssetImportCandidate(importCandidate(asset, fields, metrics), include_candidate));
+          return importReceipt(store, preflightImport(asset, fields, metrics), include_candidate);
         }
         if (entries === undefined) {
           return preflightReceipt(store.validateKnowledgeProposalCandidate(prepareEntry(single, newDefinition), include_candidate));

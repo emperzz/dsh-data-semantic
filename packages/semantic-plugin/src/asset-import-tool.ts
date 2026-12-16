@@ -7,7 +7,7 @@ import { proposalBatchLabels } from './review-api.ts';
 export function assetImportTool(store: KnowledgeStore) {
   return defineTool({
     name: 'submit_asset_import',
-    description: 'Submit one new asset with its new fields and optional new metrics. Reuse asset, fields and metrics from a successful joint validate_knowledge_candidate check. Add rationale and available evidence. References are rechecked. For all existing bindings use submit_asset_creation.',
+    description: 'Submit one new asset with its new fields and optional new metrics. Reuse asset, fields and metrics from the successful joint preflight candidate with real IDs, never @labels. Add rationale and available evidence. References are rechecked. For all existing bindings use submit_asset_creation.',
     parameters: {
       asset: { type: 'object', required: true, additionalProperties: true,
         description: 'Complete asset definition with columns bound through field_id or metric_id.' },
