@@ -39,6 +39,7 @@ import type { KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import type { FieldQuery } from "./knowledge-discovery.ts";
+import type { OpenChangeQuery } from "./open-changes.ts";
 import { CatalogCore } from "./store-core.ts";
 import { AssetCreationStore } from "./store-asset-creation.ts";
 import { MetricProposalStore } from "./store-metric-proposal.ts";
@@ -164,7 +165,7 @@ export class KnowledgeStore {
     return this.#queries.getKnowledgeSchema(kind);
   }
 
-  listPendingChanges(options?: { kind?: ChangeDocumentType; documentId?: string; limit?: number }) {
+  listPendingChanges(options?: OpenChangeQuery) {
     return this.#queries.listPendingChanges(options);
   }
 

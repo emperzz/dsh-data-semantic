@@ -56,7 +56,7 @@ ORDER BY rows_per_status DESC
 
 > 请帮我维护 orders 表的语义知识
 
-默认的「单表语义维护」技能会引导助手核对来源、已发布知识和待审提案。遇到多个库都有同名表时，补充目标库即可。检查回复是否逐列说明依据、未知项和变更状态。该技能的业务 ID 是 `semantic-maintenance`，原生调用名是 `semantic-semantic-maintenance`，已有自定义技能 `maintenance` 仍使用 `semantic-maintenance`。
+默认的「单表语义维护」技能会引导助手核对来源、已发布知识、待审提案和待结算变更。遇到多个库都有同名表时，补充目标库即可。检查回复是否逐列说明依据、未知项和变更状态。该技能的业务 ID 是 `semantic-maintenance`，原生调用名是 `semantic-semantic-maintenance`，已有自定义技能 `maintenance` 仍使用 `semantic-maintenance`。
 
 「技能」页可新建、编辑、预览或停用 Markdown 指引。保存后在会话输入框键入 `/` 可选择已启用的技能。内置的数据探查和字段建模指引可帮助核对来源与字段含义。即使两个表都有 `status`，也要区分订单支付状态和物流状态。
 
@@ -94,8 +94,8 @@ ORDER BY rows_per_status DESC
 | 任务 | 工具 | 关键输入或结果 |
 | --- | --- | --- |
 | 找库、看结构、查数据 | `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` | 将发现的 `id` 作为 `database_id`。查询另传 `sql`，可设 `max_rows` 为 1 至 500。 |
-| 查已发布知识 | `search_knowledge`、`get_knowledge`、`resolve_knowledge_fields` | 先检索，再按 ID 取完整定义。解析字段时核对命中原因。 |
-| 查待审和结果 | `list_pending_changes`、`get_knowledge_change` | 用变更 ID 核实实际状态。 |
+| 查当前知识 | `search_knowledge`、`get_knowledge`、`resolve_knowledge_fields`、`match_metric` | 出现 `applying_changes` 时按变更 ID 核对。即使文件完整，也要由所有者[继续原记录](#审阅与恢复)。 |
+| 查待审与待结算 | `list_pending_changes`、`get_knowledge_change` | 默认只查待审。传 `status=open` 同查待结算，或用 `applying` 单查待结算。按 `kind` 和 `document_id` 可找到联合包，查看 `matched_documents`。若 `truncated` 为真，用原条件将 `next_cursor` 传给 `cursor` 续查，游标失效从首页重查。 |
 | 准备候选 | `get_knowledge_schema`、`validate_knowledge_candidate` | 读取契约与示例，再检查候选及目录引用。 |
 | 创建资产 | `submit_asset_creation` | 提交完整 `asset`，引用的字段或指标已登记。 |
 | 联合建档 | `submit_asset_import` | 新资产与至少一个新字段一起提交，可附新指标。没有新指标时传 `metrics: []`。 |

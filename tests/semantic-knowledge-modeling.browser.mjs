@@ -83,7 +83,7 @@ test('Semantic reads policy files through native Office and checks published dom
           /Section 3\. Sales and support exclude test channels from valid orders\./u)],
         ['search_knowledge', { kind: 'domain', query: domain.title }, (result) => assert.equal(json(result).matches[0].id, historical.id)],
         ['get_knowledge', { kind: 'domain', id: historical.id }, (result) => assert.deepEqual(json(result).document, historical)],
-        ['list_pending_changes', { kind: 'domain' }, (result) => assert.deepEqual(json(result).changes, [])],
+        ['list_pending_changes', { kind: 'domain', status: 'open' }, (result) => assert.deepEqual(json(result).changes, [])],
         ['get_knowledge_schema', { kind: 'domain' }, (result) => assert.match(text(result), /1\.0/u)],
         skill('proposal-tools', /get_knowledge_change/u), ...propose('domain', '核对两份商城规则', evidence),
         ['validate_knowledge_candidate', { kind: 'domain', operation: 'create', domain }, (result) => {
@@ -98,7 +98,7 @@ test('Semantic reads policy files through native Office and checks published dom
         ['search_knowledge', { kind: 'metric', query: '订单数' }, (result) => assert.equal(json(result).matches[0].id, orders.id)],
         ['get_knowledge', { kind: 'metric', id: orders.id }, (result) => assert.deepEqual(json(result).document, orders)],
         ['get_knowledge', { kind: 'field', id: payment }, (result) => assert.equal(json(result).document.name, 'payment_status')],
-        ['list_pending_changes', { kind: 'metric' }, (result) => assert.deepEqual(json(result).changes, [])],
+        ['list_pending_changes', { kind: 'metric', status: 'open' }, (result) => assert.deepEqual(json(result).changes, [])],
         ['match_metric', { draft: scope }, (result) => {
           assert.equal(json(result).status, 'ready');
           assert.deepEqual(json(result).identical, []);

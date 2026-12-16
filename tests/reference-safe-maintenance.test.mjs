@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
@@ -156,11 +156,15 @@ function interrupt(root, input, boundary) {
 for (const boundary of ["before-remove", "after-remove"]) {
   test(`delete resumes ${boundary} with the first reason and actor`, (t) => {
     const { root, store } = catalog(t);
-    seedDocument(root, "field", field);
+    store.editKnowledgeObject({ id: generateUlid(Date.now()), kind: "field", documentId: field.id, after: field, by: "owner" });
     const subject = { kind: "field", documentId: field.id };
     const { id, revision } = store.previewMaintenance(subject);
     interrupt(root, { ...subject, id, revision, reason: "Duplicate entry", by: "first-owner" }, boundary);
     assert.equal(store.getMaintenance(id).status, "applying");
+    const { changes } = store.listPendingChanges({ ...subject, status: "open" });
+    assert.deepEqual(changes.map(({ id, operation }) => [id, operation]), [[id, "delete"]]);
+    assert.deepEqual(store.getKnowledgeChange(id).change.apply.before, field);
+    if (boundary === "before-remove") assert.equal(store.getPublishedKnowledge("field", field.id).applying_changes[0].id, id);
     assert.throws(() => store.applyMaintenance({ ...subject, id, revision, reason: "Different decision", by: "owner" }),
       /MAINTENANCE_ID_CONFLICT|请求 ID/u);
     const applied = store.resumeMaintenance(id);
@@ -176,7 +180,7 @@ for (const boundary of ["before-target", "after-target", "before-settlement"]) {
   test(`rename resumes ${boundary} and preserves the .yml extension`, (t) => {
     const { root, store } = catalog(t);
     seedDocument(root, "field", field);
-    seedDocument(root, "asset", asset);
+    store.createAsset({ id: generateUlid(Date.now()), after: asset, by: "owner" });
     const folder = join(root, "assets");
     const original = readdirSync(folder)[0];
     renameSync(join(folder, original), join(folder, original.replace(/\.yaml$/u, ".yml")));
@@ -184,12 +188,52 @@ for (const boundary of ["before-target", "after-target", "before-settlement"]) {
     const { id, revision } = store.previewMaintenance(request);
     interrupt(root, { ...request, id, revision, by: "owner" }, boundary);
     assert.equal(store.getMaintenance(id).status, "applying");
+    for (const documentId of [asset.id, "analytics.archived_orders"]) {
+      const { changes: [change], total } = store.listPendingChanges({ kind: "asset", documentId, status: "open" });
+      assert.equal(total, 1);
+      assert.equal(change.id, id);
+      assert.deepEqual(change.matched_documents, [{ type: "asset", id: documentId }]);
+      if (store.get("asset", documentId)) assert.equal(store.getPublishedKnowledge("asset", documentId).applying_changes[0].id, id);
+    }
+    assert.deepEqual(store.getKnowledgeChange(id).diagnostics.map(({ code }) => code), ["CHANGE_NOT_SETTLED"]);
     assert.equal(store.resumeMaintenance(id).document.id, "analytics.archived_orders");
     assert.deepEqual(store.list("asset").map(({ id: assetId }) => assetId), ["analytics.archived_orders"]);
     assert.deepEqual(readdirSync(folder).map((name) => name.slice(-4)), [".yml"]);
     assert.equal(validateCatalog(root).ok, true);
   });
 }
+
+test("an interrupted rename never masks unrelated broken history or changes strict validation", (t) => {
+  const { root, store } = catalog(t);
+  seedDocument(root, "field", field);
+  seedDocument(root, "asset", asset);
+  const other = { ...field, id: "01K00000000000000000000002", name: "unrelated" };
+  store.editKnowledgeObject({ id: generateUlid(Date.now()), kind: "field", documentId: other.id, after: other, by: "owner" });
+  const request = { kind: "asset", documentId: asset.id, target: { database: "analytics", tableName: "archive" } };
+  const { id, revision } = store.previewMaintenance(request);
+  interrupt(root, { ...request, id, revision, by: "owner" }, "before-target");
+  assert.equal(store.listPendingChanges({ status: "open" }).total, 1);
+  assert.ok(validateCatalog(root).diagnostics.some(issue => issue.code === "CHANGE_UNKNOWN_DOCUMENT"));
+  unlinkSync(join(root, "fields", other.id + ".yaml"));
+  assert.throws(() => store.listPendingChanges({ status: "open" }), error =>
+    error.diagnostics.some(issue => issue.code === "CHANGE_UNKNOWN_DOCUMENT" && issue.relatedId === other.id));
+});
+
+test("unsettled removal does not excuse an approval dated after the deletion", (t) => {
+  const { root, store } = catalog(t);
+  const proposal = store.submitKnowledgeProposal({ kind: "field", operation: "create", document: field,
+    proposer: "assistant", rationale: "Order key", dshSessionId: "original" });
+  const approval = store.reviewKnowledgeProposal("field", proposal.id, { by: "owner" }, "approved");
+  const request = { kind: "field", documentId: field.id };
+  const { id, revision } = store.previewMaintenance(request);
+  interrupt(root, { ...request, id, revision, reason: "Retire field", by: "owner" }, "after-remove");
+  const at = new Date(Date.parse(store.getMaintenance(id).created_at) + 1000).toISOString();
+  writeFileSync(join(root, "changes", approval.id + ".yaml"), JSON.stringify({
+    ...approval, apply: { ...approval.apply, at }, review: { ...approval.review, at },
+  }));
+  assert.throws(() => store.listPendingChanges({ status: "open" }), error =>
+    error.diagnostics.some(issue => issue.code === "CHANGE_UNKNOWN_DOCUMENT" && issue.relatedId === field.id));
+});
 
 test("resume refuses a byte-identical replacement target with different file identity", (t) => {
   const { root, store } = catalog(t);

@@ -4,6 +4,8 @@ description: 判断表中哪些列能复用已有知识，比较字段定义、�
 ---
 ## 逐列核对业务含义
 
+维护前先用 list_pending_changes 传 status=open、kind=field 查字段和联合包，已知 ID 可加 document_id。若 truncated，按 next_cursor 续查或缩小范围。用 get_knowledge_change 回查原 ID。遇到 applying 或 applying_changes 按 proposal-tools 核对实际落盘情况，报待结算，请所有者从「变更」继续原记录，不重提或用于新绑定。
+
 只要求维护某个逻辑字段时，本轮范围仅限该字段。即使发现资产缺列，也只在答复中提示，不预检或提交资产绑定。用户给了业务材料时按已启用目录用 source-library 查证。仅凭状态样本建档时用 text，不填写 enum_values，不能推断封闭值域。
 
 - 先核对源表粒度与取值分布。用 search_knowledge 按表名找资产、按术语和别名找字段及领域规则，用 get_knowledge 按类型和稳定 ID 读相关定义，核对真实来源、列映射与适用场景。

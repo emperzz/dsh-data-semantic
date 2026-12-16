@@ -4,6 +4,8 @@ description: 已明确表、列与业务语义后，选择资产创建、联合�
 ---
 ## 根据现状选择一条资产路径
 
+目标明确后先用 list_pending_changes 传 status=open 查资产及依赖，按 kind、document_id 核对联合包成员。若 truncated，按 next_cursor 续查或缩小范围。按 ID 用 get_knowledge_change 回查。遇到 applying 或 applying_changes 按 proposal-tools 核对落盘情况，报待结算，请所有者从「变更」继续原记录，不重提或报发布。
+
 多库同名且无法从明确引用或用户指定的库唯一定位时先澄清，不能按列名猜库。先用 get_knowledge_schema 查契约。核对同源资产、待审意图与每列依据。完整资产包含所有物理列，每列只绑定 field_id 或 metric_id 之一。计算输入属于指标定义。grain_columns 是二维数组，每个内层数组是一组有依据的完整粒度列，如 [["tenant_id","device_id"]]，表内特例写在本表。只有样本而无码表或声明约束的状态列用保守文本定义，列举观测值时说明范围。没有可信绑定时先处理可独立工作，勿丢列或造引用。
 
 创建和更新均仅在明确要求维护指标时才新建指标，按启用目录加载 semantic-metric-modeling。单表任务缺少必需指标时说明阻塞，不能擅自补建。

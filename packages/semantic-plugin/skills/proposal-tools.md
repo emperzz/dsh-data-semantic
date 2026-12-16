@@ -4,7 +4,11 @@ description: 准备提交知识提案、处理部分失败或核对发布时加�
 ---
 ## 预检、提交与回查
 
-只处理用户指定的对象。仅维护字段就止于字段回查，不延伸到资产。依赖待审或预检失败时，不得试投依赖它的提案。
+只处理用户指定的对象。仅维护字段就止于字段回查，不延伸到资产。依赖待审、待结算或预检失败时，不得试投依赖它的提案。
+
+开始先用 list_pending_changes 传 status=open 查待审和待结算。按 kind、document_id 查目标和依赖，没有 ID 就按类型查，联合包看 matched_documents。truncated 为 true 则按原筛选把 next_cursor 传给 cursor，或缩小范围重查。游标失效从首页重查。未查完、只查默认待审、读取失败或搜索为空都不能证明没有相关记录。按 id 用 get_knowledge_change 查原记录，保留原会话归属。
+
+遇到 applying 或 applying_changes 时，用 get_knowledge 逐项核对现状与已保存快照。联合包以 fields_after、metrics_after 为准，不计已移除草稿。报告原 ID、待结算、实际已写入或缺失的对象、冲突及无法确认项。请所有者从「语义工作台 → 变更」按原决定继续。文件完整仍不能判定发布，不重提、撤销、批准或自行恢复。
 
 预检和提交都要看 warnings。POSSIBLE_DUPLICATE 仅提示文本相似。按 relatedId 用 get_knowledge 查已发布定义，有 changeId 则用 get_knowledge_change 查原变更和实际成员。对照来源、粒度、计算、引用、数字和例外，业务相同就复用，已有定义需修正就更新，确有区别才新建并说明依据。相似度不能证明业务等价，保留 match_metric 的口径核对。遇到 DUPLICATE_KNOWLEDGE 或 *_UPDATE_NO_CHANGE 时停止重复提交，不换 ID 或请求键重试，不把关联的原变更当成本次受理结果。
 

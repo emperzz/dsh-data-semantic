@@ -19,6 +19,40 @@ function match(store, draft, editingId) {
   return store.matchMetricDraft({ parent_metric_ids, ...(where && { where }) }, editingId);
 }
 
+test("metric matching flags unsettled identical, broader and directly selected metrics", (t) => {
+  const { root, store } = fixture(t, [atomic, urban]);
+  const change = store.editKnowledgeObject({ kind: "metric", id: id(40), documentId: branded.id, after: branded, by: "owner" });
+  writeFileSync(join(root, "changes", change.id + ".yaml"), JSON.stringify({ ...change, status: "applying" }));
+  const hint = [{ id: change.id, status: "applying", matched_documents: [change.document] }];
+  assert.deepEqual(match(store, branded).applying_changes, hint);
+  assert.deepEqual(match(store, derived(20, "", [atomic], group(...branded.where.conditions, ...urban.where.conditions))).applying_changes, hint);
+  assert.deepEqual(match(store, combined).applying_changes, hint);
+  assert.equal(match(store, urban).applying_changes, undefined);
+  store.resumeKnowledgeEdit("metric", change.id);
+  assert.equal(match(store, branded).applying_changes, undefined);
+});
+
+test("metric matching checks fields inherited from parent filters and the atomic calculation", (t) => {
+  const { root, store } = fixture(t, [atomic, branded, urban]);
+  const filter = store.editKnowledgeObject({ kind: "field", id: id(41), documentId: brand.id,
+    before: brand, after: { ...brand, description: "Brand code" }, by: "owner" });
+  const markApplying = change => writeFileSync(join(root, "changes", change.id + ".yaml"),
+    JSON.stringify({ ...change, status: "applying" }));
+  markApplying(filter);
+  const inherited = match(store, combined);
+  assert.equal(inherited.status, "ready");
+  assert.deepEqual(inherited.applying_changes, [{ id: filter.id, status: "applying", matched_documents: [filter.document] }]);
+  store.resumeKnowledgeEdit("field", filter.id);
+  const counter = { ...atomic, calculation: { type: "aggregate", expression: { function_id: "count", operands: [{ field_id: city.id }] } } };
+  store.editKnowledgeObject({ kind: "metric", id: id(42), documentId: atomic.id, before: atomic, after: counter, by: "owner" });
+  const operand = store.editKnowledgeObject({ kind: "field", id: id(43), documentId: city.id,
+    before: city, after: { ...city, description: "City code" }, by: "owner" });
+  markApplying(operand);
+  const local = match(store, branded);
+  assert.equal(local.status, "ready");
+  assert.deepEqual(local.applying_changes, [{ id: operand.id, status: "applying", matched_documents: [operand.document] }]);
+});
+
 test("discovery and publishing agree on equivalence across names, parent order and local conditions", (t) => {
   const otherRoot = { ...atomic, id: id(15), name: "另一原子来源" };
   const other = derived(16, "另一来源的星河成交量", [otherRoot], branded.where);

@@ -10,11 +10,11 @@ import { isCanonicalIdFileName } from "../fs/file-names.ts";
 import { findHistoryDeletion, resolveDocumentId, type RenameEdge } from "./rename-chain.ts";
 import type { ChangeDocumentType, ChangeRecord } from "./types.ts";
 
-export function validHistoryEdges(entries: CatalogEntry[]): RenameEdge[] {
+export function validHistoryEdges(entries: CatalogEntry[], status: "applied" | "applying" = "applied"): RenameEdge[] {
   return entries.flatMap(({ document, schemaValid, fileName }) => {
     const record = document as unknown as ChangeRecord;
     if (!schemaValid || !isMaintenanceRecord(record) || record.operation !== "update" ||
-        record.status !== "applied" || !isCanonicalIdFileName(fileName, record.id) ||
+        record.status !== status || !isCanonicalIdFileName(fileName, record.id) ||
         !maintenanceSnapshotMatches(record) ||
         record.maintenance.target_file !== maintenanceTargetFile(record.apply.after, record.maintenance.source_file)) return [];
     return [{ type: record.document.type, from: String(record.apply.before.id), to: record.document.id,
@@ -22,10 +22,11 @@ export function validHistoryEdges(entries: CatalogEntry[]): RenameEdge[] {
   });
 }
 
-export function validHistoryDeletions(entries: CatalogEntry[], bundle: SchemaBundle) {
+export function validHistoryDeletions(entries: CatalogEntry[], bundle: SchemaBundle, discovery = false) {
   return entries.flatMap(({ document, schemaValid, fileName }) => {
     const record = document as unknown as ChangeRecord;
-    return schemaValid && record.operation === "delete" && record.status === "applied" &&
+    return schemaValid && record.operation === "delete" &&
+      (record.status === "applied" || (discovery && record.status === "applying" && isMaintenanceRecord(record))) &&
       isValidDeletionRecord(record, fileName, bundle) &&
       (!isMaintenanceRecord(record) || maintenanceSnapshotMatches(record)) ? [record] : [];
   }).sort((left, right) =>
@@ -36,6 +37,7 @@ export function checkChangeCatalog(
   entries: CatalogEntry[],
   bundle: SchemaBundle,
   targetIds: Record<ChangeDocumentType, ReadonlySet<string>>,
+  discovery = false,
 ): CatalogRuleDiagnostic[] {
   const diagnostics: CatalogRuleDiagnostic[] = [];
   const byId = buildEntryIndex(entries, (entry) => entry.id);
@@ -43,7 +45,10 @@ export function checkChangeCatalog(
     entry, record: entry.document as unknown as ChangeRecord,
   }));
   const renameEdges = validHistoryEdges(entries);
-  const deletions = validHistoryDeletions(entries, bundle);
+  // Only a read-only change query may see a rename/delete between file operations.
+  // Strict catalog validation and write projections require the actual targets.
+  const deletions = validHistoryDeletions(entries, bundle, discovery);
+  const moving = discovery ? validHistoryEdges(entries, "applying") : [];
 
   for (const entry of entries) {
     const duplicate = findDuplicateEntry(byId, entry.id, entry.fileName);
@@ -63,7 +68,12 @@ export function checkChangeCatalog(
         const currentId = resolveRenames
           ? resolveDocumentId(renameEdges, type, id, referencedAt, recordId)
           : id;
-        return targetIds[type].has(currentId);
+        if (targetIds[type].has(currentId)) return true;
+        if (discovery && isMaintenanceRecord(record) && record.operation === "update" && record.status === "applying") {
+          return targetIds[type].has(String(record.apply.before.id));
+        }
+        return moving.length > 0 && record.status !== "pending" && record.status !== "applying" &&
+          targetIds[type].has(resolveDocumentId(moving, type, currentId, record.apply?.at ?? referencedAt, recordId));
       },
       validateSnapshot: (type, document) => documentSnapshotErrors(type, bundle, document),
     });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
@@ -95,8 +95,86 @@ test('all dependencies published, create once and inspect pending by target, rej
   assert.deepEqual(applied.apply.after, asset);
   assert.ok(validateCatalog(root).ok);
   const file = join(root, 'changes', id + '.yml');
+  const list = () => run('list_pending_changes', { status: 'open' });
+  const get = () => run('get_knowledge', { kind: 'asset', id: asset_id });
   writeFileSync(file, JSON.stringify(applied));
   await assert.rejects(detail(), /DUPLICATE_ID/u);
+  await assert.rejects(list(), /DUPLICATE_ID/u);
+  await assert.rejects(get(), /DUPLICATE_ID/u);
   writeFileSync(file, 'invalid: [');
   await assert.rejects(detail(), /YAML/u);
+  await assert.rejects(list(), /YAML/u);
+  await assert.rejects(get(), /YAML/u);
+  renameSync(join(root, 'changes'), join(root, 'saved'));
+  writeFileSync(join(root, 'changes'), 'broken directory');
+  await assert.rejects(list(), /STORAGE_DIRECTORY/u);
+  await assert.rejects(get(), /STORAGE_DIRECTORY/u);
+});
+
+test('open changes page filtered records once, with stable ties, explicit totals and stale cursor errors', async (t) => {
+  const { home } = await hostFixture(t);
+  const root = join(home, 'pages');
+  const store = new KnowledgeStore(root);
+  const run = toolsFor(store);
+  const list = (args) => run('list_pending_changes', args);
+  const sample = store.submitKnowledgeProposal({ kind: 'field', operation: 'create', document: entries[0].field,
+    rationale, dshSessionId: 'first', proposer: 'assistant' });
+  const file = (id) => join(root, 'changes', id + '.yaml');
+  const put = (record) => writeFileSync(file(record.id), JSON.stringify(record));
+  const rows = Array.from({ length: 54 }, (_, index) => {
+    const id = '01K'.padEnd(23, '0') + String(index).padStart(3, '0');
+    return { ...sample, id, document: { type: 'field', id }, proposal: { ...sample.proposal, id, name: 'field_' + index },
+      created_at: '2024-01-01T00:00:00.000Z' };
+  });
+  for (const row of rows) put(row);
+  const args = { kind: 'field' };
+  const first = await list(args);
+  assert.deepEqual(first, await list({ ...args, status: 'pending', limit: 20 }));
+  assert.equal(first.total, 55);
+  assert.equal(first.changes.length, 20);
+  assert.equal(first.truncated, true);
+  assert.ok(first.next_cursor);
+  const second = await list({ ...args, limit: 50, cursor: first.next_cursor });
+  assert.equal(second.total, 55);
+  assert.equal(second.truncated, false);
+  assert.equal(second.next_cursor, null);
+  assert.deepEqual([...first.changes, ...second.changes].map(({ id }) => id), [sample.id, ...rows.map(({ id }) => id)]);
+  const last = rows.at(-1);
+  const filtered = await list({ document_id: last.document.id, status: 'open', limit: 1 });
+  assert.deepEqual(filtered.changes.map(({ id }) => id), [last.id]);
+  assert.equal(filtered.total, 1);
+  assert.equal(filtered.truncated, false);
+  const page = await list({ ...args, status: 'open', limit: 50 });
+  const cursor = page.next_cursor;
+  assert.equal(page.changes.length, 50);
+  const resume = () => list({ ...args, status: 'open', cursor });
+  for (const change of [{ kind: 'domain' }, { status: 'pending' }, { document_id: last.id },
+    { cursor: '' }, { cursor: 20 }, { cursor: '1' }, { cursor: cursor + 'x' }, { cursor: cursor.replace(/^\d+/u, '2') }]) {
+    await assert.rejects(list({ ...args, status: 'open', cursor, ...change }), /cursor/u);
+  }
+  for (const limit of [0, 51, 2.5]) await assert.rejects(list({ limit }), /limit/u);
+  await assert.rejects(list({ status: 'applied' }), /status/u);
+  put({ ...last, rationale: 'Changed outside the workbench' });
+  await assert.rejects(resume(), /cursor/u);
+  unlinkSync(file(last.id));
+  await assert.rejects(resume(), /cursor/u);
+  const reduced = await list({ ...args, status: 'open' });
+  put(last);
+  await assert.rejects(list({ ...args, status: 'open', cursor: reduced.next_cursor }), /cursor/u);
+  const domain = { schema_version: '1.0', id: sample.id, status: 'active', title: 'Rule', summary: 'Rule summary', body: 'Details' };
+  store.submitKnowledgeProposal({ kind: 'domain', operation: 'create', document: domain,
+    rationale, dshSessionId: 'other', proposer: 'assistant' });
+  assert.equal((await resume()).changes.length, 5);
+  put({ ...last, status: 'applying', review: { outcome: 'approved', at: last.created_at, by: 'owner' },
+    apply: { at: last.created_at, after: last.proposal } });
+  await assert.rejects(resume(), /cursor/u);
+  assert.equal((await list(args)).total, 54);
+  const mixed = await list({ ...args, status: 'open', limit: 50 });
+  assert.equal(mixed.total, 55);
+  assert.equal(mixed.truncated, true);
+  assert.ok(mixed.changes.every(change => change.status === 'pending'));
+  const tail = await list({ ...args, status: 'open', cursor: mixed.next_cursor });
+  assert.equal(tail.changes.at(-1).status, 'applying');
+  assert.equal(tail.changes.at(-1).id, last.id);
+  assert.deepEqual((await list({ status: 'applying' })).changes.map(({ id }) => id), [last.id]);
 });

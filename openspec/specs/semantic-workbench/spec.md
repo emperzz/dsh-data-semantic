@@ -57,7 +57,7 @@
 
 ### Requirement: Semantic 原生身份和能力边界
 
-全页 profile SHALL 注册名为 Semantic 的 semantic 预设。固定身份 SHALL 指导自主构建和持续维护知识库，说明 Asset、Field、Metric、Domain、Change 分工，先查已发布和待审内容，跨表即使 exact 也核实语义，以数据验证、区分证据和推断、保留未知，按依赖推进可独立工作。普通问答不主动提交，受管写入经领域工具并复核待审、待结算或已发布结果。
+全页 profile SHALL 注册名为 Semantic 的 semantic 预设。固定身份 SHALL 指导自主构建和持续维护知识库，说明 Asset、Field、Metric、Domain、Change 分工，维护前先查已发布内容和开放变更（待审与待结算），发现待结算时按原变更核实，不重复提交，跨表即使 exact 也核实语义，以数据验证、区分证据和推断、保留未知，按依赖推进可独立工作。普通问答不主动提交，受管写入经领域工具并复核待审、待结算或已发布结果。
 
 #### Scenario: 首次问答
 

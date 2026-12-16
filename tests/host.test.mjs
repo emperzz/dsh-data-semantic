@@ -304,7 +304,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
     assert.equal((await run('search_knowledge', { kind, query })).matches[0].id, document.id);
     assert.deepEqual((await run('get_knowledge', { kind, id: document.id })).document, document);
   }
-  assert.equal(changeScans(), 0, 'published search and lookup do not read history');
+  assert.equal(changeScans(), 8, 'one change scan per published search or lookup');
   assert.equal((await run('search_knowledge', { kind: 'asset', query: '采购订单' })).matches[0].id, discoveryAsset.id);
   const table = 'x'.repeat(513);
   const longAsset = { ...discoveryAsset, id: `analytics.${table}`, table_name: table, display_name: 'Long object',
@@ -312,18 +312,22 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   seedDocument(catalogRoot, 'asset', longAsset);
   assert.equal((await run('search_knowledge', { kind: 'asset', query: longAsset.id })).matches[0].id, longAsset.id);
   assert.deepEqual((await run('get_knowledge', { kind: 'asset', id: longAsset.id })).document, longAsset);
+  const beforeSearch = changeScans();
   const { matches } = await run('search_knowledge', { kind: 'asset', query: '订单编号' });
+  assert.equal(changeScans() - beforeSearch, 1);
   assert.deepEqual(matches.map(({ id, bindings }) => [id, bindings[0].column]), [
     [discoveryAsset.id, 'physical_order_key'], [second.id, 'return_order_key'],
   ]);
   assert.deepEqual((await run('search_knowledge', { kind: 'field', query: 'pending_field' })).matches, []);
   assert.equal((await run('search_knowledge', { kind: 'asset', query: '订单编号', limit: 1 })).matches.length, 1);
   await assert.rejects(run('search_knowledge', { kind: 'asset', query: '', limit: 51 }), /limit/u);
+  const beforeBatch = changeScans();
   const { items } = await run('resolve_knowledge_fields', { queries: [
     { key: 'normalized', query: '  ＬＯＯＫＵＰ  ' }, { key: 'duplicate', query: 'shared' },
     { key: 'missing', query: 'absent' }, { key: 'physical', query: 'return_order_key' },
     { key: 'limited', query: 'shared', limit: 1 },
   ] });
+  assert.equal(changeScans() - beforeBatch, 1);
   assert.deepEqual(items.map(({ key, status }) => [key, status]), [
     ['normalized', 'exact'], ['duplicate', 'candidates'], ['missing', 'no_match'], ['physical', 'exact'], ['limited', 'candidates'],
   ]);

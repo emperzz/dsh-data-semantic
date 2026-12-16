@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { KnowledgeStore, KnowledgeStorageError, validateCatalog } from "dsh-sema
 import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
 import { stringify } from "yaml";
 import { seedDocument } from "./support/seed-document.mjs";
+import { interruptAssetApproval } from "./support/interrupt-asset-approval.mjs";
 import { isAssetCreation } from "../packages/semantic-core/src/changes/asset-creation.ts";
 
 const field = {
@@ -58,31 +59,7 @@ function recordPath(root, { id }) {
   return join(root, "changes", id + ".yaml");
 }
 
-function interruptApproval(root, id, stage) {
-  const script = `
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    import { KnowledgeStore } from "dsh-semantic-core";
-    const [root, id, stage, review] = process.argv.slice(1);
-    const link = fs.linkSync;
-    fs.linkSync = (source, target) => {
-      if (stage === "before-asset") process.exit(42);
-      return link(source, target);
-    };
-    const rename = fs.renameSync;
-    let replacements = 0;
-    fs.renameSync = (source, target) => {
-      if (stage === "before-settlement" && ++replacements === 2) process.exit(42);
-      return rename(source, target);
-    };
-    syncBuiltinESMExports();
-    new KnowledgeStore(root).approveAssetCreation(id, JSON.parse(review));
-  `;
-  const result = spawnSync(process.execPath,
-    ["--input-type=module", "-e", script, root, id, stage, JSON.stringify(review)],
-    { cwd: repoRoot, encoding: "utf8" });
-  assert.equal(result.status, 42, result.stderr);
-}
+const interruptApproval = (root, id, stage) => interruptAssetApproval(root, id, stage, review);
 
 test("refuses to recover an automatic creation without its authorizing policy", (t) => {
   const { root, store } = catalog(t);
@@ -95,6 +72,7 @@ test("refuses to recover an automatic creation without its authorizing policy", 
   assert.equal(store.get("asset", pending.document.id), undefined);
   assert.deepEqual(store.getAssetCreation(pending.id), oldIntent);
   assert.throws(() => store.getKnowledgeChange(pending.id), diagnostic("ASSET_CREATION_RECOVERY_CONFLICT"));
+  assert.throws(() => store.listPendingChanges({ status: "open" }), diagnostic("ASSET_CREATION_RECOVERY_CONFLICT"));
   const damaged = { ...oldIntent, review: { ...oldIntent.review, automatic: false },
     apply: { ...oldIntent.apply, after: { ...pending.proposal, columns: [] } } };
   writeFileSync(recordPath(root, pending), stringify(damaged));
@@ -267,7 +245,7 @@ test("approval rechecks available references and conflicting targets against the
 for (const stage of ["before-asset", "before-settlement"]) {
   test(`continues an interrupted approval at ${stage} using the first review`, async (t) => {
     const { root, store } = catalog(t);
-    const draft = store.submitAssetCreation(proposal());
+    const draft = store.submitAssetCreation({ ...proposal(), dshSessionId: "original" });
     interruptApproval(root, draft.id, stage);
     const reopened = new KnowledgeStore(root);
     const applying = reopened.getAssetCreation(draft.id);
@@ -275,18 +253,47 @@ for (const stage of ["before-asset", "before-settlement"]) {
     assert.deepEqual(applying.apply.after, asset());
     const tools = new Map(knowledgeDiscoveryTools(reopened).map((tool) => [tool.name, tool]));
     const exec = { agent: { session: { id: "check" } }, signal: AbortSignal.timeout(5000) };
-    const detail = await tools.get("get_knowledge_change").execute({ id: draft.id }, exec);
+    const run = (name, args) => tools.get(name).execute(args, exec);
+    const files = () => readdirSync(root, { recursive: true, withFileTypes: true }).map(entry => [
+      entry.parentPath, entry.name, entry.isFile() && readFileSync(join(entry.parentPath, entry.name)),
+    ]);
+    const before = files();
+    const target = { kind: "asset", document_id: asset().id };
+    const find = () => run("list_pending_changes", { ...target, status: "open" });
+    const search = () => run("search_knowledge", { kind: "asset", query: asset().id });
+    const get = () => run("get_knowledge", { kind: "asset", id: asset().id });
+    const alreadyPublished = stage === "before-settlement";
+    const result = await search();
+    assert.deepEqual(result.matches.map(({ id }) => id), alreadyPublished ? [asset().id] : []);
+    if (alreadyPublished) assert.deepEqual((await get()).document, asset());
+    else await assert.rejects(get(), /KNOWLEDGE_NOT_FOUND/u);
+    assert.deepEqual((await run("list_pending_changes", {})).changes, []);
+    const hint = [{ id: draft.id, status: "applying", matched_documents: [draft.document] }];
+    if (alreadyPublished) {
+      assert.deepEqual(result.applying_changes, hint);
+      assert.deepEqual((await get()).applying_changes, hint);
+    }
+    const open = await find();
+    assert.equal(open.total, 1);
+    assert.deepEqual(open, await run("list_pending_changes", { ...target, status: "applying" }));
+    const [found] = open.changes;
+    assert.equal(found.id, draft.id);
+    assert.equal(found.status, "applying");
+    assert.equal(found.dsh_session_id, "original");
+    const detail = await run("get_knowledge_change", { id: found.id });
     assert.deepEqual(detail.change, applying);
     assert.deepEqual(detail.candidate, asset());
     assert.ok(detail.diagnostics.some(({ code }) => code === "CHANGE_NOT_SETTLED"));
-    assert.deepEqual(await tools.get("list_pending_changes").execute({}, exec), { changes: [] });
-    const alreadyPublished = stage === "before-settlement";
+    assert.deepEqual(await find(), open);
+    assert.deepEqual(files(), before);
     assert.deepEqual(reopened.get("asset", asset().id), alreadyPublished ? asset() : undefined);
     assert.ok(validateCatalog(root).diagnostics.some(({ code }) => code === "CHANGE_NOT_SETTLED"));
     const path = assetPath(root);
     const bytes = alreadyPublished ? readFileSync(path) : undefined;
     assert.throws(() => reopened.approveAssetCreation(draft.id, review), diagnostic("CATALOG_BUSY"));
     rmdirSync(join(root, ".write-lock"));
+    assert.throws(() => reopened.submitAssetCreation({ ...proposal(), dshSessionId: "check" }), diagnostic("ASSET_CREATION_PENDING"));
+    assert.deepEqual(reopened.listWorkbenchChanges(), [applying]);
     assert.throws(() => reopened.createAsset({ id: "01K00000000000000000000005", after: asset("other"), by: "owner" }),
       diagnostic("CHANGE_NOT_SETTLED"));
     assert.throws(() => reopened.rejectAssetCreation(draft.id, review), diagnostic("ASSET_CREATION_REVIEW_CONFLICT"));
@@ -294,6 +301,9 @@ for (const stage of ["before-asset", "before-settlement"]) {
     assert.deepEqual(applied, { ...applying, status: "applied" });
     assert.deepEqual(reopened.list("asset"), [asset()]);
     assert.deepEqual(reopened.listWorkbenchChanges().filter(isAssetCreation), [applied]);
+    assert.deepEqual(await find(), { changes: [], total: 0, truncated: false, next_cursor: null });
+    assert.deepEqual(await get(), { kind: "asset", id: asset().id, document: asset() });
+    assert.equal((await search()).applying_changes, undefined);
     if (bytes) assert.deepEqual(readFileSync(path), bytes);
     assert.equal(validateCatalog(root).ok, true);
   });

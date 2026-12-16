@@ -6,7 +6,7 @@ description: 解释、核对或维护指标时加载。区分度量字段、结�
 
 只读取检索、明确引用或已读定义中出现的依赖 ID，不枚举或猜测已有 ID。新建候选的 ID 由助手另行准备。
 
-1. 用 search_knowledge 分别检索业务名、别名、来源资产、逻辑字段和相关规则，get_knowledge 读定义与绑定，沿来源和公式逐层读到原子。list_pending_changes 同查指标和资产联合包，get_knowledge_change 查相近意图。已有等价待审就报原 ID。截断或读取失败先缩小范围复核。
+1. 先用 list_pending_changes 传 status=open 查指标、联合包及依赖，若 truncated，按 next_cursor 续查或缩小范围。用 get_knowledge_change 按 ID 回查相近意图。已有等价待审就报原 ID。遇到 applying 或 applying_changes 按 proposal-tools 核对实际落盘情况，报待结算，请所有者从「变更」继续原记录，不重提或用于新绑定。用 search_knowledge 分别检索业务名、别名、来源资产、逻辑字段和相关规则，get_knowledge 读定义与绑定，沿来源和公式逐层读到原子。
 2. 原始读数、金额是 Field。只有已证实的计算结果列才绑定 metric_id，不能见到数值列就建指标。按目录选用来源库、数据探查和字段建模。核实来源表、一行含义、统计对象和去重键、聚合、空值、单位、时间字段、窗口和筛选发生顺序。列名、少量样本或文本键不同都不能证明业务规则。
 3. 例如同一设备一天多条读数，count_rows 统计行，count_distinct 按已确认的设备逻辑键去重。不能用行数描述设备数。按业务实体筛选还需确认多行状态不一致时的归属。若依据不足或现有契约无法表达关键规则，说明缺口，先处理独立项。
 

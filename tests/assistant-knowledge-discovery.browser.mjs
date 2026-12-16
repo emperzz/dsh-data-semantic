@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
+import { interruptAssetApproval } from './support/interrupt-asset-approval.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
-test('locked DSH discovers, preflights and submits knowledge in the same native session', { timeout: 150_000 }, async (t) => {
+test('locked DSH discovers and submits knowledge, then a new Semantic session finds an interrupted approval', { timeout: 150_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'catalog');
   const store = new KnowledgeStore(catalogRoot);
@@ -36,6 +37,10 @@ test('locked DSH discovers, preflights and submits knowledge in the same native 
     'preflight-fixed': ['validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset: candidate, include_candidate: true }],
     'submit-fixed': ['submit_asset_creation', { asset: candidate, rationale: '复用已登记订单编号' }],
     'list-pending': ['list_pending_changes', pending],
+    'find-open': ['list_pending_changes', { ...pending, status: 'open' }],
+    'read-interrupted': ['get_knowledge', { kind: 'asset', id: candidate.id }],
+    'find-settled': ['list_pending_changes', { ...pending, status: 'open' }],
+    'read-settled': ['get_knowledge', { kind: 'asset', id: candidate.id }],
   };
   const args = Object.fromEntries(Object.entries(calls).map(([key, [, value]]) => [key, value]));
   const model = await proposalModel(t, args, (key) => calls[key]?.[0]);
@@ -73,10 +78,11 @@ test('locked DSH discovers, preflights and submits knowledge in the same native 
         const visible = page.getByText(proof).last();
         await visible.waitFor();
         if (evidenceDir) {
-          await visible.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+          await visible.evaluate((element) => element.scrollIntoView({ block: 'start' }));
           await page.screenshot({ path: join(evidenceDir, evidence), animations: 'disabled' });
         }
       }
+      return block;
     }
 
     await send('search-published', /physical_order_key/u, 'dsh-search.png');
@@ -112,6 +118,51 @@ test('locked DSH discovers, preflights and submits knowledge in the same native 
     await composer.waitFor();
     assert.equal(await readSession(), session);
     if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'dsh-narrow-session.png'), animations: 'disabled' });
+
+    // The original session submitted the proposal. The new session only knows the asset ID.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    interruptAssetApproval(catalogRoot, change.id, 'before-settlement', { by: 'first-owner' });
+    const auditPath = join(catalogRoot, 'changes', change.id + '.yaml');
+    const audit = await readFile(auditPath);
+    await changes.getByRole('button', { name: '刷新', exact: true }).click();
+    await detail.getByText('批准待结算', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '新建 Semantic', exact: true }).last().click();
+    await page.waitForFunction((old) => {
+      const id = JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId;
+      return id && id !== old;
+    }, session);
+    await page.getByRole('button', { name: 'Semantic', exact: true }).last().waitFor();
+    const nextSession = await readSession();
+    turn = 0;
+    const json = ({ content }) => {
+      const text = typeof content === 'string' ? content : content.map(({ text }) => text).join('\n');
+      return JSON.parse(text.slice(text.indexOf('{')));
+    };
+    const open = json(await send('find-open', /待结算/u));
+    assert.equal(open.total, 1);
+    assert.equal(open.truncated, false);
+    const [found] = open.changes;
+    assert.equal(found.status, 'applying');
+    assert.equal(found.dsh_session_id, session);
+    assert.equal(found.id, change.id);
+    calls['read-original'] = ['get_knowledge_change'];
+    args['read-original'] = { id: found.id };
+    const detailReceipt = json(await send('read-original', /CHANGE_NOT_SETTLED/u));
+    const actual = json(await send('read-interrupted', new RegExp('待结算变更 ' + found.id, 'u'), 'dsh-applying.png'));
+    assert.equal(actual.applying_changes[0].id, found.id);
+    assert.deepEqual(actual.document, detailReceipt.change.apply.after);
+    assert.deepEqual(await readFile(auditPath), audit);
+    assert.deepEqual(store.listWorkbenchChanges(), [detailReceipt.change]);
+    // Only the fixture owner clears the interrupted child process's empty lock and resumes in the workbench.
+    await rmdir(join(catalogRoot, '.write-lock'));
+    await detail.getByRole('button', { name: '继续批准', exact: true }).click();
+    await detail.getByRole('button', { name: '确认批准', exact: true }).click();
+    await detail.getByText('已批准', { exact: true }).waitFor();
+    assert.deepEqual(store.getAssetCreation(found.id), { ...detailReceipt.change, status: 'applied' });
+    assert.equal(json(await send('find-settled', /共 0 条/u)).total, 0);
+    assert.deepEqual(json(await send('read-settled', /physical_order_key/u)), { kind: 'asset', id: candidate.id, document: candidate });
+    assert.equal(await readSession(), nextSession);
+    assert.deepEqual(model.errors, []);
   } finally {
     await browser.close();
   }

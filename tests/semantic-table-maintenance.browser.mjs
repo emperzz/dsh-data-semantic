@@ -67,7 +67,7 @@ test('locked DSH follows one maintenance request through a published orders impo
       ['search', 'search_knowledge', { kind: 'asset', query: 'orders' }, (result) => {
         assert.deepEqual(toolJson(result).matches, []);
       }],
-      ['pending', 'list_pending_changes', { kind: 'asset', document_id: assetId }, (result) => {
+      ['open', 'list_pending_changes', { kind: 'asset', document_id: assetId, status: 'open' }, (result) => {
         assert.deepEqual(toolJson(result).changes, []);
       }],
       ['resolve-fields', 'resolve_knowledge_fields', { queries: ['order_id', 'line_no', 'status', 'note'].map((name) =>

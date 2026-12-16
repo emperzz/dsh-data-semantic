@@ -149,7 +149,7 @@ export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, {
     field: new Set(fields.byId.keys()),
     domain: new Set(domains.byId.keys()),
     metric: metrics.indexedIds,
-  }));
+  }, discovery === "change"));
 
   return result();
 }

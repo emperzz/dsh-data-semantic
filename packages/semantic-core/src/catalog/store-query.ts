@@ -6,6 +6,8 @@ import {
   changedAssetIdentity, isAssetEdit, isAssetUpdateProposal,
 } from "../changes/asset-update.ts";
 import { validHistoryDeletions, validHistoryEdges } from "../changes/catalog-validation.ts";
+import { checkChange } from "../changes/checks.ts";
+import { documentSnapshotErrors } from "../changes/deletion.ts";
 import { isMaintenanceRecord } from "../changes/document-maintenance.ts";
 import {
   isKnowledgeEdit, isKnowledgeProposal, type KnowledgeObjectKind,
@@ -13,14 +15,15 @@ import {
 import { isLineageAttachment } from "../changes/lineage-attachment.ts";
 import { isMetricProposal } from "../changes/metric-proposal.ts";
 import { findHistoryDeletion, recordBelongsToDocument } from "../changes/rename-chain.ts";
-import type { ChangeDocumentType, ChangeRecord } from "../changes/types.ts";
+import type { ChangeDocumentRef, ChangeDocumentType, ChangeRecord } from "../changes/types.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { assetFileName, isTolerantIdFileName } from "../fs/file-names.ts";
 import { matchDerivedMetric, metricStructure, unresolvedMetricDraft } from "../metrics/discovery.ts";
-import type { MetricDocument } from "../metrics/metric.ts";
+import { collectMetricFieldReferences, type MetricDocument } from "../metrics/metric.ts";
 import { readKnowledgeContract } from "../validation/knowledge-contract.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
-import { createKnowledgeSearch, discoveryLimit, normalizeKnowledgeQuery, type FieldQuery } from "./knowledge-discovery.ts";
+import { createKnowledgeSearch, discoveryLimit, normalizeKnowledgeQuery, type FieldQuery, type KnowledgeMatch } from "./knowledge-discovery.ts";
+import { changeTargets, openChangePage, type OpenChangeQuery } from "./open-changes.ts";
 import { changeCandidate } from "./proposal-comparison.ts";
 import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
@@ -134,7 +137,19 @@ export class KnowledgeQueryStore {
     const { fieldIds, metrics, diagnostics } = this.#readMetricCatalog();
     const candidate = { ...draft, id: editingId ?? "" } as Extract<MetricDocument, { type: "derived" }>;
     const result = matchDerivedMetric(candidate, metrics, fieldIds);
-    return { ...result, diagnostics };
+    const ids = new Set([...candidate.parent_metric_ids, ...result.identical.map(item => item.id), ...result.parents.map(item => item.id)]);
+    const fields = collectMetricFieldReferences(candidate);
+    // Walk the in-memory graph once, including inherited filters and atomic operands.
+    for (const id of ids) {
+      const metric = metrics.documents.get(id);
+      if (metric) fields.push(...collectMetricFieldReferences(metric));
+      for (const edge of metrics.index.outgoing.get(id) ?? []) ids.add(edge.to_metric_id);
+    }
+    if (editingId) ids.add(editingId);
+    return { ...result, diagnostics, ...this.#applyingHints([
+      ...Array.from(ids, id => ({ type: "metric" as const, id })),
+      ...fields.map(({ fieldId }) => ({ type: "field" as const, id: fieldId })),
+    ]) };
   }
 
   getMetricStructure(id: string) {
@@ -175,7 +190,8 @@ export class KnowledgeQueryStore {
   searchKnowledge(kind: ChangeDocumentType, query: string, limit = 20) {
     boundedLimit(limit, discoveryLimit.search);
     requireQuery(query);
-    return this.#publishedKnowledgeSearch(kind)(query, limit);
+    const result = this.#publishedKnowledgeSearch(kind)(query, limit);
+    return { ...result, ...this.#matchHints(result.matches) };
   }
 
   resolveKnowledgeFields(queries: readonly FieldQuery[]) {
@@ -190,47 +206,78 @@ export class KnowledgeQueryStore {
       boundedLimit(limit, discoveryLimit.fieldCandidates);
     }
     const search = this.#publishedKnowledgeSearch("field");
-    return { items: queries.map(({ key, query, limit = 5 }) => {
+    const items = queries.map(({ key, query, limit = 5 }) => {
       const { status, matches } = search(query, limit);
       return { key, query, status, candidates: matches };
-    }) };
+    });
+    return { items, ...this.#matchHints(items.flatMap(item => item.candidates)) };
   }
 
   getPublishedKnowledge(kind: ChangeDocumentType, id: string) {
     const { entry: { document } } = this.#discoveryEntry(kind, id);
-    return { kind, id, document };
+    return { kind, id, document, ...this.#applyingHints([{ type: kind, id }]) };
+  }
+
+  #matchHints(matches: KnowledgeMatch[]) {
+    return this.#applyingHints(matches.flatMap(({ kind, id, bindings }) => [
+      { type: kind, id },
+      ...(bindings ?? []).map(({ assetId, fieldId }) => kind === "field"
+        ? { type: "asset" as const, id: assetId } : { type: "field" as const, id: fieldId }),
+    ]));
+  }
+
+  #applyingHints(targets: ChangeDocumentRef[]) {
+    const key = ({ type, id }: ChangeDocumentRef) => type + ":" + id;
+    const wanted = new Set(targets.map(key));
+    const applying_changes = this.#core.read("change").entries.flatMap(entry => {
+      const record = asChange(entry);
+      if (record.status !== "applying") return [];
+      // Check record integrity here. Only list/detail queries load all target directories.
+      const errors = checkChange(record, {
+        fileName: entry.fileName, documentExists: () => true,
+        validateSnapshot: (type, document) => documentSnapshotErrors(type, this.#core.bundle, document),
+      }).filter(item => item.code !== "CHANGE_NOT_SETTLED");
+      if (errors.length) throw new KnowledgeStorageError(errors.map(item => ({ ...item, kind: "change", source: entry.source })));
+      this.#validateApplyingSnapshot(entry, record);
+      const matched_documents = changeTargets(record).filter(target => wanted.has(key(target)));
+      return matched_documents.length ? [{ id: record.id, status: record.status, matched_documents }] : [];
+    });
+    return applying_changes.length ? { applying_changes } : {};
   }
 
   getKnowledgeSchema(kind: ChangeDocumentType) {
     return readKnowledgeContract(kind, this.#core.bundle);
   }
 
-  listPendingChanges({ kind, documentId, limit = 20 }: { kind?: ChangeDocumentType; documentId?: string; limit?: number } = {}) {
+  listPendingChanges(query: OpenChangeQuery = {}) {
+    const { status = "pending", documentId, limit = 20 } = query;
     boundedLimit(limit, discoveryLimit.search);
+    if (!["pending", "applying", "open"].includes(status)) throw new RangeError("status must be pending, applying or open");
     if (documentId !== undefined && !documentId.trim()) throw new RangeError("document_id must be non-blank");
     const { entries, diagnostics } = this.#discoveryCatalog("change");
     const errors = diagnostics.filter((item) => !isUnsettled(item));
     if (errors.length) throw new KnowledgeStorageError(errors);
-    const changes = (entries.get("change") ?? []).map(asChange).filter((record) =>
-      record.status === "pending" && isWorkbenchChange(record) &&
-      (kind === undefined || record.document.type === kind) && (documentId === undefined || record.document.id === documentId));
-    changes.sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at) ||
-      (left.id < right.id ? -1 : Number(left.id > right.id)));
-    return { changes: changes.slice(0, limit).map(({ id, document, operation, status, rationale, created_at, workflow }) => ({
-      id, document, operation, status, created_at, ...(rationale ? { rationale: rationale.slice(0, 240) } : {}),
-      ...(workflow ? { workflow } : {}),
-    })) };
+    const changes = (entries.get("change") ?? []).map(entry => {
+      const change = asChange(entry);
+      this.#validateApplyingSnapshot(entry, change);
+      return change;
+    }).filter(change => change.status === "applying" || (change.status === "pending" && isWorkbenchChange(change)));
+    return openChangePage(changes, query, limit);
+  }
+
+  #validateApplyingSnapshot(entry: CatalogEntry, change: ChangeRecord) {
+    // Lineage stores snapshots per member and checks them in lineageDetail.
+    if (change.status === "applying" && change.operation !== "delete" && !isLineageAttachment(change)) {
+      if (isAssetCreation(change)) this.#deps.creations.validateApprovalSnapshot(entry, change);
+      else this.#core.validateDocument(change.document.type, change.apply?.after);
+    }
   }
 
   getKnowledgeChange(id: string) {
     const baseline = this.#core.proposalBaseline();
     const { entry, unsettled } = this.#discoveryEntry("change", id, baseline);
     const change = asChange(entry);
-    // Lineage stores snapshots per member and checks them in lineageDetail below.
-    if (change.status === "applying" && change.operation !== "delete" && !isLineageAttachment(change)) {
-      if (isAssetCreation(change)) this.#deps.creations.validateApprovalSnapshot(entry, change);
-      else this.#core.validateDocument(change.document.type, change.apply?.after);
-    }
+    this.#validateApplyingSnapshot(entry, change);
     let candidate = changeCandidate(change);
     let diagnostics: readonly CatalogDiagnostic[] = [];
     try {
@@ -256,6 +303,7 @@ export class KnowledgeQueryStore {
       discovery: bindings ? "asset" : kind, baseline, onScan: (type, found) => entries.set(type, found),
     });
     return { entries, diagnostics: diagnostics.filter((item) => item.kind === "catalog" || item.kind === kind ||
+      ("code" in item && item.code === "CATALOG_READ_DIRECTORY") ||
       (bindings && (item.kind === "asset" || item.kind === "field"))) };
   }
 

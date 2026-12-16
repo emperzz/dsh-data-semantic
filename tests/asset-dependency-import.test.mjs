@@ -131,6 +131,8 @@ test("keeps shared calculation, filter and window fields when a result branch sw
   const preview = store.previewAssetImport(record.id, candidate);
   assert.deepEqual(preview.diagnostics, []);
   assert.deepEqual(preview.removed.map(({ id }) => id), [branchField.id, branch.id]);
+  const findMetric = documentId => store.listPendingChanges({ status: "open", kind: "metric", documentId });
+  assert.deepEqual(findMetric(branch.id).changes.map(item => item.id), [record.id]);
   assert.deepEqual(preview.members.map(({ id }) => id),
     [fresh.id, another.id, metric.id, filtered.id, window.id, composite.id, record.document.id]);
   assert.deepEqual(preview.dependencies.map(({ current }) => current.id), [existing.id, published.id, publishedDerived.id]);
@@ -149,6 +151,10 @@ test("keeps shared calculation, filter and window fields when a result branch sw
   assert.deepEqual(store.listDocumentHistory("metric", branch.id), []);
   assert.deepEqual(store.listDocumentHistory("metric", filtered.id), [applied]);
   assert.equal(validateCatalog(root).ok, true);
+  writeFileSync(join(root, "changes", applied.id + ".yaml"), JSON.stringify({ ...applied, status: "applying" }));
+  assert.equal(findMetric(branch.id).total, 0);
+  assert.equal(findMetric(publishedDerived.id).total, 0);
+  assert.deepEqual(findMetric(filtered.id).changes.map(item => item.id), [record.id]);
 });
 
 test("rejects a cycle in the edited metric branch", (t) => {
@@ -368,6 +374,9 @@ test("recovers only edited members at intent, field, metric and asset publicatio
   for (const stage of ["1", "2", "3", "audit"]) await t.test(stage, (t) => {
     const { root, store, metric, request } = setup(t);
     const record = store.submitAssetImport(request([metric]));
+    const drafts = store.listPendingChanges({ kind: "field" });
+    assert.equal(drafts.total, 1);
+    assert.deepEqual(drafts.changes[0].matched_documents, [fresh, another].map(({ id }) => ({ type: "field", id })));
     const candidate = candidateFor(record);
     candidate.asset.columns.find(({ name }) => name === "shop").field_id = existing.id;
     candidate.fields[0].description = "Reviewed definition";
@@ -379,6 +388,24 @@ test("recovers only edited members at intent, field, metric and asset publicatio
     assert.equal(pending.record.review.outcome, "approved_with_edits");
     assert.deepEqual(pending.members.map(({ id }) => id), [fresh.id, metric.id, record.document.id]);
     assert.deepEqual(pending.removed.map(({ id }) => id), [another.id]);
+    const lookup = (kind, documentId) => restarted.listPendingChanges({ status: "open", kind, documentId });
+    for (const { type, id } of pending.members) {
+      const { changes: [found], total } = lookup(type, id);
+      assert.equal(total, 1);
+      assert.equal(found.id, record.id);
+      assert.equal(found.dsh_session_id, "session-from-host");
+      assert.deepEqual(found.document, record.document);
+      assert.deepEqual(found.matched_documents, [{ type, id }]);
+    }
+    for (const id of [another.id, existing.id, metric.id]) assert.equal(lookup("field", id).total, 0);
+    assert.equal(lookup("asset", fresh.id).total, 0);
+    assert.equal(restarted.getPublishedKnowledge("field", existing.id).applying_changes, undefined);
+    if (stage !== "1") {
+      const { applying_changes } = restarted.resolveKnowledgeFields([{ key: "a", query: fresh.name }, { key: "b", query: fresh.id }]);
+      const matched_documents = [{ type: "field", id: fresh.id }];
+      if (stage === "audit") matched_documents.push(record.document); // The binding now cites the asset too.
+      assert.deepEqual(applying_changes, [{ id: record.id, status: "applying", matched_documents }]);
+    }
     const checkField = document => restarted.validateKnowledgeProposalCandidate({
       kind: "field", operation: "create", field: { ...document, id: field("45").id },
     }).diagnostics;
@@ -396,12 +423,16 @@ test("recovers only edited members at intent, field, metric and asset publicatio
     const edited = stringify(candidate.fields[0]);
     if (stage !== "1") {
       writeFileSync(fieldPath, stringify(fresh));
+      assert.ok(restarted.getKnowledgeChange(lookup("field", fresh.id).changes[0].id).diagnostics.some(
+        item => item.code === "ASSET_IMPORT_RECOVERY_CONFLICT"));
       assert.throws(() => restarted.reviewAssetImport(record.id, "approve", review), diagnostic("ASSET_IMPORT_RECOVERY_CONFLICT"));
       assert.equal(readFileSync(fieldPath, "utf8"), stringify(fresh));
       writeFileSync(fieldPath, "# recorded bytes\n" + edited);
     }
     const applied = restarted.reviewAssetImport(record.id, "approve", review);
     assert.deepEqual(applied, { ...pending.record, status: "applied" });
+    assert.equal(lookup("field", fresh.id).total, 0);
+    assert.equal(restarted.getPublishedKnowledge("field", fresh.id).applying_changes, undefined);
     assert.deepEqual(restarted.reviewAssetImport(record.id, "approve", review), applied);
     assert.equal(restarted.get("field", another.id), undefined);
     if (stage !== "1") assert.equal(readFileSync(fieldPath, "utf8"), "# recorded bytes\n" + edited);

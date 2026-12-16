@@ -198,6 +198,15 @@ test("reports each member of an interrupted intent, preserves divergence and res
   assert.deepEqual(detail.change, first.record);
   assert.ok(detail.diagnostics.some(({ code }) => code === "CHANGE_NOT_SETTLED"));
   assert.deepEqual(first.members.map(({ status }) => status), ["published", "pending"]);
+  for (const documentId of [input.upstreamId, returns.id, shipments.id]) {
+    const { changes: [change], total } = live.listPendingChanges({ status: "open", kind: "asset", documentId });
+    assert.equal(total, 1);
+    assert.equal(change.id, input.id);
+    assert.deepEqual(change.matched_documents, [{ type: "asset", id: documentId }]);
+    const lookup = () => live.getPublishedKnowledge("asset", documentId);
+    if (documentId === shipments.id) assert.throws(lookup, diagnostic("CATALOG_LOCATOR_RESOLVED"));
+    else assert.equal(lookup().applying_changes[0].id, input.id);
+  }
   assert.deepEqual(live.listDocumentHistory("asset", shipments.id), [first.record]);
   assert.ok(live.previewMaintenance({ kind: "asset", documentId: shipments.id }).blockers.some(({ id, path }) =>
     id === input.id && path === "/lineage_attachment/members/1/id"));

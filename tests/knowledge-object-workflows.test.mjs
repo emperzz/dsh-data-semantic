@@ -235,6 +235,13 @@ for (const [kind, action, stage, published] of [
     assert.deepEqual(intent.apply.before, document);
     assert.deepEqual(intent.apply.after, after);
     assert.deepEqual(store.get(kind, document.id), published ? after : document);
+    const { changes } = store.listPendingChanges({ kind, documentId: document.id, status: "applying" });
+    assert.deepEqual(changes.map(({ id }) => id), [before.id]);
+    const hint = [{ id: before.id, status: "applying", matched_documents: [{ type: kind, id: document.id }] }];
+    assert.deepEqual(store.getPublishedKnowledge(kind, document.id), {
+      kind, id: document.id, document: published ? after : document, applying_changes: hint,
+    });
+    assert.deepEqual(store.searchKnowledge(kind, document.id).applying_changes, hint);
     assert.throws(() => store.editKnowledgeObject({ ...edit, id: id(102), before: published ? after : document,
       after: { ...after, ...other } }), hasCode("CHANGE_NOT_SETTLED"));
     if (action === "approve") {
@@ -247,6 +254,7 @@ for (const [kind, action, stage, published] of [
     const settled = resume();
     assert.deepEqual(settled, { ...intent, status: "applied" });
     assert.deepEqual(resume(), settled);
+    assert.equal(store.getPublishedKnowledge(kind, document.id).applying_changes, undefined);
     assert.deepEqual(store.get(kind, document.id), after);
     assert.equal(validateCatalog(root).ok, true);
   });
