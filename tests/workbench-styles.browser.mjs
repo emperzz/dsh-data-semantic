@@ -151,9 +151,9 @@ test('the full-page workbench follows the DSH theme beside the native session', 
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'isolated-catalog');
   const store = new KnowledgeStore(catalogRoot);
-  seedDocument(catalogRoot, 'field', { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' });
+  seedDocument(catalogRoot, 'field', { id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' });
   const asset = {
-    schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
+    id: 'analytics.orders', kind: 'table', database: 'analytics',
     table_name: 'orders', source_system: 'mysql', description: 'Legacy order description',
     columns: [
       { name: 'id', data_type: 'bigint', field_id: '01K00000000000000000000001', notes: 'Old column note' },

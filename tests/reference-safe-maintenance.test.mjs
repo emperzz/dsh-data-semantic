@@ -7,8 +7,8 @@ import { test } from "node:test";
 import { generateUlid, KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { seedDocument } from "./support/seed-document.mjs";
 
-const field = { schema_version: "4.1", id: "01K00000000000000000000001", name: "order_id", semantic_type: "identifier" };
-const asset = { schema_version: "4.1", id: "analytics.orders", table_name: "orders", database: "analytics",
+const field = { id: "01K00000000000000000000001", name: "order_id", semantic_type: "identifier" };
+const asset = { id: "analytics.orders", table_name: "orders", database: "analytics",
   kind: "table", source_system: "mysql", columns: [{ name: "order_id", data_type: "bigint", field_id: field.id }] };
 
 function catalog(t) {
@@ -260,13 +260,13 @@ test("preview identifies lineage, domain-card links, metric dependencies and ref
   seedDocument(root, "asset", asset);
   const downstream = { ...asset, id: "analytics.daily_orders", table_name: "daily_orders", upstream: [{ asset_id: asset.id }] };
   seedDocument(root, "asset", downstream);
-  const metric = { schema_version: "3.0", id: "01K00000000000000000000002", name: "Order count", type: "atomic",
+  const metric = { id: "01K00000000000000000000002", name: "Order count", type: "atomic",
     calculation: { type: "aggregate", expression: { function_id: "count_rows", operands: [] } } };
-  const derived = { schema_version: "3.0", id: "01K00000000000000000000003", name: "Paid orders", type: "derived",
+  const derived = { id: "01K00000000000000000000003", name: "Paid orders", type: "derived",
     parent_metric_ids: [metric.id], where: { conjunction: "AND", conditions: [{ field_id: field.id, operator: "IS NOT NULL" }] } };
   seedDocument(root, "metric", metric);
   seedDocument(root, "metric", derived);
-  const domain = { schema_version: "1.0", id: "01K00000000000000000000004", title: "Orders", summary: "Order terms",
+  const domain = { id: "01K00000000000000000000004", title: "Orders", summary: "Order terms",
     status: "active", body: "Orders" };
   seedDocument(root, "domain", domain);
   const pending = store.submitKnowledgeProposal({ kind: "domain", operation: "create", proposer: "assistant",

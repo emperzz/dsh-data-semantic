@@ -68,7 +68,7 @@ export class MaintenanceStore {
       }
       const at = new Date(this.#core.nextChangeTime(changes.entries)).toISOString();
       const record: MaintenanceRecord = {
-        schema_version: "1.0", id, workflow: "document-maintenance", origin: "human", proposer: by,
+        id, workflow: "document-maintenance", origin: "human", proposer: by,
         document: { type: kind, id: prepared.after ? asString(prepared.after.id) : documentId },
         operation: prepared.after ? "update" : "delete", status: "applying", created_at: at,
         ...(reason === undefined ? {} : { rationale: reason }),

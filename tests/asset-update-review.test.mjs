@@ -11,9 +11,9 @@ import { seedDocument } from "./support/seed-document.mjs";
 import { isAssetUpdateProposal, isAssetEdit } from "../packages/semantic-core/src/changes/asset-update.ts";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
-const field = { schema_version: "4.1", id: "01K00000000000000000000003", name: "order_id", semantic_type: "identifier" };
+const field = { id: "01K00000000000000000000003", name: "order_id", semantic_type: "identifier" };
 const asset = {
-  schema_version: "4.1", id: "analytics.orders", database: "analytics",
+  id: "analytics.orders", database: "analytics",
   kind: "table", table_name: "orders", source_system: "mysql", description: "Old description",
   columns: [{ name: "id", data_type: "bigint", field_id: field.id }],
 };
@@ -168,7 +168,7 @@ test("edited approval protects its candidate and directory basis and preserves s
 });
 
 function legacyUnchangedUpdate(root) {
-  const pending = { schema_version: "1.0", id: editId, document: { type: "asset", id: asset.id },
+  const pending = { id: editId, document: { type: "asset", id: asset.id },
     operation: "update", status: "pending", origin: "agent", proposer: metadata.proposer, rationale: metadata.rationale,
     proposal_base: asset, proposal: { description: asset.description }, created_at: new Date().toISOString(),
     dsh_session_id: metadata.dshSessionId };
@@ -523,7 +523,7 @@ test("manual edits and ordinary approvals must change the published snapshot, in
   const pending = legacyUnchangedUpdate(root);
   const review = { ...reviewer, at: pending.created_at, outcome: "approved" };
   assert.throws(() => store.approveAssetUpdate(pending.id, reviewer), hasCode("ASSET_UPDATE_NO_CHANGE"));
-  const manual = { schema_version: "1.0", id: pending.id, document: pending.document, proposer: edit.by, origin: "human",
+  const manual = { id: pending.id, document: pending.document, proposer: edit.by, origin: "human",
     workflow: "asset-edit", operation: "update", created_at: pending.created_at };
   const reopened = new KnowledgeStore(root);
   const path = changePath(pending.id);

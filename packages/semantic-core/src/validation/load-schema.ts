@@ -1,11 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DOMAIN_SCHEMA_VERSION, MODEL_SCHEMA_VERSION } from "../contract.ts";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
 import type { FormatsPlugin } from "ajv-formats";
-import { METRIC_SCHEMA_VERSION } from "../metrics/metric.ts";
+import { isPlainObject } from "../document.ts";
 import type { SchemaBundle } from "./types.ts";
 
 export class SchemaLoadError extends Error {
@@ -35,29 +34,10 @@ function readJsonFile(path: string): unknown {
 }
 
 function asSchemaObject(value: unknown, label: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isPlainObject(value)) {
     throw new SchemaLoadError(`${label} must be a JSON object`);
   }
-  return value as Record<string, unknown>;
-}
-
-function readSchemaVersion(
-  schema: Record<string, unknown>,
-  label: string,
-): string {
-  const properties = schema.properties;
-  if (typeof properties !== "object" || properties === null) {
-    throw new SchemaLoadError(`${label} has no properties object`);
-  }
-  const schemaVersion = (properties as Record<string, unknown>).schema_version;
-  if (typeof schemaVersion !== "object" || schemaVersion === null) {
-    throw new SchemaLoadError(`${label} has no schema_version property`);
-  }
-  const constant = (schemaVersion as Record<string, unknown>).const;
-  if (typeof constant !== "string") {
-    throw new SchemaLoadError(`${label} schema_version.const must be a string`);
-  }
-  return constant;
+  return value;
 }
 
 /**
@@ -93,25 +73,6 @@ export function loadSchemaBundle(
     "metric.schema.json",
   );
 
-  const schemaVersion = readSchemaVersion(assetSchema, "data-asset schema");
-  const fieldSchemaVersion = readSchemaVersion(fieldSchema, "field schema");
-  const domainSchemaVersion = readSchemaVersion(domainSchema, "domain schema");
-  const changeSchemaVersion = readSchemaVersion(changeSchema, "change schema");
-  const metricSchemaVersion = readSchemaVersion(metricSchema, "metric schema");
-  for (const [resource, actual, expected] of [
-    ["data-asset", schemaVersion, MODEL_SCHEMA_VERSION],
-    ["field", fieldSchemaVersion, MODEL_SCHEMA_VERSION],
-    ["domain", domainSchemaVersion, DOMAIN_SCHEMA_VERSION],
-    ["change", changeSchemaVersion, "1.0"],
-    ["metric", metricSchemaVersion, METRIC_SCHEMA_VERSION],
-  ]) {
-    if (actual !== expected) {
-      throw new SchemaLoadError(
-        resource + '.schema.json schema_version must be "' + expected + '", got "' + actual + '"',
-      );
-    }
-  }
-
   const ajv = new Ajv2020({
     allErrors: true,
     strict: true,
@@ -144,13 +105,15 @@ export function loadSchemaBundle(
     compileResource(name, () => ajv.addSchema(schema));
   }
   function validator(name: string, schema: Record<string, unknown>): SchemaBundle["validate"] {
+    // An empty schema compiles successfully but accepts every document.
+    if (schema.type !== "object" || !isPlainObject(schema.properties) || !Object.hasOwn(schema.properties, "id")) {
+      throw new SchemaLoadError(`${name} must define a document object with an id property`);
+    }
     return compileResource(name, () => ajv.getSchema(String(schema.$id)) ?? ajv.compile(schema));
   }
 
   return {
     schemaDir,
-    schemaVersion,
-    metricSchemaVersion,
     assetSchema,
     fieldSchema,
     domainSchema,

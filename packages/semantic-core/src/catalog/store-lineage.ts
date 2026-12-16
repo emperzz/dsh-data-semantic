@@ -187,7 +187,7 @@ export class LineageAttachmentStore {
     }
     if (diagnostics.length) throw new KnowledgeStorageError(diagnostics);
     return {
-      schema_version: "1.0", id: input.id, document: { type: "asset", id: upstreamId },
+      id: input.id, document: { type: "asset", id: upstreamId },
       workflow: "lineage-attachment", origin: "human", operation: "update", status: "applying", proposer: by,
       created_at: new Date(this.#core.nextChangeTime()).toISOString(),
       lineage_attachment: { upstream_file: upstream.entry.fileName, upstream_revision: upstreamRevision,

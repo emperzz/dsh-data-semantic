@@ -5,7 +5,6 @@
   "description": "One auditable knowledge change. Pending records are agent proposals awaiting review; applied records carry before/after snapshots.",
   "type": "object",
   "required": [
-    "schema_version",
     "id",
     "document",
     "operation",
@@ -16,9 +15,6 @@
   ],
   "additionalProperties": false,
   "properties": {
-    "schema_version": {
-      "const": "1.0"
-    },
     "id": {
       "type": "string",
       "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
@@ -354,7 +350,7 @@
               "proposal": {
                 "type": "object",
                 "minProperties": 1,
-                "propertyNames": { "not": { "enum": ["schema_version", "id"] } }
+                "propertyNames": { "not": { "enum": ["id"] } }
               },
               "apply": {
                 "type": "object",
@@ -403,7 +399,7 @@
           "proposal": {
             "type": "object",
             "minProperties": 1,
-            "propertyNames": { "not": { "enum": ["schema_version", "id", "kind", "table_name", "source_system", "database"] } }
+            "propertyNames": { "not": { "enum": ["id", "kind", "table_name", "source_system", "database"] } }
           },
           "proposer": { "type": "string", "pattern": "\\S" },
           "rationale": { "type": "string", "pattern": "\\S" },
@@ -519,7 +515,7 @@
             "proposal": {
               "type": "object",
               "minProperties": 1,
-              "propertyNames": { "not": { "enum": ["schema_version", "id"] } }
+              "propertyNames": { "not": { "enum": ["id"] } }
             }
           }
         }
@@ -860,9 +856,7 @@
     "ImportMetrics": {
       "type": "array",
       "items": {
-        "$ref": "https://myceloom.local/schema/metric.schema.json",
-        "type": "object",
-        "properties": { "schema_version": { "const": "3.0" } }
+        "$ref": "https://myceloom.local/schema/metric.schema.json"
       }
     },
     "ImportDependencies": {

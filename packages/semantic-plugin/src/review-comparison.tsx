@@ -17,9 +17,9 @@ const metadata = {
 };
 const documentLabels = { asset: '资产', field: '字段', domain: '领域卡', metric: '指标' };
 const scalarFields: Partial<Record<ChangeDocumentType, Record<string, string>>> = {
-  domain: { id: 'ID', schema_version: '契约版本', title: '标题', summary: '摘要', status: '状态', aliases: '别名',
+  domain: { id: 'ID', title: '标题', summary: '摘要', status: '状态', aliases: '别名',
     domain: '业务域', tags: '标签', related_cards: '关联卡片', owner: '负责人', body: '正文' },
-  metric: { id: 'ID', schema_version: '契约版本', name: '指标名', aliases: '别名', description: '描述', type: '指标类型',
+  metric: { id: 'ID', name: '指标名', aliases: '别名', description: '描述', type: '指标类型',
     calculation: '计算口径', expression: '表达式', function_id: '计算函数', operands: '参数', window: '窗口',
     order_by: '排序', direction: '方向', partition_by: '分区字段', where: '筛选条件', conjunction: '组合条件',
     conditions: '条件', operator: '运算符', field_id: '逻辑字段', parent_metric_ids: '父指标',

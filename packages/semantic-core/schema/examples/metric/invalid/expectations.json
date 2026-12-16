@@ -5,6 +5,5 @@
   "non-string-filter-literal.yaml": "type",
   "single-parent-without-filter.yaml": "required",
   "unknown-operand-property.yaml": "additionalProperties",
-  "unknown-formula-node-property.yaml": "additionalProperties",
-  "unsupported-version.yaml": "const"
+  "unknown-formula-node-property.yaml": "additionalProperties"
 }

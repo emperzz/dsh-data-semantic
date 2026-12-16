@@ -12,10 +12,10 @@ import { isAssetUpdateProposal } from '../packages/semantic-core/src/changes/ass
 
 const session = 'test-session';
 const asset = {
-  schema_version: '4.1', id: 'analytics.orders', database: 'analytics', kind: 'table',
+  id: 'analytics.orders', database: 'analytics', kind: 'table',
   table_name: 'orders', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: '01K00000000000000000000002' }],
 };
-const field = { schema_version: '4.1', id: '01K00000000000000000000003', name: 'order_id', semantic_type: 'identifier' };
+const field = { id: '01K00000000000000000000003', name: 'order_id', semantic_type: 'identifier' };
 const update = { key: 'orders', kind: 'asset', operation: 'update', asset_id: asset.id,
   rationale: 'Confirmed by owner', proposal: { description: 'Order facts' } };
 const creation = { key: 'field', kind: 'field', operation: 'create', field, rationale: 'Document ID' };
@@ -242,7 +242,7 @@ test('targeted columns apply, no-ops are refused and previously accepted proposa
 
 test('batch normalizes JSON equally on first submission and replay, and can retry a missing reference', (t) => {
   const { root, store } = setup(t);
-  const related = { schema_version: '1.0', id: '01K00000000000000000000004', title: 'Related card',
+  const related = { id: '01K00000000000000000000004', title: 'Related card',
     summary: 'Related context', status: 'active', body: 'Related context' };
   const subject = { ...related, id: '01K00000000000000000000005', title: 'Subject card', related_cards: [related.id] };
   const entries = [

@@ -31,12 +31,12 @@ test('the client build rejects unavailable or invalid asset metadata', async (t)
   const duplicate = loadModelManifest(source);
   duplicate.groups[1].fields.push(duplicate.groups[0].fields[0]);
   await writeFile(path, JSON.stringify(duplicate));
-  await assert.rejects(buildClient(path), invalidModel(/Duplicate field path "schema_version"/));
+  await assert.rejects(buildClient(path), invalidModel(/Duplicate field path "id"/));
 
   const incomplete = loadModelManifest(source);
   incomplete.groups[0].fields.shift();
   await writeFile(path, JSON.stringify(incomplete));
-  await assert.rejects(buildClient(path), invalidModel(/missing fields: schema_version/i));
+  await assert.rejects(buildClient(path), invalidModel(/missing fields: id/i));
 });
 
 test('model paths find exact fields and fall back to their nearest documented ancestor', () => {
@@ -71,7 +71,7 @@ test('escaped Pointer properties keep their original segment boundaries', () => 
 
   const field = { path: 'parent.a/b~c', label: 'Escaped field', description: 'An escaped JSON key.' };
   const group = { id: 'sample', label: 'Sample', label_en: 'Sample', description: 'Sample fields.', fields: [field] };
-  const resolve = createModelPathResolver({ schema_version: '4.1', groups: [group] });
+  const resolve = createModelPathResolver({ groups: [group] });
   assert.deepEqual(resolve('/parent/a~1b~0c'), { group, field });
   assert.equal(resolve('/parent/a/b~0c'), undefined);
 });

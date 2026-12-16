@@ -9,11 +9,11 @@ import { seedDocument } from "./support/seed-document.mjs";
 import { isMetricProposal } from "../packages/semantic-core/src/changes/metric-proposal.ts";
 
 const id = (number) => "01K".padEnd(23, "0") + String(number).padStart(3, "0");
-const field = { schema_version: "4.1", id: id(1), name: "order_id", semantic_type: "identifier" };
-const domain = { schema_version: "1.0", id: id(2), title: "订单", summary: "订单定义", status: "active", body: "原正文" };
-const metric = { schema_version: "3.0", id: id(3), name: "订单数", type: "atomic",
+const field = { id: id(1), name: "order_id", semantic_type: "identifier" };
+const domain = { id: id(2), title: "订单", summary: "订单定义", status: "active", body: "原正文" };
+const metric = { id: id(3), name: "订单数", type: "atomic",
   calculation: { type: "aggregate", expression: { function_id: "count_rows", operands: [] } } };
-const asset = { schema_version: "4.1", id: "analytics.orders", table_name: "orders", kind: "table", source_system: "mysql",
+const asset = { id: "analytics.orders", table_name: "orders", kind: "table", source_system: "mysql",
   database: "analytics", columns: [{ name: "order_id", data_type: "bigint", field_id: field.id }] };
 const metadata = { proposer: "dsh-assistant", rationale: "Reviewed source", dshSessionId: "dsh-session",
   evidence: [{ source: "documentation", locator: "orders.md#L2" }] };
@@ -115,7 +115,7 @@ test("manual metric edits validate dependency graphs and keep C4 proposals disti
   const other = { ...metric, id: id(6), name: "另一口径" };
   seedDocument(root, "metric", other);
   const composite = {
-    schema_version: "3.0", id: id(4), name: "复合指标", type: "composite",
+    id: id(4), name: "复合指标", type: "composite",
     formula: { kind: "binary", operator: "/", left: { kind: "metric", metric_id: id(5) },
       right: { kind: "metric", metric_id: other.id } },
   };
@@ -187,13 +187,13 @@ test("proposals are refused when the catalog already holds the same field name o
 
 test("manual edits are refused when the catalog rules reject the candidate", (t) => {
   const { root, store } = catalog(t);
-  const enumField = { schema_version: "4.1", id: id(7), name: "order_state", semantic_type: "enum",
+  const enumField = { id: id(7), name: "order_state", semantic_type: "enum",
     aliases: ["status_code"], enum_values: [{ value: "P", label: "Pending" }] };
   seedDocument(root, "field", enumField);
   seedDocument(root, "metric", metric);
   assert.throws(() => store.editKnowledgeObject({ kind: "metric", id: id(101), documentId: id(4), by: "owner",
     after: { ...metric, id: id(4) } }), hasCode("METRIC_DUPLICATE_NAME", "/name"));
-  const derived = { schema_version: "3.0", id: id(5), name: "订单占比", type: "derived",
+  const derived = { id: id(5), name: "订单占比", type: "derived",
     parent_metric_ids: [metric.id], where: { conjunction: "AND",
       conditions: [{ field_id: enumField.id, operator: "IS NOT NULL" }] } };
   store.editKnowledgeObject({ kind: "metric", id: id(102), documentId: derived.id, by: "owner", after: derived });

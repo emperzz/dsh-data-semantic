@@ -320,7 +320,6 @@ function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, m
     {typeof description === 'string' && <p className="sw-description">{description}</p>}
     <dl className="sw-metadata">
       {metadata.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}
-      <div><dt>契约版本</dt><dd>{asLabel(document.schema_version)}</dd></div>
       {updatedAt && <div><dt>更新时间</dt><dd><time dateTime={updatedAt}>{new Date(updatedAt).toLocaleString()}</time></dd></div>}
     </dl>
     <div className="sw-actions">

@@ -13,10 +13,10 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'catalog');
   const store = new KnowledgeStore(catalogRoot);
-  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id',
+  const field = { id: '01K00000000000000000000001', name: 'order_id',
     aliases: ['订单编号', '共享编号'], semantic_type: 'identifier' };
   const second = { ...field, id: '01K00000000000000000000002', name: 'return_id', aliases: ['共享编号'] };
-  const asset = { schema_version: '4.1', id: 'analytics.orders', database: 'analytics', table_name: 'orders',
+  const asset = { id: 'analytics.orders', database: 'analytics', table_name: 'orders',
     kind: 'table', source_system: 'mysql', columns: [{ name: 'physical_order_key', data_type: 'bigint', field_id: field.id }] };
   seedDocument(catalogRoot, 'field', field);
   seedDocument(catalogRoot, 'field', second);
@@ -90,7 +90,7 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     await send('read-published', /physical_order_key/u);
     await send('read-missing', /KNOWLEDGE_NOT_FOUND/u);
     await send('resolve-fields', /缺失 · 无匹配/u, 'dsh-batch-fields.png');
-    await send('read-contract', /4\.1/u);
+    await send('read-contract', /source_system/u);
     await send('preflight-error', /CATALOG_MISSING_FIELD/u, 'dsh-preflight-error.png');
     await send('preflight-fixed', /预检通过/u, 'dsh-preflight-passed.png');
     assert.deepEqual(store.listWorkbenchChanges(), []);

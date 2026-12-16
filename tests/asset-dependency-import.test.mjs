@@ -10,7 +10,7 @@ import { parse, stringify } from "yaml";
 import { seedDocument } from "./support/seed-document.mjs";
 
 const field = (suffix, name) => ({
-  schema_version: "4.1", id: "01K000000000000000000000" + suffix, name, semantic_type: "identifier",
+  id: "01K000000000000000000000" + suffix, name, semantic_type: "identifier",
 });
 const existing = field("01", "existing_order_id");
 const fresh = field("02", "order_id");
@@ -31,7 +31,7 @@ function setup(t) {
     dshSessionId: "session-from-host",
     rationale: "Import the order definition and its dependencies",
     asset: {
-      schema_version: "4.1", id: "analytics.orders", kind: "table", database: "analytics",
+      id: "analytics.orders", kind: "table", database: "analytics",
       table_name: "orders", source_system: "mysql",
       columns: [
         { name: "id", data_type: "bigint", field_id: fresh.id },
@@ -311,8 +311,8 @@ test("joint creation reports damaged and conflicting member files instead of rec
   };
   writeFileSync(path, "{broken");
   check("CATALOG_YAML");
-  writeFileSync(path, stringify({ ...fresh, schema_version: "bogus" }));
-  check("const");
+  writeFileSync(path, stringify({ ...fresh, unexpected: "bogus" }));
+  check("additionalProperties");
   writeFileSync(path, stringify(fresh));
   writeFileSync(join(root, "fields", fresh.id + ".yml"), stringify(fresh));
   check("STORAGE_DUPLICATE_ID");

@@ -13,22 +13,22 @@ const fieldId = "01K00000000000000000000001";
 const metricId = "01K00000000000000000000004";
 const at = "2026-12-01T00:00:00Z";
 const asset = {
-  schema_version: "4.1", id: "orders", kind: "table", table_name: "orders", source_system: "mysql",
+  id: "orders", kind: "table", table_name: "orders", source_system: "mysql",
   columns: [{ name: "id", field_id: fieldId, data_type: "bigint" }],
 };
-const field = { schema_version: "4.1", id: fieldId, name: "order_id", semantic_type: "identifier" };
-const domain = { schema_version: "1.0", id: fieldId, title: "Orders", summary: "Orders reference", status: "active", body: "Order definitions" };
+const field = { id: fieldId, name: "order_id", semantic_type: "identifier" };
+const domain = { id: fieldId, title: "Orders", summary: "Orders reference", status: "active", body: "Order definitions" };
 const change = {
-  schema_version: "1.0", id: metricId, document: { type: "asset", id: "orders" },
+  id: metricId, document: { type: "asset", id: "orders" },
   operation: "create", status: "pending", origin: "agent",
   proposal: asset, rationale: "Document orders", evidence: [{ source: "documentation" }],
   proposer: "example", created_at: at,
 };
 const calculation = { type: "aggregate", expression: { function_id: "count_rows", operands: [] } };
-const metric = { schema_version: "3.0", id: metricId, name: "Order count", type: "atomic", calculation };
-const oldMetric = { ...metric, schema_version: "1.0", type: "base" };
+const metric = { id: metricId, name: "Order count", type: "atomic", calculation };
+const oldMetric = { ...metric, type: "base" };
 const previousMetric = {
-  schema_version: "2.0", id: metricId, name: "Filtered orders", type: "derived",
+  id: metricId, name: "Filtered orders", type: "derived",
   parent_metric_id: "01K00000000000000000000005",
   where: { conjunction: "AND", conditions: [{ field_id: fieldId, operator: "IS NOT NULL" }] },
 };
@@ -58,29 +58,27 @@ test("project change records allow optional DSH provenance and reject old host k
   }
 });
 
-test("compiles five offline root contracts and enforces their versions", async () => {
+test("compiles five offline root contracts and rejects unknown properties", async () => {
   const { loadSchemaBundle } = await import("dsh-semantic-core");
   const bundle = loadSchemaBundle();
-  assert.equal(bundle.schemaVersion, "4.1");
-  assert.equal(bundle.metricSchemaVersion, "3.0");
   const roots = {
     asset: bundle.validate, field: bundle.validateField, domain: bundle.validateDomain,
     change: bundle.validateChange, metric: bundle.validateMetric,
   };
   for (const [kind, validate] of Object.entries(roots)) {
     assert.equal(validate(cases[kind]), true, JSON.stringify(validate.errors));
-    assert.equal(validate({ ...cases[kind], schema_version: "9.9" }), false, kind);
+    assert.equal(validate({ ...cases[kind], unexpected: "value" }), false, kind);
   }
-  assert.equal(bundle.validateMetric({ ...previousMetric, schema_version: "3.0" }), false);
+  assert.equal(bundle.validateMetric(previousMetric), false);
   assert.equal(bundle.validateChange({ ...change, evidence: [{ source: "other", attachment: {} }] }), false);
 });
 
-test("candidate validation rejects older metric versions at schema_version", async () => {
+test("candidate validation identifies invalid metric types and singular parent references", async () => {
   const { validateCandidate } = await import("dsh-semantic-core");
-  for (const document of [oldMetric, previousMetric]) {
+  for (const [document, expected] of [[oldMetric, "/type"], [previousMetric, "/parent_metric_id"]]) {
     const result = validateCandidate("metric", document);
-    assert.equal(result.ok, false, document.schema_version);
-    assert.ok(result.diagnostics.some(({ path }) => path === "/schema_version"), JSON.stringify(result));
+    assert.equal(result.ok, false, expected);
+    assert.ok(result.diagnostics.some(({ path }) => path === expected), JSON.stringify(result));
   }
 });
 
@@ -93,7 +91,7 @@ test("metric IN requires a nonempty typed list and validates each nested member"
   seedDocument(root, "metric", metric);
 
   const nested = (operator, value) => ({
-    schema_version: "3.0", id: "01K00000000000000000000005", name: "Selected orders", type: "derived",
+    id: "01K00000000000000000000005", name: "Selected orders", type: "derived",
     parent_metric_ids: [metric.id],
     where: { conjunction: "AND", conditions: [{ conjunction: "OR", conditions: [{ field_id: field.id, operator, value }] }] },
   });
@@ -125,6 +123,17 @@ test("metric IN requires a nonempty typed list and validates each nested member"
     assert.deepEqual(store.get("metric", doc.id), doc);
   }
   assert.equal(validateCatalog(root).ok, true);
+});
+
+test("an empty document schema cannot silently accept arbitrary definitions", async (t) => {
+  const { loadSchemaBundle, SchemaLoadError } = await import("dsh-semantic-core");
+  const copy = mkdtempSync(join(tmpdir(), "semantic-empty-schema-"));
+  t.after(() => rmSync(copy, { recursive: true, force: true }));
+  cpSync(schemaDir, copy, { recursive: true });
+  const path = join(copy, "domain.schema.json");
+  const { $id } = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, JSON.stringify({ $id, type: "object" }));
+  assert.throws(() => loadSchemaBundle(copy), { name: SchemaLoadError.name, message: /domain\.schema\.json/u });
 });
 
 test("a broken cross-file reference names the resource and reference", async (t) => {

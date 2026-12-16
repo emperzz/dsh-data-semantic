@@ -13,8 +13,8 @@ test('the locked DSH workbench previews blocked deletion, renames and recovers d
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'catalog');
   const store = new KnowledgeStore(catalogRoot);
-  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
-  const asset = { schema_version: '4.1', id: 'analytics.orders', table_name: 'orders', database: 'analytics',
+  const field = { id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  const asset = { id: 'analytics.orders', table_name: 'orders', database: 'analytics',
     kind: 'table', source_system: 'mysql', columns: [{ name: 'order_id', data_type: 'bigint', field_id: field.id }] };
   const linked = { ...asset, id: 'analytics.daily_orders', table_name: 'daily_orders', upstream: [{ asset_id: asset.id }] };
   seedDocument(catalogRoot, 'field', field);

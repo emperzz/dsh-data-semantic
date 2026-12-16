@@ -14,6 +14,6 @@ description: 查证业务术语、跨对象规则、例外或按业务材料维�
 
 只有明确要求维护领域约定且有跨对象依据才推进。已覆盖就复用并报 ID，有等价待审就报原变更。相同主题有确证变化时修订原卡，保留仍适用的例外和关联。确属新主题才创建。
 
-按需 get_knowledge_schema 核对 domain。创建传字符串 schema_version "1.0"、title、最多 120 字的 summary、status（active 或 deprecated）和 Markdown 字符串 body，写清定义、适用范围、例外、依据和未决项。related_cards 仅引用已核实的卡 ID。单项创建可省略 id，让宿主预检返回候选后原样沿用。更新用 domain_id 和顶层 proposal，省略 id 与 schema_version，正文或数组有变时完整保留其他内容。
+按需 get_knowledge_schema 核对 domain。创建传 title、最多 120 字的 summary、status（active 或 deprecated）和 Markdown 字符串 body，写清定义、适用范围、例外、依据和未决项。related_cards 仅引用已核实的卡 ID。新建时可省略 id，预检设 include_candidate 为 true，提交时原样沿用含 id 的候选。更新用 domain_id 和顶层 proposal，省略 id，正文或数组有变时完整保留其他内容。
 
 按 proposal-tools 预检，单项用 submit_domain_proposal，操作为 create 或 update。完成时说明复用或改动理由、范围、例外、证据位置和按变更 ID 查到的实际状态。

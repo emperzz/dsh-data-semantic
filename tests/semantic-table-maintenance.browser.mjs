@@ -41,7 +41,7 @@ test('locked DSH follows one maintenance request through a published orders impo
       ['line_no', 'identifier', '联合主键中的行号。'],
       ['status', 'text', '源状态文本。样本值为 paid 和 unpaid，完整值域和业务口径待确认。'],
       ['note', 'text', '可为空的源备注文本。'],
-    ].map(([name, semantic_type, description]) => ({ schema_version: '4.1', name, semantic_type, description }));
+    ].map(([name, semantic_type, description]) => ({ name, semantic_type, description }));
     const expectations = [
       ['maintenance', 'skill', { name: 'semantic-semantic-maintenance' }, (result) => {
         assert.match(toolText(result), /semantic-source-profiling/u);
@@ -77,7 +77,7 @@ test('locked DSH follows one maintenance request through a published orders impo
       ['asset-skill', 'skill', { name: 'asset-maintenance' }, (result) => assert.match(toolText(result), /submit_asset_import/u)],
       ['proposal-skill', 'skill', { name: 'proposal-tools' }, (result) => assert.match(toolText(result), /get_knowledge_change/u)],
       ...['asset', 'field'].map((kind) => [`schema-${kind}`, 'get_knowledge_schema', { kind }, (result) => {
-        assert.match(toolText(result), /4\.1/u);
+        assert.equal(toolJson(result).kind, kind);
       }]),
       ['preflight-order-id', 'validate_knowledge_candidate', { include_candidate: true, kind: 'field', operation: 'create',
         field: fieldDrafts[0] }, (result) => {
@@ -87,16 +87,16 @@ test('locked DSH follows one maintenance request through a published orders impo
         fields = [candidate];
       }],
       ['preflight-fields', 'validate_knowledge_candidate', { include_candidate: true, entries:
-        fieldDrafts.slice(1).map((field, index) => ({ key: field.name, kind: 'field', operation: 'create', field: {
-          ...field, id: `01K0000000000000000000000${index + 2}`,
-        } })) }, (result) => {
-        fields.push(...toolJson(result).items.map(({ ok, candidate }) => {
+        fieldDrafts.slice(1).map(field => ({ key: field.name, kind: 'field', operation: 'create', field })) }, (result) => {
+        fields.push(...toolJson(result).items.map(({ ok, candidate, document }) => {
           assert.equal(ok, true);
+          assert.equal(document.id, candidate.id);
+          assert.match(candidate.id, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u);
           return candidate;
         }));
         assert.deepEqual(store.list('field'), []);
         assert.deepEqual(store.listWorkbenchChanges(), []);
-        asset = { schema_version: '4.1', id: assetId, database: 'sales', table_name: 'orders', kind: 'table',
+        asset = { id: assetId, database: 'sales', table_name: 'orders', kind: 'table',
           source_system: 'sqlite', grain: '一个订单标识下的一行', grain_columns: [['order_id', 'line_no']],
           columns: fields.map(({ id, name }, index) => ({ name, data_type: index === 1 ? 'INTEGER' : 'TEXT', field_id: id })) };
       }],

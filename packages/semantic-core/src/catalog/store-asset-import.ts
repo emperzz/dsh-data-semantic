@@ -71,7 +71,7 @@ export class AssetImportStore {
       if (open) throw openProposalConflict(open, source, "ASSET_CREATION_PENDING");
       const now = this.#core.nextChangeTime(entries);
       const record: AssetImportRecord = {
-        schema_version: "1.0", id: generateUlid(now), workflow: "asset-dependency-import", operation: "create",
+        id: generateUlid(now), workflow: "asset-dependency-import", operation: "create",
         origin: "agent", document: { type: "asset", id: assetId }, status: "pending", proposer: assistant,
         dsh_session_id: dshSessionId, rationale, ...(evidence === undefined ? {} : { evidence }),
         created_at: new Date(now).toISOString(), proposal, import_fields: newFields, import_metrics: newMetrics,

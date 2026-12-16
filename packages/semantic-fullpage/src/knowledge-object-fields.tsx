@@ -3,7 +3,7 @@ import { useId, type ReactNode } from 'react';
 import { isPlainObject } from '../../semantic-core/src/document.ts';
 import {
   CALCULATION_TYPES, conditionNeedsValue, METRIC_FILTER_OPERATORS, METRIC_FORMULA_OPERATORS, METRIC_FUNCTIONS,
-  METRIC_SCHEMA_VERSION, METRIC_TYPES, metricFunction, type CalculationType, type MetricFilterOperator,
+  METRIC_TYPES, metricFunction, type CalculationType, type MetricFilterOperator,
 } from '../../semantic-core/src/metrics/metric.ts';
 import { fieldModel, resolveFieldPath } from '../../semantic-plugin/src/field-metadata.ts';
 import type { KnowledgeObjectKind } from '../../semantic-plugin/src/review-api.ts';
@@ -39,9 +39,9 @@ export function KnowledgeMarkdown({ value }: { value: unknown }) {
 }
 
 export function newKnowledgeObject(kind: KnowledgeObjectKind, id: string): Values {
-  if (kind === 'domain') return { schema_version: '1.0', id, title: '', summary: '', status: 'active', body: '' };
-  if (kind === 'metric') return { schema_version: METRIC_SCHEMA_VERSION, id, name: '', type: 'atomic', calculation: calculation() };
-  return { schema_version: fieldModel.schema_version, id, name: '', semantic_type: 'identifier' };
+  if (kind === 'domain') return { id, title: '', summary: '', status: 'active', body: '' };
+  if (kind === 'metric') return { id, name: '', type: 'atomic', calculation: calculation() };
+  return { id, name: '', semantic_type: 'identifier' };
 }
 
 export const objectGroups = {
@@ -82,7 +82,6 @@ function properties({ values, update }: Fields, path = '') {
 function Identity({ values, kind }: { values: Values; kind: KnowledgeObjectKind }) {
   return <div className="sw-knowledge-identity">
     <TextField label={kind === 'field' ? '字段 ID' : 'ID'} path="/id" value={values.id} />
-    <TextField label="契约版本" path="/schema_version" value={values.schema_version} />
   </div>;
 }
 

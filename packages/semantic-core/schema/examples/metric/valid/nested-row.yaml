@@ -1,4 +1,3 @@
-schema_version: "3.0"
 id: 01K00000000000000000000009
 name: 订单差额
 type: atomic

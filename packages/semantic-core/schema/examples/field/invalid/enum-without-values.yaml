@@ -1,4 +1,3 @@
-schema_version: "4.1"
 id: "01K00000000000000000000001"
 name: order_status
 semantic_type: enum

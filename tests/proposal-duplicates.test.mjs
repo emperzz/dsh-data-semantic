@@ -21,8 +21,8 @@ import { seedDocument } from './support/seed-document.mjs';
 const owner = { by: 'owner', owner: true };
 const rationale = '合成订单样例';
 const evidence = [{ source: 'documentation', locator: 'fixture §1' }];
-const domain = { schema_version: '1.0', title: '退款', summary: '入账', status: 'active', body: '审核通过后入账' };
-const field = { schema_version: '4.1', name: 'refund_status', semantic_type: 'text' };
+const domain = { title: '退款', summary: '入账', status: 'active', body: '审核通过后入账' };
+const field = { name: 'refund_status', semantic_type: 'text' };
 const asset_id = 'sales.orders';
 const preview = 'validate_knowledge_candidate';
 

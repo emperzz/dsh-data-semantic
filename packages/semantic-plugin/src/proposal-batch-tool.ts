@@ -1,17 +1,18 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
+import { normalizeAliases, prepareEntry } from './proposal-input.ts';
 import { proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function proposalBatchTool(store: KnowledgeStore) {
   return defineTool({
     name: 'submit_proposal_batch',
-    description: 'Submit independent proposals in one batch. Results report each item separately. Reuse the batch and item keys with identical input to retry recoverable failures.',
+    description: 'Submit independent proposals. Check each changeId. Retry recoverable failures with the original key and identical entries. For corrections use a new batch key and only the remaining items.',
     parameters: {
       batch_key: { type: 'string', required: true, description: 'Stable batch key scoped to this session.' },
       entries: {
         type: 'array', required: true,
-        description: '1–50 independent entries. Each entry needs key, kind (asset, field, domain, metric), operation (create or update), rationale and optional evidence. For create, include the full candidate under its kind name. For update, include the target asset_id, field_id, domain_id or metric_id and the top-level proposal patch. Asset updates may also include column_patch.',
+        description: '1–50 independent entries. Each needs key, kind (asset, field, domain, metric), operation, non-blank rationale and any available evidence. For create, reuse the full preflight candidate with its id under its kind name. For update, include the target asset_id, field_id, domain_id or metric_id and proposal. Asset updates may include column_patch.',
         items: {
           type: 'object', additionalProperties: true,
           properties: { key: { type: 'string', required: true, description: 'Unique stable item key within the batch.' } },
@@ -62,7 +63,8 @@ export function proposalBatchTool(store: KnowledgeStore) {
             ...warningLines(item.warnings),
             item.retryable ? '可重试' : undefined,
           ].filter(Boolean).join(' · ')),
-          `在「语义工作台 → 变更 → 批量提案」查看批次 ${batch.id}。`,
+          ...(batch.counts.failed ? ['修正内容后仅提交仍需处理的条目，使用新批次键。'] : []),
+          `在「语义工作台 → 变更 → 批量提案」查看批次 ${batch.id}。回查变更请使用成功条目的变更 ID。`,
         ].join('\n'),
       }],
     },
@@ -73,7 +75,7 @@ export function proposalBatchTool(store: KnowledgeStore) {
       if (!session) throw new Error('submit_proposal_batch requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        return store.submitProposalBatch(session, batch_key, entries);
+        return store.submitProposalBatch(session, batch_key, entries.map(entry => prepareEntry(entry, normalizeAliases)));
       } catch (error) {
         throw proposalToolError(error);
       }

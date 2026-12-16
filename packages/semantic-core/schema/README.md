@@ -1,12 +1,12 @@
-# 数据资产知识契约 v4.1
+# 数据资产知识契约
 
 本目录定义"数据资产知识"条目的机器可校验契约：一个 YAML 文档描述一张表或一个视图（含物理列），物理列可用 `field_id` 绑定全局逻辑字段，用 `metric_id` 绑定该列存储的指标结果。知识变更的来源、理由与审核记录不写在文档里，而是记录在独立的变更日志 `catalog/changes/` 中。
 
 契约使用 **JSON Schema 2020-12** 表达，知识条目使用 **YAML** 编写，参考实现为 TypeScript。契约本身与语言无关。
 
-## 来源与版本
+## 来源
 
-资源最初迁自 Myceloom 提交 d0d83464a1377380dc2c533cbbbd7dbf6e4b2a91。现行契约采用 JSON Schema 2020-12，资产、字段及两份清单使用 4.1，领域卡和变更记录使用 1.0，指标使用 3.0。逻辑 URI 在本地注册并解析。
+资源最初迁自 Myceloom 提交 d0d83464a1377380dc2c533cbbbd7dbf6e4b2a91。逻辑 URI 在本地注册并解析。
 
 ## 文件布局
 
@@ -17,7 +17,7 @@ schema/
   field.schema.json           # 逻辑字段文档 schema
   change.schema.json          # 变更记录 schema
   domain.schema.json          # 领域卡片文档 schema
-  metric.schema.json          # 指标定义文档 schema，版本 3.0
+  metric.schema.json          # 指标定义文档 schema
   model.json                  # 资产维度清单：分组、标签与说明
   field-model.json            # 字段编辑器清单：分组、语义类型标签/例子/类型提示
   README.md                   # 本文件：维度字典与约束说明
@@ -64,7 +64,7 @@ const report = validateCandidate("asset", {}, { bundle, source: "asset draft" })
 
 变更 schema 还会按逻辑 ID 引用字段和指标 schema。Ajv 参考实现启用格式校验，并允许条件分支的 required 引用在根层声明的属性。
 
-JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致；4.1 的 `ColumnName` 使用 ASCII 字母/数字与 BMP 非 ASCII 区间，而不使用 `\p{...}`：后者在未加 `u` 标志的引擎中会退化为字面量，导致合法列名被拒绝。Python `re` 的 `$` 可在末尾换行前匹配、`\s` 集合也略有差异，Python 校验器不应依赖与 Ajv 完全相同的尾部/空白语义。
+JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致。`ColumnName` 使用 ASCII 字母/数字与 BMP 非 ASCII 区间，而不使用 `\p{...}`：后者在未加 `u` 标志的引擎中会退化为字面量，导致合法列名被拒绝。Python `re` 的 `$` 可在末尾换行前匹配、`\s` 集合也略有差异，Python 校验器不应依赖与 Ajv 完全相同的尾部/空白语义。
 
 ## 文件仓储
 
@@ -94,7 +94,6 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 2. **只允许契约中定义的字段。** 所有对象层级 `additionalProperties: false`，拼写错误会直接校验失败。
 3. **语义只维护一份。** 列的 `description`、`semantic_type` 与 aliases 属于逻辑字段；物理列只描述表内形状。跨表关系由共享 `field_id` 推导，不再有 `columns[].references`。
 4. **结构合法不等于知识完整或正确。** 本契约只保证结构与类型；完整性由独立规则评估，正确性与来源由变更日志与人工审核保障。
-5. **契约版本化。** 资产与字段文档必须声明 `schema_version: "4.1"`。领域卡和变更记录使用 `"1.0"`，指标使用 `"3.0"`。
 
 ## 变更记录
 
@@ -104,11 +103,10 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 
 ## 逻辑字段字典
 
-字段文档位于 `catalog/fields/<id>.yaml`（或 `.yml`），序列化顺序为 `schema_version`、`id`、`name`、`aliases`、`description`、`semantic_type`、`enum_values`。
+字段文档位于 `catalog/fields/<id>.yaml`（或 `.yml`），序列化顺序为 `id`、`name`、`aliases`、`description`、`semantic_type`、`enum_values`。
 
 | 字段 | 必填 | 规则 |
 |---|---|---|
-| `schema_version` | 是 | 常量 `"4.1"` |
 | `id` | 是 | 26 位大写 ULID `^[0-9A-HJKMNP-TV-Z]{26}$`；创建后不可变 |
 | `name` | 是 | `^[a-z][a-z0-9_]*$`；全局唯一 |
 | `aliases` | 否 | 非空字符串数组，元素唯一，每项 ≤ 64 字符；允许跨字段重复，允许等于其他字段的 name；只用于检索 |
@@ -138,7 +136,6 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 
 | 字段 | 必填 | 规则 |
 |---|---|---|
-| `schema_version` | 是 | 常量 `"4.1"` |
 | `id` | 是 | `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`；`database` 存在时为 `database + "." + table_name`，缺省时等于 `table_name`；不允许冒号 |
 | `kind` | 是 | `table \| view`；仅作属性，不进入 id |
 | `table_name` | 是 | `^[A-Za-z0-9_][A-Za-z0-9_-]*$`；单段物理表名 |
@@ -208,7 +205,6 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 
 | 字段 | 必填 | 规则 |
 |---|---|---|
-| `schema_version` | 是 | 常量 `"3.0"` |
 | `id` | 是 | 26 位大写 ULID `^[0-7][0-9A-HJKMNP-TV-Z]{25}$`；由服务端生成，创建后不可变 |
 | `name` | 是 | 至少包含一个非空白字符；目录内按去除首尾空白并 NFC 归一化后的小写值唯一 |
 | `aliases` | 否 | 字符串数组；用于检索 |
@@ -262,13 +258,15 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 4. 创建提案包含完整文档，应用时省略 `apply.before`。联合建档必须标明 `workflow: asset-dependency-import`，包含新字段、指标数组和依赖证据。成员快照与发布目标只属于该工作流。
 5. 资产更新、独立指标更新和改名维护使用完整前后像。改名维护还需保存 `workflow: document-maintenance` 和原、目标文件信息。
 
-独立指标 Agent 提案必须记录 `dsh_session_id`，支持创建和更新。更新额外保存完整的 3.0 `proposal_base`，批准时 `apply.before` 与基线相同，`apply.after` 保存实际发布的完整指标。
+独立指标 Agent 提案必须记录 `dsh_session_id`，支持创建和更新。更新额外保存完整的 `proposal_base`，批准时 `apply.before` 与基线相同，`apply.after` 保存实际发布的完整指标。
 
-独立资产更新提案使用 4.1 的 `proposal_base`，记录 DSH 会话和原始补丁。人工直改记录使用 `workflow: asset-edit`，以 `proposer` 记录操作者。两种更新均采用完整的 4.1 前后像，保持身份及资产文件路径。
+独立资产更新提案使用 `proposal_base`，记录 DSH 会话和原始补丁。人工直改记录使用 `workflow: asset-edit`，以 `proposer` 记录操作者。两种更新均采用完整的前后像，保持身份及资产文件路径。
 
 #### 自定义知识目录升级
 
-升级前暂停写入，备份整个知识目录，按[知识契约校验](../../../README.md#知识契约校验)检查目录副本。变更 1.0 不接收旧宿主字段 `thread`、`tool_call_id`、`tool_item_index`，也不接收缺少标识的联合包、缺基线的资产更新提案和只有 ID 前像的改名。现行版本不自动重写历史。若校验不通过，保留原目录和原版本，按[实例与数据](../../../README.md#实例与数据)为新实例指定空目录。自动审批配置另见[工作台说明](../../../docs/workbench.md#再说明要发布什么)。
+升级前暂停写入，备份整个知识目录，按[知识契约校验](../../../README.md#知识契约校验)检查目录副本。旧目录中含有 `schema_version` 的文档和快照会被识别为含有未知属性。直接删改历史记录或依赖文档会改变审批依据或依赖指纹。请保留旧目录与原程序以供回退。
+
+变更记录不接收旧宿主字段 `thread`、`tool_call_id`、`tool_item_index`，也不接收缺少标识的联合包、缺基线的资产更新提案和只有 ID 前像的改名。系统不自动重写历史。可按[实例与数据](../../../README.md#实例与数据)为新实例指定空目录。自动审批配置另见[工作台说明](../../../docs/workbench.md#再说明要发布什么)。
 
 ## Catalog-level 约束（由 `validate:catalog` 实现）
 
@@ -288,7 +286,7 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 
 指标目录的目录级规则：文件名与 `id` 一致；`id` 与归一化名称唯一；`calculation` 的函数必须属于对应计算类型，参数数量、去重字段、窗口分区/排序与 WHERE 字面量须通过语义校验；行级函数树与 WHERE 条件组各最多 128 层；所有字段引用必须指向有效逻辑字段。
 
-变更记录的文件名必须与 id 一致，目标存在性按操作和状态校验。待审创建通常要求目标不存在，字段及领域卡的专用待审提案在目标变动后仍可保留，由批准操作检查当前目录。已应用的创建和更新要求当前目标或可解释目标缺失的有效后续删除记录。被拒绝的创建和受管更新可以指向不存在的目标。目录校验按目标文档契约检查已应用非删除记录的 `apply.after` 和删除记录的 `apply.before`，并核对删除目标 ID。这些快照中的资产和字段版本为 4.1，指标版本为 3.0。applying 记录会产生待恢复诊断。
+变更记录的文件名必须与 id 一致，目标存在性按操作和状态校验。待审创建通常要求目标不存在，字段及领域卡的专用待审提案在目标变动后仍可保留，由批准操作检查当前目录。已应用的创建和更新要求当前目标或可解释目标缺失的有效后续删除记录。被拒绝的创建和受管更新可以指向不存在的目标。目录校验按目标文档契约检查已应用非删除记录的 `apply.after` 和删除记录的 `apply.before`，并核对删除目标 ID。applying 记录会产生待恢复诊断。
 
 更新提案在所有状态下都要符合当前维度清单，不得修改身份字段。资产更新的批准结果和人工编辑后像须与实际前像有差异。目录只沿已应用的有效维护记录解析改名链。后续有效删除可解释较早记录的目标缺失，同名重建从新的生命周期开始。
 
@@ -315,6 +313,6 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 
 ## 契约演进
 
-- 改变现行文档形状或语义的非兼容调整应提升 `schema_version`。升版时根据项目实际记录明确旧版审计快照的读取和恢复规则。变更记录使用独立的 `change.schema.json`。
+- 引入不兼容的格式变更时，需依据已有数据评估目录迁移、审计读取和中断恢复。变更记录使用独立的 `change.schema.json`。
 - 新增可选字段属于兼容变更，仍需同步更新本 README、样例、模型清单与校验脚本。
 - 任何对维度语义的修订必须先更新 `openspec/changes/**` 中的设计/规格，再改 schema。

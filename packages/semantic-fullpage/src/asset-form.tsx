@@ -27,7 +27,7 @@ const newAssetKind = { table: '表', view: '视图' };
 const newColumn = () => ({ name: '', data_type: '', field_id: '' });
 
 export const initialAssetDraft = {
-  schema_version: assetModel.schema_version, id: '', kind: 'table', table_name: '', source_system: '',
+  id: '', kind: 'table', table_name: '', source_system: '',
   columns: [newColumn()],
 };
 
@@ -248,7 +248,7 @@ function AssetField({ field, fields, values, update, references, creating, candi
         )} />;
     default:
       return <ObjectField field={field} values={values} update={update}
-        editableIdentity={creating && key !== 'schema_version'}
+        editableIdentity={creating}
         multiline={key === 'description' || key === 'quality_notes'} date={key === 'deprecated_at'}
         options={key === 'status' ? statusOptions : key === 'refresh_frequency' ? refreshOptions : undefined} />;
   }

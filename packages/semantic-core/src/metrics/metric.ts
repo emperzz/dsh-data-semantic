@@ -1,6 +1,5 @@
 import type { CatalogError } from "../api-types.ts";
 
-export const METRIC_SCHEMA_VERSION = "3.0";
 export const METRIC_TREE_DEPTH = 128;
 
 export const METRIC_TYPES = {
@@ -132,10 +131,7 @@ export interface CompositeMetricDefinition extends MetricIdentity {
 }
 
 export type MetricDefinition = AtomicMetricDefinition | DerivedMetricDefinition | CompositeMetricDefinition;
-export type MetricDocument = MetricDefinition & {
-  id: string;
-  schema_version: typeof METRIC_SCHEMA_VERSION;
-};
+export type MetricDocument = MetricDefinition & { id: string };
 
 export interface MetricReference {
   metricId: string;

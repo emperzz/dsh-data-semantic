@@ -7,8 +7,6 @@ import type {
 
 export interface SchemaBundle {
   schemaDir: string;
-  schemaVersion: string;
-  metricSchemaVersion: string;
   assetSchema: Record<string, unknown>;
   fieldSchema: Record<string, unknown>;
   domainSchema: Record<string, unknown>;

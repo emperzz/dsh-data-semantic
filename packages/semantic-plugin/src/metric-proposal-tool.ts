@@ -1,5 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
+import { createProperties, newDefinition } from './proposal-input.ts';
 import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
@@ -10,10 +11,9 @@ export function metricProposalTool(store: KnowledgeStore) {
     parameters: {
       operation: { type: 'string', required: true, enum: ['create', 'update'] },
       metric: {
-        type: 'object', additionalProperties: true, description: 'For create, the complete metric 3.0 definition.',
+        type: 'object', additionalProperties: true, description: 'For create, the complete metric definition.',
         properties: {
-          schema_version: { type: 'string', required: true, const: '3.0' },
-          id: { type: 'string', required: true },
+          ...createProperties,
           name: { type: 'string', required: true },
           type: { type: 'string', required: true, enum: ['atomic', 'derived', 'composite'] },
           parent_metric_ids: { type: 'array', items: { type: 'string' }, description: 'Derived only. Published parent IDs.' },
@@ -29,7 +29,7 @@ export function metricProposalTool(store: KnowledgeStore) {
       metric_id: { type: 'string', description: 'For update, the existing metric ID.' },
       proposal: {
         type: 'object', additionalProperties: true,
-        description: 'For update, supply top-level changes only. Omit unchanged fields, use null to remove optional fields, and omit id and schema_version.',
+        description: 'For update, supply top-level changes only. Omit unchanged fields, use null to remove optional fields, and omit id.',
       },
       rationale: rationaleParameter,
       evidence: evidenceParameter,
@@ -56,7 +56,7 @@ export function metricProposalTool(store: KnowledgeStore) {
       exec.signal.throwIfAborted();
       const metadata = { rationale, evidence, proposer: 'dsh-assistant', dshSessionId };
       const draft = operation === 'create' && metric !== undefined && metric_id === undefined && proposal === undefined
-        ? { ...metadata, operation, metric }
+        ? { ...metadata, operation, metric: newDefinition(metric) }
         : operation === 'update' && metric === undefined && metric_id !== undefined && proposal !== undefined
           ? { ...metadata, operation, metricId: metric_id, proposal }
           : undefined;

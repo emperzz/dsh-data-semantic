@@ -9,11 +9,11 @@ import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
-const orderId = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
-const returnStatus = { schema_version: '4.1', id: '01K00000000000000000000002', name: 'return_status', semantic_type: 'identifier' };
-const shipmentId = { schema_version: '4.1', id: '01K00000000000000000000003', name: 'shipment_id', semantic_type: 'identifier' };
+const orderId = { id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+const returnStatus = { id: '01K00000000000000000000002', name: 'return_status', semantic_type: 'identifier' };
+const shipmentId = { id: '01K00000000000000000000003', name: 'shipment_id', semantic_type: 'identifier' };
 const orderCount = {
-  schema_version: '3.0', id: '01K00000000000000000000004', name: '订单总数', type: 'atomic',
+  id: '01K00000000000000000000004', name: '订单总数', type: 'atomic',
   calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } },
 };
 const shipmentCount = { ...orderCount, id: '01K00000000000000000000005', name: '发货总数' };
@@ -22,7 +22,7 @@ const manifestCount = { ...orderCount, id: '01K00000000000000000000007', name: '
 const refundId = { ...orderId, id: '01K00000000000000000000008', name: 'refund_id' };
 
 function table(name, columns) {
-  return { schema_version: '4.1', id: `analytics.${name}`, database: 'analytics', table_name: name,
+  return { id: `analytics.${name}`, database: 'analytics', table_name: name,
     kind: 'table', source_system: 'mysql', columns };
 }
 

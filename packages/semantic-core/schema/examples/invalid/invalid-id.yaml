@@ -1,4 +1,3 @@
-schema_version: "4.1"
 id: "table:orders"
 kind: table
 table_name: orders

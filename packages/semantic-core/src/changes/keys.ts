@@ -5,16 +5,15 @@ import type { ChangeDocumentType } from "./types.ts";
  */
 export const IDENTITY_KEYS = {
   asset: [
-    "schema_version",
     "id",
     "kind",
     "table_name",
     "source_system",
     "database",
   ],
-  field: ["schema_version", "id"],
-  domain: ["schema_version", "id"],
-  metric: ["schema_version", "id"],
+  field: ["id"],
+  domain: ["id"],
+  metric: ["id"],
 } as const satisfies Record<ChangeDocumentType, readonly string[]>;
 
 /**

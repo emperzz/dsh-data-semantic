@@ -9,12 +9,12 @@ import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
 const objects = {
-  asset: { schema_version: '4.1', id: 'analytics.orders', database: 'analytics', table_name: 'orders',
+  asset: { id: 'analytics.orders', database: 'analytics', table_name: 'orders',
     kind: 'table', source_system: 'mysql', columns: [{ name: 'order_key', data_type: 'bigint', field_id: '01K00000000000000000000001' }] },
-  field: { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_key', semantic_type: 'identifier' },
-  domain: { schema_version: '1.0', id: '01K00000000000000000000002', title: '结算约定',
+  field: { id: '01K00000000000000000000001', name: 'order_key', semantic_type: 'identifier' },
+  domain: { id: '01K00000000000000000000002', title: '结算约定',
     summary: '订单支付后结算', status: 'active', body: '只计算已支付订单。' },
-  metric: { schema_version: '3.0', id: '01K00000000000000000000003', name: '订单总数', type: 'atomic',
+  metric: { id: '01K00000000000000000000003', name: '订单总数', type: 'atomic',
     calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } },
 };
 const reference = (kind) => `知识对象 ${kind}: ${objects[kind].id}`;

@@ -66,7 +66,7 @@ export class MetricProposalStore {
       }
       const now = this.#core.nextChangeTime(changes.entries);
       const common = {
-        schema_version: "1.0", id: reservedId ?? generateUlid(now), document: { type: "metric", id },
+        id: reservedId ?? generateUlid(now), document: { type: "metric", id },
         status: "pending", origin: "agent", proposer, rationale, proposal, dsh_session_id: dshSessionId,
         ...(evidence === undefined ? {} : { evidence }),
         created_at: new Date(now).toISOString(),

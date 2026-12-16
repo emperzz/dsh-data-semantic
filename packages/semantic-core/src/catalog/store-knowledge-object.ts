@@ -69,7 +69,7 @@ export class KnowledgeObjectStore {
       }
       const now = this.#core.nextChangeTime(changes.entries);
       const common = {
-        schema_version: "1.0", id: reservedId ?? generateUlid(now), document: { type: kind, id: target },
+        id: reservedId ?? generateUlid(now), document: { type: kind, id: target },
         workflow: "knowledge-proposal", status: "pending", origin: "agent", proposer, rationale, proposal,
         dsh_session_id: dshSessionId, ...(evidence === undefined ? {} : { evidence }),
         created_at: new Date(now).toISOString(),
@@ -159,7 +159,7 @@ export class KnowledgeObjectStore {
       }
       const at = new Date(this.#core.nextChangeTime()).toISOString();
       const record: KnowledgeEditRecord = {
-        schema_version: "1.0", id, document: { type: kind, id: documentId },
+        id, document: { type: kind, id: documentId },
         operation: base ? "update" : "create", origin: "human", workflow: "knowledge-edit", status: "applying",
         proposer: by, created_at: at, apply: { at, after: candidate, ...(base ? { before: base } : {}) },
         ...(note === undefined ? {} : { rationale: note }),
@@ -203,9 +203,6 @@ export class KnowledgeObjectStore {
     before: JsonObject | undefined, after: JsonObject, continuing = false, baseline?: CatalogBaseline): CatalogWrite | undefined {
     if (after.id !== id || (before && before.id !== id)) {
       throw this.#knowledgeConflict(kind, "KNOWLEDGE_IDENTITY", "The document ID must remain stable");
-    }
-    if (before && before.schema_version !== after.schema_version) {
-      throw this.#knowledgeConflict(kind, "KNOWLEDGE_IDENTITY", "The schema version must remain stable", undefined, "/schema_version");
     }
     const existing = this.#core.read(kind, baseline).byId.get(id)?.[0];
     const fileName = existing?.fileName ?? fileNameFor(kind, id, after);

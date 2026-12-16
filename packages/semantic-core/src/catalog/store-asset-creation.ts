@@ -52,7 +52,6 @@ export class AssetCreationStore {
       this.#core.checkAssetTarget(id, assetWrite, undefined, baseline);
       const now = this.#core.nextChangeTime(changes.entries);
       const record: AssetCreationRecord = {
-        schema_version: "1.0",
         id: reservedId ?? generateUlid(now),
         document: { type: "asset", id },
         operation: "create",

@@ -6,7 +6,7 @@ import type { DerivedMetricDefinition, MetricDocument } from "./metric.ts";
 
 type Catalog = ReturnType<typeof checkMetricCatalog>;
 export type MetricScope = Pick<DerivedMetricDefinition, "parent_metric_ids" | "where">;
-type DerivedDraft = DerivedMetricDefinition & Pick<MetricDocument, "id" | "schema_version">;
+type DerivedDraft = DerivedMetricDefinition & Pick<MetricDocument, "id">;
 type MetricLink = Pick<MetricDocument, "id" | "name">;
 interface MetricParentMatch extends MetricLink {
   conditions: number;

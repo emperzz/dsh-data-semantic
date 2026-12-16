@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { validateCatalog } from 'dsh-semantic-core';
+import { validateCandidate, validateCatalog } from 'dsh-semantic-core';
 import { knowledgeDiscoveryTools } from '../packages/semantic-plugin/src/knowledge-discovery-tools.ts';
 import { metricProposalTool } from '../packages/semantic-plugin/src/metric-proposal-tool.ts';
 import { hostFixture } from './support/dev-host.mjs';
@@ -25,17 +25,22 @@ test('metric creation keeps the preflight scope, distinguishes detail counts and
   const orders = { ...atomic, id: id(20), name: '订单数', calculation: { type: 'aggregate',
     expression: { function_id: 'count_distinct', operands: [{ field_id: order }] } } };
   const paid = derived(21, '已支付订单数', [orders], group(condition({ id: payment }, 'paid')));
-  const refund = { id: id(5), name: 'full_refund', schema_version: '4.1', semantic_type: 'text' };
+  const refund = { id: id(5), name: 'full_refund', semantic_type: 'text' };
   const refunded = derived(22, '全额退款订单数', [paid], group(condition(refund, 'Y')));
   const rate = { ...ratio, id: id(23), name: '退款率', formula: { ...ratio.formula,
     left: { kind: 'metric', metric_id: refunded.id }, right: { kind: 'metric', metric_id: paid.id } } };
   seedDocument(root, 'field', refund);
   for (const metric of [rows, orders]) seedDocument(root, 'metric', metric);
   const { id: paidId, ...noId } = paid;
-  assert.equal((await preview(noId)).ok, false);
+  const allocated = await preview(noId);
+  assert.equal(allocated.ok, true);
+  assert.match(allocated.document.id, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u);
+  assert.deepEqual(allocated.candidate, { ...noId, id: allocated.document.id });
   const rationale = '按已确认的完整订单编号去重';
   const evidence = [{ source: 'documentation', locator: '统计规范 v3 §1', detail: '支付成功按订单编号去重' }];
   const submit = (metric) => run('submit_metric_proposal', { operation: 'create', metric, rationale, evidence });
+  assert.equal((await preview({ ...noId, id: '' })).ok, false);
+  await assert.rejects(submit({ ...noId, id: 'bad' }), /\/id/u);
   const malformed = { ...paid, parent_metric_ids: { item: orders.id }, where: {
     conjunction: 'AND', conditions: { item: paid.where.conditions[0] } } };
   await assert.rejects(submit(malformed), /metric\.parent_metric_ids.*must be an array.*metric\.where\.conditions.*must be an array/u);
@@ -80,4 +85,48 @@ test('metric creation keeps the preflight scope, distinguishes detail counts and
   assert.deepEqual(record.apply.after, rate);
   assert.deepEqual(store.get('metric', rate.id), rate);
   assert.equal(validateCatalog(root).ok, true);
+});
+
+test('a single text alias survives metric preflight, resubmission and approval with all evidence', async (t) => {
+  const { home } = await hostFixture(t);
+  const { store, root, order, payment } = ordersFixture(home);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const orders = { ...atomic, name: '订单数', calculation: { type: 'aggregate',
+    expression: { function_id: 'count_distinct', operands: [{ field_id: order }] } } };
+  seedDocument(root, 'metric', orders);
+  const preview = knowledgeDiscoveryTools(store).find(tool => tool.name === 'validate_knowledge_candidate');
+  const tool = metricProposalTool(store);
+  const context = { agent: { session: { id: 'paid' } }, signal: new AbortController().signal };
+  const metric = { name: '已支付订单数', type: 'derived', aliases: { item: '支付成功订单量' },
+    parent_metric_ids: [orders.id], where: group(condition({ id: payment }, 'paid')) };
+  const evidence = [{ source: 'documentation', locator: '统计规范 §1' },
+    { source: 'ddl', detail: '订单编号按文本读取' }, { source: 'query_log', detail: '0012 与 12' }];
+  const args = { operation: 'create', rationale: '按订单编号去重', evidence };
+  const check = await preview.execute({ kind: 'metric', operation: 'create', metric, include_candidate: true }, context);
+  assert.ok(check.ok, JSON.stringify(check));
+  const id = check.document.id;
+  const expected = { ...metric, id, aliases: ['支付成功订单量'] };
+  assert.deepEqual(check.candidate, expected);
+  assert.deepEqual(store.list('change'), []);
+  assert.deepEqual(metric.aliases, { item: '支付成功订单量' });
+  assert.equal(Object.hasOwn(metric, 'id'), false);
+  assert.equal(validateCandidate('metric', { ...metric, id }).ok, false);
+  for (const aliases of [{ item: 12 }, { item: 'a', extra: 'b' }, { item: ['a'] }, 'a']) {
+    await assert.rejects(tool.execute({ ...args, metric: { ...metric, id, aliases } }, context), /aliases/u);
+  }
+  await assert.rejects(tool.execute({ ...args, metric: expected, evidence: { item: evidence[0] } }, context), /evidence/u);
+  assert.deepEqual(store.list('change'), []);
+  const receipt = await tool.execute({ ...args, metric: { ...metric, id } }, context);
+  assert.equal(receipt.metric_id, id);
+  const record = store.get('change', receipt.id);
+  assert.deepEqual(record.evidence, evidence);
+  assert.deepEqual(record.apply.after, expected);
+  assert.deepEqual(store.get('metric', id), expected);
+  await assert.rejects(tool.execute({ operation: 'update', metric_id: id, proposal: { aliases: metric.aliases },
+    rationale: '补充别名' }, context), /aliases/u);
+  const next = { ...metric, name: '指定订单数', aliases: ['0012', '12'], where: group(condition({ id: order }, '0012')) };
+  const direct = await tool.execute({ ...args, metric: next }, context);
+  assert.match(direct.metric_id, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u);
+  assert.deepEqual(store.get('metric', direct.metric_id), { ...next, id: direct.metric_id });
+  assert.ok(validateCatalog(root).ok);
 });

@@ -1,4 +1,3 @@
-schema_version: "4.1"
 id: "PROD.SALES.ORDERS"
 kind: table
 table_name: ORDERS

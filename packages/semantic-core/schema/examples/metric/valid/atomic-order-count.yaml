@@ -1,4 +1,3 @@
-schema_version: "3.0"
 id: 01K00000000000000000000004
 name: 订单单量
 type: atomic

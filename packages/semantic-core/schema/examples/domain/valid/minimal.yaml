@@ -1,4 +1,3 @@
-schema_version: "1.0"
 id: "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 title: "_di 表"
 summary: 按 dt 日分区的增量表；查询须带分区；不能复现历史某日切片

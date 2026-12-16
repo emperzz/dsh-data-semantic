@@ -14,12 +14,12 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const root = join(home, 'catalog');
   const id = '01K00000000000000000000001';
   const store = new KnowledgeStore(root);
-  seedDocument(root, 'field', { schema_version: '4.1', id, name: 'order_key', semantic_type: 'identifier' });
+  seedDocument(root, 'field', { id, name: 'order_key', semantic_type: 'identifier' });
   const requests = [];
   const model = await proposalModel(t, {
     lookup: { kind: 'field', id }, load: { name: 'office-xlsx' },
     propose: {
-      asset: { schema_version: '4.1', id: 'analytics.orders', database: 'analytics', table_name: 'orders',
+      asset: { id: 'analytics.orders', database: 'analytics', table_name: 'orders',
         kind: 'table', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: id }] },
       rationale: '核对订单表', evidence: [{ source: 'ddl', detail: 'CREATE TABLE orders', locator: 'orders.sql' }],
     },

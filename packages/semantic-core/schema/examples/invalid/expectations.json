@@ -17,7 +17,6 @@
   "invalid-tag.yaml": "pattern",
   "missing-data-type.yaml": "required",
   "missing-required-field.yaml": "required",
-  "missing-schema-version.yaml": "required",
   "nested-unknown-field.yaml": "additionalProperties",
   "owner-removed.yaml": "additionalProperties",
   "sensitivity-removed.yaml": "additionalProperties",
@@ -28,6 +27,5 @@
   "related-assets-removed.yaml": "additionalProperties",
   "removed-field.yaml": "additionalProperties",
   "unknown-field.yaml": "additionalProperties",
-  "unsupported-schema-version.yaml": "const",
   "usage-notes-not-array.yaml": "type"
 }

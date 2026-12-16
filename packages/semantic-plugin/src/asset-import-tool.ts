@@ -1,23 +1,22 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
+import { importMember, normalizeAliases } from './proposal-input.ts';
 import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetImportTool(store: KnowledgeStore) {
-  const version = (value: string) => ({ schema_version: { type: 'string', required: true, const: value } } as const);
   return defineTool({
     name: 'submit_asset_import',
     description: 'Submit a new asset with at least one new field and optional new metrics as one proposal for review. Use submit_asset_creation when all bindings already exist. Only supply new definitions used by this asset or its new metrics. The catalog resolves existing references and records their fingerprints.',
     parameters: {
       asset: { type: 'object', required: true, additionalProperties: true,
-        properties: version('4.1'),
-        description: 'Complete 4.1 asset definition with columns bound through field_id or metric_id.' },
+        description: 'Complete asset definition with columns bound through field_id or metric_id.' },
       fields: { type: 'array', required: true,
-        description: 'Complete 4.1 definitions of at least one new field.',
-        items: { type: 'object', additionalProperties: true, properties: version('4.1') } },
+        description: 'Complete definitions of at least one new field.',
+        items: importMember },
       metrics: { type: 'array', required: true,
-        description: 'Complete 3.0 definitions of the new metrics. Use [] for a field-only import.',
-        items: { type: 'object', additionalProperties: true, properties: version('3.0') } },
+        description: 'Complete definitions of the new metrics. Use [] for a field-only import.',
+        items: importMember },
       rationale: rationaleParameter,
       evidence: evidenceParameter,
     },
@@ -42,7 +41,9 @@ export function assetImportTool(store: KnowledgeStore) {
       if (!dshSessionId) throw new Error('submit_asset_import requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const { record, diagnostics, warnings } = store.submitAssistantAssetImport({ asset, fields, metrics, rationale, evidence, dshSessionId });
+        const { record, diagnostics, warnings } = store.submitAssistantAssetImport({
+          asset, fields: fields.map(normalizeAliases), metrics: metrics.map(normalizeAliases), rationale, evidence, dshSessionId,
+        });
         return { ...proposalReceipt(record, diagnostics, warnings), asset_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);

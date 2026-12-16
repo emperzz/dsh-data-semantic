@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { MODEL_SCHEMA_VERSION } from "./contract.ts";
 
 export const SEMANTIC_TYPE_IDS = [
   "identifier",
@@ -28,7 +27,6 @@ export interface ModelManifestGroup {
 }
 
 export interface ModelManifest {
-  schema_version: string;
   groups: ModelManifestGroup[];
 }
 
@@ -131,19 +129,9 @@ function parseGroups(root: Record<string, unknown>, label: string): ModelManifes
   return groups;
 }
 
-function assertVersion(root: Record<string, unknown>, label: string): void {
-  if (root.schema_version !== MODEL_SCHEMA_VERSION) {
-    throw new ModelManifestError(
-      `Unsupported ${label} schema_version ${JSON.stringify(root.schema_version)}; expected "${MODEL_SCHEMA_VERSION}"`,
-    );
-  }
-}
-
 export function parseModelManifest(value: unknown): ModelManifest {
   const root = asObject(value, "model manifest");
-  assertVersion(root, "model manifest");
   return {
-    schema_version: MODEL_SCHEMA_VERSION,
     groups: parseGroups(root, "model manifest"),
   };
 }
@@ -189,7 +177,6 @@ function parseSemanticType(raw: unknown, index: number): SemanticTypeManifest {
 
 export function parseFieldModelManifest(value: unknown): FieldModelManifest {
   const root = asObject(value, "field model manifest");
-  assertVersion(root, "field model manifest");
 
   if (!Array.isArray(root.semantic_types)) {
     throw new ModelManifestError(
@@ -208,7 +195,6 @@ export function parseFieldModelManifest(value: unknown): FieldModelManifest {
   }
 
   return {
-    schema_version: MODEL_SCHEMA_VERSION,
     groups: parseGroups(root, "field model manifest"),
     semantic_types: semanticTypes,
   };

@@ -4,12 +4,9 @@
   "title": "Logical field document",
   "description": "A globally maintained logical field. Physical columns bind to it by immutable id.",
   "type": "object",
-  "required": ["schema_version", "id", "name", "semantic_type"],
+  "required": ["id", "name", "semantic_type"],
   "additionalProperties": false,
   "properties": {
-    "schema_version": {
-      "const": "4.1"
-    },
     "id": {
       "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/FieldId"
     },

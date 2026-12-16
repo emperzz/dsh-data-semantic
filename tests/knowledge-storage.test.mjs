@@ -14,14 +14,14 @@ import { stringify } from "yaml";
 const run = promisify(execFile);
 const id = (digit) => "01K0000000000000000000000" + digit;
 const field = (digit = 1, name = "order_id") => ({
-  schema_version: "4.1", id: id(digit), name, semantic_type: "identifier",
+  id: id(digit), name, semantic_type: "identifier",
 });
 const metric = {
-  schema_version: "3.0", id: id(2), name: "Order count", type: "atomic",
+  id: id(2), name: "Order count", type: "atomic",
   calculation: { type: "aggregate", expression: { function_id: "count_distinct", operands: [{ field_id: id(1) }] } },
 };
 const asset = {
-  schema_version: "4.1", id: "analytics.orders", database: "analytics", table_name: "orders",
+  id: "analytics.orders", database: "analytics", table_name: "orders",
   kind: "table", source_system: "mysql",
   columns: [
     { name: "id", data_type: "bigint", field_id: id(1) },
@@ -29,7 +29,7 @@ const asset = {
   ],
 };
 const card = {
-  schema_version: "1.0", id: id(3), title: "Orders", summary: "Order definitions",
+  id: id(3), title: "Orders", summary: "Order definitions",
   status: "active", body: "## Order definitions",
 };
 

@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
-import { withObjectId } from './knowledge-proposal-tool.ts';
+import { newDefinition, prepareEntry } from './proposal-input.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
 const requiredKind = { ...kind, required: true } as const;
@@ -9,6 +9,7 @@ const query = { type: 'string', required: true, description: 'ID, name, alias, k
 const id = { type: 'string', required: true, description: 'Stable ID returned by a knowledge query.' } as const;
 const limit = { type: 'integer', description: 'Maximum results from 1 to 50. Defaults to 20.' } as const;
 const object = { type: 'object', additionalProperties: true } as const;
+const definition = { ...object, description: 'For create, omit id to allocate one. Use a string array for aliases.' } as const;
 const settlement = ' If applying_changes is present, read each ID with get_knowledge_change. The files are not proof of settlement. Do not resubmit. The owner can resume the original decision in Changes.';
 
 function diagnostic(item: CatalogDiagnostic) {
@@ -20,9 +21,7 @@ function diagnostic(item: CatalogDiagnostic) {
     path,
     source: basename(item.source),
     kind: item.kind,
-    message: 'keyword' in item && item.keyword === 'const' && path === '/schema_version'
-      ? `schema_version must be the JSON string ${JSON.stringify(item.params.allowedValue)}`
-      : item.message,
+    message: item.message,
     ...('relatedId' in item && item.relatedId ? { relatedId: item.relatedId } : {}),
     ...('columnConflict' in item && item.columnConflict ? { columnConflict: item.columnConflict } : {}),
     ...('line' in item && item.line ? { line: item.line } : {}),
@@ -133,30 +132,28 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         return { ...detail, diagnostics: diagnostics.map(diagnostic) };
       }, ({ change }) => `变更 ${change.id} · ${change.document.id} · ${change.status}`),
     readTool('get_knowledge_schema', '读取知识契约', 'Read the current JSON Schema, referenced schemas, applicable model manifest and a synthetic example. Resolve references from this response by $id.',
-      { kind: requiredKind }, ({ kind }) => store.getKnowledgeSchema(kind), ({ kind, version }) => `已读取 ${kind} 契约 ${version}。`),
+      { kind: requiredKind }, ({ kind }) => store.getKnowledgeSchema(kind), ({ kind }) => `已读取 ${kind} 契约。`),
     readTool('validate_knowledge_candidate', '预检知识候选',
-      'Check one independent create or update, or 1–50 independent entries against the same published catalog. Each batch item has a unique key and the same kind, operation and candidate fields as a single check. Use the kind-named document for create, or the kind-specific ID and proposal patch for update. This read-only check returns diagnostics and optionally the computed candidate. Use the existing submit tool after correcting errors.',
+      'Read-only check of one candidate OR 1–50 independent entries against the published catalog. For create, put the definition under its kind name. Omit new field, domain or metric IDs to get document.id. For update, use the target ID and proposal. Request include_candidate to reuse the complete result. Add rationale and evidence only on submission.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
         asset: object,
-        field: { ...object, description: 'For create use schema_version "4.1" (JSON string, never number). Omit id for single-field allocation.' },
-        domain: object, metric: object,
+        field: definition, domain: definition, metric: definition,
         asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
         column_patch: { type: 'array', items: object, description: 'Optional asset update intents with name, property, before and after. Include complete proposal.columns.' },
-        entries: { type: 'array', items: { ...object, properties: { key: { type: 'string', required: true } } } },
+        entries: { type: 'array', description: 'Each item has a unique key plus the same kind, operation and fields as a single check. Do not mix with single arguments.',
+          items: { ...object, properties: { key: { type: 'string', required: true } } } },
         include_candidate: { type: 'boolean', description: 'Include each successful computed candidate. Defaults to false.' },
       },
       ({ entries, include_candidate, ...single }) => {
         if (entries === undefined) {
-          const { kind, operation } = single;
-          const candidate = operation === 'create' && (kind === 'field' || kind === 'domain') && single[kind] !== undefined ?
-            { ...single, [kind]: withObjectId(single[kind]) } : single;
-          return preflightReceipt(store.validateKnowledgeProposalCandidate(candidate, include_candidate));
+          return preflightReceipt(store.validateKnowledgeProposalCandidate(prepareEntry(single, newDefinition), include_candidate));
         }
         if (Object.keys(single).length) throw new ToolArgsError(['entries cannot be combined with single-candidate arguments']);
-        return { items: store.validateKnowledgeProposalBatch(entries, include_candidate).items.map(({ key, ...item }) =>
+        const candidates = entries.map(entry => prepareEntry(entry, newDefinition));
+        return { items: store.validateKnowledgeProposalBatch(candidates, include_candidate).items.map(({ key, ...item }) =>
           ({ key, ...preflightReceipt(item) })) };
       }, (result) => {
         const items = 'items' in result ? result.items : [result];

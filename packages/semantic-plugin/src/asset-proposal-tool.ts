@@ -12,7 +12,6 @@ export function assetProposalTool(store: KnowledgeStore) {
         type: 'object', required: true, additionalProperties: true,
         description: 'The complete asset document, including known optional metadata and all columns.',
         properties: {
-          schema_version: { type: 'string', required: true, const: '4.1' },
           id: { type: 'string', required: true, description: 'Use database.table_name when database is present, otherwise table_name.' },
           kind: { type: 'string', required: true, enum: ['table', 'view'] },
           database: { type: 'string', description: 'Database name, if known. For analytics.orders, use analytics here.' },

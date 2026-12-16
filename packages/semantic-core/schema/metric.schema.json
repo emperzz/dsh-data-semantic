@@ -4,10 +4,9 @@
   "title": "Metric definition document",
   "description": "A maintained metric and its structured calculation and filters.",
   "type": "object",
-  "required": ["schema_version", "id", "name", "type"],
+  "required": ["id", "name", "type"],
   "additionalProperties": false,
   "properties": {
-    "schema_version": { "const": "3.0" },
     "id": { "$ref": "#/$defs/MetricId" },
     "name": { "type": "string", "pattern": "\\S" },
     "aliases": { "type": "array", "items": { "type": "string" } },

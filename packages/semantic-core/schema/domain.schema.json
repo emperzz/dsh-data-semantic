@@ -6,7 +6,6 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schema_version",
     "id",
     "title",
     "summary",
@@ -14,9 +13,6 @@
     "body"
   ],
   "properties": {
-    "schema_version": {
-      "const": "1.0"
-    },
     "id": {
       "type": "string",
       "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"

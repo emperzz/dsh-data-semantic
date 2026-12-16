@@ -13,26 +13,26 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
   const catalogRoot = join(home, 'catalog');
   const store = new KnowledgeStore(catalogRoot);
   const field = {
-    schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_state', semantic_type: 'enum',
+    id: '01K00000000000000000000001', name: 'order_state', semantic_type: 'enum',
     aliases: ['status_code'], enum_values: [{ value: 'P', label: 'Pending' }],
   };
-  const related = { schema_version: '1.0', id: '01K00000000000000000000004', title: '支付术语',
+  const related = { id: '01K00000000000000000000004', title: '支付术语',
     summary: '支付和收款的定义', status: 'active', body: '支付成功后确认收款。' };
   const card = {
-    schema_version: '1.0', id: '01K00000000000000000000002', title: '结算流程',
+    id: '01K00000000000000000000002', title: '结算流程',
     summary: '订单支付后的结算约定', status: 'active', domain: 'commerce', tags: ['billing'], body: '## 范围\n\n订单支付后结算。',
     related_cards: [related.id],
   };
   const metric = {
-    schema_version: '3.0', id: '01K00000000000000000000003', name: '订单总数', type: 'atomic',
+    id: '01K00000000000000000000003', name: '订单总数', type: 'atomic',
     calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } },
   };
   seedDocument(catalogRoot, 'field', field);
   seedDocument(catalogRoot, 'domain', related);
   seedDocument(catalogRoot, 'domain', card);
-  const orderId = { schema_version: '4.1', id: '01K00000000000000000000006', name: 'order_id', semantic_type: 'identifier' };
+  const orderId = { id: '01K00000000000000000000006', name: 'order_id', semantic_type: 'identifier' };
   const bundle = store.submitAssetImport({
-    asset: { schema_version: '4.1', id: 'commerce.order_totals', kind: 'table', database: 'commerce',
+    asset: { id: 'commerce.order_totals', kind: 'table', database: 'commerce',
       table_name: 'order_totals', source_system: 'mysql', columns: [
         { name: 'id', data_type: 'bigint', field_id: orderId.id }, { name: 'total', data_type: 'bigint', metric_id: metric.id },
       ] },
@@ -40,7 +40,7 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
   });
   store.reviewAssetImport(bundle.id, 'approve', { by: 'owner' });
   seedDocument(catalogRoot, 'asset', {
-    schema_version: '4.1', id: 'commerce.orders', kind: 'table', database: 'commerce',
+    id: 'commerce.orders', kind: 'table', database: 'commerce',
     table_name: 'orders', source_system: 'mysql', columns: [{ name: 'state', data_type: 'varchar', field_id: field.id }],
   });
   const model = await proposalModel(t, { 'review-order-state': {
@@ -212,7 +212,7 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
         ],
       }],
     };
-    const nested = { schema_version: '3.0', id: '01K00000000000000000000005', name: '分组状态订单',
+    const nested = { id: '01K00000000000000000000005', name: '分组状态订单',
       type: 'derived', parent_metric_ids: [metric.id], where: nestedFilter };
     seedDocument(catalogRoot, 'metric', nested);
     await open('指标');

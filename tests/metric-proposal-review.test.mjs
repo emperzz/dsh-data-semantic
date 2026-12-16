@@ -12,7 +12,7 @@ import { seedDocument } from "./support/seed-document.mjs";
 import { isMetricProposal } from "../packages/semantic-core/src/changes/metric-proposal.ts";
 
 const atomic = {
-  schema_version: "3.0", id: "01K00000000000000000000001", name: "Orders",
+  id: "01K00000000000000000000001", name: "Orders",
   type: "atomic", description: "Old definition",
   calculation: { type: "aggregate", expression: { function_id: "count_rows", operands: [] } },
 };
@@ -24,7 +24,7 @@ function sumWithExtra(id) {
   };
 }
 const composite = {
-  schema_version: "3.0", id: "01K00000000000000000000002", name: "Order total",
+  id: "01K00000000000000000000002", name: "Order total",
   type: "composite", formula: sumWithExtra(atomic.id),
 };
 const next = { ...atomic, name: "Order count" };
@@ -37,7 +37,7 @@ const review = { by: "owner", note: "Checked the order definition" };
 const removeDescription = { name: next.name, description: null };
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const audit = {
-  schema_version: "1.0", id: "01K00000000000000000000009",
+  id: "01K00000000000000000000009",
   document: { type: "metric", id: atomic.id }, operation: "create",
   origin: "human", status: "applied", proposer: "owner",
   created_at: "2026-12-01T00:00:00Z", apply: { at: "2026-12-01T00:00:00Z", after: atomic },
@@ -119,7 +119,7 @@ test("reopens a pending creation and update, approves the update, and rejects th
 
 test("checks projected metric definitions, calculation and dependency rules before submission", (t) => {
   const { root, store } = catalog(t);
-  assert.throws(() => create(store, { ...composite, schema_version: "2.0" }), KnowledgeStorageError);
+  assert.throws(() => create(store, { ...composite, formula: {} }), KnowledgeStorageError);
   assert.throws(() => update(store, { calculation: { ...atomic.calculation, expression: { function_id: "abs", operands: [] } } }), KnowledgeStorageError);
   assert.throws(() => create(store, { ...composite, formula: sumWithExtra("01K00000000000000000000008") }), hasCode("METRIC_UNKNOWN_METRIC"));
   assert.throws(() => create(store, atomic), hasCode("METRIC_PROPOSAL_TARGET_EXISTS"));

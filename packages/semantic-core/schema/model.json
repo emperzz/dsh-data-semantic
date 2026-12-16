@@ -1,5 +1,4 @@
 {
-  "schema_version": "4.1",
   "groups": [
     {
       "id": "identity",
@@ -7,11 +6,6 @@
       "label_en": "Identity",
       "description": "资产如何被稳定地标识与定位。",
       "fields": [
-        {
-          "path": "schema_version",
-          "label": "契约版本",
-          "description": "文档遵循的数据资产契约版本，当前固定为 4.1。"
-        },
         {
           "path": "id",
           "label": "资产 ID",

@@ -12,31 +12,31 @@ import { parse, stringify } from "yaml";
 const id = (index) => "01K000000000000000000000" + String(index).padStart(2, "0");
 const at = (day) => "2026-11-" + String(day).padStart(2, "0") + "T00:00:00Z";
 const field = (index, name = "order_id") => ({
-  schema_version: "4.1", id: id(index), name, semantic_type: "identifier",
+  id: id(index), name, semantic_type: "identifier",
 });
 const card = (index, related = []) => ({
-  schema_version: "1.0", id: id(index), title: "Order knowledge",
+  id: id(index), title: "Order knowledge",
   summary: "Definitions for the orders dataset", status: "active",
   body: "## Definition", related_cards: related.map(id),
 });
 const asset = (name, overrides = {}) => ({
-  schema_version: "4.1", id: name, kind: "table", table_name: name,
+  id: name, kind: "table", table_name: name,
   source_system: "mysql", columns: [{ name: "id", data_type: "bigint", field_id: id(1) }],
   ...overrides,
 });
 const atomic = (index, name = "Order count", functionId = "count_rows", operands = []) => ({
-  schema_version: "3.0", id: id(index), name, type: "atomic",
+  id: id(index), name, type: "atomic",
   calculation: { type: "aggregate", expression: { function_id: functionId, operands } },
 });
 const derived = (index, parent, literal = "paid") => ({
-  schema_version: "3.0", id: id(index), name: "Filtered orders " + index, type: "derived",
+  id: id(index), name: "Filtered orders " + index, type: "derived",
   parent_metric_ids: [id(parent)],
   where: { conjunction: "AND", conditions: [
     { field_id: id(1), operator: "=", value: { type: "text", literal } },
   ] },
 });
 const change = (index, overrides = {}) => ({
-  schema_version: "1.0", id: id(index), document: { type: "asset", id: "orders" },
+  id: id(index), document: { type: "asset", id: "orders" },
   operation: "update", status: "pending", origin: "agent", proposer: "sample",
   proposal: { display_name: "Orders" }, rationale: "Document orders", created_at: at(1),
   ...(overrides.operation === "create" || overrides.document ? {} : { proposal_base: asset("orders"), dsh_session_id: "session" }),
@@ -44,7 +44,7 @@ const change = (index, overrides = {}) => ({
 });
 function settled(index, before, after, day, operation = "update") {
   return {
-    schema_version: "1.0", id: id(index), document: { type: "asset", id: operation === "delete" ? before.id : after.id },
+    id: id(index), document: { type: "asset", id: operation === "delete" ? before.id : after.id },
     operation, status: "applied", origin: "human", proposer: "sample",
     ...(operation === "delete" ? { rationale: "Remove the obsolete asset" } : {}),
     created_at: at(day), apply: { at: at(day), ...(before ? { before } : {}), after },
@@ -238,22 +238,22 @@ test("metric assessment propagates invalid dependencies to metrics and asset col
   ]) expectRule(report, { kind, source, code, path });
 });
 
-test("rejects older metric documents and applied snapshots", async (t) => {
+test("rejects invalid metric structures and applied snapshots", async (t) => {
   const { validateCatalog } = await import("dsh-semantic-core");
   const { root, put } = catalog(t);
   put("fields", field(1));
   const current = atomic(4);
   put("metrics", current);
-  const old = { ...current, schema_version: "1.0", type: "base", id: id(5), name: "Old order count" };
+  const old = { ...current, type: "base", id: id(5), name: "Old order count" };
   const { parent_metric_ids, ...filtered } = derived(6, 4);
-  const previous = { ...filtered, schema_version: "2.0", parent_metric_id: parent_metric_ids[0] };
+  const previous = { ...filtered, parent_metric_id: parent_metric_ids[0] };
   const sources = [put("metrics", old), put("metrics", previous)];
   const snapshot = settled(10, undefined, { ...old, id: current.id }, 1, "create");
   const changeSource = put("changes", { ...snapshot, document: { type: "metric", id: current.id } });
   const report = validateCatalog(root);
-  for (const source of sources) {
+  for (const [source, path] of [[sources[0], "/type"], [sources[1], "/parent_metric_id"]]) {
     assert.ok(report.diagnostics.some((issue) =>
-      issue.kind === "metric" && issue.source === source && issue.path === "/schema_version"),
+      issue.kind === "metric" && issue.source === source && issue.path === path),
     JSON.stringify({ source, diagnostics: report.diagnostics }));
   }
   expectRule(report, { kind: "change", source: changeSource, code: "CHANGE_AFTER_INVALID", path: "/apply/after" });
@@ -288,7 +288,7 @@ test("current metric formulas reference derived definitions and window errors us
   put("metrics", atomic(4));
   put("metrics", derived(5, 4));
   put("metrics", {
-    schema_version: "3.0", id: id(6), name: "Order share", type: "composite",
+    id: id(6), name: "Order share", type: "composite",
     formula: {
       kind: "binary", operator: "/",
       left: { kind: "metric", metric_id: id(5) }, right: { kind: "metric", metric_id: id(4) },
@@ -370,7 +370,7 @@ test("change history rejects ID-only renames and checks statuses, snapshots and 
   assert.deepEqual(fingerprint(root), beforeValidation);
 });
 
-test("rejects 4.0 applied asset and field snapshots and ignores invalid deletions in history", async (t) => {
+test("rejects malformed applied asset and field snapshots and ignores invalid deletions in history", async (t) => {
   const { validateCatalog } = await import("dsh-semantic-core");
   const { root, put } = catalog(t);
   const live = asset("orders");
@@ -378,15 +378,15 @@ test("rejects 4.0 applied asset and field snapshots and ignores invalid deletion
   const logicalField = field(1);
   put("assets", live);
   put("fields", logicalField);
-  const assetAfter = put("changes", settled(10, undefined, { ...live, schema_version: "4.0" }, 1, "create"));
+  const assetAfter = put("changes", settled(10, undefined, { ...live, kind: "invalid" }, 1, "create"));
   const earlier = put("changes", settled(11, undefined, removed, 1, "create"));
-  const assetBefore = put("changes", settled(12, { ...removed, schema_version: "4.0" }, {}, 2, "delete"));
+  const assetBefore = put("changes", settled(12, { ...removed, kind: "invalid" }, {}, 2, "delete"));
   const fieldAfter = put("changes", {
-    ...settled(13, logicalField, { ...logicalField, schema_version: "4.0" }, 1),
+    ...settled(13, logicalField, { ...logicalField, semantic_type: "invalid" }, 1),
     document: { type: "field", id: logicalField.id },
   });
   const fieldBefore = put("changes", {
-    ...settled(14, { ...logicalField, schema_version: "4.0" }, {}, 2, "delete"),
+    ...settled(14, { ...logicalField, semantic_type: "invalid" }, {}, 2, "delete"),
     document: { type: "field", id: logicalField.id },
   });
 

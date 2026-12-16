@@ -101,7 +101,7 @@ export class AssetUpdateStore {
       if (open) throw openProposalConflict(open, existing.source, "ASSET_UPDATE_PENDING");
       const now = this.#core.nextChangeTime(changes.entries);
       const record: AssetUpdateRecord = {
-        schema_version: "1.0", id: reservedId ?? generateUlid(now), document: { type: "asset", id: assetId },
+        id: reservedId ?? generateUlid(now), document: { type: "asset", id: assetId },
         operation: "update", status: "pending", origin: "agent", proposer, rationale, proposal,
         proposal_base: existing.document, dsh_session_id: dshSessionId, created_at: new Date(now).toISOString(),
         ...(evidence === undefined ? {} : { evidence }),
@@ -178,7 +178,7 @@ export class AssetUpdateStore {
       }
       const at = new Date(this.#core.nextChangeTime()).toISOString();
       const record: AssetEditRecord = {
-        schema_version: "1.0", id, document: { type: "asset", id: assetId },
+        id, document: { type: "asset", id: assetId },
         operation: "create", origin: "human", workflow: "asset-edit", status: "applying",
         proposer: by, created_at: at, apply: { at, after: candidate },
         ...(note === undefined ? {} : { rationale: note }),
@@ -217,7 +217,7 @@ export class AssetUpdateStore {
       }
       const at = new Date(this.#core.nextChangeTime()).toISOString();
       const record: AssetEditRecord = {
-        schema_version: "1.0", id, document: { type: "asset", id: assetId },
+        id, document: { type: "asset", id: assetId },
         operation: "update", origin: "human", workflow: "asset-edit", status: "applying",
         proposer: by, created_at: at, apply: { at, before: base, after: candidate },
         ...(note === undefined ? {} : { rationale: note }),

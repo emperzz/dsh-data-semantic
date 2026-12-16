@@ -5,7 +5,6 @@
   "description": "A single table or view with nested columns. Missing dimensions mean unknown, never a default value.",
   "type": "object",
   "required": [
-    "schema_version",
     "id",
     "kind",
     "table_name",
@@ -14,9 +13,6 @@
   ],
   "additionalProperties": false,
   "properties": {
-    "schema_version": {
-      "const": "4.1"
-    },
     "id": {
       "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/AssetId"
     },

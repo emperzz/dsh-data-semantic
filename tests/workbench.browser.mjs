@@ -33,7 +33,7 @@ test('creates a manual asset from the empty Web catalog and opens its audit', { 
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'isolated-catalog');
   const store = new KnowledgeStore(catalogRoot);
-  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'return_id', semantic_type: 'identifier' };
+  const field = { id: '01K00000000000000000000001', name: 'return_id', semantic_type: 'identifier' };
   seedDocument(catalogRoot, 'field', field);
   const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot });
   const url = await host.ready;
@@ -131,9 +131,9 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'isolated-catalog');
   const store = new KnowledgeStore(catalogRoot);
-  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  const field = { id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
   const asset = {
-    schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
+    id: 'analytics.orders', kind: 'table', database: 'analytics',
     table_name: 'orders', source_system: 'mysql', columns: [
       { name: 'id', data_type: 'bigint', field_id: field.id },
       { name: 'state', data_type: 'varchar', field_id: field.id },
@@ -526,9 +526,9 @@ test('DSH preflights and edits a targeted update, then reviews its replacement a
   const { home, start } = await hostFixture(t);
   const root = join(home, 'review-catalog');
   const store = new KnowledgeStore(root);
-  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  const field = { id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
   const column = { name: 'id', data_type: 'bigint', field_id: field.id };
-  const asset = { schema_version: '4.1', id: 'analytics.orders', kind: 'table', database: 'analytics',
+  const asset = { id: 'analytics.orders', kind: 'table', database: 'analytics',
     table_name: 'orders', source_system: 'mysql', columns: [column] };
   seedDocument(root, 'field', field);
   seedDocument(root, 'asset', asset);
@@ -891,12 +891,12 @@ test('two asset creations from a real DSH session can be reviewed in full-page a
   const { home, start } = await hostFixture(t);
   const catalogRoot = join(home, 'isolated-catalog');
   const store = new KnowledgeStore(catalogRoot);
-  const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+  const field = { id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
   seedDocument(catalogRoot, 'field', field);
   function candidate(table) {
     return {
       asset: {
-        schema_version: '4.1', id: `analytics.${table}`, kind: 'table', database: 'analytics',
+        id: `analytics.${table}`, kind: 'table', database: 'analytics',
         table_name: table, source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
       },
       rationale: `Review the synthetic ${table} table.`,
@@ -1049,12 +1049,12 @@ test('real DSH tools submit metric creation and update for full-page workbench r
   const store = new KnowledgeStore(catalogRoot);
   const calculation = { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } };
   const baseline = {
-    schema_version: '3.0', id: '01K00000000000000000000001', name: 'Order count',
+    id: '01K00000000000000000000001', name: 'Order count',
     description: 'Old description', type: 'atomic', calculation,
   };
   const unrelated = { ...baseline, id: '01K00000000000000000000002', name: 'Return count' };
   const candidate = {
-    schema_version: '3.0', id: '01K00000000000000000000003',
+    id: '01K00000000000000000000003',
     name: 'Order and return count', type: 'composite', formula: {
       kind: 'binary', operator: '+',
       left: { kind: 'metric', metric_id: baseline.id }, right: { kind: 'metric', metric_id: unrelated.id },

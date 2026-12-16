@@ -25,7 +25,7 @@ const extra = [
   { name: 'note', data_type: 'TEXT', field_id: '01K00000000000000000000004' },
 ];
 const entries = extra.map(({ field_id: id, name }) => ({ key: name, kind: 'field', operation: 'create',
-  field: { schema_version: '4.1', id, name, semantic_type: name === 'note' ? 'text' : 'identifier' } }));
+  field: { id, name, semantic_type: name === 'note' ? 'text' : 'identifier' } }));
 
 function completeColumns([order, status]) {
   return [order, extra[0], status, extra[1]];
@@ -161,7 +161,7 @@ test('open changes page filtered records once, with stable ties, explicit totals
   const reduced = await list({ ...args, status: 'open' });
   put(last);
   await assert.rejects(list({ ...args, status: 'open', cursor: reduced.next_cursor }), /cursor/u);
-  const domain = { schema_version: '1.0', id: sample.id, status: 'active', title: 'Rule', summary: 'Rule summary', body: 'Details' };
+  const domain = { id: sample.id, status: 'active', title: 'Rule', summary: 'Rule summary', body: 'Details' };
   store.submitKnowledgeProposal({ kind: 'domain', operation: 'create', document: domain,
     rationale, dshSessionId: 'other', proposer: 'assistant' });
   assert.equal((await resume()).changes.length, 5);
@@ -177,4 +177,59 @@ test('open changes page filtered records once, with stable ties, explicit totals
   assert.equal(tail.changes.at(-1).status, 'applying');
   assert.equal(tail.changes.at(-1).id, last.id);
   assert.deepEqual((await list({ status: 'applying' })).changes.map(({ id }) => id), [last.id]);
+});
+
+test('batch preflight allocates reusable IDs and keeps invalid members independent on replay', async t => {
+  const { home } = await hostFixture(t);
+  const { store, root } = ordersFixture(home);
+  const run = toolsFor(store);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const drafts = entries.map(({ field: { id, ...field }, ...entry }) =>
+    ({ ...entry, field: { ...field, aliases: { item: '0012' } } }));
+  const input = [
+    ...drafts,
+    { key: 'card', kind: 'domain', operation: 'create',
+      domain: { title: '订单', summary: '说明', body: '按订单键识别', status: 'active' } },
+    { key: 'count', kind: 'metric', operation: 'create',
+      metric: { name: '行数', type: 'atomic', calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } } },
+    { ...drafts[0], key: 'bad', field: { ...drafts[0].field, id: 12 } },
+  ];
+  const { items } = await run('validate_knowledge_candidate', { entries: input, include_candidate: true });
+  assert.deepEqual(items.map(x => x.ok), [true, true, true, true, false]);
+  assert.ok(items[4].diagnostics.some(d => d.path === '/id'));
+  assert.equal(new Set(items.slice(0, 4).map(x => x.document.id)).size, 4);
+  for (const { candidate, document } of items.slice(0, 4)) {
+    assert.match(document.id, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u);
+    assert.equal(candidate.id, document.id);
+  }
+  assert.deepEqual(items[0].candidate.aliases, ['0012']);
+  assert.deepEqual(store.list('change'), []);
+  const batch = { batch_key: 'generated', entries: [
+    ...drafts.map((entry, i) => ({ ...entry, field: { ...entry.field, id: items[i].document.id }, rationale })),
+    { ...input[2], domain: items[2].candidate },
+    { ...input[3], rationale },
+  ] };
+  const receipt = await run('submit_proposal_batch', batch);
+  assert.deepEqual(receipt.items.map(x => x.status), ['automatic-applied', 'automatic-applied', 'failed', 'failed']);
+  assert.equal(receipt.items[2].diagnostics[0].path, '/rationale');
+  assert.ok(receipt.items[3].diagnostics.some(d => d.path === '/id'));
+  assert.deepEqual(await run('submit_proposal_batch', batch), receipt);
+  assert.equal(store.list('change').length, 2);
+  for (const { candidate } of items.slice(0, 2)) assert.deepEqual(store.get('field', candidate.id), candidate);
+  const equivalent = structuredClone(batch);
+  equivalent.entries[0].field.aliases = ['0012'];
+  assert.deepEqual(await run('submit_proposal_batch', equivalent), receipt);
+  equivalent.entries[0].field.aliases = ['12'];
+  await assert.rejects(run('submit_proposal_batch', equivalent), /BATCH_REQUEST_CONFLICT/u);
+  const corrected = structuredClone(batch);
+  corrected.entries[2].rationale = rationale;
+  await assert.rejects(run('submit_proposal_batch', corrected), /BATCH_REQUEST_CONFLICT/u);
+  const columns = completeColumns(store.get('asset', asset_id).columns).map(col => {
+    const field = items.slice(0, 2).find(item => item.key === col.name);
+    return field ? { ...col, field_id: field.document.id } : col;
+  });
+  const update = await run('submit_asset_update', { asset_id, proposal: { columns, grain_columns }, rationale });
+  assert.equal(update.status, 'automatic-applied');
+  assert.deepEqual(store.get('asset', asset_id).grain_columns, grain_columns);
+  assert.ok(validateCatalog(root).ok);
 });

@@ -13,11 +13,11 @@ test('locked DSH submits field and domain proposals in one session and reviews s
   const catalogRoot = join(home, 'catalog');
   const store = new KnowledgeStore(catalogRoot);
   const field = {
-    schema_version: '4.1', id: '01K00000000000000000000011', name: 'order_state', semantic_type: 'enum',
+    id: '01K00000000000000000000011', name: 'order_state', semantic_type: 'enum',
     aliases: ['status_code'], enum_values: [{ value: 'P', label: 'Pending' }],
   };
   const related = {
-    schema_version: '1.0', id: '01K00000000000000000000012', title: '订单支付',
+    id: '01K00000000000000000000012', title: '订单支付',
     summary: '交易支付入口', status: 'active', domain: 'commerce', body: '## 支付',
   };
   const card = {

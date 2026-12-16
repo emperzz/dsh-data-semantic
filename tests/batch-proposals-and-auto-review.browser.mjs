@@ -14,11 +14,11 @@ test('the locked DSH workbench reports mixed proposal batches, controls automati
     const { home, start } = await hostFixture(t);
     const root = join(home, 'catalog');
     const store = new KnowledgeStore(root);
-    const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+    const field = { id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
     const description = 'Current order line facts from the synthetic analytics database';
     seedDocument(root, 'field', field);
     for (const name of ['orders', 'disabled', 'outside', 'blocked', 'recover']) {
-      seedDocument(root, 'asset', { schema_version: '4.1', id: `analytics.${name}`, table_name: name, kind: 'table',
+      seedDocument(root, 'asset', { id: `analytics.${name}`, table_name: name, kind: 'table',
         database: 'analytics', source_system: 'mysql', ...(name === 'outside' && { description }),
         columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] });
     }

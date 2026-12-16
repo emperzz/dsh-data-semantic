@@ -89,7 +89,6 @@ export interface AssetColumnChange extends ColumnConflict {
 }
 
 export interface ChangeRecord {
-  schema_version: "1.0";
   id: string;
   document: ChangeDocumentRef;
   operation: RecordedChangeOperation;

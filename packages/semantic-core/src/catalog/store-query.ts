@@ -125,7 +125,7 @@ export class KnowledgeQueryStore {
   }
 
   matchMetricDraft(scope: unknown, editingId?: string) {
-    const draft = { ...(isPlainObject(scope) ? scope : {}), schema_version: "3.0",
+    const draft = { ...(isPlainObject(scope) ? scope : {}),
       id: editingId ?? "00000000000000000000000000", name: "指标草稿", type: "derived" };
     const extra = isPlainObject(scope) ? Object.keys(scope).find((key) => key !== "parent_metric_ids" && key !== "where") : undefined;
     if (extra !== undefined) return { ...unresolvedMetricDraft([

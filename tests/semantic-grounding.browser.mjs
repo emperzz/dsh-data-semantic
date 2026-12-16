@@ -128,7 +128,7 @@ test('Semantic reads the instance and only sent references through native DSH', 
   sources.configure({ kind: 'directory', path: empty });
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
   assert.deepEqual(await snapshot(), before);
-  seedDocument(root, 'field', { schema_version: '4.1', id: '01K00000000000000000000003', name: 'other_id',
+  seedDocument(root, 'field', { id: '01K00000000000000000000003', name: 'other_id',
     semantic_type: 'identifier' });
   const updated = await snapshot();
   await page.reload();

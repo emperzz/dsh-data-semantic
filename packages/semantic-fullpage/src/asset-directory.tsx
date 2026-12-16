@@ -266,7 +266,7 @@ function AssetRecord({ id, updatedAt, revision, editing, setEditing, focusOnLoad
     </header>
     {typeof asset.description === 'string' && <p className="sw-description">{asset.description}</p>}
     <dl className="sw-metadata">
-      {['table_name', 'database', 'status', 'source_system', 'schema_version'].map((key) => (
+      {['table_name', 'database', 'status', 'source_system'].map((key) => (
         <div key={key}><dt>{resolveAssetPath(key)?.field.label}</dt>
           <dd>{key === 'status' ? assetStatus[String(asset[key])] ?? '未知' : String(asset[key] ?? '未设置')}</dd></div>
       ))}

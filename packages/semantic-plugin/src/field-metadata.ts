@@ -10,7 +10,6 @@ export const semanticTypes = Object.fromEntries(fieldModel.semantic_types.map(({
  * field, so a proposal is shaped correctly on the first submission.
  */
 export const fieldVocabulary = [
-  `Contract ${fieldModel.schema_version}.`,
   `Document keys: ${fieldModel.groups.flatMap(({ fields }) => fields.map(({ path }) => path)).join(', ')}.`,
   `semantic_type must be one of: ${fieldModel.semantic_types.map(({ id, label }) => `${id} (${label})`).join(', ')}.`,
   'name is globally unique, aliases are for lookup only, and enum_values is used by enum fields only.',

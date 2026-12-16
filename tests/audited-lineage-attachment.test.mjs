@@ -15,7 +15,7 @@ const owner = "catalog-owner";
 const fieldId = "01K00000000000000000000001";
 const orderLocator = { locator: upstream, note: "来自订单明细" };
 const asset = (name, extra = {}) => ({
-  schema_version: "4.1", id: "analytics." + name, database: "analytics", table_name: name,
+  id: "analytics." + name, database: "analytics", table_name: name,
   kind: "table", source_system: "mysql", columns: [{ name: "id", data_type: "bigint", field_id: fieldId }], ...extra,
 });
 
@@ -24,7 +24,7 @@ function setup(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "semantic-lineage-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
-  seedDocument(root, "field", { schema_version: "4.1", id: fieldId, name: "order_id", semantic_type: "identifier" });
+  seedDocument(root, "field", { id: fieldId, name: "order_id", semantic_type: "identifier" });
   const orders = asset("orders");
   const returns = asset("returns", { upstream: [{ locator: "external.payments" }, orderLocator] });
   const shipments = asset("shipments", { upstream: [orderLocator] });

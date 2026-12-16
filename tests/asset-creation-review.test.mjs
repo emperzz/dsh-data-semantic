@@ -15,7 +15,7 @@ import { interruptAssetApproval } from "./support/interrupt-asset-approval.mjs";
 import { isAssetCreation } from "../packages/semantic-core/src/changes/asset-creation.ts";
 
 const field = {
-  schema_version: "4.1", id: "01K00000000000000000000001",
+  id: "01K00000000000000000000001",
   name: "order_id", semantic_type: "identifier",
 };
 const review = { by: "reviewer", note: "Compare the DDL with the draft" };
@@ -24,7 +24,7 @@ const run = promisify(execFile);
 
 function asset(table = "orders") {
   return {
-    schema_version: "4.1", id: "analytics." + table, kind: "table", database: "analytics",
+    id: "analytics." + table, kind: "table", database: "analytics",
     table_name: table, source_system: "mysql",
     columns: [{ name: "id", data_type: "bigint", field_id: field.id }],
   };
@@ -86,7 +86,7 @@ test("persists the candidate, rationale and evidence for review without publishi
   assert.match(pending.id, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
   assert.ok(Number.isFinite(Date.parse(pending.created_at)));
   assert.deepEqual(pending, {
-    schema_version: "1.0", id: pending.id, document: { type: "asset", id: input.asset.id },
+    id: pending.id, document: { type: "asset", id: input.asset.id },
     operation: "create", status: "pending", origin: "agent", proposer: input.proposer,
     rationale: input.rationale, proposal: input.asset, evidence: input.evidence, created_at: pending.created_at,
   });
@@ -119,8 +119,8 @@ test("rejects malformed proposals, dangling references and duplicate targets bef
     (error) => error.diagnostics?.some(({ kind, path }) => kind === "change" && path === "/evidence/0/source"));
   assert.throws(() => store.submitAssetCreation({ ...proposal(), evidence: { source: "ddl" } }),
     (error) => error.diagnostics?.some(({ kind, path }) => kind === "change" && path === "/evidence"));
-  assert.throws(() => store.submitAssetCreation(proposal({ ...asset(), schema_version: "4.0" })),
-    (error) => error.diagnostics?.some(({ kind, path }) => kind === "asset" && path === "/schema_version"));
+  assert.throws(() => store.submitAssetCreation(proposal({ ...asset(), kind: "invalid" })),
+    (error) => error.diagnostics?.some(({ kind, path }) => kind === "asset" && path === "/kind"));
   const dangling = asset();
   dangling.columns[0].field_id = "01K00000000000000000000009";
   assert.throws(() => store.submitAssetCreation(proposal(dangling)), diagnostic("CATALOG_MISSING_FIELD"));

@@ -74,6 +74,5 @@ export function matchesKnowledgeEditSnapshots(record: KnowledgeEditRecord): bool
   const { before, after, at } = record.apply;
   return at === record.created_at && after.id === record.document.id &&
     (record.operation === "create" ? before === undefined :
-      before?.id === record.document.id && before.schema_version === after.schema_version &&
-      !isDeepStrictEqual(before, after));
+      before?.id === record.document.id && !isDeepStrictEqual(before, after));
 }
