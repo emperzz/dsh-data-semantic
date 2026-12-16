@@ -39,6 +39,7 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     'list-pending': ['list_pending_changes', pending],
     'find-open': ['list_pending_changes', { ...pending, status: 'open' }],
     'read-interrupted': ['get_knowledge', { kind: 'asset', id: candidate.id }],
+    'read-batch': ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id] }],
     'find-settled': ['list_pending_changes', { ...pending, status: 'open' }],
     'read-settled': ['get_knowledge', { kind: 'asset', id: candidate.id }],
   };
@@ -151,6 +152,9 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     const actual = json(await send('read-interrupted', new RegExp('待结算变更 ' + found.id, 'u'), 'dsh-applying.png'));
     assert.equal(actual.applying_changes[0].id, found.id);
     assert.deepEqual(actual.document, detailReceipt.change.apply.after);
+    const batch = json(await send('read-batch', /待结算变更.*请勿重提.*get_knowledge_change.*所有者/u));
+    assert.deepEqual(batch.applying_changes, actual.applying_changes);
+    assert.deepEqual(batch.items.map(item => item.document), [candidate, asset]);
     assert.deepEqual(await readFile(auditPath), audit);
     assert.deepEqual(store.listWorkbenchChanges(), [detailReceipt.change]);
     // Only the fixture owner clears the interrupted child process's empty lock and resumes in the workbench.

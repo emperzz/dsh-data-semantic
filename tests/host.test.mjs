@@ -214,14 +214,14 @@ async function setup(t) {
 }
 
 function countChangeScans(t, catalogRoot) {
-  const directory = join(fs.realpathSync.native(catalogRoot), 'changes');
+  const root = fs.realpathSync.native(catalogRoot);
   const readdirSync = t.mock.method(fs, 'readdirSync');
   syncBuiltinESMExports();
   t.after(() => {
     readdirSync.mock.restore();
     syncBuiltinESMExports();
   });
-  return () => readdirSync.mock.calls.filter(({ arguments: [path] }) => path === directory).length;
+  return (directory = 'changes') => readdirSync.mock.calls.filter(({ arguments: [path] }) => path === join(root, directory)).length;
 }
 
 test('the exact evaluation route requires an owner before reading a registry', async (t) => {
@@ -290,8 +290,9 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   const exec = { agent: { session: { id: 'discovery-session' } }, signal: new AbortController().signal };
   const run = (name, args) => tools.get(name).execute(args, exec);
   const other = { ...discoveryField, id: '01K00000000000000000000004', name: 'other_order_id', aliases: ['shared'] };
+  const notes = '字'.repeat(119) + '📦保留原订单的文本编码。';
   const second = { ...discoveryAsset, id: 'analytics.returns', table_name: 'returns', columns: [
-    { ...discoveryAsset.columns[0], name: 'return_order_key' },
+    { ...discoveryAsset.columns[0], name: 'return_order_key', notes },
   ], display_name: '退货订单' };
   for (const [kind, document] of [['field', discoveryField], ['field', other], ['asset', discoveryAsset], ['asset', second],
     ['domain', discoveryDomain], ['metric', discoveryMetric]]) seedDocument(catalogRoot, kind, document);
@@ -319,7 +320,13 @@ test('DSH tools find only published knowledge, explain binding matches and read 
     [discoveryAsset.id, 'physical_order_key'], [second.id, 'return_order_key'],
   ]);
   assert.deepEqual((await run('search_knowledge', { kind: 'field', query: 'pending_field' })).matches, []);
-  assert.equal((await run('search_knowledge', { kind: 'asset', query: '订单编号', limit: 1 })).matches.length, 1);
+  const limited = await run('search_knowledge', { kind: 'asset', query: '订单编号', limit: 1 });
+  assert.equal(limited.matches.length, 1);
+  assert.equal(limited.truncated, true);
+  const [binding] = matches[1].bindings;
+  assert.ok(binding.notes.length < notes.length && notes.startsWith(binding.notes) && binding.notes.isWellFormed());
+  assert.equal(binding.notes_truncated, true);
+  assert.equal((await run('get_knowledge', { kind: 'asset', id: second.id })).document.columns[0].notes, notes);
   await assert.rejects(run('search_knowledge', { kind: 'asset', query: '', limit: 51 }), /limit/u);
   const beforeBatch = changeScans();
   const { items } = await run('resolve_knowledge_fields', { queries: [
@@ -332,8 +339,10 @@ test('DSH tools find only published knowledge, explain binding matches and read 
     ['normalized', 'exact'], ['duplicate', 'candidates'], ['missing', 'no_match'], ['physical', 'exact'], ['limited', 'candidates'],
   ]);
   assert.deepEqual(items[1].candidates.map(({ id }) => id), [discoveryField.id, other.id]);
-  assert.ok(items[3].candidates[0].bindings.some(({ assetId, column }) => assetId === second.id && column === 'return_order_key'));
+  assert.deepEqual(items[3].candidates[0].bindings, [binding]);
+  assert.equal(items[3].candidates[0].bindings_truncated, true);
   assert.equal(items[4].candidates.length, 1);
+  assert.equal(items[4].truncated, true);
   assert.deepEqual((await run('list_pending_changes', { kind: 'field', document_id: pending.id })).changes.map(({ id }) => id), [receipt.id]);
   assert.deepEqual((await run('list_pending_changes', { kind: 'asset', document_id: pending.id })).changes, []);
   const { change } = await run('get_knowledge_change', { id: receipt.id });
@@ -365,6 +374,102 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   assert.equal(tools.get('search_knowledge'), undefined);
 });
 
+test('DSH reads known IDs once per directory and distinguishes missing, invalid and changed definitions', async (t) => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const exec = { agent: { session: { id: 'batch-session' } }, signal: new AbortController().signal };
+  const read = args => tools.get('get_knowledge').execute(args, exec);
+  const field = discoveryField.id, missing = discoveryDomain.id, broken = discoveryMetric.id;
+  seedDocument(catalogRoot, 'field', discoveryField);
+  seedDocument(catalogRoot, 'asset', discoveryAsset);
+  await writeFile(join(catalogRoot, 'fields', broken + '.YAML'), 'id: [\n');
+  const scans = countChangeScans(t, catalogRoot);
+  const result = await read({ kind: 'field', ids: [missing, field, broken] });
+  assert.deepEqual(result.items.map(({ id, status }) => [id, status]), [[missing, 'not_found'], [field, 'ok'], [broken, 'error']]);
+  assert.deepEqual(result.items[1].document, discoveryField);
+  assert.equal(result.items[2].diagnostics[0].code, 'CATALOG_YAML');
+  assert.equal(result.items[2].diagnostics[0].source, broken + '.YAML');
+  assert.deepEqual(['fields', 'assets', 'metrics', 'domain', 'changes'].map(scans), [1, 0, 0, 0, 1]);
+  const assets = { kind: 'asset', ids: ['analytics.unknown', discoveryAsset.id] };
+  assert.deepEqual((await read(assets)).items[1].document, discoveryAsset);
+  assert.deepEqual(['fields', 'assets', 'metrics', 'domain', 'changes'].map(scans), [2, 1, 1, 0, 2]);
+  await assert.rejects(read({ kind: 'field', id: broken }), /CATALOG_YAML/u);
+  await unlink(join(catalogRoot, 'fields', field + '.yaml'));
+  assert.equal((await read(assets)).items[1].diagnostics[0].code, 'CATALOG_MISSING_FIELD');
+  const edited = { ...discoveryField, description: '外部确认的定义' };
+  seedDocument(catalogRoot, 'field', edited);
+  assert.deepEqual((await read({ kind: 'field', ids: [field] })).items[0].document, edited);
+  await writeFile(join(catalogRoot, 'changes', broken + '.yaml'), 'id: [\n');
+  await assert.rejects(read(assets), /CATALOG_YAML/u);
+});
+
+test('DSH rejects invalid ID batches and never returns partial documents when the byte budget is exhausted', async (t) => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const exec = { agent: { session: { id: 'bounded-session' } }, signal: new AbortController().signal };
+  const read = args => tools.get('get_knowledge').execute({ kind: 'domain', ...args }, exec);
+  const { id } = discoveryDomain;
+  for (const args of [{}, { id, ids: [id] }, { ids: [] }, { ids: [id, id] }, { ids: [' '] },
+    { ids: ['../private'] }, { ids: Array.from({ length: 21 }, (_, i) => String(i)) }]) {
+    await assert.rejects(read(args), /id/iu);
+  }
+  const cards = [discoveryField.id, id, discoveryMetric.id].map((id, i) =>
+    ({ ...discoveryDomain, id, title: '规则' + i, body: i === 2 ? '短文' : '字'.repeat(6000) }));
+  for (const card of cards) seedDocument(catalogRoot, 'domain', card);
+  const { items } = await read({ ids: cards.map(card => card.id) });
+  assert.deepEqual(items.map(item => item.status), ['ok', 'too_large', 'ok']);
+  assert.deepEqual(items[1], { id, status: 'too_large' });
+  assert.deepEqual((await read({ id })).document, cards[1]);
+  await assert.rejects(read({ ids: ['x'.repeat(65536)] }), /smaller|single/u);
+});
+
+test('DSH contract views derive modeling rules, local constraints and examples from the full contract', async (t) => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const tool = tools.get('get_knowledge_schema');
+  const exec = { agent: { session: { id: 'schema-session' } }, signal: new AbortController().signal };
+  const read = (kind, options) => tool.execute({ kind, ...options }, exec);
+  for (const kind of ['field', 'asset', 'domain', 'metric']) {
+    const brief = await read(kind);
+    assert.equal(brief.view, 'summary');
+    assert.equal(brief.id_optional_on_create, kind !== 'asset');
+    const full = await read(kind, { view: 'full' });
+    assert.deepEqual(full, store.getKnowledgeSchema(kind));
+    assert.ok(!('version' in full));
+    const { schema, references, model, examples } = full;
+    assert.equal(!!model, kind === 'field' || kind === 'asset');
+    assert.deepEqual(brief.schema.required, schema.required);
+    assert.deepEqual(Object.keys(brief.schema.properties), Object.keys(schema.properties));
+    assert.deepEqual(brief.schema.allOf, schema.allOf);
+    assert.ok(!('model' in brief || 'references' in brief || 'examples' in brief || 'version' in brief));
+    assert.ok(JSON.stringify(brief).length < JSON.stringify(full).length);
+    assert.deepEqual((await read(kind, { view: 'example' })).examples, examples);
+    const ajv = new Ajv2020({ strict: false });
+    addFormats(ajv);
+    for (const reference of references) ajv.addSchema(reference);
+    const check = ajv.compile(schema);
+    assert.ok(examples.length > 0 && examples.every((example) => check(example)));
+  }
+  const asset = await read('asset', { view: 'summary' });
+  assert.match(asset.help.id, /database\.table_name/u);
+  assert.deepEqual(asset.schema.properties.columns.items.oneOf, [{ required: ['field_id'] }, { required: ['metric_id'] }]);
+  assert.equal(asset.schema.properties.grain_columns.items.type, 'array');
+  assert.equal((await read('domain')).schema.properties.summary.maxLength, 120);
+  const field = await read('field');
+  assert.equal(field.schema.properties.name.pattern, '^[a-z][a-z0-9_]*$');
+  assert.ok(field.schema.properties.semantic_type.enum.includes('enum'));
+  const column = await read('asset', { path: '/columns/0' });
+  assert.deepEqual(column.schema.required, ['name', 'data_type']);
+  assert.ok(column.definitions[column.schema.properties.name.$ref].pattern);
+  const filter = await read('metric', { path: '/where' });
+  assert.ok(filter.definitions['#/$defs/FilterCondition'].properties.operator.enum.includes('IN'));
+  assert.ok(!JSON.stringify(filter).includes('Calculation'));
+  await assert.rejects(read('metric', { path: '/where/conditions/0/operator' }), /parent.*full/u);
+  await assert.rejects(read('field', { path: '/unknown' }), /path/u);
+  await assert.rejects(read('asset', { path: '/id', view: 'full' }), /path/u);
+});
+
 test('DSH contract and candidate tools reuse proposal rules without writing even under automatic approval', async (t) => {
   const { catalogRoot, tools, mount } = await setup(t);
   await mount().await();
@@ -375,15 +480,6 @@ test('DSH contract and candidate tools reuse proposal rules without writing even
   const existing = { asset: discoveryAsset, field: discoveryField, domain: discoveryDomain, metric: discoveryMetric };
   for (const kind of ['field', 'asset', 'domain', 'metric']) {
     seedDocument(catalogRoot, kind, existing[kind]);
-    const contract = await run('get_knowledge_schema', { kind });
-    assert.ok(!('version' in contract));
-    const { schema, references, model, examples } = contract;
-    assert.equal(!!model, kind === 'field' || kind === 'asset');
-    const ajv = new Ajv2020({ strict: false });
-    addFormats(ajv);
-    for (const reference of references) ajv.addSchema(reference);
-    const check = ajv.compile(schema);
-    assert.ok(examples.length > 0 && examples.every((example) => check(example)));
   }
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
   const snapshot = async () => {

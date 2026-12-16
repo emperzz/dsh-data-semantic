@@ -12,13 +12,24 @@ import { seedDocument } from './support/seed-document.mjs';
 
 test('exact by binding can pass catalog validation despite conflicting shipment semantics', async (t) => {
   const { home } = await hostFixture(t);
-  const { root, store, sources, payment, wrongBinding } = ordersFixture(home);
-  const { items: [result] } = store.resolveKnowledgeFields([{ key: 's', query: 'status' }]);
+  const { root, store, sources, payment, order, wrongBinding } = ordersFixture(home);
+  const orders = store.get('asset', 'sales.orders');
+  const notes = '以支付流水为准，未支付也保留明细';
+  orders.columns[1].notes = notes;
+  const assets = join(root, 'assets');
+  fs.writeFileSync(join(assets, fs.readdirSync(assets)[0]), JSON.stringify(orders));
+  const { items: [result, key] } = store.resolveKnowledgeFields([{ key: 's', query: 'status' }, { key: 'k', query: 'order_id' }]);
   assert.equal(result.status, 'exact');
   assert.equal(result.candidates.length, 1);
   assert.equal(result.candidates[0].id, payment);
   assert.equal(result.candidates[0].match.by, 'binding');
-  assert.deepEqual(result.candidates[0].bindings, [{ assetId: 'sales.orders', column: 'status', fieldId: payment }]);
+  assert.deepEqual(result.candidates[0].bindings, [{ assetId: 'sales.orders', column: 'status', fieldId: payment, notes }]);
+  assert.deepEqual(store.searchKnowledge('field', 'status').matches, result.candidates);
+  assert.equal(store.searchKnowledge('asset', 'status').matches[0].bindings_truncated, true);
+  const { items } = store.getPublishedKnowledgeBatch('field', [result.candidates[0].id, key.candidates[0].id]);
+  assert.deepEqual(items.map(item => item.id), [payment, order]);
+  assert.deepEqual(items[0].document.enum_values.map(entry => entry.value), ['paid', 'unpaid']);
+  assert.equal(items[1].document.semantic_type, 'identifier');
   const { databases: [{ id }] } = await sources.list();
   const rows = async (sql) => (await sources.query(id, sql)).rows;
   assert.deepEqual(await rows('SELECT status FROM shipments ORDER BY shipment_id'), [['in_transit'], ['delivered']]);

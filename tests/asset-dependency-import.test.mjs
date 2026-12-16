@@ -400,6 +400,10 @@ test("recovers only edited members at intent, field, metric and asset publicatio
     for (const id of [another.id, existing.id, metric.id]) assert.equal(lookup("field", id).total, 0);
     assert.equal(lookup("asset", fresh.id).total, 0);
     assert.equal(restarted.getPublishedKnowledge("field", existing.id).applying_changes, undefined);
+    const fields = () => restarted.getPublishedKnowledgeBatch("field", [existing.id, fresh.id, another.id]);
+    const batch = fields();
+    assert.deepEqual(batch.items.map(item => item.status), ["ok", stage === "1" ? "not_found" : "ok", "not_found"]);
+    assert.deepEqual(batch.applying_changes, [{ id: record.id, status: "applying", matched_documents: [{ type: "field", id: fresh.id }] }]);
     if (stage !== "1") {
       const { applying_changes } = restarted.resolveKnowledgeFields([{ key: "a", query: fresh.name }, { key: "b", query: fresh.id }]);
       const matched_documents = [{ type: "field", id: fresh.id }];
@@ -433,6 +437,7 @@ test("recovers only edited members at intent, field, metric and asset publicatio
     assert.deepEqual(applied, { ...pending.record, status: "applied" });
     assert.equal(lookup("field", fresh.id).total, 0);
     assert.equal(restarted.getPublishedKnowledge("field", fresh.id).applying_changes, undefined);
+    assert.equal(fields().applying_changes, undefined);
     assert.deepEqual(restarted.reviewAssetImport(record.id, "approve", review), applied);
     assert.equal(restarted.get("field", another.id), undefined);
     if (stage !== "1") assert.equal(readFileSync(fieldPath, "utf8"), "# recorded bytes\n" + edited);

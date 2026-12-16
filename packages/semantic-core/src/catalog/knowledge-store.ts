@@ -36,6 +36,7 @@ import type {
 import type { ChangeDocumentType, ChangeRecord, ChangeReview } from "../changes/types.ts";
 import type { JsonObject } from "../document.ts";
 import type { KnowledgeKind } from "../validation/candidate.ts";
+import type { ContractQuery } from "../validation/knowledge-contract.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import type { FieldQuery } from "./knowledge-discovery.ts";
@@ -161,8 +162,12 @@ export class KnowledgeStore {
     return this.#queries.getPublishedKnowledge(kind, id);
   }
 
-  getKnowledgeSchema(kind: ChangeDocumentType) {
-    return this.#queries.getKnowledgeSchema(kind);
+  getPublishedKnowledgeBatch(kind: ChangeDocumentType, ids: readonly string[]) {
+    return this.#queries.getPublishedKnowledgeBatch(kind, ids);
+  }
+
+  getKnowledgeSchema(kind: ChangeDocumentType, query?: ContractQuery) {
+    return this.#queries.getKnowledgeSchema(kind, query);
   }
 
   listPendingChanges(options?: OpenChangeQuery) {

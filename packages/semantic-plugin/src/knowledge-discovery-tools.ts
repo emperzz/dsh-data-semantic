@@ -6,11 +6,11 @@ import { newDefinition, prepareEntry } from './proposal-input.ts';
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
 const requiredKind = { ...kind, required: true } as const;
 const query = { type: 'string', required: true, description: 'ID, name, alias, keyword or registered physical column.' } as const;
-const id = { type: 'string', required: true, description: 'Stable ID returned by a knowledge query.' } as const;
+const id = { type: 'string', description: 'Stable ID returned by a knowledge query.' } as const;
 const limit = { type: 'integer', description: 'Maximum results from 1 to 50. Defaults to 20.' } as const;
 const object = { type: 'object', additionalProperties: true } as const;
 const definition = { ...object, description: 'For create, omit id to allocate one. Use a string array for aliases.' } as const;
-const settlement = ' If applying_changes is present, read each ID with get_knowledge_change. The files are not proof of settlement. Do not resubmit. The owner can resume the original decision in Changes.';
+const settlement = ' Check applying_changes by ID with get_knowledge_change. Do not resubmit.';
 
 function diagnostic(item: CatalogDiagnostic) {
   const property = 'keyword' in item && item.keyword === 'propertyNames' ? item.params.propertyName : undefined;
@@ -36,19 +36,19 @@ function formatDiagnostic(item: CatalogDiagnostic) {
 
 function readTool<const S extends ParameterSchemaSpec, R extends object>(
   name: string, title: string, description: string, parameters: S, read: (args: InferArgs<S>) => R,
-  summary: (result: R, args: InferArgs<S>) => string, callKind: 'read' | 'search' = 'read',
+  summary: (result: R, args: InferArgs<S>) => string, { search, compact }: { search?: boolean; compact?: boolean } = {},
 ) {
   return defineTool({
     name, description, parameters,
-    presentCall: () => ({ card: 'generic', kind: callKind, title }),
+    presentCall: () => ({ card: 'generic', kind: search ? 'search' : 'read', title }),
     output: {
       schema: object,
       render: (args, result) => {
         const receipt = result as R & { applying_changes?: { id: string }[] };
         const warning = receipt.applying_changes
-          ? `待结算变更 ${receipt.applying_changes.map(item => item.id).join('、')}。请用 get_knowledge_change 核对，由所有者从「变更」继续原记录。\n`
+          ? `待结算变更 ${receipt.applying_changes.map(item => item.id).join('、')}。文件落盘不能证明已结算，请勿重提。用 get_knowledge_change 逐条核对，由所有者从「变更」继续原记录。\n`
           : '';
-        return [{ type: 'text', text: `${warning}${summary(receipt, args)}\n${JSON.stringify(receipt, null, 2)}` }];
+        return [{ type: 'text', text: `${warning}${summary(receipt, args)}\n${JSON.stringify(receipt, null, compact ? 0 : 2)}` }];
       },
     },
     async execute(args, exec) {
@@ -79,7 +79,7 @@ export function metricMatchReceipt(store: KnowledgeStore, draft: unknown, editin
   return { ...match, diagnostics: diagnostics.map(diagnostic) };
 }
 
-const fieldStatus = { exact: '精确匹配', candidates: '需要核对候选', no_match: '无匹配' } as const;
+const fieldStatus = { exact: '精确命中，需核实语义', candidates: '需要核对候选', no_match: '无匹配' } as const;
 const matchReason = { id: 'ID', name: '名称', alias: '别名', binding: '字段绑定', summary: '摘要' } as const;
 
 export function knowledgeDiscoveryTools(store: KnowledgeStore) {
@@ -91,29 +91,40 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ draft, editing_id }) => metricMatchReceipt(store, draft, editing_id),
       ({ status, identical, parents }) => status === 'unresolved' ? '当前草稿口径无法解析。'
         : identical.length ? `同口径指标 · ${identical.map(({ id }) => id).join('、')}`
-        : parents.length ? `找到 ${parents.length} 个可证明的上级指标。` : '未找到同口径指标或可证明的上级。', 'search'),
+        : parents.length ? `找到 ${parents.length} 个可证明的上级指标。` : '未找到同口径指标或可证明的上级。', { search: true }),
     readTool('search_knowledge', '检索已登记知识',
-      'Search assets, fields, domain cards or metrics on disk. Returns ranked IDs, reasons and available asset-column binding evidence. Use get_knowledge for definitions. Even if empty, check list_pending_changes with status=open before maintenance.' + settlement,
+      'Search one term. Batch field names and aliases with resolve_knowledge_fields. Exact is a search hit only. Before maintenance check list_pending_changes with status=open even if empty.' + settlement,
       { kind: requiredKind, query, limit },
       ({ kind, query, limit }) => store.searchKnowledge(kind, query, limit),
-      ({ matches }) => matches.length ? [
-        `找到 ${matches.length} 条知识记录。`,
+      ({ matches, truncated }) => matches.length ? [
+        truncated ? `仅列出前 ${matches.length} 条知识记录。` : `找到 ${matches.length} 条知识记录。`,
         ...matches.slice(0, 5).map(({ kind, id, match, bindings }) => {
           const binding = match.by === 'binding' ? bindings?.[0] : undefined;
           const column = binding && (kind === 'asset' ? binding.column : `${binding.assetId}.${binding.column}`);
           return [id, matchReason[match.by], column].filter(Boolean).join(' · ');
         }),
-      ].join('\n') : '未找到匹配的已发布知识。', 'search'),
-    readTool('get_knowledge', '读取已登记定义', 'Read the current definition on disk and stable ID for an asset, field, domain card or metric.' + settlement,
-      { kind: requiredKind, id }, ({ kind, id }) => store.getPublishedKnowledge(kind, id), ({ id }) => `已读取 ${id}。`),
+      ].join('\n') : '未找到匹配的已发布知识。', { search: true, compact: true }),
+    readTool('get_knowledge', '读取已登记定义',
+      'Read by kind and id or batch 1–20 distinct known ids. Ordered items: ok (complete document), not_found, error (diagnostics), too_large (retry with id).' + settlement,
+      { kind: requiredKind, id, ids: { type: 'array', items: { type: 'string' } } },
+      ({ kind, id, ids }) => {
+        if (id !== undefined && ids === undefined) return store.getPublishedKnowledge(kind, id);
+        if (id !== undefined || ids === undefined) throw new RangeError('Use exactly one of id or ids');
+        const batch = store.getPublishedKnowledgeBatch(kind, ids);
+        const items = batch.items.map(item => item.status === 'error' ? { ...item, diagnostics: item.diagnostics.map(diagnostic) } : item);
+        const receipt = { ...batch, items };
+        if (Buffer.byteLength(JSON.stringify(receipt)) > 64 * 1024) throw new RangeError('Use a smaller ids batch or a single id');
+        return receipt;
+      }, result => 'items' in result ? `已读取 ${result.items.filter(item => item.status === 'ok').length}/${result.items.length} 份定义。`
+        : `已读取 ${result.id}。`, { compact: true }),
     readTool('resolve_knowledge_fields', '批量解析字段',
-      'Resolve 1–20 field queries in input order. Each query can use a field ID, name, alias or registered physical column. Use binding evidence to compare ambiguous candidates before proposing a binding.' + settlement,
+      'Batch 1–20 field queries in order. Exact means a search hit only. Compare get_knowledge(ids), binding notes and source evidence before reuse.' + settlement,
       { queries: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         key: { type: 'string', required: true, description: 'Unique correlation key.' }, query,
         limit: { type: 'integer', description: 'Candidates per query from 1 to 10. Defaults to 5.' },
       } } } },
       ({ queries }) => store.resolveKnowledgeFields(queries),
-      ({ items }) => items.map(({ key, status }) => `${key} · ${fieldStatus[status]}`).join('\n'), 'search'),
+      ({ items }) => items.map(({ key, status }) => `${key} · ${fieldStatus[status]}`).join('\n'), { search: true, compact: true }),
     readTool('list_pending_changes', '查询待审与待结算变更',
       'Before maintenance use status=open to find pending and applying changes, even when a document is missing or already on disk. Includes package members, lineage participants and both rename IDs. Inspect matched_documents and use get_knowledge_change by change ID. While truncated, pass next_cursor as cursor with the same filters or narrow the query. Restart without cursor if stale.',
       { kind, document_id: { type: 'string', description: 'Target or member knowledge object ID.' },
@@ -124,15 +135,19 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         (status === 'open' ? '待审与待结算变更' : status === 'applying' ? '待结算变更' : '仅查待审变更') +
         `，本页 ${changes.length} 条，符合条件共 ${total} 条。` +
         (truncated ? '还有后页，请用 next_cursor 继续查询或缩小范围。' : '') +
-        (changes.some(item => item.status === 'applying') ? '存在待结算变更，请用 get_knowledge_change 核对原记录。' : ''), 'search'),
+        (changes.some(item => item.status === 'applying') ? '存在待结算变更，请用 get_knowledge_change 核对原记录。' : ''), { search: true }),
     readTool('get_knowledge_change', '读取变更详情', 'Read a change by ID, including status, original session if available, candidate, saved decision and diagnostics. For applying compare saved snapshots with get_knowledge for each target. Only the owner can resume in Changes.',
-      { id: { ...id, description: 'Change ID returned by listing or submitting changes.' } },
+      { id: { type: 'string', required: true, description: 'Change ID returned by listing or submitting changes.' } },
       ({ id }) => {
         const { diagnostics, ...detail } = store.getKnowledgeChange(id);
         return { ...detail, diagnostics: diagnostics.map(diagnostic) };
       }, ({ change }) => `变更 ${change.id} · ${change.document.id} · ${change.status}`),
-    readTool('get_knowledge_schema', '读取知识契约', 'Read the current JSON Schema, referenced schemas, applicable model manifest and a synthetic example. Resolve references from this response by $id.',
-      { kind: requiredKind }, ({ kind }) => store.getKnowledgeSchema(kind), ({ kind }) => `已读取 ${kind} 契约。`),
+    readTool('get_knowledge_schema', '读取知识契约',
+      'Kind alone gives a modeling summary. Request path for constraints or view for an example or full JSON Schema, references and model.',
+      { kind: requiredKind, view: { type: 'string', enum: ['summary', 'example', 'full'] },
+        path: { type: 'string', description: 'JSON Pointer to a declared property or item, e.g. /columns/0. For conditional branches read the parent, e.g. /where. Omit view.' } },
+      ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
+      ({ kind }) => `已读取 ${kind} 契约。`, { compact: true }),
     readTool('validate_knowledge_candidate', '预检知识候选',
       'Read-only check of one candidate OR 1–50 independent entries against the published catalog. For create, put the definition under its kind name. Omit new field, domain or metric IDs to get document.id. For update, use the target ID and proposal. Request include_candidate to reuse the complete result. Add rationale and evidence only on submission.',
       {

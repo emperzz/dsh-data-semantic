@@ -2,12 +2,14 @@ import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import type { ChangeDocumentType } from "../changes/types.ts";
 import type { CatalogEntry } from "./scan.ts";
 
-export const discoveryLimit = { search: 50, fields: 20, fieldCandidates: 10 } as const;
+export const discoveryLimit = { search: 50, fields: 20, fieldCandidates: 10, ids: 20, documentBytes: 32 * 1024 } as const;
 
 interface Binding {
   assetId: string;
   column: string;
   fieldId: string;
+  notes?: string;
+  notes_truncated?: boolean;
 }
 
 interface MatchReason {
@@ -22,6 +24,7 @@ export interface KnowledgeMatch {
   summary?: string;
   match: MatchReason;
   bindings?: Binding[];
+  bindings_truncated?: boolean;
 }
 
 export interface FieldQuery {
@@ -38,11 +41,20 @@ function compare(left: string, right: string) {
   return left < right ? -1 : Number(left > right);
 }
 
+function excerpt(value: string, limit: number) {
+  // A UTF-16 cut can leave the first half of a surrogate pair.
+  return value.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
+}
+
 function lookupBindings(assets: readonly CatalogEntry[]) {
   return assets.flatMap(({ id, document }) => {
     const columns: unknown[] = Array.isArray(document.columns) ? document.columns : [];
-    return columns.flatMap((column) => isPlainObject(column) && typeof column.name === "string" &&
-      typeof column.field_id === "string" ? [{ assetId: id, column: column.name, fieldId: column.field_id }] : []);
+    return columns.flatMap((column): Binding[] => {
+      if (!isPlainObject(column) || typeof column.name !== "string" || typeof column.field_id !== "string") return [];
+      const notes = asString(column.notes);
+      return [{ assetId: id, column: column.name, fieldId: column.field_id,
+        ...(notes ? { notes: excerpt(notes, 120) } : {}), ...(notes.length > 120 ? { notes_truncated: true } : {}) }];
+    });
   }).sort((left, right) => compare(left.assetId, right.assetId) || compare(left.column, right.column));
 }
 
@@ -107,12 +119,14 @@ export function createKnowledgeSearch(kind: ChangeDocumentType, entries: readonl
       const { by, exact, rank } = best;
       const evidence = bindingHits.length ? bindingHits.sort((left, right) => left.rank - right.rank).map(({ binding }) => binding) :
         kind === "field" ? bindings.map(({ binding }) => binding) : [];
+      const shown = evidence.slice(0, 10);
       const match: KnowledgeMatch = { kind, id, name, match: { by, exact },
-        ...(summary ? { summary: summary.slice(0, 240) } : {}), ...(evidence.length ? { bindings: evidence.slice(0, 10) } : {}) };
+        ...(summary ? { summary: excerpt(summary, 240) } : {}), ...(shown.length ? { bindings: shown } : {}),
+        ...(shown.length && shown.length < bindings.length ? { bindings_truncated: true } : {}) };
       return [{ rank, match }];
     }).sort((left, right) => left.rank - right.rank || compare(left.match.id, right.match.id));
     const exact = ranked.filter(({ match }) => match.match.exact).length;
     const status = exact === 1 ? "exact" as const : ranked.length ? "candidates" as const : "no_match" as const;
-    return { status, matches: ranked.slice(0, limit).map(({ match }) => match) };
+    return { status, matches: ranked.slice(0, limit).map(({ match }) => match), ...(ranked.length > limit ? { truncated: true } : {}) };
   };
 }

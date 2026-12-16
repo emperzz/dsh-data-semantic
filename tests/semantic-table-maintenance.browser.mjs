@@ -119,8 +119,8 @@ test('locked DSH follows one maintenance request through a published orders impo
       ['read-asset', 'get_knowledge', { kind: 'asset', id: assetId }, (result) => {
         assert.deepEqual(toolJson(result).document, asset);
       }],
-      ...fieldDrafts.map(({ name }, index) => [`read-field-${name}`, 'get_knowledge', () => ({ kind: 'field', id: fields[index].id }),
-        (result) => assert.deepEqual(toolJson(result).document, fields[index])]),
+      ['read-fields', 'get_knowledge', () => ({ kind: 'field', ids: fields.map(field => field.id) }),
+        (result) => assert.deepEqual(toolJson(result).items, fields.map(document => ({ id: document.id, status: 'ok', document })))],
     ];
     const answer = (id) => `已自动应用 sales.orders（${id}）。已核对四列与联合粒度，状态完整值域和业务口径待确认。`;
     const model = await proposalModel(t, (blocks) => {

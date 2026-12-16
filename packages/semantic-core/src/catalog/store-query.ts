@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { basename } from "node:path";
+import { parse as parsePath } from "node:path";
 import { isAssetCreation } from "../changes/asset-creation.ts";
 import { isAssetImport } from "../changes/asset-import.ts";
 import {
@@ -17,10 +17,10 @@ import { isMetricProposal } from "../changes/metric-proposal.ts";
 import { findHistoryDeletion, recordBelongsToDocument } from "../changes/rename-chain.ts";
 import type { ChangeDocumentRef, ChangeDocumentType, ChangeRecord } from "../changes/types.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
-import { assetFileName, isTolerantIdFileName } from "../fs/file-names.ts";
+import { assetFileName } from "../fs/file-names.ts";
 import { matchDerivedMetric, metricStructure, unresolvedMetricDraft } from "../metrics/discovery.ts";
 import { collectMetricFieldReferences, type MetricDocument } from "../metrics/metric.ts";
-import { readKnowledgeContract } from "../validation/knowledge-contract.ts";
+import { readKnowledgeContract, type ContractQuery } from "../validation/knowledge-contract.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { createKnowledgeSearch, discoveryLimit, normalizeKnowledgeQuery, type FieldQuery, type KnowledgeMatch } from "./knowledge-discovery.ts";
 import { changeTargets, openChangePage, type OpenChangeQuery } from "./open-changes.ts";
@@ -46,6 +46,10 @@ function boundedLimit(limit: number, maximum: number) {
 
 function requireQuery(query: string) {
   if (!normalizeKnowledgeQuery(query)) throw new RangeError("query must be non-blank");
+}
+
+function requireKnowledgeId(id: string) {
+  if (!id.trim() || /[/\\]/u.test(id)) throw new RangeError("id must be a stable knowledge ID");
 }
 
 function isWorkbenchChange(record: ChangeRecord) {
@@ -207,15 +211,43 @@ export class KnowledgeQueryStore {
     }
     const search = this.#publishedKnowledgeSearch("field");
     const items = queries.map(({ key, query, limit = 5 }) => {
-      const { status, matches } = search(query, limit);
-      return { key, query, status, candidates: matches };
+      const { matches, ...result } = search(query, limit);
+      return { key, query, ...result, candidates: matches };
     });
     return { items, ...this.#matchHints(items.flatMap(item => item.candidates)) };
   }
 
   getPublishedKnowledge(kind: ChangeDocumentType, id: string) {
+    requireKnowledgeId(id);
     const { entry: { document } } = this.#discoveryEntry(kind, id);
     return { kind, id, document, ...this.#applyingHints([{ type: kind, id }]) };
+  }
+
+  getPublishedKnowledgeBatch(kind: ChangeDocumentType, ids: readonly string[]) {
+    if (!ids.length || ids.length > discoveryLimit.ids || new Set(ids).size !== ids.length) {
+      throw new RangeError(`ids must contain 1 to ${discoveryLimit.ids} distinct IDs`);
+    }
+    ids.forEach(requireKnowledgeId);
+    const catalog = this.#discoveryCatalog(kind);
+    const shared = catalog.diagnostics.filter(item => item.kind === "catalog" ||
+      ("code" in item && item.code === "CATALOG_READ_DIRECTORY"));
+    if (shared.length) throw new KnowledgeStorageError(shared);
+    let remaining: number = discoveryLimit.documentBytes;
+    const items = ids.map(id => {
+      try {
+        const { entry: { document } } = this.#discoveryEntry(kind, id, catalog);
+        const bytes = Buffer.byteLength(JSON.stringify(document));
+        if (bytes > remaining) return { id, status: "too_large" as const };
+        remaining -= bytes;
+        return { id, status: "ok" as const, document };
+      } catch (error) {
+        if (!(error instanceof KnowledgeStorageError)) throw error;
+        const [issue] = error.diagnostics;
+        if ("code" in issue && issue.code === "KNOWLEDGE_NOT_FOUND") return { id, status: "not_found" as const };
+        return { id, status: "error" as const, diagnostics: error.diagnostics };
+      }
+    });
+    return { kind, items, ...this.#applyingHints(ids.map(id => ({ type: kind, id }))) };
   }
 
   #matchHints(matches: KnowledgeMatch[]) {
@@ -245,8 +277,8 @@ export class KnowledgeQueryStore {
     return applying_changes.length ? { applying_changes } : {};
   }
 
-  getKnowledgeSchema(kind: ChangeDocumentType) {
-    return readKnowledgeContract(kind, this.#core.bundle);
+  getKnowledgeSchema(kind: ChangeDocumentType, query?: ContractQuery) {
+    return readKnowledgeContract(kind, this.#core.bundle, query);
   }
 
   listPendingChanges(query: OpenChangeQuery = {}) {
@@ -274,8 +306,9 @@ export class KnowledgeQueryStore {
   }
 
   getKnowledgeChange(id: string) {
+    requireKnowledgeId(id);
     const baseline = this.#core.proposalBaseline();
-    const { entry, unsettled } = this.#discoveryEntry("change", id, baseline);
+    const { entry, unsettled } = this.#discoveryEntry("change", id, this.#discoveryCatalog("change", baseline));
     const change = asChange(entry);
     this.#validateApplyingSnapshot(entry, change);
     let candidate = changeCandidate(change);
@@ -299,10 +332,14 @@ export class KnowledgeQueryStore {
 
   #discoveryCatalog(kind: KnowledgeKind, baseline?: CatalogBaseline, bindings = false) {
     const entries = new Map<KnowledgeKind, readonly CatalogEntry[]>();
+    let byId = new Map<string, CatalogEntry[]>();
     const { diagnostics } = inspectCatalog(this.#core.root, this.#core.bundle, {
-      discovery: bindings ? "asset" : kind, baseline, onScan: (type, found) => entries.set(type, found),
+      discovery: bindings ? "asset" : kind, baseline, onScan: (type, found, index) => {
+        entries.set(type, found);
+        if (type === kind) byId = index;
+      },
     });
-    return { entries, diagnostics: diagnostics.filter((item) => item.kind === "catalog" || item.kind === kind ||
+    return { entries, byId, diagnostics: diagnostics.filter((item) => item.kind === "catalog" || item.kind === kind ||
       ("code" in item && item.code === "CATALOG_READ_DIRECTORY") ||
       (bindings && (item.kind === "asset" || item.kind === "field"))) };
   }
@@ -315,16 +352,14 @@ export class KnowledgeQueryStore {
     return createKnowledgeSearch(kind, of(kind), hasBindings ? of("asset") : [], kind === "asset" ? of("field") : []);
   }
 
-  #discoveryEntry(kind: KnowledgeKind, id: string, baseline?: CatalogBaseline) {
-    if (!id.trim() || /[/\\]/u.test(id)) throw new RangeError("id must be a stable knowledge ID");
-    const { entries, diagnostics } = this.#discoveryCatalog(kind, baseline);
-    const matches = entries.get(kind)?.filter((entry) => entry.id === id) ?? [];
+  #discoveryEntry(kind: KnowledgeKind, id: string, { byId, diagnostics } = this.#discoveryCatalog(kind)) {
+    const matches = byId.get(id) ?? [];
     const sources = new Set(matches.map(({ source }) => source));
     const issues = diagnostics.filter(({ source }) => {
       if (sources.has(source) || source === this.#core.directory(kind) || source === this.#core.root) return true;
-      const name = basename(source);
-      return kind === "asset" ? ["table", "view"].some((type) => name === assetFileName(type, id) || name === assetFileName(type, id, ".yml")) :
-        isTolerantIdFileName(name, id);
+      // The scanner accepts YAML extensions of either case. Keep the ID case-sensitive.
+      const { name } = parsePath(source);
+      return kind === "asset" ? ["table", "view"].some(type => name === assetFileName(type, id, "")) : name === id;
     });
     const errors = issues.filter((item) => !isUnsettled(item));
     if (errors.length) throw new KnowledgeStorageError(errors);

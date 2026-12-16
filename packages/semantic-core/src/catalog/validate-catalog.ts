@@ -50,7 +50,7 @@ export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, {
 }: {
   writes?: readonly CatalogWrite[];
   removal?: Pick<CatalogWrite, "kind" | "fileName">;
-  onScan?: (kind: KnowledgeKind, entries: readonly CatalogEntry[]) => void;
+  onScan?: (kind: KnowledgeKind, entries: readonly CatalogEntry[], byId: DocumentScan["byId"]) => void;
   baseline?: CatalogBaseline;
   discovery?: KnowledgeKind;
 } = {}): CatalogReport {
@@ -77,7 +77,7 @@ export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, {
       removal?.kind === kind ? removal.fileName : undefined, baseline?.get(kind));
     counts[kind] = result.total;
     diagnostics.push(...result.diagnostics);
-    onScan?.(kind, result.entries);
+    onScan?.(kind, result.entries, result.byId);
     return result;
   }
   function report(kind: KnowledgeKind, entry: CatalogEntry, errors: CatalogError[]) {
