@@ -39,6 +39,24 @@ export class AssetImportStore {
     return this.#submitForAutomaticReview((context) => this.#submitAssetImport(input, context));
   }
 
+  validateAssetImportCandidate(input: Pick<AssetImportInput, "asset" | "fields" | "metrics">, includeCandidate = false) {
+    try {
+      const extra = Object.keys(input).find(key => !["asset", "fields", "metrics"].includes(key));
+      if (extra) throw invalidMetadata(this.#core.directory("change"), "/" + extra, "联合预检只接受候选定义。", "ASSET_IMPORT_INPUT");
+      const context = { ...this.#core.proposalContext(), preview: {} };
+      const record = this.#submitAssetImport({ ...input, dshSessionId: "candidate-preflight", rationale: "Candidate preflight" }, context);
+      return {
+        ok: true, document: record.document, operation: record.operation, diagnostics: [],
+        dependencies: record.import_dependencies.map(({ type, id, name }) => ({ type, id, name })),
+        ...(context.warnings.length && { warnings: context.warnings }),
+        ...(includeCandidate && { candidate: this.#importSnapshotFromRecord(record) }),
+      };
+    } catch (error) {
+      if (!(error instanceof KnowledgeStorageError)) throw error;
+      return { ok: false, diagnostics: error.diagnostics, ...(error.warnings && { warnings: error.warnings }) };
+    }
+  }
+
   #submitAssetImport(input: AssetImportInput, context?: ProposalContext): AssetImportRecord {
     const source = this.#core.directory("change");
     const code = "ASSET_IMPORT_INPUT";
@@ -50,25 +68,37 @@ export class AssetImportStore {
     const { asset, fields, metrics, rationale, evidence, dshSessionId } = request;
     requireText(dshSessionId, source, "/dsh_session_id", code);
     requireText(rationale, source, "/rationale", code);
-    if (!Array.isArray(fields) || !fields.length || !Array.isArray(metrics)) {
-      throw invalidMetadata(source, "/import_fields", "至少需要一个新字段，指标使用数组。", code);
-    }
-    const proposal = this.#importSnapshot("asset", asset);
-    const newFields = fields.map((field) => this.#importSnapshot("field", field));
-    const newMetrics = metrics.map((metric) => this.#importSnapshot("metric", metric) as unknown as MetricDocument);
-    if (new Set(newFields.map(({ id }) => id)).size !== newFields.length ||
-        new Set(newMetrics.map(({ id }) => id)).size !== newMetrics.length) {
-      throw invalidMetadata(source, "/import_fields", "联合包内的新建成员 ID 重复。", "ASSET_IMPORT_DUPLICATE_MEMBER");
-    }
+    if (!Array.isArray(fields) || !fields.length) throw invalidMetadata(source, "/fields", "至少需要一个新字段。", code);
+    if (!Array.isArray(metrics)) throw invalidMetadata(source, "/metrics", "指标使用数组，无新指标时传 []。", code);
+    const proposal = this.#importSnapshot("asset", asset, "/asset");
+    const paths = new Map([["asset:" + proposal.id, "/asset"]]);
+    const locate = (issue: CatalogDiagnostic) => {
+      const prefix = paths.get(issue.kind + ":" + issue.source);
+      return prefix ? { ...issue, path: prefix + (issue.path === "/" ? "" : issue.path ?? "") } : issue;
+    };
+    const members = (kind: "field" | "metric", items: unknown[]) => {
+      return items.map((item, index) => {
+        const path = `/${kind}s/${index}`;
+        const document = this.#importSnapshot(kind, item, path);
+        const id = asString(document.id);
+        const key = kind + ":" + id;
+        if (paths.has(key)) throw new KnowledgeStorageError([{ kind, source, path: path + "/id", relatedId: id,
+          code: "ASSET_IMPORT_DUPLICATE_MEMBER", message: `联合包内的新建成员 ID ${id} 重复。` }]);
+        paths.set(key, path);
+        return document;
+      });
+    };
+    const newFields = members("field", fields);
+    const newMetrics = members("metric", metrics) as unknown as MetricDocument[];
     return this.#core.writeProposal(context, (submission) => {
       const { baseline, changes: { entries } } = submission;
-      const dependencies = this.#readImportDependencies(proposal, newFields, newMetrics, false, baseline);
-      this.#requireImportDiagnostics(dependencies.diagnostics);
+      const dependencies = this.#readImportDependencies(proposal, newFields, newMetrics, "create", baseline);
+      this.#requireImportDiagnostics(dependencies.diagnostics.map(locate));
       const assetId = asString(proposal.id);
       const open = entries.map(asChange).find((record) => record.operation === "create" &&
         (record.status === "pending" || record.status === "applying") &&
         record.document.type === "asset" && record.document.id === assetId);
-      if (open) throw openProposalConflict(open, source, "ASSET_CREATION_PENDING");
+      if (open) throw openProposalConflict(open, source, "ASSET_CREATION_PENDING", "/asset/id");
       const now = this.#core.nextChangeTime(entries);
       const record: AssetImportRecord = {
         id: generateUlid(now), workflow: "asset-dependency-import", operation: "create",
@@ -78,8 +108,15 @@ export class AssetImportStore {
         import_dependencies: dependencies.current,
       };
       const targets = this.#inspectImportMembers(record, undefined, baseline);
-      this.#requireImportDiagnostics(targets.diagnostics);
-      return this.#core.acceptProposal(submission, record, targets.writes);
+      try {
+        this.#requireImportDiagnostics(targets.diagnostics);
+        return this.#core.acceptProposal(submission, record, targets.writes);
+      } catch (error) {
+        if (!(error instanceof KnowledgeStorageError)) throw error;
+        // Projection reports file paths. Members may be published in dependency order.
+        for (const { type, id, path } of targets.members) paths.set(type + ":" + path, paths.get(type + ":" + id)!);
+        throw new KnowledgeStorageError(error.diagnostics.map(locate), { cause: error }, error.candidateSource);
+      }
     });
   }
 
@@ -112,8 +149,14 @@ export class AssetImportStore {
     }
   }
 
-  #importSnapshot(kind: "asset" | "field" | "metric", document: unknown) {
-    return this.#core.validateDocument(kind, parse(formatCatalogYaml(this.#core.validateDocument(kind, document), knowledgeYaml)));
+  #importSnapshot(kind: "asset" | "field" | "metric", document: unknown, prefix: string, source?: string) {
+    try {
+      return this.#core.validateDocument(kind, parse(formatCatalogYaml(this.#core.validateDocument(kind, document), knowledgeYaml)));
+    } catch (error) {
+      if (!(error instanceof KnowledgeStorageError)) throw error;
+      throw new KnowledgeStorageError(error.diagnostics.map((issue) => ({ ...issue, source: source ?? issue.source,
+        path: prefix + (issue.path === "/" ? "" : issue.path ?? "") })));
+    }
   }
 
   #normalizeImportCandidate(entry: CatalogEntry, record: AssetImportRecord, input: unknown): AssetImportCandidate {
@@ -123,16 +166,7 @@ export class AssetImportStore {
         !Array.isArray(candidate.fields) || !Array.isArray(candidate.metrics)) {
       throw invalid("/candidate", "需要资产、字段及指标候选。");
     }
-    const snapshot = (kind: "asset" | "field" | "metric", document: unknown, prefix: string) => {
-      try {
-        return this.#importSnapshot(kind, document);
-      } catch (error) {
-        if (!(error instanceof KnowledgeStorageError)) throw error;
-        throw new KnowledgeStorageError(error.diagnostics.map((issue) => ({ ...issue, source: entry.source,
-          path: prefix + (issue.path === "/" ? "" : issue.path ?? "") })));
-      }
-    };
-    const asset = snapshot("asset", candidate.asset, "/candidate/asset");
+    const asset = this.#importSnapshot("asset", candidate.asset, "/candidate/asset", entry.source);
     const identity = changedAssetIdentity(record.proposal, asset);
     if (identity) throw invalid(`/candidate/asset/${identity}`, "资产目标身份不可修改。");
     const members = (kind: "field" | "metric", submitted: { id?: unknown; type?: unknown }[], edited: unknown[]) => {
@@ -143,7 +177,7 @@ export class AssetImportStore {
         const item = edited[index];
         if (!isPlainObject(item) || item.id !== original.id) throw invalid(path + "/id", "包内草稿 ID 不可修改。");
         if (kind === "metric" && item.type !== original.type) throw invalid(path + "/type", "包内草稿的指标类型不可修改。");
-        return snapshot(kind, item, path);
+        return this.#importSnapshot(kind, item, path, entry.source);
       });
     };
     return { asset, fields: members("field", record.import_fields, candidate.fields),
@@ -286,7 +320,8 @@ export class AssetImportStore {
     ];
   }
 
-  #readImportDependencies(asset: JsonObject, fields: JsonObject[], metrics: MetricDocument[], editing = false, baseline?: CatalogBaseline) {
+  #readImportDependencies(asset: JsonObject, fields: JsonObject[], metrics: MetricDocument[],
+    mode: "create" | "edit" | "recover", baseline?: CatalogBaseline) {
     const scans = {
       field: this.#core.scan("field", baseline),
       metric: this.#core.scan("metric", baseline),
@@ -300,16 +335,21 @@ export class AssetImportStore {
         ? entries[0].document as unknown as MetricDocument : undefined;
     });
     const { keys, unusedFields, unusedMetrics, references } = reachable;
-    if (!editing && (unusedFields.length || unusedMetrics.length)) {
-      diagnostics.push({
-        kind: "change", source: this.#core.directory("change"), path: "/import_fields", code: "ASSET_IMPORT_UNUSED_MEMBER",
-        message: "资产未引用这些成员：" + [...unusedFields, ...unusedMetrics].map(({ id }) => id).join("、"),
-      });
+    if (mode !== "edit") {
+      for (const [kind, unused] of [["field", unusedFields], ["metric", unusedMetrics]] as const) {
+        for (const item of unused) {
+          diagnostics.push({ kind, source: asString(item.id), path: "/",
+            code: "ASSET_IMPORT_UNUSED_MEMBER", relatedId: asString(item.id), message: `资产未引用成员 ${item.id}。` });
+        }
+      }
     }
-    if (editing) {
+    // Before approval, published dependencies must resolve without the drafts.
+    // Recovery checks the saved fingerprints and partially published targets instead.
+    if (mode !== "recover") {
       const draftMetrics = new Set(metrics.map(({ id }) => id));
       for (const [type, drafts] of [["field", reachable.fields], ["metric", reachable.metrics]] as const) {
         for (const { id } of drafts) {
+          if (scans[type].byId.has(asString(id))) continue; // Occupied targets are reported by the member check.
           for (const location of references.get(type + ":" + id) ?? []) {
             if (location.kind === "metric" && !draftMetrics.has(location.id)) {
               diagnostics.push({ kind: location.kind, source: location.id, path: location.path, relatedId: asString(id),
@@ -342,7 +382,8 @@ export class AssetImportStore {
     const snapshot = candidate ?? this.#importSnapshotFromRecord(record);
     const { current, diagnostics, definitions, plan, references } = closed
       ? { current: settled, diagnostics: [] as CatalogDiagnostic[], definitions: undefined, plan: snapshot, references: new Map() }
-      : this.#readImportDependencies(snapshot.asset, snapshot.fields, snapshot.metrics, candidate !== undefined);
+      : this.#readImportDependencies(snapshot.asset, snapshot.fields, snapshot.metrics,
+        record.status === "applying" ? "recover" : candidate ? "edit" : "create");
     const compare = (prior: ImportDependency[]) => {
       const priorByKey = new Map(prior.map((item) => [item.type + ":" + item.id, item]));
       const currentByKey = new Map(current.map((item) => [item.type + ":" + item.id, item]));

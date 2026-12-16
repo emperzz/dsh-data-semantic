@@ -306,6 +306,10 @@ export class KnowledgeStore {
     return this.#imports.submitAssistantAssetImport(input);
   }
 
+  validateAssetImportCandidate(input: Pick<AssetImportInput, "asset" | "fields" | "metrics">, includeCandidate = false) {
+    return this.#imports.validateAssetImportCandidate(input, includeCandidate);
+  }
+
   getAssetImport(id: string): AssetImportPreview | undefined {
     return this.#imports.getAssetImport(id);
   }

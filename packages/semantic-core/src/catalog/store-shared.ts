@@ -117,9 +117,9 @@ export function asChange(entry: CatalogEntry): ChangeRecord {
   return entry.document as unknown as ChangeRecord;
 }
 
-export function openProposalConflict(record: ChangeRecord, source: string, code: string) {
+export function openProposalConflict(record: ChangeRecord, source: string, code: string, path?: string) {
   const { type, id } = record.document;
-  return new KnowledgeStorageError([{ kind: "change", source, code, relatedId: id,
+  return new KnowledgeStorageError([{ kind: "change", source, code, relatedId: id, ...(path && { path }),
     message: `${type} ${id} 已有变更 ${record.id}（${record.status}）。请用 get_knowledge_change 回查原变更，勿重复提交。` }]);
 }
 

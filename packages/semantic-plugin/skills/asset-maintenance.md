@@ -8,7 +8,7 @@ description: 已明确表、列与业务语义后，选择资产创建、联合�
 
 多库同名且无法从明确引用或用户指定的库唯一定位时先澄清，不能按列名猜库。查资产或字段契约时，get_knowledge_schema 先只传 kind。概要足够就直接建模，缺少约束时用 path 补查，如 /columns/0。核对同源资产、待审意图与每列依据。完整资产包含所有物理列，每列只绑定 field_id 或 metric_id 之一。计算输入属于指标定义。grain_columns 是二维数组，每个内层数组是一组有依据的完整粒度列，如 [["tenant_id","device_id"]]，表内特例写在本表。只有样本而无码表或声明约束的状态列用保守文本定义，列举观测值时说明范围。没有可信绑定时先处理可独立工作，勿丢列或造引用。
 
-提交前逐项核对可选属性。仅凭 SQLite 主键位置或样本无 NULL，不能填 nullable=false。来源未确认的可选项在新建时省略。描述、notes 和 usage_notes 也只写有依据的结论，不能把不同文本键写成不同业务实体，不能把编码沿用写成 upstream。
+提交前逐项核对可选属性，新建时省略缺少依据的属性。仅凭 SQLite 主键位置或样本无 NULL，不能填 nullable=false。数据粒度不能证明刷新频率。描述、notes 和 usage_notes 只写有依据的结论，不能把不同文本键写成不同业务实体，不能把编码沿用写成 upstream。known_issues 只记已核实的资产问题，本轮查证范围和局限写在证据与答复中。
 
 创建和更新均仅在明确要求维护指标时才新建指标，按启用目录加载 semantic-metric-modeling。单表任务缺少必需指标时说明阻塞，不能擅自补建。
 
@@ -17,8 +17,9 @@ description: 已明确表、列与业务语义后，选择资产创建、联合�
 按预检诊断纠正参数，勿创建测试字段或单独提交来探路。相同错误纠正一次仍失败时，报告阻塞，不为取 ID 拆包。
 
 - 引用全已发布且定义相符，预检完整资产后 submit_asset_creation。
-- 至少一个新字段与表一起登记，用 submit_asset_import，传完整 asset、非空 fields 和 metrics（纯字段包也传 []）。仅放新成员，已发布对象直接引用。不要先提交单独字段提案。若已有等价字段待审，报告原 ID 并等待，不能再打包提交同一字段。新成员可在单项或独立批次预检时省略 id，设 include_candidate 为 true。沿用通过的候选，将其中的 ID 填入全部引用。
-- 联合包没有整体预检。分别预检可独立验证的新成员，依赖包内新对象的成员不能按已发布基线验证。逐条追踪资产列、指标输入和父指标，核对 ID、引用闭合、无重复且每个新成员从资产可达。正式提交后核对包诊断与成员。相同错误反复出现就停下报告路径和未提交项。不能拆成独立批次验证引用。
+- 至少一个新字段与表一起登记时，先取成员 ID，再整包预检。不要仿照已有编号自编 ID。新成员在单项或 entries 预检时省略 id，设 include_candidate 为 true，取回带 ID 的 candidate，批次按 key 对应。包内指标逐级取 ID 见 semantic-metric-modeling。已有等价待审则报告原变更 ID 并等待，不能重新打包。
+- 用 validate_knowledge_candidate 直接传完整 asset、非空 fields、metrics（无新指标传 []）和 include_candidate=true。不要带 kind、operation 或 entries。fields、metrics 只放由资产直接或间接用到的新定义，每个都带 id。逐一核对列、指标输入和父指标的引用，已发布对象只引用原 ID。
+- 整包 ok=true 并核实 warnings 后，将 candidate 的 asset、fields、metrics 原样传 submit_asset_import，另附理由和可用证据。提交会重新校验。按 proposal-tools 回查整包，不拆开提交。
 - 已授权且只缺新指标时先走指标提案，确认发布后再预检、创建资产。不能传空 fields 凑包。
 
 ### 已有资产

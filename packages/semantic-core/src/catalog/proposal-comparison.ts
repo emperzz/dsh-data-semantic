@@ -145,7 +145,8 @@ export class ProposalComparison {
       const references = this.#ofKind(kind);
       const match = references.find(matches) ?? this.#batch.get(kind)?.find(matches) ?? earlier.find(matches);
       if (match) {
-        diagnostics.push({ kind, source, path: "/id", code: "DUPLICATE_KNOWLEDGE", relatedId: match.id,
+        const member = isAssetImport(record) && record.status === "pending" ? candidate.id : source;
+        diagnostics.push({ kind, source: member, path: "/id", code: "DUPLICATE_KNOWLEDGE", relatedId: match.id,
           message: `${kind} ${candidate.id} 与 ${describe(match)} 的标识或定义重复。请回查原定义或变更，复用或更新，勿重复新建。` });
       } else if (warnings) warnings.push(...similarDefinitions(kind, candidate, references));
       earlier.push(candidate);

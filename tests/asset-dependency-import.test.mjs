@@ -7,6 +7,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { parse, stringify } from "yaml";
+import { assetImportTool } from "../packages/semantic-plugin/src/asset-import-tool.ts";
+import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
 import { seedDocument } from "./support/seed-document.mjs";
 
 const field = (suffix, name) => ({
@@ -52,6 +54,143 @@ function diagnostic(code) {
 function candidateFor(record) {
   return structuredClone({ asset: record.proposal, fields: record.import_fields, metrics: record.import_metrics });
 }
+
+function importTools(store) {
+  const context = { agent: { session: { id: "import-session" } }, signal: new AbortController().signal };
+  const check = knowledgeDiscoveryTools(store).find(tool => tool.name === "validate_knowledge_candidate");
+  const submit = assetImportTool(store);
+  return {
+    validate: input => check.execute(input, context),
+    submit: input => submit.execute({ ...input, rationale: "Register orders", evidence: [
+      { source: "documentation", locator: "orders.md §2" },
+    ] }, context),
+  };
+}
+
+test("joint preflight resolves a chain in input order and rechecks live dependencies on submission", async t => {
+  const { store, root, metric, request } = setup(t);
+  const { validate, submit } = importTools(store);
+  const derived = metricExample("derived-order-count");
+  // A metric with a new input can obtain an ID, but is not independently valid.
+  const { id, ...definition } = metric;
+  const standalone = await validate({ kind: "metric", operation: "create", metric: definition });
+  assert.equal(standalone.ok, false);
+  assert.equal(standalone.diagnostics[0].relatedId, fresh.id);
+  metric.id = standalone.document.id;
+  derived.parent_metric_ids = [metric.id];
+  const reused = { ...metric, id: field("06").id, name: "Previous orders",
+    calculation: { type: "aggregate", expression: { function_id: "count", operands: [{ field_id: existing.id }] } } };
+  seedDocument(root, "metric", reused);
+  const { asset, fields } = request([derived, reused]);
+  asset.columns.splice(0, 2); // fresh is used only through derived -> metric, existing through reused and derived.
+  const input = { asset, fields: [{ ...fresh, aliases: { item: "0012" } }, another], metrics: [derived, metric] };
+  const expected = { ...input, fields: [{ ...fresh, aliases: ["0012"] }, another] };
+  const lock = join(root, ".write-lock");
+  mkdirSync(lock);
+  const check = await validate({ ...input, include_candidate: true });
+  assert.ok(check.ok, JSON.stringify(check.diagnostics));
+  assert.deepEqual(check.document, { type: "asset", id: asset.id });
+  assert.deepEqual(check.candidate, expected);
+  assert.deepEqual(check.dependencies.map(item => item.id), [existing.id, reused.id]);
+  assert.equal((await validate(input)).candidate, undefined);
+  const occupied = await validate({ ...input, fields: [...input.fields, existing] });
+  assert.ok(occupied.diagnostics.some(item => item.code === "ASSET_IMPORT_TARGET_EXISTS" && item.path === "/fields/2/id"));
+  assert.deepEqual(store.list("change"), []);
+  assert.deepEqual(store.list("field"), [existing]);
+  rmdirSync(lock);
+
+  const source = join(root, "fields", existing.id + ".yaml");
+  rmSync(source);
+  await assert.rejects(submit(check.candidate), /ASSET_IMPORT_DEPENDENCY_UNAVAILABLE.*\/metrics\/0\/where\/conditions\/0\/field_id/u);
+  assert.deepEqual(store.list("change"), []);
+  writeFileSync(source, stringify({ ...existing, name: "revised" }));
+  const receipt = await submit(check.candidate);
+  assert.equal(receipt.status, "pending");
+  const { record } = store.getAssetImport(receipt.id);
+  assert.deepEqual(candidateFor(record), expected);
+  assert.equal(record.import_dependencies[0].name, "revised");
+  assert.equal(record.dsh_session_id, "import-session");
+  assert.equal(record.evidence[0].locator, "orders.md §2");
+  const pending = await validate(input);
+  assert.equal(pending.diagnostics[0].path, "/asset/id");
+  assert.ok(pending.diagnostics[0].message.includes(receipt.id));
+  const applied = store.reviewAssetImport(receipt.id, "approve", review);
+  assert.deepEqual(applied.apply.import_dependencies, record.import_dependencies);
+  assert.deepEqual(applied.apply.metrics_after, expected.metrics);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+test("joint preflight locates invalid members and dependencies without changing independent checks", async t => {
+  const { store, metric, request } = setup(t);
+  const { validate } = importTools(store);
+  const derived = metricExample("derived-order-count");
+  const { asset, fields, metrics } = request([derived, metric]);
+  const pack = { asset, fields, metrics };
+  const cases = [
+    ["/fields", "ASSET_IMPORT_INPUT", input => input.fields = []],
+    ["/fields/1/semantic_type", "enum", input => input.fields[1].semantic_type = "bogus"],
+    ["/metrics/1/id", "ASSET_IMPORT_DUPLICATE_MEMBER", input => input.metrics[1].id = derived.id],
+    ["/metrics/2", "ASSET_IMPORT_UNUSED_MEMBER", input => input.metrics.push({ ...metric, id: field("09").id })],
+    ["/asset/columns/0/field_id", "ASSET_IMPORT_DEPENDENCY_UNAVAILABLE", input => input.asset.columns[0].field_id = metric.id],
+    ["/metrics/1/calculation/expression/operands/0/field_id", "ASSET_IMPORT_DEPENDENCY_UNAVAILABLE",
+      input => input.metrics[1].calculation.expression.operands[0].field_id = field("09").id],
+    ["/metrics/0/parent_metric_ids/0", "METRIC_DEPENDENCY_CYCLE", input =>
+      input.metrics[1] = { ...derived, id: metric.id, name: "Other", parent_metric_ids: [derived.id] }],
+    ["/fields/1/id", "DUPLICATE_KNOWLEDGE", input => input.fields[1] = { ...fresh, id: another.id }],
+    ["/fields/1/id", "ASSET_IMPORT_TARGET_EXISTS", input => {
+      input.fields[1] = existing;
+      input.asset.columns[2].field_id = existing.id;
+    }],
+  ];
+  for (const [path, code, mutate] of cases) {
+    const input = structuredClone(pack);
+    mutate(input);
+    const result = await validate({ ...input, include_candidate: true });
+    assert.equal(result.ok, false, path);
+    assert.equal(result.candidate, undefined);
+    assert.ok(result.diagnostics.some(item => item.path === path && item.code === code), JSON.stringify(result.diagnostics));
+  }
+  await assert.rejects(validate({ ...pack, entries: [] }), /entries/u);
+  await assert.rejects(validate({ asset, fields }), /metrics/u);
+  await assert.rejects(validate({ ...pack, rationale: "premature" }), /rationale/u);
+  await assert.rejects(validate({ ...pack, kind: "asset", operation: "update" }), /asset|fields/u);
+  const { items } = await validate({ entries: [
+    { key: "first", kind: "field", operation: "create", field: fresh },
+    { key: "asset", kind: "asset", operation: "create", asset },
+    { key: "package", kind: "asset", operation: "create", ...pack },
+  ] });
+  assert.deepEqual(items.map(({ ok }) => ok), [true, false, false]);
+  assert.ok(items[1].diagnostics.some(item => item.code === "CATALOG_MISSING_FIELD" && item.relatedId === fresh.id));
+  assert.deepEqual(store.list("change"), []);
+});
+
+test("joint preflight separates similar members from pending duplicates and never auto-approves", async t => {
+  const { store, root, request } = setup(t);
+  const { validate, submit } = importTools(store);
+  const { asset, metrics } = request();
+  const description = "Order identifier in the legacy daily shipment reconciliation report";
+  const fields = [{ ...fresh, description }, another];
+  seedDocument(root, "field", { ...field("06", "order_no"), description });
+  const pending = store.submitAssistantKnowledgeProposal({ kind: "field", operation: "create",
+    document: { ...another, id: field("07").id }, proposer: "dsh-assistant", dshSessionId: "other", rationale: "Shop" }).record;
+  store.saveAutoReviewPolicy({ enabled: true }, null, { ...review, owner: true });
+  const input = { asset, fields, metrics };
+  const conflict = await validate(input);
+  assert.ok(conflict.diagnostics.some(item => item.path === "/fields/1/id" && item.relatedId === pending.document.id &&
+    item.message.includes(pending.id)));
+  assert.equal(conflict.warnings[0].candidateId, fresh.id);
+  store.reviewKnowledgeProposal("field", pending.id, review, "rejected");
+  const check = await validate(input);
+  assert.ok(check.ok);
+  assert.equal(check.warnings[0].code, "POSSIBLE_DUPLICATE");
+  assert.equal(store.list("change").length, 1);
+  assert.equal(store.get("asset", asset.id), undefined);
+  const accepted = await submit(input);
+  assert.equal(accepted.status, "automatic-applied");
+  assert.deepEqual(accepted.warnings, check.warnings);
+  assert.equal(store.listDocumentHistory("asset", asset.id)[0].id, accepted.id);
+  assert.equal(validateCatalog(root).ok, true);
+});
 
 test("previews and confirms a field-only edit that removes every draft", (t) => {
   const { root, store, request } = setup(t);
@@ -170,7 +309,7 @@ test("rejects a cycle in the edited metric branch", (t) => {
     code === "METRIC_DEPENDENCY_CYCLE" && path === "/parent_metric_ids/0"));
 });
 
-test("a published definition cannot reuse a draft through a broken live reference", (t) => {
+test("a published definition cannot reuse a draft through a broken live reference", async (t) => {
   const { root, store, metric, request } = setup(t);
   const record = store.submitAssetImport(request());
   const candidate = candidateFor(record);
@@ -179,9 +318,16 @@ test("a published definition cannot reuse a draft through a broken live referenc
   writeFileSync(path, stringify(metric));
   const preview = store.previewAssetImport(record.id, candidate);
   assert.equal(preview.confirmation, undefined);
-  assert.ok(preview.diagnostics.some(({ code, source, path, relatedId }) => code === "ASSET_IMPORT_DEPENDENCY_UNAVAILABLE" &&
-    source === metric.id && path === "/calculation/expression/operands/0/field_id" && relatedId === fresh.id));
+  const broken = ({ code, source, path, relatedId }) => code === "ASSET_IMPORT_DEPENDENCY_UNAVAILABLE" &&
+    source === metric.id && path === "/calculation/expression/operands/0/field_id" && relatedId === fresh.id;
+  assert.ok(preview.diagnostics.some(broken));
   assert.equal(store.getAssetImport(record.id).record.status, "pending");
+  const empty = setup(t);
+  seedDocument(empty.root, "metric", metric);
+  const { validate, submit } = importTools(empty.store);
+  assert.ok((await validate(candidate)).diagnostics.some(broken));
+  await assert.rejects(submit(candidate), /ASSET_IMPORT_DEPENDENCY_UNAVAILABLE/u);
+  assert.deepEqual(empty.store.list("change"), []);
 });
 
 test("validates recorded import outcomes, member identities and paths", (t) => {
@@ -530,6 +676,14 @@ test("binds confirmation and recovery to the transitive definitions of reused me
   assert.deepEqual(record.import_dependencies.map(({ id }) => id), [existing.id, metric.id, derived.id]);
   const revised = { ...metric, description: "Revised underlying total" };
   const metricFile = join(root, "metrics", metric.id + ".yaml");
+  const broken = structuredClone(revised);
+  broken.calculation.expression.operands[0].field_id = fresh.id;
+  writeFileSync(metricFile, stringify(broken));
+  const blocked = store.getAssetImport(record.id);
+  assert.equal(blocked.confirmation, undefined);
+  assert.throws(() => store.reviewAssetImport(record.id, "approve", { ...review, confirmation: blocked.confirmation }),
+    diagnostic("ASSET_IMPORT_DEPENDENCY_UNAVAILABLE"));
+  assert.equal(store.get("field", fresh.id), undefined);
   writeFileSync(metricFile, stringify(revised));
   const preview = store.getAssetImport(record.id);
   const parent = preview.dependencies.find(({ before }) => before.id === metric.id);

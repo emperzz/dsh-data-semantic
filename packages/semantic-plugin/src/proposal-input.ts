@@ -14,10 +14,19 @@ export const createProperties = {
   aliases,
 } as const;
 
-export const importMember = {
+const importMember = {
   type: 'object', additionalProperties: true,
   properties: { id: { type: 'string', required: true }, aliases },
 } as const;
+
+export const importFields = { type: 'array', items: importMember,
+  description: 'At least one complete new field with explicit id. Reference existing definitions by ID only.' } as const;
+export const importMetrics = { type: 'array', items: importMember,
+  description: 'Complete new metrics with explicit IDs. Use [] for a field-only import.' } as const;
+
+export function importCandidate(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[]) {
+  return { asset, fields: fields.map(normalizeAliases), metrics: metrics.map(normalizeAliases) };
+}
 
 // Only the outer aliases of a new definition have this alternate spelling.
 // References, conditions, evidence and update patches retain their exact shapes.

@@ -1,22 +1,18 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { importMember, normalizeAliases } from './proposal-input.ts';
+import { importCandidate, importFields, importMetrics } from './proposal-input.ts';
 import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetImportTool(store: KnowledgeStore) {
   return defineTool({
     name: 'submit_asset_import',
-    description: 'Submit a new asset with at least one new field and optional new metrics as one proposal for review. Use submit_asset_creation when all bindings already exist. Only supply new definitions used by this asset or its new metrics. The catalog resolves existing references and records their fingerprints.',
+    description: 'Submit one new asset with its new fields and optional new metrics. Reuse asset, fields and metrics from a successful joint validate_knowledge_candidate check. Add rationale and available evidence. References are rechecked. For all existing bindings use submit_asset_creation.',
     parameters: {
       asset: { type: 'object', required: true, additionalProperties: true,
         description: 'Complete asset definition with columns bound through field_id or metric_id.' },
-      fields: { type: 'array', required: true,
-        description: 'Complete definitions of at least one new field.',
-        items: importMember },
-      metrics: { type: 'array', required: true,
-        description: 'Complete definitions of the new metrics. Use [] for a field-only import.',
-        items: importMember },
+      fields: { ...importFields, required: true },
+      metrics: { ...importMetrics, required: true },
       rationale: rationaleParameter,
       evidence: evidenceParameter,
     },
@@ -42,7 +38,7 @@ export function assetImportTool(store: KnowledgeStore) {
       exec.signal.throwIfAborted();
       try {
         const { record, diagnostics, warnings } = store.submitAssistantAssetImport({
-          asset, fields: fields.map(normalizeAliases), metrics: metrics.map(normalizeAliases), rationale, evidence, dshSessionId,
+          ...importCandidate(asset, fields, metrics), rationale, evidence, dshSessionId,
         });
         return { ...proposalReceipt(record, diagnostics, warnings), asset_id: record.document.id };
       } catch (error) {

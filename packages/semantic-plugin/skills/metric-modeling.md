@@ -4,7 +4,7 @@ description: 解释、核对或维护指标时加载。区分度量字段、结�
 ---
 ## 先确认在计算什么
 
-只读取检索、明确引用或已读定义中出现的依赖 ID。同层同类依赖去重后用 get_knowledge 的 ids 批读，不枚举或猜测 ID。新指标可省略 id，由预检分配。
+只读取检索、明确引用或已读定义中出现的依赖 ID。同层同类依赖去重后用 get_knowledge 的 ids 批读，不枚举或猜测 ID。新指标仅在单项或独立 entries 预检时可省略 id，由预检分配。联合包成员必须带 ID。
 
 1. 先用 list_pending_changes 传 status=open 查指标、联合包及依赖，若 truncated，按 next_cursor 续查或缩小范围。用 get_knowledge_change 按 ID 回查相近意图。已有等价待审就报原 ID。遇到 applying 或 applying_changes 按 proposal-tools 核对实际落盘情况，报待结算，请所有者从「变更」继续原记录，不重提或用于新绑定。用 search_knowledge 分别检索业务名、别名、来源资产、逻辑字段和相关规则，get_knowledge 读定义与绑定，沿来源和公式逐层读到原子。
 2. 原始读数、金额是 Field。只有已证实的计算结果列才绑定 metric_id，不能见到数值列就建指标。按目录选用来源库、数据探查和字段建模。核实来源表、一行含义、统计对象和去重键、聚合、空值、单位、时间字段、窗口和筛选发生顺序。列名、少量样本或文本键不同都不能证明业务规则。
@@ -20,6 +20,7 @@ description: 解释、核对或维护指标时加载。区分度量字段、结�
 
 ## 派生查重与提交
 
+- 联合建档按依赖顺序取 ID，先取计算字段、原子指标的 ID，再填入上层指标。如果独立预检只报同包新对象未发布，逐项核对 relatedId，沿用回执 document.id 和原定义参加整包预检。只有整包通过后才按 asset-maintenance 一起提交。
 - 仅来源已发布、可解析的派生草稿调用 match_metric。draft 只含 parent_metric_ids 和可选 where，编辑另传顶层 editing_id 排除自身与下游。条件或来源改变后重查。原子与复合用定义和依赖逐项比较。
 - ready 时核对 effective 与 identical，同字段同类型 IN 按集合比较，换序不能另建。业务一致复用原 ID。parents 仅表示可证明的上级，逐项核对 inherited 和 binding 中剩余条件。只有安全绑定、有效范围等价且用户确认才调整父级。无 binding、无命中或 unresolved 不推定等价或不等价，不强行改写。
 - 沿每条引用检查缺失、自引和间接循环。待审依赖不能用于独立提交。只在用户明确要求维护且有实质差异时按 proposal-tools 预检和提交。独立创建用 submit_metric_proposal，operation 为 create，metric 包含 name、type 和对应结构。预检设 include_candidate 为 true，提交时把返回的 candidate 原样放入 metric，沿用其中的 id。更新用 update、metric_id 和不含身份字段的顶层 proposal，切换类型时清理互斥项。无需用户编写 ID、引用或 YAML。

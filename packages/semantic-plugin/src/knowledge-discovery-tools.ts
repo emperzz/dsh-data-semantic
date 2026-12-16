@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
-import { newDefinition, prepareEntry } from './proposal-input.ts';
+import { importCandidate, importFields, importMetrics, newDefinition, prepareEntry } from './proposal-input.ts';
 import { columnPatchParameter } from './proposal-tool-parameters.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
@@ -69,7 +69,7 @@ function readTool<const S extends ParameterSchemaSpec, R extends object>(
   });
 }
 
-type Preflight = ReturnType<KnowledgeStore['validateKnowledgeProposalCandidate']>;
+type Preflight = ReturnType<KnowledgeStore['validateKnowledgeProposalCandidate' | 'validateAssetImportCandidate']>;
 
 function preflightReceipt({ diagnostics, ...result }: Preflight) {
   return { ...result, diagnostics: diagnostics.map(diagnostic) };
@@ -150,11 +150,12 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`, { compact: true }),
     readTool('validate_knowledge_candidate', '预检知识候选',
-      'Read-only check of one candidate OR 1–50 independent entries against the published catalog. For create, put the definition under its kind name. Omit new field, domain or metric IDs to get document.id. For update, use the target ID and proposal or column_patch. Request include_candidate for the complete result. Add rationale and evidence only on submission.',
+      'Read-only. Choose one: single kind + operation, 1–50 independent entries (published references only), or a joint import with just asset + fields + metrics (internal references allowed). Single/entries: create under the kind name, omit new field, domain or metric id for document.id. Update with target ID and proposal or column_patch. Set include_candidate for the full result. Add rationale and evidence only on submission.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
         asset: object,
+        fields: importFields, metrics: importMetrics,
         field: definition, domain: definition, metric: definition,
         asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
@@ -163,7 +164,15 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
           items: { ...object, properties: { key: { type: 'string', required: true } } } },
         include_candidate: { type: 'boolean', description: 'Include each successful computed candidate. Defaults to false.' },
       },
-      ({ entries, include_candidate, ...single }) => {
+      ({ entries, include_candidate, fields, metrics, ...single }) => {
+        if (fields !== undefined || metrics !== undefined) {
+          const { asset, ...extra } = single;
+          if (entries !== undefined || Object.keys(extra).length) {
+            throw new ToolArgsError(['Use asset, fields and metrics without single arguments or entries']);
+          }
+          if (!asset || !fields || !metrics) throw new ToolArgsError(['Joint imports require asset, fields and metrics (use [] for no metrics)']);
+          return preflightReceipt(store.validateAssetImportCandidate(importCandidate(asset, fields, metrics), include_candidate));
+        }
         if (entries === undefined) {
           return preflightReceipt(store.validateKnowledgeProposalCandidate(prepareEntry(single, newDefinition), include_candidate));
         }
