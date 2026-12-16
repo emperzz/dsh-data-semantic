@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { SQLiteSources } from 'dsh-semantic-core';
+import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
 import { createSQLite } from './support/sqlite-fixture.mjs';
 
 async function fixture(t) {
@@ -130,6 +131,25 @@ test('reads exact tables, views, columns, primary and foreign keys and preserves
   assert.deepEqual((await sources.query(id, 'WITH RECURSIVE x(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM x WHERE n < 3) SELECT count(*) FROM x')).rows, [[3]]);
 });
 
+test('workbench schema lookup returns only the exact table or view and keeps source checks', async (t) => {
+  const { path, root, sources } = await fixture(t);
+  sources.configure({ kind: 'file', path });
+  const { databases: [{ id: database_id }] } = await sources.list();
+  const schema = (options) => sqliteTools(sources, options).find(tool => tool.name === 'get_sqlite_schema');
+  const tool = schema({ tableFilter: true });
+  const context = { agent: { session: { id: 'schema' } }, signal: new AbortController().signal };
+  const lookup = (table) => tool.execute({ database_id, table }, context);
+  const { relations } = await schema().execute({ database_id }, context);
+  assert.deepEqual(await tool.execute({ database_id }, context), { relations });
+  assert.deepEqual(Object.keys(schema().parameters.properties), ['database_id']);
+  for (const table of ['Sales Data', 'Sales View']) {
+    assert.deepEqual(await lookup(table), { relations: [relations.find(item => item.name === table)] });
+  }
+  await assert.rejects(lookup('sales data'), /table/u);
+  sources.configure({ kind: 'directory', path: root });
+  await assert.rejects(lookup('Sales Data'), /发现|配置/u);
+});
+
 test('keeps schema introspection independent of real tables named like SQLite pragma helpers', async (t) => {
   const { path, sources } = await fixture(t);
   const writer = new DatabaseSync(path);
@@ -154,6 +174,8 @@ test('keeps schema introspection independent of real tables named like SQLite pr
   const broken = relations.find(({ name }) => name === 'Broken View');
   assert.equal(broken.kind, 'view');
   assert.match(broken.error, /Missing Table/u);
+  assert.deepEqual(await sources.metadata(id, undefined, broken.name), { relations: [broken] });
+  assert.deepEqual((await sources.metadata(id, undefined, "A's; Data")).relations.map(item => item.name), ["A's; Data"]);
   assert.deepEqual((await sources.query(id, 'SELECT upper(x), count(*) FROM pragma_function_list')).rows, [['A', 1]]);
   await assert.rejects(sources.query(id, "SELECT load_extension('disabled')"), /只读/u);
 });

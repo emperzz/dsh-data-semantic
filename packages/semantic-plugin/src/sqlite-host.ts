@@ -49,7 +49,9 @@ function sqliteTool<const S extends ParameterSchemaSpec>(name: string, title: st
   });
 }
 
-export function sqliteTools(sources: SQLiteSources) {
+// The headless evaluation contract shares these tools and keeps its original schema.
+export function sqliteTools(sources: SQLiteSources, { tableFilter = false } = {}) {
+  const table = { type: 'string', description: 'Exact table or view name, case-sensitive.' } as const;
   return [
     sqliteTool('list_sqlite_databases', '发现 SQLite 数据库',
       'List discovered SQLite databases from the SQLite source configured by the operator. Use a returned ID to read or query one database.',
@@ -58,8 +60,10 @@ export function sqliteTools(sources: SQLiteSources) {
         return { configured: source !== null, databases, ...(warning && { warning }) };
       }),
     sqliteTool('get_sqlite_schema', '读取 SQLite 结构',
-      'Read ordinary tables and views, declared column names and types, primary key positions, and foreign key mappings for one configured SQLite database.',
-      { database_id }, ({ database_id }, signal) => sources.metadata(database_id, signal)),
+      (tableFilter ? 'For a named table or view, pass database_id and table. Omit table only for discovery. ' : '') +
+        'Read ordinary tables and views, declared column names and types, primary key positions, and foreign key mappings for one configured SQLite database.',
+      { database_id, ...(tableFilter && { table }) },
+      ({ database_id, table }, signal) => sources.metadata(database_id, signal, table)),
     sqliteTool('query_sqlite', '查询 SQLite',
       'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. Returns ordered columns and rows. returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.',
       { database_id, sql: { type: 'string', required: true, description: 'One read-only SQLite query.' },

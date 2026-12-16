@@ -54,9 +54,10 @@ test('locked DSH follows one maintenance request through a published orders impo
         assert.match(database.path, /sales\.sqlite$/u);
         databaseId = database.id;
       }],
-      ['schema', 'get_sqlite_schema', () => ({ database_id: databaseId }), (result) => {
+      ['schema', 'get_sqlite_schema', () => ({ database_id: databaseId, table: 'orders' }), (result) => {
         const { relations } = toolJson(result);
-        assert.deepEqual(relations.find(({ name }) => name === 'orders')?.columns.map(
+        assert.deepEqual(relations.map(({ name }) => name), ['orders']);
+        assert.deepEqual(relations[0].columns.map(
           ({ name, type, primaryKeyPosition }) => [name, type, primaryKeyPosition]),
         [['order_id', 'TEXT', 1], ['line_no', 'INTEGER', 2], ['status', 'TEXT', 0], ['note', 'TEXT', 0]]);
       }],

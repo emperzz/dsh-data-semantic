@@ -63,7 +63,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const context = JSON.stringify([first.system, first.messages]);
   assert.ok(context.includes('查找材料限当前工作区'));
   assert.match(context, /当前语义实例。SQLite 未配置.*字段=1/u);
-  for (const term of ['你是 Semantic', 'exact', '待结算', '普通问答不主动提交', 'asset-maintenance', 'office-xlsx']) {
+  for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答不主动提交', 'asset-maintenance', 'office-xlsx']) {
     assert.ok(context.includes(term), term);
   }
   const developer = ['LOCAL_DEVELOPER_INSTRUCTION_AGENTS.md', 'LOCAL_DEVELOPER_INSTRUCTION_CLAUDE.md',

@@ -58,6 +58,14 @@ ORDER BY rows_per_status DESC
 
 默认的「单表语义维护」技能会引导助手核对来源、已发布知识、待审提案和待结算变更。遇到多个库都有同名表时，补充目标库即可。检查回复是否逐列说明依据、未知项和变更状态。该技能的业务 ID 是 `semantic-maintenance`，原生调用名是 `semantic-semantic-maintenance`，已有自定义技能 `maintenance` 仍使用 `semantic-maintenance`。
 
+还没接入数据库时，可以提供含来源系统、表名、完整列名和物理类型的字典或 DDL。若只有业务说明，可先指定要维护的逻辑字段。下面两种请求可以分别试用。
+
+> 请依据附件《发运字典》维护 sales.shipments。逐列说明能复用哪些字段，标明字典版本和章节。
+
+> 请按工作区的发运手册.md 维护“发运状态”这个逻辑字段。只处理字段，不登记整表。
+
+审阅时区分文档示例和实际查询结果。即使快照里只出现“在途”和“已送达”，也不能据此排除其他状态。若字典明确限定为支付状态，快照却出现物流进度，先确认两个来源的适用版本和业务口径。
+
 「技能」页可新建、编辑、预览或停用 Markdown 指引。保存后在会话输入框键入 `/` 可选择已启用的技能。内置的数据探查和字段建模指引可帮助核对来源与字段含义。即使两个表都有 `status`，也要区分订单支付状态和物流状态。
 
 要维护业务定义，可以提供文档并指明要维护的概念。用「来源库」核实原文位置，用「领域知识」整理跨对象的约定和例外。需要维护可计算的口径时，明确说出指标名称，例如“请维护月活设备数指标”。「指标建模」的原生调用名是 `semantic-metric-modeling`。检查回复中的统计粒度、筛选、依赖及变更 ID。材料有冲突时，先核实哪份规则适用。
@@ -93,7 +101,7 @@ ORDER BY rows_per_status DESC
 
 | 任务 | 工具 | 关键输入或结果 |
 | --- | --- | --- |
-| 找库、看结构、查数据 | `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` | 将发现的 `id` 作为 `database_id`。查询另传 `sql`，可设 `max_rows` 为 1 至 500。 |
+| 找库、看结构、查数据 | `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` | 将发现的 `id` 作为 `database_id`。看结构时可传 `table` 指定表或视图原名，区分大小写，省略时返回全库结构。查询另传 `sql`，可设 `max_rows` 为 1 至 500。 |
 | 查找候选 | `search_knowledge`、`resolve_knowledge_fields`、`match_metric` | 多列可一次查字段。核对命中依据、绑定列和表内说明。`exact` 仅表示检索命中，支付状态和发货状态都可能叫 status。 |
 | 比对定义 | `get_knowledge` | 同一 `kind` 传 `id` 单读或 `ids` 批读 1–20 个不同 ID。按 `items` 区分完整定义、缺失和失败，`too_large` 改用单读。出现 `applying_changes` 时按变更 ID 核对，即使文件完整，也要由所有者[继续原记录](#审阅与恢复)。 |
 | 查待审与待结算 | `list_pending_changes`、`get_knowledge_change` | 默认只查待审。传 `status=open` 同查待结算，或用 `applying` 单查待结算。按 `kind` 和 `document_id` 可找到联合包，查看 `matched_documents`。若 `truncated` 为真，用原条件将 `next_cursor` 传给 `cursor` 续查，游标失效从首页重查。 |

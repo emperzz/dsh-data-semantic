@@ -2,13 +2,43 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { SQLiteSources, validateCatalog } from 'dsh-semantic-core';
 import { instanceSummary } from '../packages/semantic-plugin/src/instance-summary.ts';
+import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
 import { apply } from '../packages/semantic-fullpage/semantic-context.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { seedDocument } from './support/seed-document.mjs';
+
+test('profiling skill queries distinguish full counts, key counterexamples and a limited distribution', async (t) => {
+  const skill = fs.readFileSync(new URL('../packages/semantic-plugin/skills/source-profiling.md', import.meta.url), 'utf8');
+  const [counts, distribution] = Array.from(skill.matchAll(/^```sql\s+([\s\S]*?)^```/gmu), match => match[1]);
+  assert.ok(counts && distribution);
+  const { home } = await hostFixture(t);
+  const path = join(home, 'readings.sqlite');
+  const seed = (sql) => {
+    const db = new DatabaseSync(path);
+    try { db.exec(sql); } finally { db.close(); }
+  };
+  seed('CREATE TABLE daily_readings(device_id TEXT, day TEXT, state TEXT)');
+  const sources = new SQLiteSources(join(home, 'source.json'));
+  sources.configure({ kind: 'file', path });
+  const { databases: [{ id: database_id }] } = await sources.list();
+  const tool = sqliteTools(sources).find(tool => tool.name === 'query_sqlite');
+  const context = { agent: { session: { id: 'profiling' } }, signal: new AbortController().signal };
+  const query = (sql, options) => tool.execute({ database_id, sql, ...options }, context);
+
+  assert.deepEqual((await query(counts)).rows, [[0, 0, 0, 0, 0, 0, 0, 0]]);
+  seed("INSERT INTO daily_readings VALUES ('007','Mon','on'),('007','Tue','on'),('7','Mon',NULL)");
+  assert.deepEqual((await query(counts)).rows, [[3, 0, 2, 0, 2, 1, 1, 0]]);
+  assert.deepEqual(await query(distribution, { max_rows: 1 }), {
+    columns: ['state', 'n'], rows: [['on', 2]], returned_rows: 1, truncated: true, truncation_reason: 'row_limit',
+  });
+  seed("INSERT INTO daily_readings VALUES (NULL,'Wed',''),('007','Tue','off')");
+  assert.deepEqual((await query(counts)).rows, [[5, 1, 2, 0, 3, 1, 3, 1]]);
+});
 
 test('exact by binding can pass catalog validation despite conflicting shipment semantics', async (t) => {
   const { home } = await hostFixture(t);

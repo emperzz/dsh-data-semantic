@@ -1,14 +1,33 @@
 ---
 name: 数据探查
-description: 用户问 SQLite 表或视图的含义、行粒度、主外键、关联、空值、分布或字段复用时，先核对当前实例真实结构与数据。
+description: 用户问 SQLite 表或视图的含义、粒度、主外键、空值、分布、关联或字段复用时，按问题核对结构和快照，区分可证结论与未知。
 ---
 ## 从来源到行粒度
 
-回答、统计表头和后续建议都受证据范围限制。不同文本键只能计作不同编码，保留前导零的存储要求也不能证明业务实体一定不同。仅观察到少量状态值时只列分布，不建议封闭枚举或 enum_values。缺少完整码表或声明约束时用 text。跨表同名必须按事件区分，结合字段建模核实。
+用 list_sqlite_databases 核对配置、warning 和相对路径。已知表名时调用 get_sqlite_schema 示例 `{"database_id":"发现返回的 id","table":"daily_readings"}`。替换为目标表或视图的原名，区分大小写。不知原名才省略 table。多库同名且无明确指定或唯一引用时列出候选，先澄清。
 
-1. 用 list_sqlite_databases 看配置、warning、相对路径和 ID。用返回的 database_id 调 get_sqlite_schema，核对表或视图、列的真实拼写、类型、主键顺序和外键映射。同时用 search_knowledge 找同名资产，以 get_knowledge 核对来源和映射。多库同名时仅按用户指定的库或唯一来源引用定位，否则列出候选请求澄清，不按结构或业务猜测。视图缺少约束或依赖解析失败时说明局限。
-2. 用 query_sqlite 做小结果的只读聚合。标识符用双引号并将内部双引号写成两个。先看 COUNT(*)、COUNT(列)、COUNT(DISTINCT 列)，前两者之差是 NULL 数。按状态分组计数，关注空串、异常值和头部占比。关联前检查双方键重复、孤儿与连接后行数膨胀。
-3. 例如设备号重复，检查观测日的空值，再对全表执行 SELECT COUNT(*) FROM (SELECT "device_id","day" FROM "daily_readings" GROUP BY "device_id","day" HAVING COUNT(*) > 1)。非空表、两列均无 NULL、重复组为零支持当前快照一行一台设备一天的读数。分别检验单列，避免把多余列当必要键。声明主键是结构证据，快照唯一不能保证未来唯一。前十行设备号不同不能证明设备粒度。观测最小值不等于规定起点，组合唯一不代表各列唯一。
-4. returned_rows 是实际返回行数。truncated 为真时核对 truncation_reason 的 row_limit 或 byte_limit，零行也可能是首行超限。改用聚合或缩窄列。显式 LIMIT 或过滤即使未截断也只覆盖所选范围。空表只报告声明，超时缩小查询并标明范围，未配置、不可用、部分发现或持续失败时保留未知。
+核对列名与声明类型，按 primaryKeyPosition 排完整主键，按 foreignKeys 逐组对齐列。普通表的空列表表示本表未声明外键，业务关联仍未知。视图解析失败时说明局限。用 search_knowledge 找同名资产，get_knowledge 读来源与绑定。
 
-完成时给出来源、约束、查询范围与数字、候选粒度和反证、未决问题。涉及复用继续字段建模，仅分析时不提交。
+单表探查只查目标表。核对主外键到声明为止。仅当问题需要验证关联或跨表复用时，才检查相关表的键重复、孤儿和连接膨胀，按字段建模核对同名列的业务事件。值匹配不能证明外键，非唯一列不能充当被引用的唯一键。
+
+用 query_sqlite 按需取证。例如下列两次查询即可核实设备日读数的组合键和状态分布。计数与重复组用相同的行范围。按真实表列名替换，标识符内的双引号写成两个。
+
+```sql
+SELECT count(*) AS n,
+  count(*)-count("device_id") AS id_nulls, count(DISTINCT "device_id") AS ids,
+  count(*)-count("day") AS day_nulls, count(DISTINCT "day") AS days,
+  count(*)-count("state") AS state_nulls, count(DISTINCT "state") AS states,
+  (SELECT count(*) FROM (SELECT 1 FROM "daily_readings"
+    GROUP BY "device_id","day" HAVING count(*)>1)) AS duplicate_groups
+FROM "daily_readings"
+```
+
+COUNT(DISTINCT 列) 排除 NULL，空串参与计数。非空表、键列均无 NULL、重复组为零才支持当前快照组合唯一。用已有计数判断单列是否已唯一，必要时检验更小组合。勿拼接键、把快照规律当长期约束或把观测最小值当规定起点。
+
+```sql
+SELECT "state", count(*) AS n FROM "daily_readings" GROUP BY "state" ORDER BY n DESC
+```
+
+returned_rows 只计回执行数。truncated 为真时看 truncation_reason，row_limit 或 byte_limit 都可能漏组，首行超字节上限可返回零行。改查小结果聚合。即使未截断，过滤或 LIMIT 也只证明选定范围。空表只报声明和零行。超时先减列，缩小行域要注明范围。未配置、部分发现或持续失败时保留未知。
+
+结论列明来源、声明、查询范围和数字、候选粒度、反证与未知。保留前导零，按原值计数。同一实体可能多码，同一码也可能跨来源复用。没有业务映射规则时，连实体数上下界也无法确定。只报不同文本键数和缺少的规则就停止，不尝试去零、数值转换或匹配旁表，不推测定宽。少量状态只报分布，缺完整码表或封闭约束用 text，不据此填 enum_values。仅分析不提交。

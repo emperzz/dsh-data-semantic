@@ -73,3 +73,18 @@ The SQLite service SHALL enforce filesystem-safe read-only connections and autho
 
 - **WHEN** 预览尚未达到行数上限，但下一行会使结果超过体积上限
 - **THEN** 预览返回已收集的行、实际返回行数、`truncated: true` 和 `truncation_reason: "byte_limit"`，即使第一行就超过上限
+
+### Requirement: 工作台会话按需读取单表结构
+
+工作台注册的 get_sqlite_schema SHALL 接受可选字符串 table，指定时仅返回当前发现 ID 下同名普通表或视图的结构。保留只读、超时、取消、快照与当前来源校验，不改变数据源页面和受限评测工具声明。
+
+#### Scenario: 核对指定普通表或视图
+
+- **WHEN** 会话提供发现 ID 以及完整的表或视图原名，含大小写、空格或引号
+- **THEN** relations 仅含该项，列、类型、主外键顺序、指向和视图诊断与全库读取中的对应项一致。不会顺带展开引用表或其他同名列所在表
+- **AND** 省略 table 时仍按原顺序返回该库全部普通表与视图
+
+#### Scenario: 未命中或来源失效
+
+- **WHEN** table 没有精确匹配或数据库 ID 已失效
+- **THEN** 未命中时明确提示核对原名或省略 table 发现名称，不静默放宽读取。失效 ID 仍按原来源边界拒绝

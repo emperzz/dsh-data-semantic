@@ -147,7 +147,11 @@ function run({ path, snapshot, read }: SQLiteWorkerRequest): SQLiteWorkerResult 
       db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=67108864;');
       const relations = relationList(db);
       if (read.kind === 'metadata') {
-        data = readMetadata(db, relations.filter(ordinaryRelation));
+        const selected = relations.filter(ordinaryRelation).filter(({ name }) => read.table === undefined || name === read.table);
+        if (read.table !== undefined && !selected.length) {
+          throw new SQLiteSourceError(422, '未找到同名普通表或视图。请核对 table 的原名与大小写，或省略 table 查看全库结构。');
+        }
+        data = readMetadata(db, selected);
       } else {
         const encoding = read.kind === 'compare' ? String(db.prepare('PRAGMA encoding').get()?.encoding) : '';
         authorizeQueries(db, relations);

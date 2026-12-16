@@ -234,8 +234,8 @@ export class SQLiteSources {
     }
   }
 
-  async metadata(id: string, signal?: AbortSignal): Promise<SQLiteMetadata> {
-    return await this.read(id, { kind: 'metadata' }, signal) as SQLiteMetadata;
+  async metadata(id: string, signal?: AbortSignal, table?: string): Promise<SQLiteMetadata> {
+    return await this.read(id, { kind: 'metadata', table }, signal) as SQLiteMetadata;
   }
 
   async query(id: string, sql: string, { maxRows = sqliteLimits.defaultRows, signal }: { maxRows?: number; signal?: AbortSignal } = {}): Promise<SQLiteResult> {

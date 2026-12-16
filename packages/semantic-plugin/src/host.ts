@@ -611,7 +611,7 @@ export function apply(ctx: Context, config: Config): void {
     fetch: (request) => sqliteRequest(request, sqlite),
   });
   ctx.provide('semanticInstance', { summary: instanceSummary(config.catalogRoot, store, sqlite) });
-  for (const tool of sqliteTools(sqlite)) ctx.tools.register(tool);
+  for (const tool of sqliteTools(sqlite, { tableFilter: true })) ctx.tools.register(tool);
 
   ctx.inject(['skills'], (scope) => {
     const defaults = new Map(defaultSkillIds
