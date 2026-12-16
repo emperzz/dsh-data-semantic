@@ -71,13 +71,14 @@ test('locked DSH edits both asset import shapes, reconfirms changed dependencies
     await page.getByRole('button', { name: 'New session', exact: true }).last().click();
     const readSession = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
-    const session = await readSession();
     const workbench = page.getByRole('navigation', { name: '语义工作台导航' });
     const changes = page.getByRole('region', { name: '变更', exact: true });
     const detail = changes.getByRole('region', { name: '提案详情', exact: true });
     const input = page.locator('[data-composer-input][contenteditable="true"]').first();
     const collapse = page.getByRole('button', { name: '收起会话', exact: true });
     const expand = page.getByRole('button', { name: '展开会话', exact: true });
+    await collapse.waitFor();
+    const session = await readSession();
     const finished = page.getByText('Synthetic model turn finished.', { exact: true });
     const group = (name) => detail.getByRole('region', { name, exact: true });
     const decision = (name) => detail.getByRole('button', { name, exact: true });

@@ -1,6 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function metricProposalTool(store: KnowledgeStore) {
@@ -44,7 +44,8 @@ export function metricProposalTool(store: KnowledgeStore) {
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: [`Proposal ${value.id} for ${value.metric_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? [])].join('\n'),
+        type: 'text', text: [`Proposal ${value.id} for ${value.metric_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? []),
+          ...warningLines(value.warnings)].join('\n'),
       }],
     },
     async execute({ operation, metric, metric_id, proposal, rationale, evidence, ...extra }, exec) {
@@ -61,8 +62,8 @@ export function metricProposalTool(store: KnowledgeStore) {
           : undefined;
       if (!draft) throw new ToolArgsError(['create requires metric only; update requires metric_id and proposal only']);
       try {
-        const { record, diagnostics } = store.submitAssistantMetricProposal(draft);
-        return { ...proposalReceipt(record, diagnostics), metric_id: record.document.id };
+        const { record, diagnostics, warnings } = store.submitAssistantMetricProposal(draft);
+        return { ...proposalReceipt(record, diagnostics, warnings), metric_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

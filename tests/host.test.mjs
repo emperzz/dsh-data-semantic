@@ -688,18 +688,23 @@ test('the DSH owner controls global auto-review for both single and batch propos
     proposal: { summary: 'Order and return context' }, rationale: 'Include returns' }, exec);
   assert.equal(edited.status, 'automatic-applied');
   assert.equal(store.get('domain', domain.id).summary, 'Order and return context');
-  const noOp = await domainTool.execute({ operation: 'update', domain_id: domain.id,
-    proposal: { summary: 'Order and return context' }, rationale: 'Confirm current scope' }, exec);
-  assert.equal(noOp.status, 'pending');
-  assert.match(noOp.diagnostics[0], /AUTO_REVIEW_NO_CHANGE/u);
+  const count = store.list('change').length;
+  await assert.rejects(domainTool.execute({ operation: 'update', domain_id: domain.id,
+    proposal: { summary: 'Order and return context' }, rationale: 'Confirm current scope' }, exec), /DOMAIN_UPDATE_NO_CHANGE/u);
   const unchanged = await batch.execute({ batch_key: 'no-op-metric', entries: [
     { key: 'same', kind: 'metric', operation: 'update', metric_id: metric.id,
       proposal: { name: metric.name }, rationale: 'Confirm metric name' },
   ] }, exec);
-  assert.equal(unchanged.items[0].status, 'pending');
-  assert.equal(unchanged.items[0].diagnostics[0].code, 'AUTO_REVIEW_NO_CHANGE');
+  assert.equal(unchanged.items[0].status, 'failed');
+  assert.equal(unchanged.items[0].diagnostics[0].code, 'METRIC_UPDATE_NO_CHANGE');
+  assert.equal(store.list('change').length, count);
 
-  for (const pending of [store.getKnowledgeProposal('domain', noOp.id), store.getMetricProposal(unchanged.items[0].changeId)]) {
+  for (const [type, base] of [['domain', store.get('domain', domain.id)], ['metric', metric]]) {
+    const pending = { schema_version: '1.0', id: id(type === 'domain' ? 81 : 82), document: { type, id: base.id },
+      operation: 'update', status: 'pending', origin: 'agent', proposer: 'dsh-assistant', dsh_session_id: exec.agent.session.id,
+      rationale: 'Previously accepted', proposal_base: base, created_at: new Date().toISOString(),
+      ...(type === 'domain' ? { workflow: 'knowledge-proposal', proposal: { summary: base.summary } } : { proposal: { name: base.name } }) };
+    seedDocument(catalogRoot, 'change', pending);
     const path = join(catalogRoot, 'changes', pending.id + '.yaml');
     const original = await readFile(path);
     const review = { ...store.getAssetUpdate(result.id).review, at: pending.created_at };
@@ -713,7 +718,8 @@ test('the DSH owner controls global auto-review for both single and batch propos
     assert.throws(approve, error => error.diagnostics.some(({ code }) => code === 'AUTO_REVIEW_NO_CHANGE'));
     assert.equal(await readFile(path, 'utf8'), applying);
     await writeFile(path, original);
-    assert.equal(approve().status, 'applied');
+    assert.throws(approve, error => error.diagnostics.some(({ code }) => code === type.toUpperCase() + '_UPDATE_NO_CHANGE'));
+    assert.deepEqual(await readFile(path), original);
   }
 });
 

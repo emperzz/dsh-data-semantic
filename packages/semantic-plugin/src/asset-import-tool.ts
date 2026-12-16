@@ -1,6 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetImportTool(store: KnowledgeStore) {
@@ -31,7 +31,8 @@ export function assetImportTool(store: KnowledgeStore) {
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: [`Asset import ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? [])].join('\n'),
+        type: 'text', text: [`Asset import ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? []),
+          ...warningLines(value.warnings)].join('\n'),
       }],
     },
     async execute({ asset, fields, metrics, rationale, evidence, ...extra }, exec) {
@@ -41,8 +42,8 @@ export function assetImportTool(store: KnowledgeStore) {
       if (!dshSessionId) throw new Error('submit_asset_import requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const { record, diagnostics } = store.submitAssistantAssetImport({ asset, fields, metrics, rationale, evidence, dshSessionId });
-        return { ...proposalReceipt(record, diagnostics), asset_id: record.document.id };
+        const { record, diagnostics, warnings } = store.submitAssistantAssetImport({ asset, fields, metrics, rationale, evidence, dshSessionId });
+        return { ...proposalReceipt(record, diagnostics, warnings), asset_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

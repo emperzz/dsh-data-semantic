@@ -6,6 +6,8 @@ description: 准备提交知识提案、处理部分失败或核对发布时加�
 
 只处理用户指定的对象。仅维护字段就止于字段回查，不延伸到资产。依赖待审或预检失败时，不得试投依赖它的提案。
 
+预检和提交都要看 warnings。POSSIBLE_DUPLICATE 仅提示文本相似。按 relatedId 用 get_knowledge 查已发布定义，有 changeId 则用 get_knowledge_change 查原变更和实际成员。对照来源、粒度、计算、引用、数字和例外，业务相同就复用，已有定义需修正就更新，确有区别才新建并说明依据。相似度不能证明业务等价，保留 match_metric 的口径核对。遇到 DUPLICATE_KNOWLEDGE 或 *_UPDATE_NO_CHANGE 时停止重复提交，不换 ID 或请求键重试，不把关联的原变更当成本次受理结果。
+
 单表维护专用检查：若多个来源同名且无法从明确引用或用户指定的库唯一定位，先问用户目标库，停止提交。每个拟提交项必须对应新表、真实缺列、缺失绑定或粒度、已证实的错误，或这些改动必需的依赖。逐项剔除可选信息补全、样本观察和润色。没有剩余项就报告无须变更，停止调用提交工具。
 
 1. get_knowledge_schema 查契约。validate_knowledge_candidate 只读，单项给 kind（asset、field、metric、domain）和 operation。create 用同名键装完整文档，update 给对应的 *_id、proposal 和适用的 column_patch。include_candidate 可返回候选。独立批次用 entries（1–50 项，各加唯一 key），不混单项参数。共用已发布目录基线，同批新字段不能供另一项引用。单项新字段或领域卡可省略 id 并取回候选，批次预检和新指标须显式带 ID。按路径修正诊断再检，相同错误不重复尝试。

@@ -1,6 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetProposalTool(store: KnowledgeStore) {
@@ -45,7 +45,8 @@ export function assetProposalTool(store: KnowledgeStore) {
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: [`Proposal ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? [])].join('\n'),
+        type: 'text', text: [`Proposal ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? []),
+          ...warningLines(value.warnings)].join('\n'),
       }],
     },
     async execute({ asset, rationale, evidence, ...extra }, exec) {
@@ -55,8 +56,8 @@ export function assetProposalTool(store: KnowledgeStore) {
       if (!dshSessionId) throw new Error('submit_asset_creation requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const { record, diagnostics } = store.submitAssistantAssetCreation({ asset, rationale, evidence, dshSessionId });
-        return { ...proposalReceipt(record, diagnostics), asset_id: record.document.id };
+        const { record, diagnostics, warnings } = store.submitAssistantAssetCreation({ asset, rationale, evidence, dshSessionId });
+        return { ...proposalReceipt(record, diagnostics, warnings), asset_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

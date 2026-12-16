@@ -16,9 +16,10 @@ import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
+import { noChange } from "./proposal-comparison.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, invalidMetadata, requireText, requireUnoccupiedPath, reviewYaml, storageError,
+  asChange, assistant, invalidMetadata, openProposalConflict, requireText, requireUnoccupiedPath, reviewYaml, storageError,
   KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
@@ -67,19 +68,19 @@ export class AssetUpdateStore {
       requireText(requestId, source, "/request_id", code);
     }
 
-    return this.#core.writeProposal(context, ({ baseline, changes, reservedId, preview }) => {
+    return this.#core.writeProposal(context, (submission) => {
+      const { baseline, changes, reservedId } = submission;
       const updates = changes.entries.map(asChange).filter(isAssetUpdateProposal);
       const previous = requestId === undefined ? undefined : updates.find((record) =>
         record.request_id === requestId && record.dsh_session_id === dshSessionId && record.proposer === proposer);
       if (previous) {
-        const { review, apply, withdrawal, superseded_by, ...original } = previous;
-        if (original.document.id !== assetId || original.rationale !== rationale || original.replaces !== replaces ||
-            !isDeepStrictEqual(original.proposal, proposal) || !isDeepStrictEqual(original.evidence, evidence) ||
-            !isDeepStrictEqual(original.column_patch, columnPatch) ||
-            (replacementBase !== undefined && !isDeepStrictEqual(original.proposal_base, replacementBase))) {
+        if (previous.document.id !== assetId || previous.rationale !== rationale || previous.replaces !== replaces ||
+            !isDeepStrictEqual(previous.proposal, proposal) || !isDeepStrictEqual(previous.evidence, evidence) ||
+            !isDeepStrictEqual(previous.column_patch, columnPatch) ||
+            (replacementBase !== undefined && !isDeepStrictEqual(previous.proposal_base, replacementBase))) {
           throw storageError("change", source, "ASSET_UPDATE_REQUEST_CONFLICT", "该提交标识已用于其他提案内容。");
         }
-        return { ...original, status: "pending" };
+        return previous;
       }
       if (replaces !== undefined) {
         const [priorEntry, prior] = this.#requireAssetUpdate(replaces, changes.byId);
@@ -95,10 +96,9 @@ export class AssetUpdateStore {
       if (replacementBase !== undefined && !isDeepStrictEqual(existing.document, replacementBase)) {
         throw storageError("asset", existing.source, "ASSET_UPDATE_BASE_CONFLICT", "替代基线已变化，请重新读取当前资产。");
       }
-      if (updates.some((record) => record.id !== replaces &&
-        record.document.id === assetId && (record.status === "pending" || record.status === "applying"))) {
-        throw storageError("asset", existing.source, "ASSET_UPDATE_PENDING", `Asset "${assetId}" already has an open update proposal`);
-      }
+      const open = updates.find((record) => record.id !== replaces &&
+        record.document.id === assetId && (record.status === "pending" || record.status === "applying"));
+      if (open) throw openProposalConflict(open, existing.source, "ASSET_UPDATE_PENDING");
       const now = this.#core.nextChangeTime(changes.entries);
       const record: AssetUpdateRecord = {
         schema_version: "1.0", id: reservedId ?? generateUlid(now), document: { type: "asset", id: assetId },
@@ -111,17 +111,8 @@ export class AssetUpdateStore {
       };
       this.#core.validateDocument("change", record);
       const candidate = this.#core.validateDocument("asset", assetUpdateCandidate(record));
-      if (replaces && isDeepStrictEqual(existing.document, candidate)) {
-        throw storageError("asset", existing.source, "ASSET_UPDATE_NO_CHANGE", "替代提案必须包含有效改动。");
-      }
-      const changeWrite = this.#core.projection("change", record.id + ".yaml", record, reviewYaml);
-      if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#core.verifyProposalProjection(changeWrite, baseline);
       const documentWrite = this.#core.projection("asset", existing.fileName, candidate, reviewYaml);
-      this.#core.verifyProposalProjection(documentWrite, baseline);
-      if (preview) preview.candidate = parse(documentWrite.text) as JsonObject;
-      else this.#core.publish(changeWrite, "create");
-      return parse(changeWrite.text) as AssetUpdateRecord;
+      return this.#core.acceptProposal(submission, record, documentWrite);
     });
   }
 
@@ -337,9 +328,8 @@ export class AssetUpdateStore {
     }
     const write = this.#core.projection("asset", existing.fileName, candidate, reviewYaml);
     candidate = parse(write.text) as JsonObject;
-    if (isDeepStrictEqual(before, candidate)) {
-      return issue(record.column_patch ? "/columns" : "/", "ASSET_UPDATE_NO_CHANGE", "候选与当前资产相同，无可发布的差异。");
-    }
+    const unchanged = noChange("asset", before, candidate, source);
+    if (unchanged) return invalid([{ ...unchanged, path: record.column_patch ? "/columns" : "/" }]);
     const catalog: [KnowledgeKind, readonly CatalogEntry[]][] = [];
     const report = inspectCatalog(this.#core.root, this.#core.bundle, {
       writes: [write], baseline, onScan: (kind, entries) => catalog.push([kind, entries]),

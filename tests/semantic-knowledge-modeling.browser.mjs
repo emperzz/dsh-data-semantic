@@ -26,6 +26,8 @@ test('Semantic reads policy files through native Office and checks published dom
     const metricQuestion = '请帮我维护已支付订单数指标。';
     const domain = { schema_version: '1.0', title: '有效订单', status: 'active', summary: '销售与客服共用的有效订单定义',
       body: '已支付且未作废。排除测试渠道。' };
+    const historical = { ...domain, id: id(70), title: '旧版有效订单', status: 'deprecated' };
+    seedDocument(root, 'domain', historical);
     const metric = derived(21, '已支付订单数', [orders], group(condition({ id: payment }, 'paid')));
     const evidence = [
       { source: 'documentation', locator: 'sales.md v2#商城口径', detail: '销售与客服要求已支付且未作废' },
@@ -42,14 +44,16 @@ test('Semantic reads policy files through native Office and checks published dom
     const json = (result) => JSON.parse(text(result).slice(text(result).indexOf('{')));
     const propose = (kind, rationale, facts) => [
       ['validate_knowledge_candidate', () => ({ kind, operation: 'create', [kind]: inputs[kind], include_candidate: true }), (result) => {
-        const { ok, candidate } = json(result);
+        const { ok, candidate, warnings } = json(result);
         assert.equal(ok, true, text(result));
+        if (kind === 'domain') assert.equal(warnings?.[0]?.relatedId, historical.id);
         assert.deepEqual(candidate, kind === 'domain' ? { ...domain, id: candidate.id } : metric);
         inputs[kind] = candidate;
       }],
       ['submit_' + kind + '_proposal', () => ({ operation: 'create', [kind]: inputs[kind], rationale, evidence: facts }), (result) => {
         const match = /Proposal ([0-9A-Z]{26}) for ([0-9A-Z]{26}) · 已自动应用/u.exec(text(result));
         assert.equal(match?.[2], inputs[kind].id, text(result));
+        if (kind === 'domain') assert.match(text(result), new RegExp('POSSIBLE_DUPLICATE.*' + historical.id + '.*published'));
         receipts[kind] = match[1];
       }],
       ['get_knowledge_change', () => ({ id: receipts[kind] }), (result) => {
@@ -77,10 +81,17 @@ test('Semantic reads policy files through native Office and checks published dom
         }],
         ['read', () => ({ file_path: converted }), (result) => assert.match(text(result),
           /Section 3\. Sales and support exclude test channels from valid orders\./u)],
-        ['search_knowledge', { kind: 'domain', query: domain.title }, (result) => assert.deepEqual(json(result).matches, [])],
+        ['search_knowledge', { kind: 'domain', query: domain.title }, (result) => assert.equal(json(result).matches[0].id, historical.id)],
+        ['get_knowledge', { kind: 'domain', id: historical.id }, (result) => assert.deepEqual(json(result).document, historical)],
         ['list_pending_changes', { kind: 'domain' }, (result) => assert.deepEqual(json(result).changes, [])],
         ['get_knowledge_schema', { kind: 'domain' }, (result) => assert.match(text(result), /1\.0/u)],
         skill('proposal-tools', /get_knowledge_change/u), ...propose('domain', '核对两份商城规则', evidence),
+        ['validate_knowledge_candidate', { kind: 'domain', operation: 'create', domain }, (result) => {
+          const { ok, diagnostics } = json(result);
+          assert.equal(ok, false);
+          assert.equal(diagnostics[0].code, 'DUPLICATE_KNOWLEDGE');
+          assert.equal(diagnostics[0].relatedId, inputs.domain.id);
+        }],
       ]],
       [metricQuestion, [
         skill('semantic-metric-modeling', /parent_metric_ids/u),

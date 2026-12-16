@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parse } from "yaml";
 import type { AssetCreationReviewInput } from "../changes/asset-creation.ts";
 import {
   isKnowledgeEdit, isKnowledgeProposal, KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate, matchesKnowledgeEditSnapshots,
@@ -15,7 +14,8 @@ import { isPlainObject, type JsonObject } from "../document.ts";
 import type { CatalogBaseline, CatalogEntry, CatalogWrite } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, fileNameFor, invalidMetadata, knowledgeYaml, requireText, requireUnoccupiedPath, storageError,
+  asChange, assistant, fileNameFor, invalidMetadata, knowledgeYaml, openProposalConflict, publishedTarget,
+  requireText, requireUnoccupiedPath, storageError,
   KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 
@@ -57,12 +57,12 @@ export class KnowledgeObjectStore {
       kind: "change", source, code, path: "/proposal/" + key, message,
     })));
 
-    return this.#core.writeProposal(context, ({ baseline, changes, reservedId, preview }) => {
-      if (changes.entries.map(asChange).some((record) => isKnowledgeProposal(record) &&
+    return this.#core.writeProposal(context, (submission) => {
+      const { baseline, changes, reservedId } = submission;
+      const open = changes.entries.map(asChange).find((record) => isKnowledgeProposal(record) &&
           record.document.type === kind && record.document.id === target &&
-          (record.status === "pending" || record.status === "applying"))) {
-        throw storageError("change", source, "KNOWLEDGE_PROPOSAL_PENDING", `"${target}" already has an open proposal`);
-      }
+          (record.status === "pending" || record.status === "applying"));
+      if (open) throw openProposalConflict(open, source, "KNOWLEDGE_PROPOSAL_PENDING");
       const existing = this.#core.read(kind, baseline).byId.get(target)?.[0];
       if (operation === "update" && !existing) {
         throw this.#knowledgeConflict(kind, "KNOWLEDGE_BASE_CONFLICT", "The proposal target does not exist");
@@ -79,13 +79,7 @@ export class KnowledgeObjectStore {
         : { ...common, operation: "create" };
       const candidate = this.#core.validateDocument(kind, knowledgeProposalCandidate(record));
       const documentWrite = this.#knowledgeDocumentWrite(kind, target, operation, record.proposal_base, candidate, false, baseline);
-      if (documentWrite) this.#core.verifyProposalProjection(documentWrite, baseline);
-      const changeWrite = this.#core.projection("change", record.id + ".yaml", record, knowledgeYaml);
-      if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#core.verifyProposalProjection(changeWrite, baseline);
-      if (preview) preview.candidate = documentWrite ? parse(documentWrite.text) as JsonObject : candidate;
-      else this.#core.publish(changeWrite, "create");
-      return parse(changeWrite.text) as KnowledgeProposalRecord;
+      return this.#core.acceptProposal(submission, record, documentWrite!);
     });
   }
 
@@ -220,7 +214,7 @@ export class KnowledgeObjectStore {
 
     if (operation === "create") {
       if (existing) throw this.#knowledgeConflict(kind, continuing ? "KNOWLEDGE_RECOVERY_CONFLICT" : "KNOWLEDGE_TARGET_CONFLICT",
-        `"${id}" already exists`, existing.source);
+        continuing ? `"${id}" already exists` : publishedTarget(id), existing.source);
       this.#core.requireProposalTargetAvailable(kind, fileName, baseline);
     } else if (!existing || !isDeepStrictEqual(existing.document, before)) {
       throw this.#knowledgeConflict(kind, continuing ? "KNOWLEDGE_RECOVERY_CONFLICT" : "KNOWLEDGE_BASE_CONFLICT",

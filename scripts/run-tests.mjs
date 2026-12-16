@@ -13,7 +13,7 @@ const groups = {
   storage: unit(
     'knowledge-storage', 'knowledge-object-workflows', 'asset-creation-review', 'asset-update-review',
     'asset-dependency-import', 'audited-lineage-attachment', 'batch-proposals-and-auto-review',
-    'metric-proposal-review', 'reference-safe-maintenance',
+    'metric-proposal-review', 'reference-safe-maintenance', 'proposal-duplicates',
   ),
   host: unit('dev', 'host'),
   bird: globSync('{bird-*,semantic-eval*}.test.mjs', { cwd: 'tests' }),

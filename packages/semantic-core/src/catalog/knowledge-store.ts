@@ -382,17 +382,18 @@ export class KnowledgeStore {
     return this.#creations.rejectAssetCreation(id, review);
   }
 
-  #submitForAutomaticReview<T extends ChangeRecord>(submit: (context: ProposalContext) => T): { record: T; diagnostics: ProposalDiagnostic[] } {
+  #submitForAutomaticReview<T extends ChangeRecord>(submit: (context: ProposalContext) => T) {
     return this.#core.withCatalogWrite(() => {
       const context = this.#core.proposalContext();
       const record = submit(context);
       const previous = context.changes.byId.get(record.id)?.[0];
       if (previous) return { record: asChange(previous) as T, diagnostics: [] };
       const diagnostics = this.#tryAutomaticReview(record);
-      if (diagnostics === undefined) return { record, diagnostics: [] };
+      const warnings = context.warnings.length ? { warnings: context.warnings } : {};
+      if (diagnostics === undefined) return { record, diagnostics: [], ...warnings };
       const entry = this.#core.read("change").byId.get(record.id)?.[0];
       if (!entry) throw storageError("change", this.#core.directory("change"), "STORAGE_NOT_FOUND", "无法读取已提交的提案。");
-      return { record: asChange(entry) as T, diagnostics };
+      return { record: asChange(entry) as T, diagnostics, ...warnings };
     });
   }
 

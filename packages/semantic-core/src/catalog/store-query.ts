@@ -3,15 +3,15 @@ import { basename } from "node:path";
 import { isAssetCreation } from "../changes/asset-creation.ts";
 import { isAssetImport } from "../changes/asset-import.ts";
 import {
-  assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal,
+  changedAssetIdentity, isAssetEdit, isAssetUpdateProposal,
 } from "../changes/asset-update.ts";
 import { validHistoryDeletions, validHistoryEdges } from "../changes/catalog-validation.ts";
 import { isMaintenanceRecord } from "../changes/document-maintenance.ts";
 import {
-  isKnowledgeEdit, isKnowledgeProposal, knowledgeProposalCandidate, type KnowledgeObjectKind,
+  isKnowledgeEdit, isKnowledgeProposal, type KnowledgeObjectKind,
 } from "../changes/knowledge-object.ts";
 import { isLineageAttachment } from "../changes/lineage-attachment.ts";
-import { isMetricProposal, metricProposalCandidate } from "../changes/metric-proposal.ts";
+import { isMetricProposal } from "../changes/metric-proposal.ts";
 import { findHistoryDeletion, recordBelongsToDocument } from "../changes/rename-chain.ts";
 import type { ChangeDocumentType, ChangeRecord } from "../changes/types.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
@@ -21,6 +21,7 @@ import type { MetricDocument } from "../metrics/metric.ts";
 import { readKnowledgeContract } from "../validation/knowledge-contract.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { createKnowledgeSearch, discoveryLimit, normalizeKnowledgeQuery, type FieldQuery } from "./knowledge-discovery.ts";
+import { changeCandidate } from "./proposal-comparison.ts";
 import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
 import type { AssetImportStore } from "./store-asset-import.ts";
@@ -230,9 +231,7 @@ export class KnowledgeQueryStore {
       if (isAssetCreation(change)) this.#deps.creations.validateApprovalSnapshot(entry, change);
       else this.#core.validateDocument(change.document.type, change.apply?.after);
     }
-    let candidate = change.apply?.after ?? (isAssetUpdateProposal(change) ? assetUpdateCandidate(change) :
-      isMetricProposal(change) ? metricProposalCandidate(change) : isKnowledgeProposal(change) ? knowledgeProposalCandidate(change) :
-      change.proposal);
+    let candidate = changeCandidate(change);
     let diagnostics: readonly CatalogDiagnostic[] = [];
     try {
       if (isAssetUpdateProposal(change) && change.status === "pending") {

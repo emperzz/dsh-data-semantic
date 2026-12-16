@@ -15,10 +15,12 @@ test('the locked DSH workbench reports mixed proposal batches, controls automati
     const root = join(home, 'catalog');
     const store = new KnowledgeStore(root);
     const field = { schema_version: '4.1', id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
+    const description = 'Current order line facts from the synthetic analytics database';
     seedDocument(root, 'field', field);
     for (const name of ['orders', 'disabled', 'outside', 'blocked', 'recover']) {
       seedDocument(root, 'asset', { schema_version: '4.1', id: `analytics.${name}`, table_name: name, kind: 'table',
-        database: 'analytics', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] });
+        database: 'analytics', source_system: 'mysql', ...(name === 'outside' && { description }),
+        columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] });
     }
     const entry = (key, name, description = 'Confirmed source facts') => ({ key, kind: 'asset', operation: 'update',
       asset_id: `analytics.${name}`, proposal: { description }, rationale: 'Verified source' });
@@ -81,6 +83,7 @@ test('the locked DSH workbench reports mixed proposal batches, controls automati
     assert.equal(policy.enabled, true);
     await capture('policy-enabled');
     await turn('mixed-batch', 1);
+    assert.match(JSON.stringify(model.results.at(-1).content), /POSSIBLE_DUPLICATE.*analytics\.outside.*published/u);
     await view('批量提案').click();
     const card = changes.getByRole('article').filter({ has: page.getByRole('heading', { name: 'mixed-batch', exact: true }) });
     await card.getByText('已自动应用 2 条 / 失败 2 条', { exact: true }).waitFor();

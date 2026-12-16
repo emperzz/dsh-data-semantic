@@ -1,6 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { generateUlid, PROPOSAL_KEYS, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 import { fieldVocabulary } from './field-metadata.ts';
 
@@ -55,7 +55,8 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: [`Proposal ${value.id} for ${value.document_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? [])].join('\n'),
+        type: 'text', text: [`Proposal ${value.id} for ${value.document_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? []),
+          ...warningLines(value.warnings)].join('\n'),
       }],
     },
     async execute({ operation, proposal, rationale, evidence, ...args }, exec) {
@@ -74,8 +75,8 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
           : undefined;
       if (!draft) throw new ToolArgsError([`create requires ${kind} only; update requires ${documentId} and proposal only`]);
       try {
-        const { record, diagnostics } = store.submitAssistantKnowledgeProposal(draft);
-        return { ...proposalReceipt(record, diagnostics), document_id: record.document.id };
+        const { record, diagnostics, warnings } = store.submitAssistantKnowledgeProposal(draft);
+        return { ...proposalReceipt(record, diagnostics, warnings), document_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

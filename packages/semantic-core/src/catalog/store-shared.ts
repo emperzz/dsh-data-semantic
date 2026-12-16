@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { ProposalDiagnostic } from "../changes/proposal-batch.ts";
+import type { ProposalDiagnostic, ProposalWarning } from "../changes/proposal-batch.ts";
 import type { ChangeRecord } from "../changes/types.ts";
 import type { JsonObject } from "../document.ts";
 import { assetFileName } from "../fs/file-names.ts";
 import type { KnowledgeKind } from "../validation/candidate.ts";
 import { catalogDirectories, type CatalogBaseline, type CatalogEntry, type scanDocuments } from "./scan.ts";
+import type { ProposalComparison } from "./proposal-comparison.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 
 export const knowledgeKinds = Object.keys(catalogDirectories) as KnowledgeKind[];
@@ -19,6 +20,9 @@ export const assistant = "dsh-assistant";
 
 export interface ProposalContext {
   baseline: CatalogBaseline;
+  comparison: ProposalComparison;
+  warnings: ProposalWarning[];
+  beforePublish?: () => void;
   changes: ReturnType<typeof scanDocuments>;
   reservedId?: string;
   preview?: { candidate?: JsonObject };
@@ -26,6 +30,7 @@ export interface ProposalContext {
 
 export class KnowledgeStorageError extends Error {
   readonly diagnostics: readonly CatalogDiagnostic[];
+  warnings?: ProposalWarning[];
   readonly candidateSource?: string;
 
   constructor(diagnostics: readonly CatalogDiagnostic[], options?: ErrorOptions, candidateSource?: string) {
@@ -112,6 +117,16 @@ export function asChange(entry: CatalogEntry): ChangeRecord {
   return entry.document as unknown as ChangeRecord;
 }
 
+export function openProposalConflict(record: ChangeRecord, source: string, code: string) {
+  const { type, id } = record.document;
+  return new KnowledgeStorageError([{ kind: "change", source, code, relatedId: id,
+    message: `${type} ${id} 已有变更 ${record.id}（${record.status}）。请用 get_knowledge_change 回查原变更，勿重复提交。` }]);
+}
+
+export function publishedTarget(id: string) {
+  return `目标 ${id} 已发布（published）。请用 get_knowledge 回查定义，复用或更新。`;
+}
+
 export function fileVersion(path: string): { revision: string; bytes?: Buffer } | undefined {
   const options = { bigint: true, throwIfNoEntry: false } as const;
   const stat = lstatSync(path, options);
@@ -150,6 +165,7 @@ export function proposalDiagnostics(error: unknown): ProposalDiagnostic[] {
     return [{ code: "STORAGE_PROPOSAL", message: "语义服务无法完成此条目。" }];
   }
   return error.diagnostics.map((item) => ({
+    ...("relatedId" in item && item.relatedId ? { relatedId: item.relatedId } : {}),
     ...("code" in item ? { code: item.code } : {}), ...(item.path ? { path: item.path } : {}), message: item.message,
   }));
 }

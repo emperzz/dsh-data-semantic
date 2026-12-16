@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parse } from "yaml";
 import type { AssetCreationReviewInput } from "../changes/asset-creation.ts";
 import {
   isMetricProposal,
@@ -11,11 +10,12 @@ import {
 } from "../changes/metric-proposal.ts";
 import type { ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
-import { asString, isPlainObject, type JsonObject } from "../document.ts";
+import { asString, isPlainObject } from "../document.ts";
 import type { CatalogEntry } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, fileNameFor, invalidMetadata, requireText, requireUnoccupiedPath, reviewYaml, storageError,
+  asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, publishedTarget, requireText,
+  requireUnoccupiedPath, reviewYaml, storageError,
   type ProposalContext,
 } from "./store-shared.ts";
 
@@ -52,17 +52,17 @@ export class MetricProposalStore {
     const id = operation === "create" ? asString(proposal.id) : draft.metricId;
     requireText(id, source, "/document/id", code);
 
-    return this.#core.writeProposal(context, ({ baseline, changes, reservedId, preview }) => {
+    return this.#core.writeProposal(context, (submission) => {
+      const { baseline, changes, reservedId } = submission;
       const existing = this.#core.read("metric", baseline).byId.get(id)?.[0];
+      const open = changes.entries.map(asChange).find((record) => isMetricProposal(record) &&
+        record.document.id === id && (record.status === "pending" || record.status === "applying"));
+      if (open) throw openProposalConflict(open, source, "METRIC_PROPOSAL_PENDING");
       if (operation === "create" && existing) {
-        throw storageError("metric", existing.source, "METRIC_PROPOSAL_TARGET_EXISTS", `Metric "${id}" already exists`);
+        throw storageError("metric", existing.source, "METRIC_PROPOSAL_TARGET_EXISTS", publishedTarget(id));
       }
       if (operation === "update" && !existing) {
         throw storageError("metric", source, "METRIC_PROPOSAL_TARGET_MISSING", `Metric "${id}" does not exist`);
-      }
-      if (changes.entries.map(asChange).filter(isMetricProposal).some((record) =>
-        record.document.id === id && (record.status === "pending" || record.status === "applying"))) {
-        throw storageError("change", source, "METRIC_PROPOSAL_PENDING", `Metric "${id}" already has an open proposal`);
       }
       const now = this.#core.nextChangeTime(changes.entries);
       const common = {
@@ -78,14 +78,8 @@ export class MetricProposalStore {
       const candidate = this.#core.validateDocument("metric", metricProposalCandidate(record));
       const fileName = existing?.fileName ?? fileNameFor("metric", id, candidate);
       if (!existing) this.#core.requireProposalTargetAvailable("metric", fileName, baseline);
-      const changeWrite = this.#core.projection("change", record.id + ".yaml", record, reviewYaml);
-      if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
       const documentWrite = this.#core.projection("metric", fileName, candidate, reviewYaml);
-      this.#core.verifyProposalProjection(documentWrite, baseline);
-      this.#core.verifyProposalProjection(changeWrite, baseline);
-      if (preview) preview.candidate = parse(documentWrite.text) as JsonObject;
-      else this.#core.publish(changeWrite, "create");
-      return parse(changeWrite.text) as MetricProposalRecord;
+      return this.#core.acceptProposal(submission, record, documentWrite);
     });
   }
 

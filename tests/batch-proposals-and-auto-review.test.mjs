@@ -222,17 +222,16 @@ for (const stage of ['before-asset', 'before-settlement']) {
   });
 }
 
-test('targeted column updates apply while no-ops and previously accepted proposals stay pending', (t) => {
+test('targeted columns apply, no-ops are refused and previously accepted proposals stay pending', (t) => {
   const { store } = setup(t);
   const before = store.submitProposalBatch(session, 'previously-accepted', [update]);
   const policy = store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
   assert.deepEqual(store.submitProposalBatch(session, 'previously-accepted', [update]), before);
   store.approveAssetUpdate(before.items[0].changeId, { by: 'owner' });
-  const noOp = store.submitAssistantAssetUpdate({ dshSessionId: session, assetId: asset.id,
-    rationale: update.rationale, proposal: update.proposal, requestId: 'no-op' });
-  assert.equal(noOp.record.status, 'pending');
-  assert.equal(noOp.diagnostics[0].code, 'ASSET_UPDATE_NO_CHANGE');
-  store.rejectAssetUpdate(noOp.record.id, { by: 'owner' });
+  assert.throws(() => store.submitAssistantAssetUpdate({ dshSessionId: session, assetId: asset.id,
+    rationale: update.rationale, proposal: update.proposal, requestId: 'no-op' }),
+    error => error.diagnostics[0].code === 'ASSET_UPDATE_NO_CHANGE');
+  assert.equal(store.list('change').length, 1);
   const targeted = store.submitAssistantAssetUpdate({ dshSessionId: session, assetId: asset.id,
     rationale: update.rationale, proposal: { columns: [{ ...asset.columns[0], notes: 'New DDL notes' }] },
     columnPatch: [{ name: 'id', property: 'notes', before: null, after: 'New DDL notes' }] });

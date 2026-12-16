@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -295,6 +295,23 @@ test("rejects invalid imports and requires the correct review workflow", (t) => 
   assert.equal(store.get("asset", record.document.id), undefined);
 });
 
+test("joint creation reports damaged and conflicting member files instead of recommending reuse", t => {
+  const { store, request, root } = setup(t);
+  const path = join(root, "fields", fresh.id + ".yaml");
+  const check = code => {
+    assert.throws(() => store.submitAssetImport(request()), error =>
+      error.diagnostics.some(item => item.code === code || item.keyword === code) && !error.message.includes("published"));
+    assert.equal(readdirSync(join(root, "changes")).length, 0);
+  };
+  writeFileSync(path, "{broken");
+  check("CATALOG_YAML");
+  writeFileSync(path, stringify({ ...fresh, schema_version: "bogus" }));
+  check("const");
+  writeFileSync(path, stringify(fresh));
+  writeFileSync(join(root, "fields", fresh.id + ".yml"), stringify(fresh));
+  check("STORAGE_DUPLICATE_ID");
+});
+
 function interrupt(root, submission, stage) {
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import fs from "node:fs";
@@ -362,6 +379,16 @@ test("recovers only edited members at intent, field, metric and asset publicatio
     assert.equal(pending.record.review.outcome, "approved_with_edits");
     assert.deepEqual(pending.members.map(({ id }) => id), [fresh.id, metric.id, record.document.id]);
     assert.deepEqual(pending.removed.map(({ id }) => id), [another.id]);
+    const checkField = document => restarted.validateKnowledgeProposalCandidate({
+      kind: "field", operation: "create", field: { ...document, id: field("45").id },
+    }).diagnostics;
+    assert.ok(checkField(candidate.fields[0]).some(item =>
+      item.code === "DUPLICATE_KNOWLEDGE" && item.message.includes(record.id) && item.message.includes("applying")));
+    for (const draft of [fresh, another]) {
+      const issues = checkField(draft);
+      assert.ok(issues.some(item => item.code === "CHANGE_NOT_SETTLED"));
+      assert.ok(!issues.some(item => item.code === "DUPLICATE_KNOWLEDGE"));
+    }
     assert.equal(pending.members.filter(({ status }) => status === "published").length, stage === "audit" ? 3 : Number(stage) - 1);
     assert.throws(() => restarted.reviewAssetImport(record.id, "approve", { ...review, candidate: candidateFor(record) }),
       diagnostic("ASSET_IMPORT_REVIEW_CONFLICT"));
@@ -478,4 +505,49 @@ test("binds confirmation and recovery to the transitive definitions of reused me
   writeFileSync(metricFile, stringify(revised));
   assert.throws(() => store.reviewAssetImport(record.id, "approve", review), diagnostic("ASSET_IMPORT_RECOVERY_CONFLICT"));
   assert.equal(store.get("asset", record.document.id), undefined);
+});
+
+test("joint creation checks independent, same-package and other package members in both directions", t => {
+  const { store, request, metric } = setup(t);
+  const input = request([metric]);
+  const submit = document => store.submitAssistantKnowledgeProposal({ kind: "field", operation: "create",
+    document, proposer: "dsh-assistant", dshSessionId: "other", rationale: "Add field" }).record;
+  const first = submit({ ...fresh, id: field("05").id });
+  assert.throws(() => store.submitAssetImport(input), diagnostic("DUPLICATE_KNOWLEDGE"));
+  store.reviewKnowledgeProposal("field", first.id, review, "rejected");
+  assert.throws(() => store.submitAssetImport({ ...input, fields: [fresh, { ...fresh, id: another.id }] }),
+    diagnostic("DUPLICATE_KNOWLEDGE"));
+  const pack = store.submitAssetImport(input);
+  assert.throws(() => submit({ ...another, id: field("07").id }), diagnostic("DUPLICATE_KNOWLEDGE"));
+  const preview = store.validateKnowledgeProposalCandidate({ kind: "metric", operation: "create",
+    metric: { ...metric, id: field("08").id } });
+  assert.ok(preview.diagnostics.some(item => item.code === "DUPLICATE_KNOWLEDGE" && item.message.includes(pack.id)));
+  const copy = request();
+  copy.asset.table_name = "other";
+  copy.asset.id = "analytics.other";
+  assert.throws(() => store.submitAssetImport(copy), diagnostic("DUPLICATE_KNOWLEDGE"));
+  assert.equal(store.list("change").length, 2);
+  assert.equal(store.reviewAssetImport(pack.id, "approve", review).status, "applied");
+});
+
+test("edited joint approval checks reachable definitions and releases removed drafts", t => {
+  const { store, request } = setup(t);
+  const pack = store.submitAssetImport(request());
+  const other = { ...fresh, id: field("05").id, name: "edited_order_id" };
+  const candidate = candidateFor(pack);
+  candidate.fields[0].name = other.name;
+  const { confirmation } = store.previewAssetImport(pack.id, candidate);
+  assert.ok(confirmation);
+  store.submitAssistantKnowledgeProposal({ kind: "field", operation: "create", document: other, proposer: "dsh-assistant",
+    dshSessionId: "other", rationale: "Add edited field" });
+  const preview = store.previewAssetImport(pack.id, candidate);
+  assert.ok(preview.diagnostics.some(item => item.code === "DUPLICATE_KNOWLEDGE"));
+  assert.throws(() => store.reviewAssetImport(pack.id, "approve", { ...review, candidate, confirmation }),
+    diagnostic("DUPLICATE_KNOWLEDGE"));
+  candidate.asset.columns[0].field_id = existing.id;
+  const corrected = store.previewAssetImport(pack.id, candidate);
+  assert.deepEqual(corrected.diagnostics, []);
+  const result = store.reviewAssetImport(pack.id, "approve", { ...review, candidate, confirmation: corrected.confirmation });
+  assert.deepEqual(result.apply.fields_after, [another]);
+  assert.equal(result.review.outcome, "approved_with_edits");
 });

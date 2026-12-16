@@ -1,6 +1,4 @@
-import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parse } from "yaml";
 import {
   isAssetCreation,
   type AssetCreationInput,
@@ -14,7 +12,7 @@ import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import type { CatalogEntry, CatalogWrite } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, fileNameFor, invalidMetadata, requireText, requireUnoccupiedPath, reviewYaml, storageError,
+  asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, requireText, reviewYaml, storageError,
   type ProposalContext,
 } from "./store-shared.ts";
 
@@ -45,13 +43,13 @@ export class AssetCreationStore {
     const id = asString(candidate.id);
     const assetWrite = this.assetCreationWrite(candidate);
 
-    return this.#core.writeProposal(context, ({ baseline, changes, reservedId, preview }) => {
+    return this.#core.writeProposal(context, (submission) => {
+      const { baseline, changes, reservedId } = submission;
+      const open = changes.entries.map(asChange).find((record) =>
+        record.operation === "create" && (record.status === "pending" || record.status === "applying") &&
+        record.document.type === "asset" && record.document.id === id);
+      if (open) throw openProposalConflict(open, source, "ASSET_CREATION_PENDING");
       this.#core.checkAssetTarget(id, assetWrite, undefined, baseline);
-      if (changes.entries.map(asChange).some((record) =>
-        record.operation === "create" && record.status === "pending" &&
-        record.document.type === "asset" && record.document.id === id)) {
-        throw storageError("change", source, "ASSET_CREATION_PENDING", `Asset "${id}" already has a pending creation proposal`);
-      }
       const now = this.#core.nextChangeTime(changes.entries);
       const record: AssetCreationRecord = {
         schema_version: "1.0",
@@ -68,14 +66,7 @@ export class AssetCreationStore {
         created_at: new Date(now).toISOString(),
       };
       this.#core.validateDocument("change", record);
-      const changeWrite = this.#core.projection("change", record.id + ".yaml", record, reviewYaml);
-      if (!preview) requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#core.verifyProposalProjection(assetWrite, baseline);
-      this.#core.verifyProposalProjection(changeWrite, baseline);
-      const persisted = parse(changeWrite.text) as AssetCreationRecord;
-      if (preview) preview.candidate = persisted.proposal;
-      else this.#core.publish(changeWrite, "create");
-      return persisted;
+      return this.#core.acceptProposal(submission, record, assetWrite);
     });
   }
 

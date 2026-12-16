@@ -6,6 +6,18 @@ export type ProposalBatchStatus = ChangeStatus | "failed" | "unsubmitted" | "aut
 export interface ProposalDiagnostic {
   code?: string;
   path?: string;
+  relatedId?: string;
+  message: string;
+}
+
+export interface ProposalWarning {
+  code: "POSSIBLE_DUPLICATE";
+  kind: ChangeDocumentRef["type"];
+  candidateId: string;
+  relatedId: string;
+  changeId?: string;
+  status: "published" | "pending" | "applying";
+  similarity: number;
   message: string;
 }
 
@@ -16,6 +28,7 @@ export interface ProposalBatchItem {
   document?: ChangeDocumentRef;
   operation?: "create" | "update";
   diagnostics: ProposalDiagnostic[];
+  warnings?: ProposalWarning[];
   retryable: boolean;
 }
 
@@ -40,6 +53,7 @@ export interface StoredProposalBatch {
     accepted?: true;
     failure?: { diagnostics: ProposalDiagnostic[]; retryable: boolean };
     reviewDiagnostics?: ProposalDiagnostic[];
+    warnings?: ProposalWarning[];
   }[];
 }
 

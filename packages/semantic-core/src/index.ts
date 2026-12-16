@@ -37,7 +37,7 @@ export { KNOWLEDGE_OBJECT_KINDS, knowledgeProposalCandidate } from "./changes/kn
 export type { KnowledgeEditRecord, KnowledgeObjectKind, KnowledgeProposalKind, KnowledgeProposalRecord } from "./changes/knowledge-object.ts";
 export { PROPOSAL_KEYS } from "./changes/keys.ts";
 export type {
-  AutoReviewPolicy, AutoReviewPolicyInput, ProposalBatchItem, ProposalBatchResult, ProposalBatchStatus, ProposalDiagnostic,
+  AutoReviewPolicy, AutoReviewPolicyInput, ProposalBatchItem, ProposalBatchResult, ProposalBatchStatus, ProposalDiagnostic, ProposalWarning,
 } from "./changes/proposal-batch.ts";
 export { SQLiteSources, sqliteDiscoveryId, sqliteDiscoveryPath } from './sqlite/sources.ts';
 export { snapshotIdentity } from './sqlite/snapshot.ts';

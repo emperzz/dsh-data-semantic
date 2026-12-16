@@ -16,7 +16,7 @@ import type { MetricDocument } from "../metrics/metric.ts";
 import type { CatalogBaseline, CatalogEntry, CatalogWrite, scanDocuments } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, invalidMetadata, knowledgeYaml, requireText, requireUnoccupiedPath, storageError,
+  asChange, assistant, invalidMetadata, knowledgeYaml, openProposalConflict, publishedTarget, requireText, storageError,
   KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
@@ -60,14 +60,15 @@ export class AssetImportStore {
         new Set(newMetrics.map(({ id }) => id)).size !== newMetrics.length) {
       throw invalidMetadata(source, "/import_fields", "联合包内的新建成员 ID 重复。", "ASSET_IMPORT_DUPLICATE_MEMBER");
     }
-    return this.#core.writeProposal(context, ({ baseline, changes: { entries } }) => {
+    return this.#core.writeProposal(context, (submission) => {
+      const { baseline, changes: { entries } } = submission;
       const dependencies = this.#readImportDependencies(proposal, newFields, newMetrics, false, baseline);
       this.#requireImportDiagnostics(dependencies.diagnostics);
       const assetId = asString(proposal.id);
-      if (entries.map(asChange).some((record) => record.operation === "create" &&
-          record.status === "pending" && record.document.type === "asset" && record.document.id === assetId)) {
-        throw storageError("change", source, "ASSET_CREATION_PENDING", `资产 "${assetId}" 已有待审创建提案。`);
-      }
+      const open = entries.map(asChange).find((record) => record.operation === "create" &&
+        (record.status === "pending" || record.status === "applying") &&
+        record.document.type === "asset" && record.document.id === assetId);
+      if (open) throw openProposalConflict(open, source, "ASSET_CREATION_PENDING");
       const now = this.#core.nextChangeTime(entries);
       const record: AssetImportRecord = {
         schema_version: "1.0", id: generateUlid(now), workflow: "asset-dependency-import", operation: "create",
@@ -78,11 +79,7 @@ export class AssetImportStore {
       };
       const targets = this.#inspectImportMembers(record, undefined, baseline);
       this.#requireImportDiagnostics(targets.diagnostics);
-      const changeWrite = this.#core.projection("change", record.id + ".yaml", record, knowledgeYaml);
-      requireUnoccupiedPath("change", join(source, changeWrite.fileName));
-      this.#core.verifyProposalProjection([...targets.writes, changeWrite], baseline);
-      this.#core.publish(changeWrite, "create");
-      return parse(changeWrite.text) as AssetImportRecord;
+      return this.#core.acceptProposal(submission, record, targets.writes);
     });
   }
 
@@ -163,7 +160,9 @@ export class AssetImportStore {
           at: record.created_at, by: record.proposer, outcome: "approved",
         }, dependencyCheck.current, targets.targets) : record;
         const projected = { ...intent, status: "applied" as const };
-        this.#core.validateProjection([...targets.writes, this.#core.projection("change", entry.fileName, projected, knowledgeYaml)]);
+        const writes = [...targets.writes, this.#core.projection("change", entry.fileName, projected, knowledgeYaml)];
+        if (record.status === "pending") this.#core.validateApproval(intent, writes);
+        else this.#core.validateProjection(writes);
       } catch (error) {
         if (!(error instanceof KnowledgeStorageError)) throw error;
         diagnostics.push(...error.diagnostics);
@@ -382,7 +381,8 @@ export class AssetImportStore {
       }
       let scan = scans.get(type);
       if (!scan) {
-        scan = this.#core.scan(type, baseline);
+        // Recovery needs the original per-member conflict, including the occupied path.
+        scan = continuing ? this.#core.scan(type, baseline) : this.#core.read(type, baseline);
         scans.set(type, scan);
       }
       const existing = scan.byId.get(id) ?? [];
@@ -395,7 +395,8 @@ export class AssetImportStore {
         const code = continuing ? "ASSET_IMPORT_RECOVERY_CONFLICT" : existing.length ? "ASSET_IMPORT_TARGET_EXISTS" : "STORAGE_PATH_OCCUPIED";
         members.push({ type, id, path: source, status: "conflict" });
         diagnostics.push({ kind: type, source, path: "/id", relatedId: id, code,
-          message: continuing ? `成员 ${id} 的文件内容或路径与首次批准不符。` : `成员 ${id} 的目标已占用。` });
+          message: continuing ? `成员 ${id} 的文件内容或路径与首次批准不符。` :
+            existing.length ? publishedTarget(id) : `成员 ${id} 的目标已占用。` });
       } else {
         members.push({ type, id, path, status: "pending" });
         writes.push(this.#core.projection(type, file, document, knowledgeYaml));

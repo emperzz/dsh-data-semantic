@@ -167,9 +167,19 @@ test("edited approval protects its candidate and directory basis and preserves s
   assert.equal(validateCatalog(root).ok, true);
 });
 
-test("an update with no effective differences stays available for rejection", (t) => {
-  const { store } = catalog(t);
-  const pending = submit(store, { description: asset.description });
+function legacyUnchangedUpdate(root) {
+  const pending = { schema_version: "1.0", id: editId, document: { type: "asset", id: asset.id },
+    operation: "update", status: "pending", origin: "agent", proposer: metadata.proposer, rationale: metadata.rationale,
+    proposal_base: asset, proposal: { description: asset.description }, created_at: new Date().toISOString(),
+    dsh_session_id: metadata.dshSessionId };
+  seedDocument(root, "change", pending);
+  return pending;
+}
+
+test("an older update with no effective differences stays available for rejection", (t) => {
+  const { root, store } = catalog(t);
+  assert.throws(() => submit(store, { description: asset.description }), hasCode("ASSET_UPDATE_NO_CHANGE"));
+  const pending = legacyUnchangedUpdate(root);
   const result = store.preflightAssetUpdate(pending.id);
   assert.equal(result.ok, false);
   assert.equal(result.diagnostics[0].code, "ASSET_UPDATE_NO_CHANGE");
@@ -510,7 +520,7 @@ test("approval, rejection and recovery cannot settle unknown proposal keys", (t)
 
 test("manual edits and ordinary approvals must change the published snapshot, including after a restart", (t) => {
   const { root, store, changePath } = catalog(t);
-  const pending = submit(store, { description: asset.description });
+  const pending = legacyUnchangedUpdate(root);
   const review = { ...reviewer, at: pending.created_at, outcome: "approved" };
   assert.throws(() => store.approveAssetUpdate(pending.id, reviewer), hasCode("ASSET_UPDATE_NO_CHANGE"));
   const manual = { schema_version: "1.0", id: pending.id, document: pending.document, proposer: edit.by, origin: "human",

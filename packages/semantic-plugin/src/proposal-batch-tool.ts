@@ -1,6 +1,6 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { proposalToolError } from './proposal-tool-parameters.ts';
+import { proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function proposalBatchTool(store: KnowledgeStore) {
@@ -39,10 +39,11 @@ export function proposalBatchTool(store: KnowledgeStore) {
                   properties: { type: { type: 'string', required: true }, id: { type: 'string', required: true } } },
                 operation: { type: 'string' },
                 retryable: { type: 'boolean', required: true },
+                warnings: proposalWarnings,
                 diagnostics: {
                   type: 'array', required: true,
                   items: { type: 'object', additionalProperties: false, properties: {
-                    code: { type: 'string' }, path: { type: 'string' }, message: { type: 'string', required: true },
+                    code: { type: 'string' }, path: { type: 'string' }, relatedId: { type: 'string' }, message: { type: 'string', required: true },
                   } },
                 },
               },
@@ -58,6 +59,7 @@ export function proposalBatchTool(store: KnowledgeStore) {
           ...batch.items.map((item) => [
             `• ${item.key}`, item.document?.id, proposalBatchLabels[item.status as keyof typeof proposalBatchLabels], item.changeId,
             ...item.diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')),
+            ...warningLines(item.warnings),
             item.retryable ? '可重试' : undefined,
           ].filter(Boolean).join(' · ')),
           `在「语义工作台 → 变更 → 批量提案」查看批次 ${batch.id}。`,

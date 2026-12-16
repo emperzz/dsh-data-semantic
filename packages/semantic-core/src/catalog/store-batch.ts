@@ -10,7 +10,7 @@ import type { ChangeEvidence, ChangeRecord } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
-import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
+import type { CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
 import type { AssetUpdateStore } from "./store-asset-update.ts";
 import { CatalogCore } from "./store-core.ts";
@@ -38,7 +38,7 @@ function storedJson<T>(path: string): T | undefined {
 function retryableProposal(diagnostics: ProposalDiagnostic[]) {
   return diagnostics.some(({ code }) => code?.startsWith("STORAGE_") || code?.endsWith("_PENDING") ||
     code?.endsWith("_TARGET_MISSING") || code?.endsWith("_TARGET_EXISTS") || code?.endsWith("_BASE_CONFLICT") ||
-    ["CATALOG_BUSY", "CATALOG_MISSING_REFERENCE", "CATALOG_MISSING_FIELD", "CATALOG_MISSING_METRIC", "CHANGE_NOT_SETTLED",
+    ["DUPLICATE_KNOWLEDGE", "CATALOG_BUSY", "CATALOG_MISSING_REFERENCE", "CATALOG_MISSING_FIELD", "CATALOG_MISSING_METRIC", "CHANGE_NOT_SETTLED",
       "CATALOG_LINEAGE_CYCLE", "DOMAIN_UNKNOWN_RELATED_CARD", "FIELD_DUPLICATE_NAME", "KNOWLEDGE_TARGET_CONFLICT", "METRIC_UNKNOWN_FIELD",
       "METRIC_UNKNOWN_METRIC", "METRIC_DEPENDENCY_INVALID", "METRIC_DEPENDENCY_CYCLE", "METRIC_DUPLICATE_NAME",
       "METRIC_DUPLICATE_DERIVATION"].includes(code ?? ""));
@@ -172,26 +172,34 @@ export class ProposalBatchStore {
   }
 
   validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false) {
-    const baseline = this.#core.proposalBaseline();
-    return this.#previewIndependentEntry(input, baseline, includeCandidate);
+    return this.#previewIndependentEntry(input, includeCandidate);
   }
 
   validateKnowledgeProposalBatch(entries: unknown, includeCandidate = false) {
     const items = this.#independentEntries(entries, this.#core.directory("change"));
-    const baseline = this.#core.proposalBaseline();
-    return { items: items.map(({ key, input }) => ({ key, ...this.#previewIndependentEntry(input, baseline, includeCandidate) })) };
+    let context: ProposalContext;
+    try {
+      context = this.#core.proposalContext();
+    } catch (error) {
+      if (!(error instanceof KnowledgeStorageError)) throw error;
+      return { items: items.map(({ key, input }) => ({ key, ...batchTarget(input), ok: false, diagnostics: error.diagnostics })) };
+    }
+    return { items: items.map(({ key, input }) => ({ key, ...this.#previewIndependentEntry(input, includeCandidate, context, key) })) };
   }
 
-  #previewIndependentEntry(input: JsonObject, baseline: CatalogBaseline, includeCandidate: boolean) {
+  #previewIndependentEntry(input: JsonObject, includeCandidate: boolean, shared?: ProposalContext, key?: string) {
     const target = batchTarget(input);
     const preview: { candidate?: JsonObject } = {};
     try {
-      const record = this.#submitBatchEntry("candidate-preflight", input, { ...this.#core.proposalContext(baseline), preview });
+      const context: ProposalContext = { ...(shared ?? this.#core.proposalContext()), preview, warnings: [] };
+      const record = this.#submitBatchEntry("candidate-preflight", input, context);
+      if (key) shared?.comparison.remember(record, key);
       return { ...target, document: record.document, ok: true, diagnostics: [],
+        ...(context.warnings.length ? { warnings: context.warnings } : {}),
         ...(includeCandidate && preview.candidate ? { candidate: preview.candidate } : {}) };
     } catch (error) {
       if (!(error instanceof KnowledgeStorageError)) throw error;
-      return { ...target, ok: false, diagnostics: error.diagnostics };
+      return { ...target, ok: false, diagnostics: error.diagnostics, ...(error.warnings && { warnings: error.warnings }) };
     }
   }
 
@@ -244,15 +252,17 @@ export class ProposalBatchStore {
     const items = entries.map((entry): ProposalBatchItem => {
       const stored = records.get(entry.changeId)?.[0];
       const record = stored && asChange(stored);
+      const warnings = entry.warnings?.length ? { warnings: entry.warnings } : {};
       if (record?.dsh_session_id === batch.sessionId && record.proposer === assistant && record.operation !== "delete") {
         return { key: entry.key, status: record.status === "applied" && record.review?.automatic ? "automatic-applied" : record.status,
           changeId: record.id, document: record.document, operation: record.operation, retryable: false,
+          ...warnings,
           diagnostics: record.status === "pending" || record.status === "applying" ? entry.reviewDiagnostics ?? [] : [] };
       }
       const target = batchTarget(entry.input);
       if (entry.accepted || stored) return { ...target, key: entry.key, status: "failed", retryable: false,
         diagnostics: [{ code: "BATCH_CHANGE_MISSING", message: "无法读取已受理的变更记录。" }] };
-      return { ...target, key: entry.key, status: entry.failure ? "failed" : "unsubmitted",
+      return { ...target, ...warnings, key: entry.key, status: entry.failure ? "failed" : "unsubmitted",
         retryable: entry.failure?.retryable ?? true, diagnostics: entry.failure?.diagnostics ?? [] };
     });
     for (const { status } of items) counts[status] = (counts[status] ?? 0) + 1;
@@ -272,8 +282,20 @@ export class ProposalBatchStore {
         this.#writeBatch(batch, "replace");
         continue;
       }
+      const saveWarnings = () => {
+        if (context.warnings.length) entry.warnings = context.warnings;
+        else delete entry.warnings;
+      };
       try {
-        const record = this.#submitBatchEntry(batch.sessionId, entry.input, { ...context, reservedId: entry.changeId });
+        const record = this.#submitBatchEntry(batch.sessionId, entry.input, {
+          ...context, reservedId: entry.changeId,
+          beforePublish: () => {
+            // If the final receipt is interrupted, replay must not recompute warnings against the new catalog.
+            if (isDeepStrictEqual(entry.warnings ?? [], context.warnings)) return;
+            saveWarnings();
+            this.#writeBatch(batch, "replace");
+          },
+        });
         entry.accepted = true;
         delete entry.failure;
         if (record.id === entry.changeId) {
@@ -281,6 +303,7 @@ export class ProposalBatchStore {
           if (diagnostics?.length) entry.reviewDiagnostics = diagnostics;
         }
       } catch (error) {
+        saveWarnings();
         const diagnostics = proposalDiagnostics(error);
         entry.failure = { diagnostics, retryable: retryableProposal(diagnostics) };
       }

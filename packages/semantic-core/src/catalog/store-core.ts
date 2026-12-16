@@ -1,11 +1,11 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { CreateNodeOptions } from "yaml";
+import { parse, type CreateNodeOptions } from "yaml";
 import type { AssetCreationReviewInput } from "../changes/asset-creation.ts";
 import { isAssetImport } from "../changes/asset-import.ts";
 import { isKnowledgeEdit, isKnowledgeProposal } from "../changes/knowledge-object.ts";
 import { isLineageAttachment } from "../changes/lineage-attachment.ts";
-import type { ProposalDiagnostic } from "../changes/proposal-batch.ts";
+import type { ProposalDiagnostic, ProposalWarning } from "../changes/proposal-batch.ts";
 import type { ChangeRecord, ChangeReview } from "../changes/types.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
@@ -13,9 +13,10 @@ import { readYamlDirectory } from "../fs/yaml-directory.ts";
 import { formatCatalogYaml } from "../fs/yaml-format.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import type { SchemaBundle } from "../validation/types.ts";
+import { ProposalComparison } from "./proposal-comparison.ts";
 import { catalogDirectories, scanDocuments, type CatalogBaseline, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import {
-  asChange, codeOf, invalidMetadata, knowledgeKinds, knowledgeYaml, requireDirectory, requireText,
+  asChange, codeOf, invalidMetadata, knowledgeKinds, knowledgeYaml, publishedTarget, requireDirectory, requireText,
   requireUnoccupiedPath, reviewYaml, storageError, withWriteLock, KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
@@ -28,7 +29,7 @@ import { inspectCatalog } from "./validate-catalog.ts";
  */
 export type AutomaticReviewSubmit = <T extends ChangeRecord>(
   submit: (context: ProposalContext) => T,
-) => { record: T; diagnostics: ProposalDiagnostic[] };
+) => { record: T; diagnostics: ProposalDiagnostic[]; warnings?: ProposalWarning[] };
 
 /**
  * Shared catalog primitives: directory layout, scanning, projection, validation,
@@ -56,7 +57,9 @@ export class CatalogCore {
   }
 
   proposalContext(baseline = this.proposalBaseline()): ProposalContext {
-    return { baseline, changes: this.read("change", baseline) };
+    const changes = this.read("change", baseline);
+    const comparison = new ProposalComparison(changes.entries, kind => this.read(kind, baseline));
+    return { baseline, changes, comparison, warnings: [] };
   }
 
   scan(kind: KnowledgeKind, baseline?: CatalogBaseline) {
@@ -123,10 +126,10 @@ export class CatalogCore {
 
   validateProjection(input: CatalogWrite | CatalogWrite[], candidateSource?: string,
     removal?: Pick<CatalogWrite, "kind" | "fileName">, ignoreDiagnostic?: (item: CatalogDiagnostic) => boolean,
-    baseline?: CatalogBaseline): void {
+    baseline?: CatalogBaseline, issues: CatalogDiagnostic[] = []): void {
     const writes = Array.isArray(input) ? input : [input];
     const report = inspectCatalog(this.root, this.bundle, { writes, removal, baseline });
-    const diagnostics = ignoreDiagnostic ? report.diagnostics.filter((item) => !ignoreDiagnostic(item)) : report.diagnostics;
+    const diagnostics = [...issues, ...report.diagnostics.filter(item => !ignoreDiagnostic?.(item))];
     if (diagnostics.length) {
       const candidate = writes.find(({ kind }) => kind !== "change");
       const projectedSource = candidate && join(this.directory(candidate.kind), candidate.fileName);
@@ -134,8 +137,35 @@ export class CatalogCore {
     }
   }
 
-  verifyProposalProjection(write: CatalogWrite | CatalogWrite[], baseline: CatalogBaseline) {
-    this.validateProjection(write, undefined, undefined, undefined, baseline);
+  acceptProposal<T extends ChangeRecord>(context: ProposalContext, record: T, documents: CatalogWrite | CatalogWrite[]): T {
+    const { baseline, comparison, preview } = context;
+    const yaml = isKnowledgeProposal(record) || isAssetImport(record) ? knowledgeYaml : reviewYaml;
+    const change = this.projection("change", record.id + ".yaml", record, yaml);
+    const source = join(this.directory("change"), change.fileName);
+    if (!preview) requireUnoccupiedPath("change", source);
+    const persisted = parse(change.text) as T;
+    const issues = comparison.check(persisted, source, context.warnings);
+    // Pending standalone creates must be checked separately from the document they would publish.
+    if (Array.isArray(documents)) {
+      this.validateProjection([...documents, change], undefined, undefined, undefined, baseline, issues);
+    } else {
+      // Validate update intent first so a duplicate result cannot hide a stale column patch.
+      const [first, second] = record.operation === "update" ? [change, documents] : [documents, change];
+      this.validateProjection(first, undefined, undefined, undefined, baseline, issues);
+      this.validateProjection(second, undefined, undefined, undefined, baseline);
+      if (preview) preview.candidate = parse(documents.text) as JsonObject;
+    }
+    if (!preview) {
+      context.beforePublish?.();
+      this.publish(change, "create");
+    }
+    return persisted;
+  }
+
+  validateApproval(intent: ChangeRecord, writes: CatalogWrite[]) {
+    const { baseline, comparison } = this.proposalContext();
+    const issues = comparison.check(intent, join(this.directory("change"), intent.id + ".yaml"));
+    this.validateProjection(writes, undefined, undefined, undefined, baseline, issues);
   }
 
   publish({ kind, fileName, text }: CatalogWrite, operation: "create" | "replace"): void {
@@ -159,7 +189,13 @@ export class CatalogCore {
 
   writeProposal<T>(context: ProposalContext | undefined, prepare: (context: ProposalContext) => T): T {
     // Managed submissions already hold the lock. Preflight projects into its in-memory baseline.
-    return context ? prepare(context) : this.withCatalogWrite(() => prepare(this.proposalContext()));
+    if (!context) return this.withCatalogWrite(() => this.writeProposal(this.proposalContext(), prepare));
+    try {
+      return prepare(context);
+    } catch (error) {
+      if (error instanceof KnowledgeStorageError && context.warnings.length) error.warnings = context.warnings;
+      throw error;
+    }
   }
 
   reviewDecision(
@@ -189,7 +225,9 @@ export class CatalogCore {
       isLineageAttachment(applying) ? knowledgeYaml : reviewYaml;
     const settledWrite = this.projection("change", fileName, applied, yaml);
     const writes = Array.isArray(write) ? write : write ? [write] : [];
-    this.validateProjection([...writes, settledWrite], candidateSource, undefined, guard?.ignoreDiagnostic);
+    const projection = [...writes, settledWrite];
+    if (entry?.document.status === "pending") this.validateApproval(applying, projection);
+    else this.validateProjection(projection, candidateSource, undefined, guard?.ignoreDiagnostic);
     if (entry?.document.status !== "applying") {
       this.publish(this.projection("change", fileName, applying, yaml), entry ? "replace" : "create");
     }
@@ -207,7 +245,7 @@ export class CatalogCore {
     const existing = entries[0];
     if (existing) {
       if (!recoverySnapshot) {
-        throw storageError("asset", existing.source, "ASSET_CREATION_TARGET_EXISTS", `Asset "${id}" already exists`);
+        throw storageError("asset", existing.source, "ASSET_CREATION_TARGET_EXISTS", publishedTarget(id));
       }
       if (existing.fileName !== write.fileName || !isDeepStrictEqual(existing.document, recoverySnapshot)) {
         throw storageError("asset", existing.source, "ASSET_CREATION_RECOVERY_CONFLICT",
