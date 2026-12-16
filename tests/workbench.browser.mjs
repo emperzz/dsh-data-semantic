@@ -533,8 +533,7 @@ test('DSH preflights and edits a targeted update, then reviews its replacement a
   seedDocument(root, 'field', field);
   seedDocument(root, 'asset', asset);
   const target = (before, after, rationale) => ({
-    asset_id: asset.id, proposal: { columns: [{ ...column, notes: after }] },
-    column_patch: [{ name: 'id', property: 'notes', before, after }], rationale,
+    asset_id: asset.id, column_patch: [{ name: 'id', property: 'notes', before, after }], rationale,
     evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }],
   });
   const model = await proposalModel(t, {

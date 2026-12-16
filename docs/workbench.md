@@ -108,8 +108,21 @@ ORDER BY rows_per_status DESC
 | 准备候选 | `get_knowledge_schema`、`validate_knowledge_candidate` | 只传 `kind` 看概要。加 `path`（如 `/columns/0`）查局部约束，或用 `view=example` 看示例、`view=full` 取原完整契约。预检新字段、领域卡和指标可省略 `id`。设 `include_candidate: true` 取回带 ID 的完整候选，提交时沿用。 |
 | 创建资产 | `submit_asset_creation` | 提交完整 `asset`，引用的字段或指标已登记。 |
 | 联合建档 | `submit_asset_import` | 新资产与至少一个新字段一起提交，可附新指标。成员必须带 ID，并与引用一致。没有新指标时传 `metrics: []`。 |
-| 更新资产 | `submit_asset_update`、`withdraw_asset_update` | 用 `asset_id` 和 `proposal` 提交。原会话可撤回待审更新，或用 `replaces` 和稳定的 `request_id` 提交替代。 |
+| 更新资产 | `submit_asset_update`、`withdraw_asset_update` | 用 `asset_id` 和 `proposal` 或 `column_patch` 提交。原会话可撤回待审更新，或用 `replaces` 和稳定的 `request_id` 提交替代。 |
 | 字段、指标、领域卡 | `submit_field_proposal`、`submit_metric_proposal`、`submit_domain_proposal` | `create` 传 `field`、`metric` 或 `domain`，直接创建时省略 `id` 由宿主分配。别名用字符串数组。`update` 传对应的 `*_id` 与 `proposal`。 |
 | 批量提交独立变更 | `submit_proposal_batch` | 每项都要带理由，创建项须带对象 ID。用成功项的 `changeId` 回查。同一会话原样重试时沿用 `batch_key` 和各项 `key`。修正内容后用新批次键只提交剩余项。 |
 
-提交时说明理由 `rationale`，按实际来源附上 `evidence`。更新补丁只写要改的顶层维度，数组整体替换，`null` 移除可选维度。定向修改资产列属性时，同时提交完整 `proposal.columns` 和 `column_patch`，逐项列出 `name`、`property`、`before`、`after`，缺省属性用 `null`。列的新增、删除或重排使用普通更新补丁。
+提交时说明理由 `rationale`，按实际来源附上 `evidence`。普通更新的 `proposal` 只写有变化的顶层维度，数组整体替换，`null` 移除可选维度。新增列、删除列或调整列顺序时给完整 `proposal.columns`。
+
+仅改已有列属性时，单项和独立批次都可省略 `proposal`。例如字典确认了支付状态的记录时点，且原列没有说明，可这样预检。
+
+```json
+{
+  "kind": "asset", "operation": "update", "asset_id": "sales.orders",
+  "column_patch": [
+    {"name": "status", "property": "notes", "before": null, "after": "记录下单时的支付状态快照"}
+  ]
+}
+```
+
+每项用精确列名和属性定位，`before` 必须匹配原值，缺省用 `null`。调用 `submit_asset_update` 时取上面的 `asset_id` 和 `column_patch`，加上理由和可用证据。同时传入的 `proposal` 只能包含与补丁结果完全一致的完整列数组。

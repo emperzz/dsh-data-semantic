@@ -12,7 +12,7 @@ export function proposalBatchTool(store: KnowledgeStore) {
       batch_key: { type: 'string', required: true, description: 'Stable batch key scoped to this session.' },
       entries: {
         type: 'array', required: true,
-        description: '1–50 independent entries. Each needs key, kind (asset, field, domain, metric), operation, non-blank rationale and any available evidence. For create, reuse the full preflight candidate with its id under its kind name. For update, include the target asset_id, field_id, domain_id or metric_id and proposal. Asset updates may include column_patch.',
+        description: '1–50 independent entries. Each needs key, kind (asset, field, domain, metric), operation, non-blank rationale and any available evidence. For create, reuse the full preflight candidate with its id under its kind name. For update, give the target asset_id, field_id, domain_id or metric_id and proposal. For existing column attributes use asset_id and column_patch only.',
         items: {
           type: 'object', additionalProperties: true,
           properties: { key: { type: 'string', required: true, description: 'Unique stable item key within the batch.' } },

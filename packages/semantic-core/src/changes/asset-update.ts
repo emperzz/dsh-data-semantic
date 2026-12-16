@@ -8,7 +8,7 @@ import type { AssetCreationReviewInput } from "./asset-creation.ts";
 
 export interface AssetUpdateInput {
   assetId: string;
-  proposal: unknown;
+  proposal?: unknown;
   proposer: string;
   rationale: string;
   evidence?: ChangeEvidence[];

@@ -2,6 +2,7 @@ import { basename } from 'node:path';
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
 import { newDefinition, prepareEntry } from './proposal-input.ts';
+import { columnPatchParameter } from './proposal-tool-parameters.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
 const requiredKind = { ...kind, required: true } as const;
@@ -149,7 +150,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`, { compact: true }),
     readTool('validate_knowledge_candidate', '预检知识候选',
-      'Read-only check of one candidate OR 1–50 independent entries against the published catalog. For create, put the definition under its kind name. Omit new field, domain or metric IDs to get document.id. For update, use the target ID and proposal. Request include_candidate to reuse the complete result. Add rationale and evidence only on submission.',
+      'Read-only check of one candidate OR 1–50 independent entries against the published catalog. For create, put the definition under its kind name. Omit new field, domain or metric IDs to get document.id. For update, use the target ID and proposal or column_patch. Request include_candidate for the complete result. Add rationale and evidence only on submission.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
@@ -157,7 +158,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         field: definition, domain: definition, metric: definition,
         asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
-        column_patch: { type: 'array', items: object, description: 'Optional asset update intents with name, property, before and after. Include complete proposal.columns.' },
+        column_patch: columnPatchParameter,
         entries: { type: 'array', description: 'Each item has a unique key plus the same kind, operation and fields as a single check. Do not mix with single arguments.',
           items: { ...object, properties: { key: { type: 'string', required: true } } } },
         include_candidate: { type: 'boolean', description: 'Include each successful computed candidate. Defaults to false.' },

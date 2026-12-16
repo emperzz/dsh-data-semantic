@@ -24,6 +24,9 @@ description: 已明确表、列与业务语义后，选择资产创建、联合�
 ### 已有资产
 
 1. get_knowledge 重读基线，保留人工信息。先提授权范围内缺少的依赖，逐项确认已发布且符合预期再绑定。待审就报告阻塞，继续其他独立工作。已有表不用联合建档。
-2. 缺列、错绑、粒度缺失等实质差异才预检并 submit_asset_update。传 asset_id 和只含变化顶层维度的 proposal。数组整体替换，移除可选维度用 null。凡改列均给完整 proposal.columns，保留其他列及属性。
-3. 只改既有列的受支持属性时附 column_patch，逐项给 name、property、before、after，缺失用 null。完整列仅做相同修改，成员与顺序不变。例如只改一列备注须对齐旧值。新增、删除、重排用普通完整列补丁，不带 column_patch。来源缺列先核实是否删列。
+2. 只改已有列属性时，用 asset_id 和 column_patch，省略 proposal。每个列名与属性组合只写一次。预检另带 kind=asset、operation=update。
+   - name 精确匹配原列，before 取已读原值。缺省用不带引号的 JSON null，字符串 "null" 表示文本。原值冲突时重读核对，不能改用完整列覆盖。
+   - after 按证据填写。要求照录原文时，逐字核对指定文本，若材料用引号划定说明，只取引号内文字，外围解释放入 evidence。例 [{"name":"status","property":"notes","before":null,"after":"记录下单时的支付状态快照"}]。
+   - submit_asset_update 原样沿用预检通过的 asset_id 和 column_patch，值为 null 的 before 或 after 也必须保留，另加理由和可用证据。
+3. 普通更新传 asset_id 和只含变化顶层维度的 proposal，数组整体替换，移除可选维度用 null。新增、删除、重排或同时修改其他维度时，列变化用完整 proposal.columns，保留无关列及属性，省略 column_patch。来源缺列先核实是否删列。
 4. 对照预检候选与基线，无实质差异停止，不为标签、措辞或重复样本发起更新。冲突重读目标、待审及旧变更，重算并预检，不覆盖并发修改。同会话同请求重试沿用 request_id 与原输入。明确替代本会话待审才带 replaces 和新 request_id，撤回仅按明确要求用 withdraw_asset_update。最终按 proposal-tools 回查。

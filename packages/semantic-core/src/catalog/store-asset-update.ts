@@ -8,7 +8,7 @@ import {
   type AssetEditInput, type AssetEditRecord, type AssetUpdateActor, type AssetUpdateApproval,
   type AssetUpdateDiagnostic, type AssetUpdateInput, type AssetUpdatePreflight, type AssetUpdateRecord,
 } from "../changes/asset-update.ts";
-import { projectAssetColumns } from "../changes/column-patch.ts";
+import { isColumnPatch, projectAssetColumns } from "../changes/column-patch.ts";
 import { checkProposalKeys } from "../changes/proposal-keys.ts";
 import type { ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
@@ -19,10 +19,28 @@ import type { AssetCreationStore } from "./store-asset-creation.ts";
 import { noChange } from "./proposal-comparison.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, invalidMetadata, openProposalConflict, requireText, requireUnoccupiedPath, reviewYaml, storageError,
+  asChange, assistant, invalidMetadata, knowledgeYaml, openProposalConflict, requireText, requireUnoccupiedPath, storageError,
   KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
+
+function columnDiagnostics(source: string, conflicts: ReturnType<typeof projectAssetColumns>["conflicts"]): AssetUpdateDiagnostic[] {
+  return conflicts.map(({ path, ...columnConflict }) => ({
+    kind: "asset", source, path, columnConflict, code: "ASSET_UPDATE_COLUMN_CONFLICT",
+    message: `列 ${columnConflict.name} 的属性 ${columnConflict.property} 已变化，或目标列缺失或重复。`,
+  }));
+}
+
+function columnProposal(existing: CatalogEntry, patch: unknown): JsonObject {
+  if (!isColumnPatch(patch)) {
+    throw invalidMetadata(existing.source, "/column_patch",
+      "列补丁须非空，每项给出 name、可修改的 property（不能改列名）、before 和 after。值限字符串、布尔值或 null。",
+      "CHANGE_INVALID_COLUMN_PATCH");
+  }
+  const { candidate, conflicts } = projectAssetColumns(existing.document, patch);
+  if (conflicts.length) throw new KnowledgeStorageError(columnDiagnostics(existing.source, conflicts));
+  return { columns: candidate.columns };
+}
 
 function validateOpenAssetProposal(proposal: JsonObject, source: string): void {
   const issues = checkProposalKeys("asset", proposal);
@@ -61,7 +79,9 @@ export class AssetUpdateStore {
     requireText(proposer, source, "/proposer", code);
     requireText(rationale, source, "/rationale", code);
     requireText(dshSessionId, source, "/dsh_session_id", code);
-    if (!isPlainObject(proposal)) throw invalidMetadata(source, "/proposal", "Expected an asset update object", code);
+    if (!isPlainObject(proposal) && (proposal !== undefined || columnPatch === undefined)) {
+      throw invalidMetadata(source, "/proposal", "Expected an asset update object or column_patch", code);
+    }
     if (requestId !== undefined) requireText(requestId, source, "/request_id", code);
     if (replaces !== undefined) {
       requireText(replaces, source, "/replaces", code);
@@ -74,8 +94,10 @@ export class AssetUpdateStore {
       const previous = requestId === undefined ? undefined : updates.find((record) =>
         record.request_id === requestId && record.dsh_session_id === dshSessionId && record.proposer === proposer);
       if (previous) {
+        // The same column intent already fixes the omitted columns against the original baseline.
         if (previous.document.id !== assetId || previous.rationale !== rationale || previous.replaces !== replaces ||
-            !isDeepStrictEqual(previous.proposal, proposal) || !isDeepStrictEqual(previous.evidence, evidence) ||
+            (proposal !== undefined && !isDeepStrictEqual(previous.proposal, proposal)) ||
+            !isDeepStrictEqual(previous.evidence, evidence) ||
             !isDeepStrictEqual(previous.column_patch, columnPatch) ||
             (replacementBase !== undefined && !isDeepStrictEqual(previous.proposal_base, replacementBase))) {
           throw storageError("change", source, "ASSET_UPDATE_REQUEST_CONFLICT", "该提交标识已用于其他提案内容。");
@@ -102,7 +124,8 @@ export class AssetUpdateStore {
       const now = this.#core.nextChangeTime(changes.entries);
       const record: AssetUpdateRecord = {
         id: reservedId ?? generateUlid(now), document: { type: "asset", id: assetId },
-        operation: "update", status: "pending", origin: "agent", proposer, rationale, proposal,
+        operation: "update", status: "pending", origin: "agent", proposer, rationale,
+        proposal: proposal ?? columnProposal(existing, columnPatch),
         proposal_base: existing.document, dsh_session_id: dshSessionId, created_at: new Date(now).toISOString(),
         ...(evidence === undefined ? {} : { evidence }),
         ...(columnPatch === undefined ? {} : { column_patch: columnPatch as AssetUpdateRecord["column_patch"] }),
@@ -111,7 +134,7 @@ export class AssetUpdateStore {
       };
       this.#core.validateDocument("change", record);
       const candidate = this.#core.validateDocument("asset", assetUpdateCandidate(record));
-      const documentWrite = this.#core.projection("asset", existing.fileName, candidate, reviewYaml);
+      const documentWrite = this.#core.projection("asset", existing.fileName, candidate, knowledgeYaml);
       return this.#core.acceptProposal(submission, record, documentWrite);
     });
   }
@@ -149,7 +172,7 @@ export class AssetUpdateStore {
         by: review.by, at: review.at, ...(sessionId === undefined ? {} : { session_id: sessionId }),
         ...(note === undefined ? {} : { note }),
       } };
-      const write = this.#core.projection("change", entry.fileName, withdrawn, reviewYaml);
+      const write = this.#core.projection("change", entry.fileName, withdrawn, knowledgeYaml);
       this.#core.validateProjection(write);
       this.#core.publish(write, "replace");
       return withdrawn;
@@ -304,12 +327,7 @@ export class AssetUpdateStore {
     if (record.column_patch) {
       const projected = projectAssetColumns(before, record.column_patch);
       candidate = projected.candidate;
-      if (projected.conflicts.length) {
-        return invalid(projected.conflicts.map(({ path, ...columnConflict }) => ({
-          kind: "asset", source, path, columnConflict, code: "ASSET_UPDATE_COLUMN_CONFLICT",
-          message: `列 ${columnConflict.name} 的属性 ${columnConflict.property} 已变化，或目标列缺失或重复。可替代或拒绝此提案。`,
-        })));
-      }
+      if (projected.conflicts.length) return invalid(columnDiagnostics(source, projected.conflicts));
     }
     const proposed = candidate;
     if (draft !== undefined) {
@@ -326,7 +344,7 @@ export class AssetUpdateStore {
     if (record.column_patch && !sameAssetColumnOrder(before, candidate)) {
       return issue("/columns", "ASSET_UPDATE_COLUMN_STRUCTURE", "定向列提案必须保持实时列名和顺序。");
     }
-    const write = this.#core.projection("asset", existing.fileName, candidate, reviewYaml);
+    const write = this.#core.projection("asset", existing.fileName, candidate, knowledgeYaml);
     candidate = parse(write.text) as JsonObject;
     const unchanged = noChange("asset", before, candidate, source);
     if (unchanged) return invalid([{ ...unchanged, path: record.column_patch ? "/columns" : "/" }]);
@@ -358,7 +376,7 @@ export class AssetUpdateStore {
       const review = this.#core.reviewDecision(input, entry.source, outcome, "ASSET_UPDATE_METADATA");
       if (outcome === "rejected") {
         const rejected: AssetUpdateRecord = { ...record, status: "rejected", review };
-        const write = this.#core.projection("change", entry.fileName, rejected, reviewYaml);
+        const write = this.#core.projection("change", entry.fileName, rejected, knowledgeYaml);
         this.#core.validateProjection(write);
         this.#core.publish(write, "replace");
         return rejected;
@@ -403,7 +421,7 @@ export class AssetUpdateStore {
         continuing ? "ASSET_UPDATE_RECOVERY_CONFLICT" : "ASSET_UPDATE_BASE_CONFLICT",
         `Current asset "${id}" does not match the ${continuing ? "stored snapshots" : "editing baseline"}`);
     }
-    const write = alreadyPublished ? undefined : this.#core.projection("asset", existing.fileName, after, reviewYaml);
+    const write = alreadyPublished ? undefined : this.#core.projection("asset", existing.fileName, after, knowledgeYaml);
     return this.#core.settleDocumentChange(applying, entry, write, "replace", existing.source);
   }
 }

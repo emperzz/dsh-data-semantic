@@ -31,6 +31,81 @@ function completeColumns([order, status]) {
   return [order, extra[0], status, extra[1]];
 }
 
+test('column-only requests preflight, publish and replay after later edits without repeating columns', async t => {
+  const { home } = await hostFixture(t);
+  const { store, root } = ordersFixture(home);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const run = toolsFor(store);
+  const before = store.get('asset', asset_id);
+  const [order, status] = before.columns;
+  const notes = '记录下单时的支付状态快照';
+  const column_patch = [{ name: 'status', property: 'notes', before: null, after: notes }];
+  const update = { kind: 'asset', operation: 'update', asset_id };
+  const after = { ...before, columns: [order, { ...status, notes }] };
+  const check = await run('validate_knowledge_candidate', { ...update, column_patch, include_candidate: true });
+  assert.deepEqual(check.candidate, after);
+  assert.deepEqual(store.list('change'), []);
+  const reason = { rationale: '核对订单字典', evidence: [{ source: 'documentation', locator: 'orders §2' }] };
+  const input = { asset_id, column_patch, ...reason, request_id: 'notes' };
+  const first = await run('submit_asset_update', input);
+  assert.equal(first.status, 'automatic-applied');
+  const record = store.getAssetUpdate(first.id);
+  assert.deepEqual(record.proposal_base, before);
+  assert.deepEqual(record.proposal, { columns: after.columns });
+  assert.deepEqual(record.column_patch, column_patch);
+  assert.deepEqual(record.evidence, reason.evidence);
+  assert.deepEqual(record.apply.after, after);
+
+  const item = { ...update, key: 'correct', column_patch: [
+    { name: 'status', property: 'notes', before: notes, after: null },
+    { name: 'order_id', property: 'nullable', before: null, after: false },
+  ] };
+  const final = { ...before, columns: [{ ...order, nullable: false }, status] };
+  const { items } = await run('validate_knowledge_candidate', { entries: [item], include_candidate: true });
+  assert.deepEqual(items[0].candidate, final);
+  assert.deepEqual(store.get('asset', asset_id), after);
+  const batch = { batch_key: 'corrections', entries: [{ ...item, ...reason }] };
+  const receipt = await run('submit_proposal_batch', batch);
+  assert.equal(receipt.items[0].status, 'automatic-applied');
+  assert.deepEqual(store.getAssetUpdate(receipt.items[0].changeId).apply.before, after);
+  const replay = toolsFor(new KnowledgeStore(root));
+  assert.deepEqual(await replay('submit_proposal_batch', batch), receipt);
+  assert.deepEqual(await replay('submit_asset_update', input), first);
+  await assert.rejects(replay('submit_asset_update', { ...input, column_patch: item.column_patch }), /ASSET_UPDATE_REQUEST_CONFLICT/);
+  await assert.rejects(replay('submit_proposal_batch', { ...batch, entries: [{ ...batch.entries[0], evidence: [] }] }), /BATCH_REQUEST_CONFLICT/);
+  assert.deepEqual(store.get('asset', asset_id), final);
+  assert.equal(store.list('change').length, 2);
+  assert.ok(validateCatalog(root).ok);
+});
+
+test('invalid column intents fail each item without accepting partial changes', async t => {
+  const { home } = await hostFixture(t);
+  const { store } = ordersFixture(home);
+  const run = toolsFor(store);
+  const before = store.get('asset', asset_id);
+  const patch = { name: 'status', property: 'notes', before: null, after: '支付快照' };
+  const entries = [
+    [patch, { ...patch, name: 'missing' }],
+    [{ ...patch, before: 'null' }],
+    [patch, { ...patch, before: patch.after, after: '再次修改' }],
+    [{ ...patch, property: 'name', before: 'status' }],
+    [{ ...patch, property: 'unknown' }],
+    [{ ...patch, property: 'field_id', before: before.columns[1].field_id, after: extra[0].field_id }],
+    [{ ...patch, after: null }],
+    [null],
+    [],
+  ].map((column_patch, index) => ({ kind: 'asset', operation: 'update', asset_id, column_patch, key: String(index) }));
+  const { items } = await run('validate_knowledge_candidate', { entries });
+  assert.ok(items.every(item => !item.ok && item.diagnostics.length));
+  assert.ok(items[1].diagnostics.some(d => d.columnConflict?.before === 'null' && d.columnConflict.current === null));
+  assert.ok(items[5].diagnostics.some(d => d.code === 'CATALOG_MISSING_FIELD' && d.path === '/columns/1/field_id'));
+  assert.equal(items[6].diagnostics[0].code, 'ASSET_UPDATE_NO_CHANGE');
+  const result = await run('submit_proposal_batch', { batch_key: 'invalid', entries: entries.map(e => ({ ...e, rationale })) });
+  assert.ok(result.items.every(item => item.status === 'failed' && !item.changeId));
+  assert.deepEqual(store.list('change'), []);
+  assert.deepEqual(store.get('asset', asset_id), before);
+});
+
 for (const enabled of [false, true]) {
   test('orders update depends on published fields, auto review ' + enabled, async (t) => {
     const { home } = await hostFixture(t);

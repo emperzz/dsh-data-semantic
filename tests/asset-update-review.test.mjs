@@ -50,7 +50,7 @@ function submit(store, proposal = { description: "Assistant description" }) {
 
 function submitColumn(store) {
   return store.submitAssetUpdate({
-    ...metadata, proposal: { columns: [{ ...asset.columns[0], notes: "From DDL" }] },
+    ...metadata, requestId: "column-notes",
     columnPatch: [{ name: "id", property: "notes", before: null, after: "From DDL" }],
   });
 }
@@ -67,6 +67,7 @@ test("targeted column approval merges into the live asset and audits its actual 
   assert.deepEqual(applied.apply.before, live);
   assert.deepEqual(applied.apply.after, check.candidate);
   assert.deepEqual(applied.proposal_base, asset);
+  assert.deepEqual(submitColumn(store), applied);
   assert.equal(validateCatalog(root).ok, true);
 });
 
@@ -116,6 +117,19 @@ test("a targeted proposal declares the exact property delta and keeps submitted 
     assert.throws(() => store.submitAssetUpdate({ ...metadata, ...invalid }), hasCode("CHANGE_INVALID_COLUMN_PATCH"));
   }
   assert.deepEqual(store.listWorkbenchChanges().filter(isAssetUpdateProposal), []);
+});
+
+test("column proposals preserve whitespace when checking both inputs and replaying approval", (t) => {
+  const { store } = catalog(t);
+  const input = { ...metadata, requestId: "exact-notes",
+    columnPatch: [{ name: "id", property: "notes", before: null, after: " \n" }] };
+  const proposal = { columns: [{ ...asset.columns[0], notes: "\n" }] };
+  assert.throws(() => store.submitAssetUpdate({ ...input, proposal }), hasCode("CHANGE_INVALID_COLUMN_PATCH"));
+  const pending = store.submitAssetUpdate(input);
+  const check = store.preflightAssetUpdate(pending.id);
+  const applied = store.approveAssetUpdate(pending.id, { ...reviewer, basis: check.basis });
+  assert.deepEqual(store.submitAssetUpdate(input), applied);
+  assert.equal(store.get("asset", asset.id).columns[0].notes, " \n");
 });
 
 test("column conflicts expose the instance path and all values without publishing", (t) => {
@@ -400,6 +414,7 @@ test("resumes the first edited approval and blocks withdrawal and replacement du
   const published = readFileSync(path);
   const applying = store.getAssetUpdate(pending.id);
   assert.equal(applying.status, "applying");
+  assert.deepEqual(submitColumn(store), applying);
   assert.equal(applying.review.outcome, "approved_with_edits");
   assert.deepEqual(applying.apply.before, humanAsset);
   assert.deepEqual(applying.apply.after, candidate);

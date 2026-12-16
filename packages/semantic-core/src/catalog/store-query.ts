@@ -32,7 +32,7 @@ import type { AssetUpdateStore } from "./store-asset-update.ts";
 import { CatalogCore } from "./store-core.ts";
 import type { LineageAttachmentStore } from "./store-lineage.ts";
 import {
-  asChange, reviewYaml, storageError, KnowledgeStorageError,
+  asChange, knowledgeYaml, storageError, KnowledgeStorageError,
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 import { inspectAssetBindings, inspectCatalog } from "./validate-catalog.ts";
@@ -175,7 +175,7 @@ export class KnowledgeQueryStore {
     }
     const identity = changedAssetIdentity(existing.document, candidate);
     if (identity) this.#deps.updates.rejectAssetIdentity(identity);
-    this.#core.validateProjection(this.#core.projection("asset", existing.fileName, candidate, reviewYaml));
+    this.#core.validateProjection(this.#core.projection("asset", existing.fileName, candidate, knowledgeYaml));
   }
 
   get(kind: KnowledgeKind, id: string): JsonObject | undefined {

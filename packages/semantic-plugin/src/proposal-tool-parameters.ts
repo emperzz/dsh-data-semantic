@@ -4,6 +4,17 @@ export const rationaleParameter = {
   type: 'string', required: true, description: 'Why this change should be made.',
 } as const;
 
+const columnValue = { required: true, oneOf: [{ type: 'null' }, { type: 'boolean' }, { type: 'string' }] } as const;
+
+export const columnPatchParameter = {
+  type: 'array',
+  description: 'Existing asset columns only. Omit proposal. Use the exact current value for before. An absent value is JSON null without quotes.',
+  items: { type: 'object', additionalProperties: false, properties: {
+    name: { type: 'string', required: true }, property: { type: 'string', required: true },
+    before: columnValue, after: columnValue,
+  } },
+} as const;
+
 export const evidenceParameter = {
   type: 'array', description: 'Available evidence for this candidate. Omit if unavailable.',
   items: {

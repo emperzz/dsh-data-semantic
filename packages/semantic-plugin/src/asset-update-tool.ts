@@ -1,9 +1,7 @@
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
+import { columnPatchParameter, evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
-
-const columnValue = { required: true, oneOf: [{ type: 'string' }, { type: 'boolean' }, { type: 'null' }] } as const;
 
 export function assetUpdateTool(store: KnowledgeStore) {
   return defineTool({
@@ -12,19 +10,12 @@ export function assetUpdateTool(store: KnowledgeStore) {
     parameters: {
       asset_id: { type: 'string', required: true, description: 'The ID of an existing asset.' },
       proposal: {
-        type: 'object', required: true, additionalProperties: true,
-        description: 'Top-level editable dimensions only. Arrays replace the whole dimension. Use null to remove an optional dimension.',
+        type: 'object', additionalProperties: true,
+        description: 'Top-level changes. Replace arrays in full for structural edits. Use null to remove an optional dimension. Omit for column_patch.',
       },
       rationale: rationaleParameter,
       evidence: evidenceParameter,
-      column_patch: {
-        type: 'array',
-        description: 'Targeted attributes only. Supply proposal.columns with exactly these edits and keep column membership and order. Null represents an absent property.',
-        items: { type: 'object', additionalProperties: false, properties: {
-          name: { type: 'string', required: true }, property: { type: 'string', required: true },
-          before: columnValue, after: columnValue,
-        } },
-      },
+      column_patch: columnPatchParameter,
       request_id: { type: 'string', description: 'Stable request identifier to reuse only when retrying the same submission.' },
       replaces: { type: 'string', description: 'Explicit ID of a pending proposal from this session. Requires request_id.' },
     },

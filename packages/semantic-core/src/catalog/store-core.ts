@@ -4,7 +4,6 @@ import { parse, type CreateNodeOptions } from "yaml";
 import type { AssetCreationReviewInput } from "../changes/asset-creation.ts";
 import { isAssetImport } from "../changes/asset-import.ts";
 import { isKnowledgeEdit, isKnowledgeProposal } from "../changes/knowledge-object.ts";
-import { isLineageAttachment } from "../changes/lineage-attachment.ts";
 import type { ProposalDiagnostic, ProposalWarning } from "../changes/proposal-batch.ts";
 import type { ChangeRecord, ChangeReview } from "../changes/types.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
@@ -21,6 +20,12 @@ import {
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
+
+function changeYaml(record: ChangeRecord) {
+  const assetUpdate = record.document.type === "asset" && record.operation === "update";
+  return assetUpdate || isKnowledgeEdit(record) || isKnowledgeProposal(record) || isAssetImport(record)
+    ? knowledgeYaml : reviewYaml;
+}
 
 /**
  * Submit a managed proposal under the catalog write lock and immediately run the
@@ -139,8 +144,7 @@ export class CatalogCore {
 
   acceptProposal<T extends ChangeRecord>(context: ProposalContext, record: T, documents: CatalogWrite | CatalogWrite[]): T {
     const { baseline, comparison, preview } = context;
-    const yaml = isKnowledgeProposal(record) || isAssetImport(record) ? knowledgeYaml : reviewYaml;
-    const change = this.projection("change", record.id + ".yaml", record, yaml);
+    const change = this.projection("change", record.id + ".yaml", record, changeYaml(record));
     const source = join(this.directory("change"), change.fileName);
     if (!preview) requireUnoccupiedPath("change", source);
     const persisted = parse(change.text) as T;
@@ -221,8 +225,7 @@ export class CatalogCore {
   ): T {
     const fileName = entry?.fileName ?? applying.id + ".yaml";
     const applied: T = { ...applying, status: "applied" };
-    const yaml = isKnowledgeEdit(applying) || isKnowledgeProposal(applying) || isAssetImport(applying) ||
-      isLineageAttachment(applying) ? knowledgeYaml : reviewYaml;
+    const yaml = changeYaml(applying);
     const settledWrite = this.projection("change", fileName, applied, yaml);
     const writes = Array.isArray(write) ? write : write ? [write] : [];
     const projection = [...writes, settledWrite];
