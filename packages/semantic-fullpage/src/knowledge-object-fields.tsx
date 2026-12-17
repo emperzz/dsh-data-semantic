@@ -148,7 +148,6 @@ function DomainFields(props: Fields & Catalog) {
       {text('title', '标题', { required: true })}
       {select('status', '状态', cardStatuses)}
       {text('domain', '业务域')}
-      {text('owner', '负责人')}
       {text('summary', '摘要', { rows: 2, required: true, description: '最多 120 个字符。' })}
       {strings('aliases', '别名')}
       {strings('tags', '标签')}

@@ -311,7 +311,7 @@ function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, m
   const description = kind === 'domain' ? document.summary : document.description;
   const metadata = [
     [filterLabels[kind], classification], ['别名', listText(document.aliases)],
-    ...(kind === 'domain' ? [['业务域', asLabel(document.domain)], ['标签', listText(document.tags)], ['负责人', asLabel(document.owner)]] : []),
+    ...(kind === 'domain' ? [['业务域', asLabel(document.domain)], ['标签', listText(document.tags)]] : []),
   ];
   return <>
     <header className="sw-record-title">

@@ -8,6 +8,6 @@ proposal:
   name: order_id
   semantic_type: identifier
 rationale: Record the order identifier.
-evidence: [{ source: documentation }]
+evidence: [{ source: user, locator: "Conversation", detail: "The user confirmed the order identifier." }]
 proposer: sample
 created_at: "2026-12-01T00:00:00Z"

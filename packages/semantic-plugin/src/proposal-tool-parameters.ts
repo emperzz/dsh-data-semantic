@@ -1,4 +1,5 @@
 import { KnowledgeStorageError, type ChangeRecord, type ProposalDiagnostic, type ProposalWarning } from 'dsh-semantic-core';
+import commonSchema from '../../semantic-core/schema/common.schema.json' with { type: 'json' };
 
 export const rationaleParameter = {
   type: 'string', required: true, description: 'Why this change should be made.',
@@ -22,7 +23,8 @@ export const evidenceParameter = {
     properties: {
       source: {
         type: 'string', required: true,
-        enum: ['ddl', 'documentation', 'data_owner', 'query_log', 'agent_inference', 'ticket', 'other'],
+        enum: commonSchema.$defs.EvidenceSource.enum,
+        description: 'Use user for information or clarification supplied directly by any user in the conversation.',
       },
       detail: { type: 'string', description: 'What the evidence supports.' },
       locator: { type: 'string', description: 'Where to find the evidence.' },

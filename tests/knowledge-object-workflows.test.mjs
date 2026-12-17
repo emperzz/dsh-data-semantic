@@ -77,6 +77,18 @@ test("field proposals preserve evidence, enforce uniqueness and retain live asse
   assert.equal(validateCatalog(root).ok, true);
 });
 
+test("domain proposals reject the removed owner attribute even in a removal patch", (t) => {
+  const { root, store } = catalog(t);
+  assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "create",
+    document: { ...domain, owner: "team" } }), (error) => error.diagnostics?.some(({ path }) => path === "/owner"));
+  seedDocument(root, "domain", domain);
+  assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "update",
+    documentId: domain.id, proposal: { owner: null, summary: "修改摘要" } }),
+    hasCode("CHANGE_PROPOSAL_UNKNOWN_FIELD", "/proposal/owner"));
+  assert.deepEqual(store.list("change"), []);
+  assert.deepEqual(store.get("domain", domain.id), domain);
+});
+
 test("domain approval revalidates related cards and preserves unchanged files when approval fails", (t) => {
   const { root, store } = catalog(t);
   const related = { ...domain, id: id(4), title: "客户" };

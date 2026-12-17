@@ -97,7 +97,9 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 
 ## 变更记录
 
-变更记录位于 `catalog/changes/<ULID>.yaml`，每条记录都必须显式包含 `operation`，可取 `update`、`create` 或 `delete`。`update` 的 `proposal` 是"顶层维度 → 新值"的对象，值为 `null` 表示删除该维度；应用时只写提案覆盖的维度。`create` 的 `proposal` 是完整文档，允许身份字段。发布创建时目标必须不存在，`apply.before` 省略。`evidence[].source` 复用 `EvidenceSource` 枚举：`ddl | documentation | data_owner | query_log | agent_inference | ticket | other`。
+变更记录位于 `catalog/changes/<ULID>.yaml`，每条记录都必须显式包含 `operation`，可取 `update`、`create` 或 `delete`。`update` 的 `proposal` 是"顶层维度 → 新值"的对象，值为 `null` 表示删除该维度。应用时只写提案覆盖的维度。`create` 的 `proposal` 是完整文档，允许身份字段。发布创建时目标必须不存在，`apply.before` 省略。
+
+`evidence[].source` 使用 [EvidenceSource](common.schema.json) 枚举。用户在会话中直接提供的信息和澄清统一记为 `user`，与用户身份无关。实际查阅的材料另记为 `documentation`。完整分类和出处写法见[来源库](../../semantic-plugin/skills/source-library.md#证据逐条对应结论)。
 
 记录状态为 `pending | applying | applied | rejected | withdrawn`。被替代状态由后继记录推导。受管变更通过专用领域入口写入，批准和人工维护在同一目录写锁内核对基线、写入意图、发布文档并结算记录。
 
@@ -265,6 +267,8 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 #### 自定义知识目录升级
 
 升级前暂停写入，备份整个知识目录，按[知识契约校验](../../../README.md#知识契约校验)检查目录副本。旧目录中含有 `schema_version` 的文档和快照会被识别为含有未知属性。直接删改历史记录或依赖文档会改变审批依据或依赖指纹。请保留旧目录与原程序以供回退。
+
+领域卡及其提案、快照不再接受 `owner`，变更证据不再接受 `data_owner` 或 `ticket`。如有这类记录，请先在旧实例处理未结算操作，保留原审计记录。校验失败的目录不能直接切换到新版，可在新目录中按现行契约重新建档。使用自定义技能的实例也需检查其中的字段和来源指引。
 
 变更记录不接收旧宿主字段 `thread`、`tool_call_id`、`tool_item_index`，也不接收缺少标识的联合包、缺基线的资产更新提案和只有 ID 前像的改名。系统不自动重写历史。可按[实例与数据](../../../README.md#实例与数据)为新实例指定空目录。自动审批配置另见[工作台说明](../../../docs/workbench.md#再说明要发布什么)。
 

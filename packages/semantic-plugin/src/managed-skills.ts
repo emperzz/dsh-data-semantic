@@ -11,7 +11,9 @@ import {
 const deletionMarker = '# Deleted bundled skill\n';
 // Only the original defaults predate the custom invocation namespace.
 const legacyNames = new Set(['asset-maintenance', 'domain-knowledge', 'source-library', 'proposal-tools']);
-export const defaultSkillIds = [...legacyNames, 'source-profiling', 'field-modeling', 'semantic-maintenance', 'metric-modeling'];
+export const defaultSkillIds = [
+  ...legacyNames, 'source-profiling', 'field-modeling', 'semantic-maintenance', 'metric-modeling', 'semantic-build',
+];
 const invocationPrefix = 'semantic-';
 const encodedIdPrefix = 'id-';
 const provider = 'semantic-workbench-managed-skills';

@@ -6,7 +6,7 @@ description: 查证或维护业务定义、跨对象约定和例外。核对来�
 
 只要求维护业务定义时，材料里的表和字段是背景，不另行预检或提交。单表特例归资产，编码含义归字段，可执行计算归指标。仅解释时引用依据和未知即可。
 
-1. 维护先查 list_pending_changes（status=open，kind=domain），按相关 ID 用 get_knowledge_change 核实。用 search_knowledge 查术语、别名和主题，get_knowledge 读命中卡及相关 related_cards，核实负责人和状态，弃用卡仅作历史线索。
+1. 维护先查 list_pending_changes（status=open，kind=domain），按相关 ID 用 get_knowledge_change 核实。用 search_knowledge 查术语、别名和主题，get_knowledge 读命中卡及相关 related_cards，核实适用范围和状态，弃用卡仅作历史线索。
 2. 按 source-library 核对原文或业务确认，比较版本、生效时间、地域、渠道、例外与优先级。适用范围不同时分别说明。若只差同一范围内哪条规则生效，查表和统计分布无法裁定，就此停止查库。并列出处，中立询问以哪条为准，不凭文件名或数据频率推荐一方。未决时不预检或提交该卡，也不提供虚构的卡片状态。
 3. 明确维护且有跨对象依据才推进。已覆盖复用原 ID，等价待审报原变更。确证变化修订原卡，保留仍适用的例外与关联。新主题才创建。
 

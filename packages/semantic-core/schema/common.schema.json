@@ -56,10 +56,9 @@
       "enum": [
         "ddl",
         "documentation",
-        "data_owner",
+        "user",
         "query_log",
         "agent_inference",
-        "ticket",
         "other"
       ]
     },

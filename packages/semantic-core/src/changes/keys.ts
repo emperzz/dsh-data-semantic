@@ -57,7 +57,6 @@ export const PROPOSAL_KEYS = {
     "domain",
     "tags",
     "related_cards",
-    "owner",
     "body",
   ],
   metric: [

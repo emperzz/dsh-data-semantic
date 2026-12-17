@@ -9,4 +9,4 @@ columns:
     data_type: bigint
 provenance:
   description:
-    source: data_owner
+    source: user

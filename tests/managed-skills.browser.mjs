@@ -13,6 +13,7 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
     'load-managed': { name: 'semantic-demo-orders' },
     'load-external': { name: 'semantic-demo-orders' },
     'load-disabled': { name: 'semantic-demo-orders' },
+    'load-build': { name: 'semantic-semantic-build' },
   }, 'skill', undefined, (body) => {
     const last = body.messages.at(-1)?.content;
     observed.push({ system: body.system, last });
@@ -123,6 +124,14 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
   assert.equal(await currentSession(), session);
   await capture('disabled');
 
+  await composer.fill('/semantic-semantic-build');
+  await menu.getByRole('option', { name: /semantic-semantic-build/u }).waitFor();
+  await composer.fill('load-build');
+  await composer.press('Enter');
+  await finished.nth(4).waitFor();
+  const build = model.results.find(({ tool_use_id }) => tool_use_id === 'semantic-load-build');
+  assert.match(JSON.stringify(build.content), /先确定交付范围/u);
+  assert.equal(await currentSession(), session);
 
   await page.getByRole('button', { name: '收起会话', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 850 });
@@ -141,7 +150,7 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await writeFile(join(home, 'semantic-skills', 'Bad Name.md'), 'invalid Markdown input');
-  for (const name of ['资产维护', '领域知识', '来源库', '提案工具', '数据探查', '字段建模', '单表语义维护', '指标建模', 'Bad Name']) {
+  for (const name of ['资产维护', '领域知识', '来源库', '提案工具', '数据探查', '字段建模', '单表语义维护', '指标建模', '全库自主构建', 'Bad Name']) {
     const remove = region.getByRole('button', { name: '删除' + name, exact: true });
     if (name === 'Bad Name') {
       const bad = region.getByRole('listitem').filter({ hasText: name });

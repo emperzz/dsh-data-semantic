@@ -58,6 +58,25 @@ test("project change records allow optional DSH provenance and reject old host k
   }
 });
 
+test("user evidence is valid and removed sources fail without rewriting the audit", async (t) => {
+  const { KnowledgeStore, validateCandidate, validateCatalog } = await import("dsh-semantic-core");
+  const root = mkdtempSync(join(tmpdir(), "semantic-evidence-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new KnowledgeStore(root);
+  const path = join(root, "changes", change.id + ".yaml");
+  const record = (source) => ({ ...change, evidence: [{ source, detail: "Confirmed in chat" }] });
+  assert.equal(validateCandidate("change", record("user")).ok, true);
+  for (const source of ["data_owner", "ticket", "unlisted"]) {
+    const input = stringify(record(source));
+    writeFileSync(path, input);
+    const invalidSource = ({ path, keyword }) => path === "/evidence/0/source" && keyword === "enum";
+    assert.ok(validateCandidate("change", record(source)).diagnostics.some(invalidSource), source);
+    assert.ok(validateCatalog(root).diagnostics.some(invalidSource), source);
+    assert.throws(() => store.get("change", change.id), (error) => error.diagnostics?.some(invalidSource));
+    assert.equal(readFileSync(path, "utf8"), input);
+  }
+});
+
 test("compiles five offline root contracts and rejects unknown properties", async () => {
   const { loadSchemaBundle } = await import("dsh-semantic-core");
   const bundle = loadSchemaBundle();

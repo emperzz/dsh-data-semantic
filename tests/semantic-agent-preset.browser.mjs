@@ -67,13 +67,13 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(context, /当前语义实例。SQLite 未配置.*字段=1/u);
   const identity = JSON.stringify(first.system);
   for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答和只读任务不写入',
-    'create_goal', '简单单项维护不主动建目标', '自动续轮不继承',
+    'create_goal', '简单单项维护不主动建目标', '自动续轮不继承', '全库', '按需加载',
     '范围外不预检、不提交', '提交前用真实结构和必要查询核实', '复用同范围仍有效的证据',
     '值匹配不能证明实体同一或加工血缘', '无库可依据适用的文档、业务规则或用户确认']) {
     assert.ok(identity.includes(term), term);
   }
-  for (const term of ['asset-maintenance', 'office-xlsx']) assert.ok(context.includes(term), term);
-  assert.doesNotMatch(context, /在预检前判断是否值得改|从来源到行粒度/u);
+  for (const term of ['asset-maintenance', 'office-xlsx', 'semantic-semantic-build']) assert.ok(context.includes(term), term);
+  assert.doesNotMatch(context, /在预检前判断是否值得改|从来源到行粒度|先确定交付范围/u);
   const developer = ['LOCAL_DEVELOPER_INSTRUCTION_AGENTS.md', 'LOCAL_DEVELOPER_INSTRUCTION_CLAUDE.md',
     'UNRELATED_DEVELOPER_SKILL', 'implementation checkout', 'pnpm run dev:web', 'coding agent'];
   for (const term of developer) assert.ok(!context.includes(term), term);

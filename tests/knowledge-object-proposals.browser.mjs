@@ -25,7 +25,8 @@ test('locked DSH submits field and domain proposals in one session and reviews s
     tags: ['billing'], related_cards: [related.id], body: '## 范围\n\n订单支付后结算。',
   };
   seedDocument(catalogRoot, 'domain', related);
-  const evidence = [{ source: 'documentation', locator: 'settlement.md#范围' }];
+  const evidence = [{ source: 'documentation', locator: 'settlement.md#范围' },
+    { source: 'user', locator: '会话澄清', detail: '只适用于已支付订单' }];
   const updatedBody = card.body + '\n\n结算由账务团队确认。';
   const proposedUpdate = { operation: 'update', domain_id: card.id, proposal: { body: updatedBody }, evidence };
   const model = await proposalModel(t, {
@@ -89,9 +90,11 @@ test('locked DSH submits field and domain proposals in one session and reviews s
     await send('create-domain');
     await openProposal(card.id);
     await detail.getByText('settlement.md#范围', { exact: true }).waitFor();
+    await detail.getByText('user', { exact: true }).waitFor();
     await approve('批准创建');
     await detail.getByText('已批准', { exact: true }).waitFor();
     assert.deepEqual(store.get('domain', card.id), card);
+    assert.deepEqual(store.listWorkbenchChanges().find((record) => record.document.id === card.id).evidence, evidence);
 
     await send('update-domain');
     await openProposal(card.id);
@@ -109,9 +112,12 @@ test('locked DSH submits field and domain proposals in one session and reviews s
     await domainTab.click();
     await page.getByRole('table', { name: '领域卡列表' }).getByRole('button', { name: card.title, exact: true }).click();
     const inspector = page.getByRole('region', { name: '领域卡详情' });
+    await inspector.getByRole('heading', { name: card.title }).waitFor();
+    assert.equal(await inspector.getByText('负责人', { exact: true }).count(), 0);
     await inspector.getByRole('button', { name: '编辑领域卡', exact: true }).click();
     const editor = page.getByRole('region', { name: '领域卡编辑' });
     await editor.getByLabel('摘要', { exact: true }).fill('人工确认的结算摘要');
+    assert.equal(await editor.getByLabel('负责人', { exact: true }).count(), 0);
     await editor.getByRole('button', { name: '保存领域卡', exact: true }).click();
     await inspector.getByText('领域卡已保存。', { exact: true }).waitFor();
     await openProposal(card.id);

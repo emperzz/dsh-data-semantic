@@ -1069,7 +1069,7 @@ test('real DSH tools submit metric creation and update for full-page workbench r
     },
     'update-metric': {
       operation: 'update', metric_id: baseline.id, proposal: { description: 'Count all orders' },
-      rationale: 'Clarify the definition', evidence: [{ source: 'data_owner', locator: 'orders-team' }],
+      rationale: 'Clarify the definition', evidence: [{ source: 'user', locator: '本次会话用户说明' }],
     },
     'decline-metric': {
       operation: 'update', metric_id: unrelated.id, proposal: { description: 'Count all returns' },
