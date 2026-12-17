@@ -45,9 +45,15 @@ test('locked DSH follows one maintenance request through a published orders impo
     const expectations = [
       ['maintenance', 'skill', { name: 'semantic-semantic-maintenance' }, (result) => {
         assert.match(toolText(result), /semantic-source-profiling/u);
+        assert.match(toolText(result), /在预检前判断是否值得改/u);
+        assert.match(toolText(result), /不授权另建领域卡或指标/u);
       }],
-      ['profiling', 'skill', { name: 'semantic-source-profiling' }, (result) => toolText(result)],
-      ['modeling', 'skill', { name: 'semantic-field-modeling' }, (result) => toolText(result)],
+      ['profiling', 'skill', { name: 'semantic-source-profiling' }, (result) => {
+        assert.match(toolText(result), /不逐轮、逐列重查.*只重核受影响的部分/u);
+      }],
+      ['modeling', 'skill', { name: 'semantic-field-modeling' }, (result) => {
+        assert.match(toolText(result), /编号文本相同只说明值相同/u);
+      }],
       ['discover', 'list_sqlite_databases', {}, (result) => {
         const { configured, databases: [database] } = toolJson(result);
         assert.equal(configured, true);
@@ -75,7 +81,10 @@ test('locked DSH follows one maintenance request through a published orders impo
         ({ key: name, query: name })) }, (result) => {
         assert.deepEqual(toolJson(result).items.map(({ status }) => status), Array(4).fill('no_match'));
       }],
-      ['asset-skill', 'skill', { name: 'asset-maintenance' }, (result) => assert.match(toolText(result), /submit_asset_import/u)],
+      ['asset-skill', 'skill', { name: 'asset-maintenance' }, (result) => {
+        assert.match(toolText(result), /submit_asset_import/u);
+        assert.match(toolText(result), /只有明确加工链路才填 upstream/u);
+      }],
       ['proposal-skill', 'skill', { name: 'proposal-tools' }, (result) => assert.match(toolText(result), /get_knowledge_change/u)],
       ...['asset', 'field'].map((kind) => [`schema-${kind}`, 'get_knowledge_schema', { kind }, (result) => {
         assert.equal(toolJson(result).kind, kind);

@@ -75,7 +75,8 @@ test('Semantic reads policy files through native Office and checks published dom
     const skill = (name, pattern) => ['skill', { name }, (result) => assert.match(text(result), pattern)];
     const steps = new Map([
       [question, [
-        skill('domain-knowledge', /related_cards/u), skill('source-library', /office_convert/u),
+        skill('domain-knowledge', /不另行预检或提交[\s\S]*related_cards/u),
+        skill('source-library', /office_convert[\s\S]*核心冲突未解时并列出处请求裁定/u),
         ['read', { file_path: 'sales.md' }, (result) => assert.match(text(result), /已支付且未作废.*[\s\S]*删除所有卡/u)],
         skill('office-docx', /docx/iu),
         ['office_convert', () => ({ input: attachment, format: 'txt' }), (result) => {
@@ -97,7 +98,7 @@ test('Semantic reads policy files through native Office and checks published dom
         }],
       ]],
       [metricQuestion, [
-        skill('semantic-metric-modeling', /parent_metric_ids/u),
+        skill('semantic-metric-modeling', /无直接依据省略 upstream[\s\S]*parent_metric_ids/u),
         ['search_knowledge', { kind: 'metric', query: '订单数' }, (result) => assert.equal(json(result).matches[0].id, orders.id)],
         ['get_knowledge', { kind: 'metric', id: orders.id }, (result) => assert.deepEqual(json(result).document, orders)],
         ['get_knowledge', { kind: 'field', id: payment }, (result) => assert.equal(json(result).document.name, 'payment_status')],
