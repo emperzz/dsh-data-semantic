@@ -60,7 +60,7 @@ export function sqliteTools(sources: SQLiteSources, { tableFilter = false } = {}
         return { configured: source !== null, databases, ...(warning && { warning }) };
       }),
     sqliteTool('get_sqlite_schema', '读取 SQLite 结构',
-      (tableFilter ? 'For a named table or view, pass database_id and table. Omit table only for discovery. ' : '') +
+      (tableFilter ? 'Pass table for one table or view. Omit it to discover or inspect the whole database in one call. ' : '') +
         'Read ordinary tables and views, declared column names and types, primary key positions, and foreign key mappings for one configured SQLite database.',
       { database_id, ...(tableFilter && { table }) },
       ({ database_id, table }, signal) => sources.metadata(database_id, signal, table)),

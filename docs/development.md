@@ -72,3 +72,4 @@
 
 - 需要空实例、模型调用或合成数据时，可复用[临时宿主](../tests/support/dev-host.mjs)、[合成提案模型](../tests/support/proposal-model.mjs)、[订单样例](../tests/support/orders-fixture.mjs)、[SQLite 样例](../tests/support/sqlite-fixture.mjs)和 [BIRD 样例](../tests/support/bird-evaluation-fixture.mjs)。
 - 追溯跨阶段决定时，查[知识契约兼容审查](legacy-contract-compat-review.md)、[工作台迁移路线](workbench-visual-roadmap.md)或 [BIRD 开发交接](bird-web-evaluation-roadmap.md)。对应阶段的设计和验收证据保留在[归档](../openspec/changes/archive/)。
+- 评估 Semantic 自主维护时，查[第二阶段知识工具与数据理解](semantic-stage-two-acceptance.md)和[第三阶段全库自主构建](semantic-stage-three-acceptance.md)的同题对照、实际变更与未通过案例。
