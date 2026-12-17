@@ -52,6 +52,8 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.ok(semantic);
   await composer.fill('/asset-maintenance');
   await page.getByRole('option', { name: /asset-maintenance/u }).waitFor();
+  await composer.fill('/goal');
+  await page.getByRole('option', { name: /goal/iu }).waitFor();
   async function send(text, index) {
     await composer.fill(text);
     await composer.press('Enter');
@@ -65,6 +67,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(context, /当前语义实例。SQLite 未配置.*字段=1/u);
   const identity = JSON.stringify(first.system);
   for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答和只读任务不写入',
+    'create_goal', '简单单项维护不主动建目标', '自动续轮不继承',
     '范围外不预检、不提交', '提交前用真实结构和必要查询核实', '复用同范围仍有效的证据',
     '值匹配不能证明实体同一或加工血缘', '无库可依据适用的文档、业务规则或用户确认']) {
     assert.ok(identity.includes(term), term);
@@ -76,11 +79,11 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   for (const term of developer) assert.ok(!context.includes(term), term);
   const names = (request) => request.tools.map(({ name }) => name).sort();
   assert.deepEqual(names(first), [
-    'ask_user_question', 'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema',
+    'ask_user_question', 'create_goal', 'get_goal', 'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema',
     'glob', 'grep', 'list_pending_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite', 'read',
     'read_image', 'resolve_knowledge_fields', 'search_knowledge', 'skill', 'submit_asset_creation',
     'submit_asset_import', 'submit_asset_update', 'submit_domain_proposal', 'submit_field_proposal',
-    'submit_metric_proposal', 'submit_proposal_batch', 'validate_knowledge_candidate', 'withdraw_asset_update',
+    'submit_metric_proposal', 'submit_proposal_batch', 'update_goal', 'validate_knowledge_candidate', 'withdraw_asset_update',
     'working_directory',
   ]);
   assert.match(JSON.stringify(model.results.at(-1)?.content), /order_key/u);
@@ -119,7 +122,9 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.ok(!standardContext.includes('查找材料限当前工作区'));
   assert.ok(!standardContext.includes('当前语义实例'));
   for (const term of [...developer, 'asset-maintenance']) assert.ok(standardContext.includes(term), term);
-  for (const name of ['write', 'edit', 'get_knowledge', 'skill']) assert.ok(names(last).includes(name), name);
+  for (const name of ['write', 'edit', 'get_knowledge', 'skill', 'get_goal', 'create_goal', 'update_goal']) {
+    assert.ok(names(last).includes(name), name);
+  }
   await composer.fill('未发送的 Standard 草稿');
   await page.locator('#sw-conversation input[type=file]').setInputFiles({ name: 'draft.png', mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2wAAAAASUVORK5CYII=', 'base64') });

@@ -20,6 +20,11 @@ const read = (file_path) => ['read', { file_path }];
 const office = ['skill', { name: 'office-docx' }];
 const convert = (input) => ['office_convert', { input, format: 'txt' }];
 
+function uploadedFile(blocks) {
+  const handle = blocks.map(({ text }) => text).join('\n');
+  return JSON.parse(/verbatim read-only copy saved at (".+?")\. Read/u.exec(handle)[1]);
+}
+
 async function sessionLog(home, session) {
   const root = join(home, 'sessions');
   const logs = (await readdir(root, { recursive: true })).filter((path) =>
@@ -52,11 +57,13 @@ async function setup(t) {
   let turn = 0, script, index, results;
   const model = await proposalModel(t, (blocks, body) => {
     const last = body.messages.flatMap(({ content }) => content).findLast(({ type }) => type === 'tool_result');
-    if (index > 0) {
+    if (index > results.length) {
       assert.equal(last?.tool_use_id, 'semantic-source-' + turn + '-' + index);
       results.push(last);
     }
-    const step = script[index];
+    const step = script.shift();
+    // A null step ends the model turn. Only the host can start the next round.
+    if (step === null) return { answer: 'Continuing source check ' + turn };
     const call = typeof step === 'function' ? step(last, blocks) : step;
     if (!call) return { answer: 'Finished source check ' + turn };
     return { key: 'source-' + turn + '-' + (++index), tool: call[0], args: call[1] };
@@ -83,7 +90,7 @@ async function setup(t) {
   }
   async function send(prompt, steps, interact) {
     turn++;
-    script = steps;
+    script = [...steps];
     index = 0;
     results = [];
     await composer.fill(prompt);
@@ -249,11 +256,7 @@ test('Semantic grants one approved read and keeps upload and conversion access l
     await page.getByRole('group', { name: 'Pending attachments' }).waitFor();
     let attachment, converted;
     const upload = await send('读取上传的订单文档', [
-      (_, blocks) => {
-        const handle = blocks.map(({ text }) => text).join('\n');
-        attachment = JSON.parse(/verbatim read-only copy saved at (".+?")\. Read/u.exec(handle)[1]);
-        return office;
-      },
+      (_, blocks) => { attachment = uploadedFile(blocks); return office; },
       () => convert(attachment),
       (last) => { converted = outputFile(last); return converted ? read(converted) : undefined; },
       () => read(join(dirname(attachment), 'sibling.docx')),
@@ -292,6 +295,53 @@ test('Semantic grants one approved read and keeps upload and conversion access l
     assert.ok(log.includes(paragraph));
     const otherLog = await sessionLog(home, second);
     assert.ok(!otherLog.includes(paragraph) && !otherLog.includes('APPROVED_DOCUMENT'));
+    assert.deepEqual(store.list('change'), []);
+  });
+
+test('Semantic goal rounds keep the session but drop user file grants, artifacts and sent references',
+  { timeout: 180_000 }, async (t) => {
+    const { home, workspace, parent, store, page, button, current, requests, semantic, send, host } = await setup(t);
+    const id = await semantic();
+    const external = join(parent, 'approved.md').replaceAll('\\', '/');
+    await writeFile(external, 'EXTERNAL_POLICY');
+    await writeFile(join(workspace, 'scope.md'), 'LOCAL_SCOPE\n'.repeat(251));
+    await page.locator('#sw-conversation input[type=file]').setInputFiles(docx);
+    await page.getByRole('group', { name: 'Pending attachments' }).waitFor();
+    const objective = '分轮核对「' + external + '」、工作区 scope.md 和订单资产';
+    let attachment, converted, matches;
+    const results = await send(objective + '\n知识对象 asset: sales.orders', [
+      (_, blocks) => { attachment = uploadedFile(blocks); return office; },
+      () => convert(attachment),
+      (last) => { converted = outputFile(last); return read(converted); },
+      ['grep', { path: 'scope.md', pattern: 'LOCAL_SCOPE' }],
+      (last) => { matches = spillFile(last); return read(matches); },
+      read(external), ['create_goal', { objective, max_goal_rounds: 2 }], null,
+      () => convert(attachment), () => read(converted), () => read(matches), read(external), read('scope.md'), null,
+      ['get_knowledge', { kind: 'asset', id: 'sales.orders' }], ['get_goal', {}],
+      (last) => {
+        const { goal } = JSON.parse(resultText(last));
+        return ['update_goal', { goal_id: goal.id, revision: goal.revision, action: 'complete' }];
+      },
+    ], () => button('Allow once').click());
+    const [, , body, , spill, granted, created, oldUpload, oldBody, oldSpill, oldFile, local, asset, progress, done] = results;
+    successful(body, /exclude test channels/u);
+    successful(spill, /LOCAL_SCOPE/u);
+    successful(granted, /EXTERNAL_POLICY/u);
+    successful(created, /"phase":"active"/u);
+    [oldUpload, oldBody, oldSpill, oldFile].forEach(denied);
+    successful(local, /LOCAL_SCOPE/u);
+    successful(asset, /sales\.orders/u);
+    successful(progress, /"roundsStarted":2/u);
+    successful(done, /"phase":"complete"/u);
+    assert.ok(requests.some((request) => request.includes('引用（请核实）=asset:sales.orders')));
+    const continuation = requests.find((request) => request.includes('<goal_round>'));
+    assert.match(continuation.split('当前语义实例。').at(-1), /引用（请核实）=无/u);
+    assert.equal(await current(), id);
+    await host.stop();
+    const events = (await sessionLog(home, id)).trim().split('\n').map((line) => JSON.parse(line));
+    const rounds = events.filter(({ type, data }) => type === 'user/message' && data.source.kind === 'goal');
+    assert.deepEqual(rounds.map(({ data }) => data.source.round), [1, 2]);
+    assert.deepEqual(events.filter(({ type }) => type === 'approval/decided').map(({ data }) => data.outcome), ['allowed-once']);
     assert.deepEqual(store.list('change'), []);
   });
 
