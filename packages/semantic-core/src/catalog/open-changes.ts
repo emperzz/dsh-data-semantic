@@ -35,13 +35,20 @@ export function openChangePage(records: ChangeRecord[], query: OpenChangeQuery, 
     const matched_documents = changeTargets(record).filter(({ type, id }) =>
       (kind === undefined || kind === type) && (documentId === undefined || documentId === id));
     return matched_documents.length ? [{ record, matched_documents }] : [];
-  }).sort(({ record: left }, { record: right }) => Date.parse(right.created_at) - Date.parse(left.created_at) ||
+  });
+  return changePage(rows, [status, kind, documentId], limit, cursor);
+}
+
+export function changePage<T extends { record: ChangeRecord }>(
+  rows: T[], scope: (string | undefined)[], limit: number, cursor?: string,
+) {
+  rows.sort(({ record: left }, { record: right }) => Date.parse(right.created_at) - Date.parse(left.created_at) ||
     (left.id < right.id ? -1 : Number(left.id > right.id)));
 
   const total = rows.length;
   const offset = typeof cursor === "string" ? Number(cursor.split(".", 1)[0]) : 0;
   // Bind the position to this filtered view, without retaining state between calls.
-  const digest = createHash("sha256").update(JSON.stringify([status, kind, documentId]));
+  const digest = createHash("sha256").update(JSON.stringify(scope));
   if (cursor !== undefined || total > limit) {
     for (const { record } of rows) digest.update(JSON.stringify(record));
   }
@@ -50,9 +57,9 @@ export function openChangePage(records: ChangeRecord[], query: OpenChangeQuery, 
     throw new RangeError("Invalid or stale cursor. Restart from the first page without cursor.");
   }
 
-  const changes = rows.slice(offset, offset + limit).map(({ record, matched_documents }) => {
+  const changes = rows.slice(offset, offset + limit).map(({ record, ...summary }) => {
     const { id, document, operation, status, created_at, rationale, workflow, dsh_session_id } = record;
-    return { id, document, operation, status, created_at, matched_documents,
+    return { id, document, operation, status, created_at, ...summary,
       ...(rationale ? { rationale: rationale.slice(0, 240) } : {}),
       ...(workflow ? { workflow } : {}), ...(dsh_session_id ? { dsh_session_id } : {}) };
   });

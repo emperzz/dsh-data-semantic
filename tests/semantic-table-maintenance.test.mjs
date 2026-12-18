@@ -71,6 +71,45 @@ async function queryFixture(t) {
 
 const queryLog = query_ref => ({ source: 'query_log', query_ref, detail: '仅当前快照' });
 
+test('a new session traces field history through an approved import to its original query evidence', async t => {
+  const { store, root, query, run, order, wrongBinding } = await queryFixture(t);
+  const field = { ...entries[0].field, name: 'shipment_id' };
+  const asset = { ...wrongBinding, columns: [
+    { name: field.name, data_type: 'TEXT', field_id: field.id }, wrongBinding.columns[0],
+  ] };
+  const evidence = [queryLog(await query('SELECT COUNT(*) FROM shipments')),
+    queryLog(await query('SELECT COUNT(DISTINCT shipment_id) FROM shipments'))];
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const pack = await run('submit_asset_import', { asset, fields: [field], metrics: [], rationale: '核对发货单号', evidence });
+  assert.equal(pack.status, 'automatic-applied');
+  const next = store.submitKnowledgeProposal({ kind: 'field', documentId: field.id, operation: 'update',
+    proposal: { description: '发货单号' }, rationale: '补充说明', proposer: 'assistant', dshSessionId: 'other' });
+
+  const read = toolsFor(new KnowledgeStore(root));
+  const history = args => read('list_knowledge_history', { kind: 'field', document_id: field.id, ...args });
+  assert.equal((await history({ document_id: order })).total, 0);
+  const first = await history({ limit: 1 });
+  assert.equal(first.total, 2);
+  assert.equal(first.changes[0].id, next.id);
+  assert.equal(first.changes[0].status, 'pending');
+  const page = await history({ cursor: first.next_cursor });
+  assert.equal(page.truncated, false);
+  const [row] = page.changes;
+  assert.equal(row.id, pack.id);
+  assert.equal(row.status, 'applied');
+  assert.deepEqual(row.document, { type: 'asset', id: asset.id });
+  assert.deepEqual(row.evidence_sources, ['query_log']);
+  assert.equal(row.dsh_session_id, 'query-session');
+  assert.ok(!('apply' in row || 'evidence' in row));
+  const { change } = await read('get_knowledge_change', { id: row.id });
+  assert.deepEqual(change.evidence.map(({ locator, ...item }) => item), evidence);
+  assert.match(change.evidence[0].locator, /COUNT\(\*\)=2/u);
+  assert.deepEqual(store.get('field', field.id), field);
+  store.reviewKnowledgeProposal('field', next.id, { by: 'owner' }, 'rejected');
+  await assert.rejects(history({ cursor: first.next_cursor }), /stale cursor/u);
+  await assert.rejects(history({ document_id: ' ' }), /id/u);
+});
+
 test('query evidence binds real counts but never promotes short details, literals, aliases or truncated rows', async t => {
   const { query, update, store, host, path, root } = await queryFixture(t);
   const setup = new DatabaseSync(path);
@@ -383,6 +422,7 @@ test('all dependencies published, create once and inspect pending by target, rej
   writeFileSync(file, 'invalid: [');
   await assert.rejects(detail(), /YAML/u);
   await assert.rejects(list(), /YAML/u);
+  await assert.rejects(run('list_knowledge_history', { kind: 'asset', document_id: asset_id }), /YAML/u);
   await assert.rejects(get(), /YAML/u);
   renameSync(join(root, 'changes'), join(root, 'saved'));
   writeFileSync(join(root, 'changes'), 'broken directory');

@@ -171,6 +171,10 @@ export class KnowledgeStore {
     return this.#queries.getKnowledgeSchema(kind, query);
   }
 
+  listKnowledgeHistory(kind: ChangeDocumentType, documentId: string, limit?: number, cursor?: string) {
+    return this.#queries.listKnowledgeHistory(kind, documentId, limit, cursor);
+  }
+
   listPendingChanges(options?: OpenChangeQuery) {
     return this.#queries.listPendingChanges(options);
   }

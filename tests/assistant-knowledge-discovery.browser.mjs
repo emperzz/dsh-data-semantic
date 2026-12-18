@@ -41,6 +41,7 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     'read-interrupted': ['get_knowledge', { kind: 'asset', id: candidate.id }],
     'read-batch': ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id] }],
     'find-settled': ['list_pending_changes', { ...pending, status: 'open' }],
+    'read-history': ['list_knowledge_history', pending],
     'read-settled': ['get_knowledge', { kind: 'asset', id: candidate.id }],
   };
   const args = Object.fromEntries(Object.entries(calls).map(([key, [, value]]) => [key, value]));
@@ -164,6 +165,8 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     await detail.getByText('已批准', { exact: true }).waitFor();
     assert.deepEqual(store.getAssetCreation(found.id), { ...detailReceipt.change, status: 'applied' });
     assert.equal(json(await send('find-settled', /共 0 条/u)).total, 0);
+    const history = json(await send('read-history', /复用已登记订单编号/u));
+    assert.deepEqual(history.changes.map(item => [item.id, item.status, item.dsh_session_id]), [[change.id, 'applied', session]]);
     assert.deepEqual(json(await send('read-settled', /physical_order_key/u)), { kind: 'asset', id: candidate.id, document: candidate });
     assert.equal(await readSession(), nextSession);
     assert.deepEqual(model.errors, []);

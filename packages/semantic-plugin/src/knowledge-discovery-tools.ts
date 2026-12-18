@@ -9,6 +9,7 @@ const requiredKind = { ...kind, required: true } as const;
 const query = { type: 'string', required: true, description: 'ID, name, alias, keyword or registered physical column.' } as const;
 const id = { type: 'string', description: 'Stable ID returned by a knowledge query.' } as const;
 const limit = { type: 'integer', description: 'Maximum results from 1 to 50. Defaults to 20.' } as const;
+const cursor = { type: 'string', description: 'Opaque next_cursor from the previous page.' } as const;
 const object = { type: 'object', additionalProperties: true } as const;
 const definition = { ...object, description: 'For create, omit id to allocate one. Use a string array for aliases.' } as const;
 const settlement = ' Check applying_changes by ID with get_knowledge_change. Do not resubmit.';
@@ -138,11 +139,17 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       } } } },
       ({ queries }) => store.resolveKnowledgeFields(queries),
       ({ items }) => items.map(({ key, status }) => `${key} · ${fieldStatus[status]}`).join('\n'), { search: true, compact: true }),
+    readTool('list_knowledge_history', '查询知识对象变更历史',
+      'Trace one object across sessions, newest first. Pass next_cursor as cursor while truncated. Use get_knowledge_change by change ID for full evidence. Evidence belongs to the whole change, including joint imports. Do not submit query_ref from another session.',
+      { kind: requiredKind, document_id: { ...id, required: true }, limit, cursor },
+      ({ kind, document_id, limit, cursor }) => store.listKnowledgeHistory(kind, document_id, limit, cursor),
+      ({ changes, total, truncated }) => `变更历史，本页 ${changes.length} 条，共 ${total} 条。` +
+        (truncated ? '还有后页，请用 next_cursor 继续查询。' : ''), { search: true, compact: true }),
     readTool('list_pending_changes', '查询待审与待结算变更',
       'Before maintenance use status=open to find pending and applying changes, even when a document is missing or already on disk. Includes package members, lineage participants and both rename IDs. Inspect matched_documents and use get_knowledge_change by change ID. While truncated, pass next_cursor as cursor with the same filters or narrow the query. Restart without cursor if stale.',
       { kind, document_id: { type: 'string', description: 'Target or member knowledge object ID.' },
         status: { type: 'string', enum: ['pending', 'applying', 'open'], description: 'Defaults to pending only. Applying is unsettled, open includes both.' },
-        limit, cursor: { type: 'string', description: 'Opaque next_cursor from the previous page.' } },
+        limit, cursor },
       ({ kind, document_id, status, limit, cursor }) => store.listPendingChanges({ kind, documentId: document_id, status, limit, cursor }),
       ({ changes, total, truncated }, { status }) =>
         (status === 'open' ? '待审与待结算变更' : status === 'applying' ? '待结算变更' : '仅查待审变更') +

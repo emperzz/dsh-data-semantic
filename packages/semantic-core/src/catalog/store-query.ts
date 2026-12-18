@@ -23,7 +23,7 @@ import { collectMetricFieldReferences, type MetricDocument } from "../metrics/me
 import { readKnowledgeContract, type ContractQuery } from "../validation/knowledge-contract.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { createKnowledgeSearch, discoveryLimit, normalizeKnowledgeQuery, type FieldQuery, type KnowledgeMatch } from "./knowledge-discovery.ts";
-import { changeTargets, openChangePage, type OpenChangeQuery } from "./open-changes.ts";
+import { changePage, changeTargets, openChangePage, type OpenChangeQuery } from "./open-changes.ts";
 import { changeCandidate } from "./proposal-comparison.ts";
 import { verifyPublications, type SubmissionCheck } from "./publication-verification.ts";
 import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
@@ -280,6 +280,15 @@ export class KnowledgeQueryStore {
 
   getKnowledgeSchema(kind: ChangeDocumentType, query?: ContractQuery) {
     return readKnowledgeContract(kind, this.#core.bundle, query);
+  }
+
+  listKnowledgeHistory(kind: ChangeDocumentType, documentId: string, limit = 20, cursor?: string) {
+    requireKnowledgeId(documentId);
+    boundedLimit(limit, discoveryLimit.search);
+    const rows = this.listDocumentHistory(kind, documentId).map(record => ({
+      record, evidence_sources: [...new Set(record.evidence?.map(item => item.source))],
+    }));
+    return changePage(rows, ["history", kind, documentId], limit, cursor);
   }
 
   listPendingChanges(query: OpenChangeQuery = {}) {

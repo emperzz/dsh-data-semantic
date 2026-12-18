@@ -80,7 +80,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const names = (request) => request.tools.map(({ name }) => name).sort();
   assert.deepEqual(names(first), [
     'ask_user_question', 'create_goal', 'get_goal', 'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema',
-    'glob', 'grep', 'list_pending_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite', 'read',
+    'glob', 'grep', 'list_knowledge_history', 'list_pending_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite', 'read',
     'read_image', 'resolve_knowledge_fields', 'search_knowledge', 'skill', 'submit_asset_creation',
     'submit_asset_import', 'submit_asset_update', 'submit_domain_proposal', 'submit_field_proposal',
     'submit_metric_proposal', 'submit_proposal_batch', 'update_goal', 'validate_knowledge_candidate', 'withdraw_asset_update',
