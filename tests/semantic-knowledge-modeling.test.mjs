@@ -3,11 +3,72 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { validateCandidate, validateCatalog } from 'dsh-semantic-core';
 import { knowledgeDiscoveryTools } from '../packages/semantic-plugin/src/knowledge-discovery-tools.ts';
+import { knowledgeProposalTool } from '../packages/semantic-plugin/src/knowledge-proposal-tool.ts';
 import { metricProposalTool } from '../packages/semantic-plugin/src/metric-proposal-tool.ts';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { atomic, condition, derived, group, id, ratio } from './support/metric-discovery.mjs';
 import { seedDocument } from './support/seed-document.mjs';
+
+test('field tools preserve code text and normalize safe integers on create and list-only updates', async t => {
+  const { home } = await hostFixture(t);
+  const { store, root } = ordersFixture(home);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const preflight = knowledgeDiscoveryTools(store).find(tool => tool.name === 'validate_knowledge_candidate');
+  const submit = knowledgeProposalTool(store, 'field');
+  const context = { agent: { session: { id: 'codes' } }, signal: new AbortController().signal };
+  const check = args => preflight.execute({ kind: 'field', include_candidate: true, ...args }, context);
+  const evidence = [{ source: 'user', detail: '01 和 1 是两个编码' }];
+  const send = args => submit.execute({ ...args, rationale: '按完整码表登记', evidence }, context);
+  const field = { name: 'district_code', semantic_type: 'enum', aliases: { item: '001' },
+    enum_values: [{ value: '00' }, { value: '08' }, { value: 31, label: '特殊学校' }, { value: '9007199254740993' }] };
+  const original = structuredClone(field);
+  const created = await check({ operation: 'create', field });
+  assert.ok(created.ok, JSON.stringify(created.diagnostics));
+  const { id } = created.document;
+  assert.deepEqual(created.candidate.enum_values, [
+    { value: '00' }, { value: '08' }, { value: '31', label: '特殊学校' }, { value: '9007199254740993' },
+  ]);
+  assert.deepEqual(created.candidate.aliases, ['001']);
+  assert.equal(validateCandidate('field', { ...created.candidate, enum_values: field.enum_values }).ok, false);
+  const receipt = await send({ operation: 'create', field: { ...field, id } });
+  assert.equal(receipt.verification.verified, true);
+  assert.deepEqual(store.get('field', id), created.candidate);
+  assert.deepEqual(store.get('change', receipt.id).evidence, evidence);
+  assert.deepEqual(field, original);
+
+  const update = proposal => ({ operation: 'update', field_id: id, proposal });
+  const edit = update({ enum_values: [{ value: 0 }, { value: 1 }, { value: '01' }] });
+  const revised = await check(edit);
+  assert.deepEqual(revised.candidate.enum_values, [{ value: '0' }, { value: '1' }, { value: '01' }]);
+  const changed = await send(edit);
+  assert.deepEqual(store.get('change', changed.id).proposal, { enum_values: revised.candidate.enum_values });
+  assert.deepEqual(store.get('field', id), revised.candidate);
+  await send(update({ semantic_type: 'dimension', enum_values: null }));
+  assert.equal('enum_values' in store.get('field', id), false);
+  assert.ok(validateCatalog(root).ok);
+});
+
+test('invalid and duplicate field codes keep their diagnostic paths and cannot be proposed', async t => {
+  const { home } = await hostFixture(t);
+  const { store } = ordersFixture(home);
+  const preflight = knowledgeDiscoveryTools(store).find(tool => tool.name === 'validate_knowledge_candidate');
+  const submit = knowledgeProposalTool(store, 'field');
+  const context = { agent: { session: { id: 'codes' } }, signal: new AbortController().signal };
+  const field = enum_values => ({ name: 'status_code', semantic_type: 'enum', enum_values });
+  const invalid = field([true, null, 1.5, 9007199254740992].map(value => ({ value })).concat({ value: 0, label: 1 }));
+  const result = await preflight.execute({ kind: 'field', operation: 'create', field: invalid }, context);
+  assert.deepEqual(result.diagnostics.map(item => item.path), [
+    '/enum_values/0/value', '/enum_values/1/value', '/enum_values/2/value', '/enum_values/3/value', '/enum_values/4/label',
+  ]);
+  const duplicate = field([{ value: 1 }, { value: '1' }]);
+  const repeated = await preflight.execute({ kind: 'field', operation: 'create', field: duplicate }, context);
+  assert.ok(repeated.diagnostics.some(d => d.code === 'FIELD_ENUM_DUPLICATE_VALUE' && d.path === '/enum_values/1/value'));
+  for (const input of [invalid, duplicate]) {
+    await assert.rejects(submit.execute({ operation: 'create', field: input, rationale: '编码校验' }, context), /enum_values/u);
+  }
+  assert.deepEqual(store.list('change'), []);
+});
 
 test('metric creation keeps the preflight scope, distinguishes detail counts and checks ratio inputs', async (t) => {
   const { home } = await hostFixture(t);

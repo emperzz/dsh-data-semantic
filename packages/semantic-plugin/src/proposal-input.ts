@@ -1,5 +1,39 @@
+import type { JsonSchemaNode, ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { generateUlid } from 'dsh-semantic-core';
 import { isPlainObject, type JsonObject } from '../../semantic-core/src/document.ts';
+
+const enumValues: JsonSchemaNode = {
+  type: 'array', items: {
+    type: 'object', additionalProperties: false, required: ['value'],
+    properties: {
+      value: { type: 'string', description: 'Exact code as text, including leading zeros.' },
+      label: { type: 'string' },
+    },
+  },
+};
+
+// Advertise the canonical spelling without making defineTool reject a whole batch
+// before the field validator can diagnose each member or normalize integer codes.
+export function withFieldEnumSchema(tool: ToolDefinition): ToolDefinition {
+  const properties = structuredClone(tool.parameters.properties) as Record<string, JsonSchemaNode>;
+  const { field, proposal, fields, entries } = properties;
+  const patch: JsonSchemaNode = { oneOf: [enumValues, { type: 'null' }] };
+  if (field) (field.properties ??= {}).enum_values = enumValues;
+  if (proposal) (proposal.properties ??= {}).enum_values = patch;
+  if (fields?.items) (fields.items.properties ??= {}).enum_values = enumValues;
+  if (entries?.items?.properties) {
+    entries.items.properties.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
+    entries.items.properties.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch } };
+  }
+  return { ...tool, parameters: { ...tool.parameters, properties } };
+}
+
+export function normalizeFieldCodes(document: JsonObject): JsonObject {
+  const values = document.enum_values;
+  if (!Array.isArray(values)) return document;
+  return { ...document, enum_values: values.map(item =>
+    isPlainObject(item) && Number.isSafeInteger(item.value) ? { ...item, value: String(item.value) } : item) };
+}
 
 const aliases = {
   description: 'Use an array of strings, even for one alias.',
@@ -25,7 +59,7 @@ export const importMetrics = { type: 'array', items: importMember,
   description: 'Complete new metrics with explicit IDs. Use [] for a field-only import.' } as const;
 
 export function importCandidate(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[]) {
-  return { asset, fields: fields.map(normalizeAliases), metrics: metrics.map(normalizeAliases) };
+  return { asset, fields: fields.map(field => normalizeFieldCodes(normalizeAliases(field))), metrics: metrics.map(normalizeAliases) };
 }
 
 // Expand only typed binding slots, leaving descriptions and filter literals untouched.
@@ -88,7 +122,11 @@ export function newDefinition(document: JsonObject): JsonObject {
 // Formal batches must reuse explicit IDs so replay cannot mint a different request.
 export function prepareEntry(entry: JsonObject, prepare: (document: JsonObject) => JsonObject): JsonObject {
   const { operation, kind } = entry;
+  if (kind === 'field' && operation === 'update' && isPlainObject(entry.proposal)) {
+    return { ...entry, proposal: normalizeFieldCodes(entry.proposal) };
+  }
   if (operation !== 'create' || (kind !== 'field' && kind !== 'domain' && kind !== 'metric')) return entry;
   const document = entry[kind];
-  return isPlainObject(document) ? { ...entry, [kind]: prepare(document) } : entry;
+  if (!isPlainObject(document)) return entry;
+  return { ...entry, [kind]: prepare(kind === 'field' ? normalizeFieldCodes(document) : document) };
 }

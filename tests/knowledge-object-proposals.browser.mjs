@@ -14,7 +14,7 @@ test('locked DSH submits field and domain proposals in one session and reviews s
   const store = new KnowledgeStore(catalogRoot);
   const field = {
     id: '01K00000000000000000000011', name: 'order_state', semantic_type: 'enum',
-    aliases: ['status_code'], enum_values: [{ value: 'P', label: 'Pending' }],
+    aliases: ['status_code'], enum_values: [{ value: '01', label: 'Pending' }, { value: 1, label: 'Paid' }],
   };
   const related = {
     id: '01K00000000000000000000012', title: '订单支付',
@@ -85,7 +85,8 @@ test('locked DSH submits field and domain proposals in one session and reviews s
     await openProposal(field.id);
     await approve('批准创建');
     await detail.getByText('已批准', { exact: true }).waitFor();
-    assert.deepEqual(store.get('field', field.id), field);
+    assert.deepEqual(store.get('field', field.id), { ...field,
+      enum_values: [{ value: '01', label: 'Pending' }, { value: '1', label: 'Paid' }] });
 
     await send('create-domain');
     await openProposal(card.id);

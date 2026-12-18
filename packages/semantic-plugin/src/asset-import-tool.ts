@@ -1,12 +1,12 @@
 import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { importCandidate, importFields, importMetrics } from './proposal-input.ts';
+import { importCandidate, importFields, importMetrics, withFieldEnumSchema } from './proposal-input.ts';
 import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
-  return defineTool({
+  return withFieldEnumSchema(defineTool({
     name: 'submit_asset_import',
     description: 'Submit one new asset with its new fields and optional new metrics. Reuse asset, fields and metrics from the successful joint preflight candidate with real IDs, never @labels. Add rationale and available evidence. References are rechecked. For all existing bindings use submit_asset_creation.',
     parameters: {
@@ -48,5 +48,5 @@ export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHo
         throw proposalToolError(error);
       }
     },
-  });
+  }));
 }

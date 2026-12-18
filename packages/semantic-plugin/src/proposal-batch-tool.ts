@@ -2,12 +2,12 @@ import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { batchTarget } from '../../semantic-core/src/catalog/store-batch.ts';
-import { normalizeAliases, prepareEntry } from './proposal-input.ts';
+import { normalizeAliases, prepareEntry, withFieldEnumSchema } from './proposal-input.ts';
 import { boundedChecks, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
-  return defineTool({
+  return withFieldEnumSchema(defineTool({
     name: 'submit_proposal_batch',
     description: 'Submit independent proposals. Check each changeId and verification. Verified automatic publications need no additional read. Retry recoverable failures with the original key and identical entries. For corrections use a new batch key and only the remaining items.',
     parameters: {
@@ -99,5 +99,5 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
         throw proposalToolError(error);
       }
     },
-  });
+  }));
 }

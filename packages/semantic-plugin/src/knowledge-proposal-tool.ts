@@ -1,7 +1,7 @@
 import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { PROPOSAL_KEYS, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
-import { createProperties, newDefinition } from './proposal-input.ts';
+import { createProperties, newDefinition, normalizeFieldCodes, withFieldEnumSchema } from './proposal-input.ts';
 import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 import { fieldVocabulary } from './field-metadata.ts';
@@ -19,7 +19,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
     properties: createProperties,
   } as const;
   const idParameter = { type: 'string', description: `For update, the existing ${label} ID.` } as const;
-  return defineTool({
+  const tool = defineTool({
     name,
     description: `Propose a ${label} creation or update for review in the Semantic Workbench.`,
     parameters: {
@@ -57,9 +57,9 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
       const target = args[documentId];
       const metadata = { kind, rationale, evidence, proposer: 'dsh-assistant', dshSessionId };
       const draft = operation === 'create' && document !== undefined && target === undefined && proposal === undefined
-        ? { ...metadata, operation: 'create' as const, document: newDefinition(document) }
+        ? { ...metadata, operation: 'create' as const, document: newDefinition(kind === 'field' ? normalizeFieldCodes(document) : document) }
         : operation === 'update' && document === undefined && typeof target === 'string' && proposal !== undefined
-          ? { ...metadata, operation: 'update' as const, documentId: target, proposal }
+          ? { ...metadata, operation: 'update' as const, documentId: target, proposal: kind === 'field' ? normalizeFieldCodes(proposal) : proposal }
           : undefined;
       if (!draft) throw new ToolArgsError([`create requires ${kind} only; update requires ${documentId} and proposal only`]);
       try {
@@ -72,4 +72,5 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
       }
     },
   });
+  return kind === 'field' ? withFieldEnumSchema(tool) : tool;
 }

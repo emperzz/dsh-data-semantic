@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
-import { preflightImport, importFields, importMetrics, newDefinition, prepareEntry } from './proposal-input.ts';
+import { preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withFieldEnumSchema } from './proposal-input.ts';
 import { boundedChecks, columnPatchParameter } from './proposal-tool-parameters.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
@@ -166,7 +166,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         path: { type: 'string', description: 'JSON Pointer to a declared property or item, e.g. /columns/0. For conditional branches read the parent, e.g. /where. Omit view.' } },
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`, { compact: true }),
-    readTool('validate_knowledge_candidate', '预检知识候选',
+    withFieldEnumSchema(readTool('validate_knowledge_candidate', '预检知识候选',
       'Read-only. Choose a single kind + operation, 1–50 independent entries (published references only), or a joint import with asset + fields + metrics. Joint preflight accepts real IDs and unique @labels for new members. Reference the same label, e.g. field id @status and column field_id @status. Use include_candidate=true and submit the returned real IDs. Single/entries: create under the kind name, omit new field, domain or metric id for document.id. Update with target ID and proposal or column_patch. Add rationale and evidence only on submission.',
       {
         kind,
@@ -204,6 +204,6 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
           item.ok ? '预检通过' : '预检有错误',
           ...item.diagnostics.map(({ code, path, message }) => [code, path, message].join(' ')),
         ].filter(Boolean).join(' · ')).join('\n');
-      }),
+      })),
   ];
 }

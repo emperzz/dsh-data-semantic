@@ -470,6 +470,31 @@ test('DSH contract views derive modeling rules, local constraints and examples f
   await assert.rejects(read('asset', { path: '/id', view: 'full' }), /path/u);
 });
 
+test('DSH advertises string field codes for single, batch and joint proposals and allows clearing a list', async t => {
+  const { tools, mount } = await setup(t);
+  await mount().await();
+  const ajv = new Ajv2020({ strict: false });
+  const params = name => tools.get(name).parameters.properties;
+  const preflight = params('validate_knowledge_candidate');
+  const single = params('submit_field_proposal');
+  const batch = params('submit_proposal_batch').entries.items.properties;
+  const items = preflight.entries.items.properties;
+  for (const input of [single.field, preflight.field, items.field, batch.field,
+    preflight.fields.items, params('submit_asset_import').fields.items]) {
+    const check = ajv.compile(input);
+    const field = { ...discoveryField, semantic_type: 'enum', enum_values: [{ value: '01' }] };
+    assert.ok(check(field));
+    assert.equal(check({ ...field, enum_values: [{ value: 1 }] }), false);
+    assert.equal(check({ ...field, enum_values: null }), false);
+  }
+  for (const input of [single.proposal, preflight.proposal, items.proposal, batch.proposal]) {
+    const check = ajv.compile(input);
+    assert.ok(check({ enum_values: null }));
+    assert.ok(check({ enum_values: [{ value: '0' }] }));
+    assert.equal(check({ enum_values: [{ value: 0 }] }), false);
+  }
+});
+
 test('DSH contract and candidate tools reuse proposal rules without writing even under automatic approval', async (t) => {
   const { catalogRoot, tools, mount } = await setup(t);
   await mount().await();

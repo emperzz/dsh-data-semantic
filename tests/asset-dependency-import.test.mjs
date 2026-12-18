@@ -67,6 +67,33 @@ function importTools(store) {
   };
 }
 
+test("joint imports preserve numeric field codes across local IDs, resubmission and approval", async t => {
+  const { store, root, request } = setup(t);
+  const { validate, submit } = importTools(store);
+  const { asset } = request();
+  asset.columns[2].field_id = "@shop";
+  const shop = { ...another, id: "@shop", name: "shop_type", semantic_type: "enum",
+    enum_values: [{ value: "08" }, { value: 31, label: "Local" }] };
+  const input = { asset, fields: [fresh, shop], metrics: [] };
+  const check = await validate({ ...input, include_candidate: true });
+  assert.ok(check.ok, JSON.stringify(check.diagnostics));
+  const field = check.candidate.fields[1];
+  assert.deepEqual(field.enum_values, [{ value: "08" }, { value: "31", label: "Local" }]);
+  const pack = { ...check.candidate, fields: [fresh, { ...shop, id: field.id }] };
+  const invalid = structuredClone(pack);
+  invalid.fields[1].enum_values[1].value = 1.5;
+  const failed = await validate(invalid);
+  assert.equal(failed.diagnostics[0].path, "/fields/1/enum_values/1/value");
+  await assert.rejects(submit(invalid), /\/fields\/1\/enum_values\/1\/value/u);
+  assert.deepEqual(store.list("change"), []);
+  const receipt = await submit(pack);
+  assert.deepEqual(store.getAssetImport(receipt.id).record.import_fields[1], field);
+  const applied = store.reviewAssetImport(receipt.id, "approve", review);
+  assert.deepEqual(applied.apply.fields_after[1], field);
+  assert.deepEqual(new KnowledgeStore(root).get("field", field.id), field);
+  assert.equal(validateCatalog(root).ok, true);
+});
+
 test("joint preflight resolves typed local IDs without rewriting literal values or submission inputs", async t => {
   const { root, store, request, metric } = setup(t);
   const { validate, submit } = importTools(store);

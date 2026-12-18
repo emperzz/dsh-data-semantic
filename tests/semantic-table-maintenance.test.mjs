@@ -458,6 +458,34 @@ test('open changes page filtered records once, with stable ties, explicit totals
   assert.deepEqual((await list({ status: 'applying' })).changes.map(({ id }) => id), [last.id]);
 });
 
+test('batch field codes normalize before replay without losing a sibling failure or a leading zero', async t => {
+  const { home } = await hostFixture(t);
+  const { store, payment } = ordersFixture(home);
+  const run = toolsFor(store);
+  const drafts = [
+    { key: 'flag', kind: 'field', operation: 'create', field: { id: extra[0].field_id, name: 'is_gift',
+      semantic_type: 'enum', enum_values: [{ value: 0 }, { value: 1 }] } },
+    { key: 'status', kind: 'field', operation: 'update', field_id: payment, proposal: { enum_values: [{ value: -1 }] } },
+    { key: 'invalid', kind: 'field', operation: 'create', field: { id: extra[1].field_id, name: 'invalid',
+      semantic_type: 'enum', enum_values: [{ value: false }] } },
+  ];
+  const { items } = await run('validate_knowledge_candidate', { entries: drafts, include_candidate: true });
+  assert.deepEqual(items.map(item => item.ok), [true, true, false]);
+  assert.deepEqual(items[0].candidate.enum_values, [{ value: '0' }, { value: '1' }]);
+  assert.deepEqual(items[1].candidate.enum_values, [{ value: '-1' }]);
+  const batch = { batch_key: 'flags', entries: drafts.map(draft => ({ ...draft, rationale: '采用新版码表' })) };
+  const receipt = await run('submit_proposal_batch', batch);
+  assert.deepEqual(receipt.items.map(item => item.status), ['pending', 'pending', 'failed']);
+  assert.equal(receipt.items[2].diagnostics[0].path, '/enum_values/0/value');
+  const retry = structuredClone(batch);
+  retry.entries[0].field.enum_values = items[0].candidate.enum_values;
+  retry.entries[1].proposal.enum_values = items[1].candidate.enum_values;
+  assert.deepEqual(await run('submit_proposal_batch', retry), receipt);
+  retry.entries[0].field.enum_values[1].value = '01';
+  await assert.rejects(run('submit_proposal_batch', retry), /BATCH_REQUEST_CONFLICT/u);
+  assert.equal(store.list('change').length, 2);
+});
+
 test('batch preflight allocates reusable IDs and keeps invalid members independent on replay', async t => {
   const { home } = await hostFixture(t);
   const { store, root } = ordersFixture(home);
