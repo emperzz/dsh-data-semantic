@@ -4,6 +4,8 @@ description: 解释或维护指标，核实去重键、筛选、公式和依赖�
 ---
 ## 先确认在计算什么
 
+先核实计算约定适用于哪些对象和场景。单次分析指定的公式只在该范围使用。若仅把同一比率显示成百分数，复用原口径并说明换算，不为展示另建指标。核实结果列实际存储的单位再决定绑定。
+
 只读取检索、明确引用或已读定义中出现的依赖 ID。同层同类依赖去重后用 get_knowledge 的 ids 批读，不枚举或猜测 ID。
 
 1. 维护先查 list_pending_changes（status=open，含联合包与依赖），用 get_knowledge_change 核实相关 ID，等价待审报原记录。用 search_knowledge 分别检索业务名、别名、来源资产、逻辑字段和相关规则，get_knowledge 读定义与绑定，沿来源和公式逐层读到原子。
@@ -12,7 +14,7 @@ description: 解释或维护指标，核实去重键、筛选、公式和依赖�
 
 ## 选择一种指标结构
 
-用 get_knowledge_schema 读取 metric 概要，按需传 path 查 /calculation、/where 或 /formula 的嵌套约束。用 description 交代已确认的业务范围与单位，不增造顶层键，也不能靠描述掩盖计算差异。
+用 get_knowledge_schema 读取 metric 概要，按需传 path 查 /calculation、/where 或 /formula 的嵌套约束。用 description 交代已确认的业务范围与单位，不增造顶层键。若同表多个角色共用一个 field_id，核实计算或筛选能否选中所需角色。列备注不能指定公式输入，无法区分时说明缺口，暂停相关指标。
 
 - atomic 用 calculation，核对 row、aggregate 或 window、函数和 operands，输入用 field_id。窗口核实分区、排序和方向。无 where、父级或公式。
 - derived 以 parent_metric_ids 引用同一原子根的原子或派生指标。单父必须有本层 where，多父合并继承条件。筛选用逻辑字段，核对 AND、OR、类型和字面量。例如等值条件 {"field_id":"已核实的字段ID","operator":"=","value":{"type":"text","literal":"active"}}，IN 用同类型 literals。无 calculation 或 formula。

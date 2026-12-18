@@ -8,6 +8,6 @@ description: 查证或维护业务定义、跨对象约定和例外。核对来�
 
 1. 维护先查 list_pending_changes（status=open，kind=domain），按相关 ID 用 get_knowledge_change 核实。用 search_knowledge 查术语、别名和主题，get_knowledge 读命中卡及相关 related_cards，核实适用范围和状态，弃用卡仅作历史线索。
 2. 按 source-library 核对原文或业务确认，比较版本、生效时间、地域、渠道、例外与优先级。适用范围不同时分别说明。若只差同一范围内哪条规则生效，查表和统计分布无法裁定，就此停止查库。并列出处，中立询问以哪条为准，不凭文件名或数据频率推荐一方。未决时不预检或提交该卡，也不提供虚构的卡片状态。
-3. 明确维护且有跨对象依据才推进。已覆盖复用原 ID，等价待审报原变更。确证变化修订原卡，保留仍适用的例外与关联。新主题才创建。
+3. 明确维护且有跨对象依据才推进。指出规则适用于哪些对象、会改变什么判断。单份报表的做法或多表取值相符，不能单独确立跨对象的约定。已覆盖复用原 ID，等价待审报原变更。确证变化修订原卡，保留仍适用的例外与关联。新主题才创建。
 
 按需查 domain 契约。创建传 title、最多 120 字的 summary、status（active 或 deprecated）和 Markdown 字符串 body，写清定义、范围、例外与依据。related_cards 仅用已核实的卡 ID。更新用 domain_id 和顶层 proposal，省略 id，正文或数组有变时保留其他内容。按 proposal-tools 预检、用 submit_domain_proposal 提交并核验结果。
