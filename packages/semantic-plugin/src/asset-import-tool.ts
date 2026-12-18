@@ -1,10 +1,11 @@
+import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { importCandidate, importFields, importMetrics } from './proposal-input.ts';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
-export function assetImportTool(store: KnowledgeStore) {
+export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return defineTool({
     name: 'submit_asset_import',
     description: 'Submit one new asset with its new fields and optional new metrics. Reuse asset, fields and metrics from the successful joint preflight candidate with real IDs, never @labels. Add rationale and available evidence. References are rechecked. For all existing bindings use submit_asset_creation.',
@@ -26,7 +27,7 @@ export function assetImportTool(store: KnowledgeStore) {
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: [`Asset import ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? []),
+        type: 'text', text: [`Asset import ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),
       }],
     },
@@ -37,10 +38,12 @@ export function assetImportTool(store: KnowledgeStore) {
       if (!dshSessionId) throw new Error('submit_asset_import requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
+        const resolve = await queryEvidence(queries, exec, [{ evidence }]);
+        exec.signal.throwIfAborted();
         const { record, diagnostics, warnings } = store.submitAssistantAssetImport({
           ...importCandidate(asset, fields, metrics), rationale, evidence, dshSessionId,
-        });
-        return { ...proposalReceipt(record, diagnostics, warnings), asset_id: record.document.id };
+        }, resolve);
+        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), asset_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

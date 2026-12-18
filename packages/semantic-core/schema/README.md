@@ -254,13 +254,13 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 
 ## 变更记录约束（schema-level，已实现）
 
-1. `operation` 必填。助手提案必须有 `proposal` 与 `rationale`。DSH 工具从执行上下文保存 `dsh_session_id`。普通资产创建允许省略会话标识。人工记录禁止 `proposal` 和 `dsh_session_id`。
+1. `operation` 必填。助手提案必须有 `proposal`、`rationale` 和来自工具执行上下文的 `dsh_session_id`。人工记录禁止 `proposal` 和 `dsh_session_id`。
 2. 待审提案不含 `review` 与 `apply`。已拒绝的提案保存拒绝决定，不含 `apply`。
 3. 待结算或已应用记录保留应用快照。血缘挂载按成员保存快照。批准的助手提案还必须保存 `review`。
 4. 创建提案包含完整文档，应用时省略 `apply.before`。联合建档必须标明 `workflow: asset-dependency-import`，包含新字段、指标数组和依赖证据。成员快照与发布目标只属于该工作流。
 5. 资产更新、独立指标更新和改名维护使用完整前后像。改名维护还需保存 `workflow: document-maintenance` 和原、目标文件信息。
 
-独立指标 Agent 提案必须记录 `dsh_session_id`，支持创建和更新。更新额外保存完整的 `proposal_base`，批准时 `apply.before` 与基线相同，`apply.after` 保存实际发布的完整指标。
+独立指标 Agent 提案支持创建和更新。更新额外保存完整的 `proposal_base`，批准时 `apply.before` 与基线相同，`apply.after` 保存实际发布的完整指标。
 
 独立资产更新提案使用 `proposal_base`，记录 DSH 会话和原始补丁。人工直改记录使用 `workflow: asset-edit`，以 `proposer` 记录操作者。两种更新均采用完整的前后像，保持身份及资产文件路径。
 
@@ -270,7 +270,9 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 
 领域卡及其提案、快照不再接受 `owner`，变更证据不再接受 `data_owner` 或 `ticket`。如有这类记录，请先在旧实例处理未结算操作，保留原审计记录。校验失败的目录不能直接切换到新版，可在新目录中按现行契约重新建档。使用自定义技能的实例也需检查其中的字段和来源指引。
 
-变更记录不接收旧宿主字段 `thread`、`tool_call_id`、`tool_item_index`，也不接收缺少标识的联合包、缺基线的资产更新提案和只有 ID 前像的改名。系统不自动重写历史。可按[实例与数据](../../../README.md#实例与数据)为新实例指定空目录。自动审批配置另见[工作台说明](../../../docs/workbench.md#再说明要发布什么)。
+助手变更缺少 `dsh_session_id`、`query_log` 证据缺少 `query_ref` 时，目录校验失败。不要根据旧文本猜测查询引用或补写会话。新提案的证据写法见[提案工具](../../semantic-plugin/skills/proposal-tools.md)。
+
+变更记录不接收旧宿主字段 `thread`、`tool_call_id`、`tool_item_index`，也不接收缺基线的资产更新提案和只有 ID 前像的改名。系统不自动重写历史。可按[实例与数据](../../../README.md#实例与数据)为新实例指定空目录。自动审批配置另见[工作台说明](../../../docs/workbench.md#再说明要发布什么)。
 
 ## Catalog-level 约束（由 `validate:catalog` 实现）
 

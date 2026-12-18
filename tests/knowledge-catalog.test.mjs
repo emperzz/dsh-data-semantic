@@ -39,7 +39,8 @@ const change = (index, overrides = {}) => ({
   id: id(index), document: { type: "asset", id: "orders" },
   operation: "update", status: "pending", origin: "agent", proposer: "sample",
   proposal: { display_name: "Orders" }, rationale: "Document orders", created_at: at(1),
-  ...(overrides.operation === "create" || overrides.document ? {} : { proposal_base: asset("orders"), dsh_session_id: "session" }),
+  dsh_session_id: "session",
+  ...(overrides.operation === "create" || overrides.document ? {} : { proposal_base: asset("orders") }),
   ...overrides,
 });
 function settled(index, before, after, day, operation = "update") {

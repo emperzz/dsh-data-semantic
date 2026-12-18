@@ -35,8 +35,8 @@ export class AssetImportStore {
     return this.#submitAssetImport(input);
   }
 
-  submitAssistantAssetImport(input: AssetImportInput) {
-    return this.#submitForAutomaticReview((context) => this.#submitAssetImport(input, context));
+  submitAssistantAssetImport(input: AssetImportInput, queryEvidence?: ProposalContext["queryEvidence"]) {
+    return this.#submitForAutomaticReview((context) => this.#submitAssetImport(input, { ...context, queryEvidence }));
   }
 
   validateAssetImportCandidate(input: Pick<AssetImportInput, "asset" | "fields" | "metrics">, includeCandidate = false) {

@@ -1,9 +1,10 @@
+import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
-export function assetProposalTool(store: KnowledgeStore) {
+export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return defineTool({
     name: 'submit_asset_creation',
     description: 'Submit a complete new data asset for review in the Semantic Workbench. The asset is published only after approval.',
@@ -44,7 +45,7 @@ export function assetProposalTool(store: KnowledgeStore) {
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: [`Proposal ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? []),
+        type: 'text', text: [`Proposal ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),
       }],
     },
@@ -55,8 +56,10 @@ export function assetProposalTool(store: KnowledgeStore) {
       if (!dshSessionId) throw new Error('submit_asset_creation requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const { record, diagnostics, warnings } = store.submitAssistantAssetCreation({ asset, rationale, evidence, dshSessionId });
-        return { ...proposalReceipt(record, diagnostics, warnings), asset_id: record.document.id };
+        const resolve = await queryEvidence(queries, exec, [{ evidence }]);
+        exec.signal.throwIfAborted();
+        const { record, diagnostics, warnings } = store.submitAssistantAssetCreation({ asset, rationale, evidence, dshSessionId }, resolve);
+        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), asset_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

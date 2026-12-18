@@ -25,6 +25,7 @@ import { validateCandidate, type KnowledgeKind } from "../validation/candidate.t
 import { createKnowledgeSearch, discoveryLimit, normalizeKnowledgeQuery, type FieldQuery, type KnowledgeMatch } from "./knowledge-discovery.ts";
 import { changeTargets, openChangePage, type OpenChangeQuery } from "./open-changes.ts";
 import { changeCandidate } from "./proposal-comparison.ts";
+import { verifyPublications, type SubmissionCheck } from "./publication-verification.ts";
 import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
 import type { AssetImportStore } from "./store-asset-import.ts";
@@ -305,6 +306,23 @@ export class KnowledgeQueryStore {
     }
   }
 
+  verifyKnowledgeChanges(ids: readonly string[], submission?: SubmissionCheck) {
+    if (!ids.length || ids.length > 50 || new Set(ids).size !== ids.length ||
+        ids.some(id => typeof id !== "string" || Buffer.byteLength(id) > 128)) {
+      throw new RangeError("ids must contain 1 to 50 distinct change IDs, each at most 128 bytes");
+    }
+    ids.forEach(requireKnowledgeId);
+    return verifyPublications(this.#core, ids, submission, (kind, id, index) => {
+      const { entry } = this.#discoveryEntry(kind, id, index);
+      if (kind === "change") {
+        const record = asChange(entry);
+        if (isAssetCreation(record) && record.status === "applied") this.#deps.creations.validateApprovalSnapshot(entry, record);
+        this.#validateApplyingSnapshot(entry, record);
+      }
+      return entry;
+    });
+  }
+
   getKnowledgeChange(id: string) {
     requireKnowledgeId(id);
     const baseline = this.#core.proposalBaseline();
@@ -352,7 +370,8 @@ export class KnowledgeQueryStore {
     return createKnowledgeSearch(kind, of(kind), hasBindings ? of("asset") : [], kind === "asset" ? of("field") : []);
   }
 
-  #discoveryEntry(kind: KnowledgeKind, id: string, { byId, diagnostics } = this.#discoveryCatalog(kind)) {
+  #discoveryEntry(kind: KnowledgeKind, id: string,
+    { byId, diagnostics }: { byId: Map<string, CatalogEntry[]>; diagnostics: CatalogDiagnostic[] } = this.#discoveryCatalog(kind)) {
     const matches = byId.get(id) ?? [];
     const sources = new Set(matches.map(({ source }) => source));
     const issues = diagnostics.filter(({ source }) => {

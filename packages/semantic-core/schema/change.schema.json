@@ -146,8 +146,15 @@
           "locator": {
             "type": "string",
             "minLength": 1
+          },
+          "query_ref": {
+            "type": "string",
+            "pattern": "^q_[0-9a-f]{24}$"
           }
-        }
+        },
+        "if": { "required": ["source"], "properties": { "source": { "const": "query_log" } } },
+        "then": { "required": ["query_ref"] },
+        "else": { "properties": { "query_ref": false } }
       }
     },
     "proposer": {
@@ -262,7 +269,7 @@
         "properties": { "review": { "type": "object", "required": ["policy"] } }
       },
       "then": {
-        "required": ["apply", "dsh_session_id"],
+        "required": ["apply"],
         "properties": {
           "operation": { "enum": ["create", "update"] },
           "origin": { "const": "agent" },
@@ -283,7 +290,7 @@
     },
     {
       "if": {
-        "required": ["dsh_session_id", "review"],
+        "required": ["review"],
         "properties": {
           "origin": { "const": "agent" },
           "review": { "type": "object", "required": ["automatic"], "properties": { "automatic": { "const": true } } }
@@ -325,7 +332,6 @@
       "then": {
         "if": { "properties": { "origin": { "const": "agent" } } },
         "then": {
-          "required": ["dsh_session_id"],
           "properties": {
             "operation": { "enum": ["create", "update"] },
             "rationale": { "type": "string", "pattern": "\\S" },
@@ -393,7 +399,7 @@
         "not": { "required": ["workflow"] }
       },
       "then": {
-        "required": ["proposal_base", "dsh_session_id"],
+        "required": ["proposal_base"],
         "properties": {
           "proposal_base": { "$ref": "https://myceloom.local/schema/data-asset.schema.json" },
           "proposal": {
@@ -499,7 +505,6 @@
         "properties": { "workflow": { "const": "knowledge-proposal" } }
       },
       "then": {
-        "required": ["dsh_session_id"],
         "properties": {
           "document": { "type": "object", "properties": { "type": { "enum": ["field", "domain"] } } },
           "origin": { "const": "agent" },
@@ -596,13 +601,12 @@
     {
       "if": { "required": ["workflow"], "properties": { "workflow": { "const": "asset-dependency-import" } } },
       "then": {
-        "required": ["proposal", "dsh_session_id", "rationale", "import_fields", "import_metrics", "import_dependencies"],
+        "required": ["import_fields", "import_metrics", "import_dependencies"],
         "properties": {
           "document": { "type": "object", "properties": { "type": { "const": "asset" } } },
           "operation": { "const": "create" },
           "origin": { "const": "agent" },
           "status": { "enum": ["pending", "applying", "applied", "rejected"] },
-          "dsh_session_id": { "type": "string", "pattern": "\\S" },
           "rationale": { "type": "string", "pattern": "\\S" },
           "proposal": { "$ref": "https://myceloom.local/schema/data-asset.schema.json" },
           "import_fields": { "type": "array", "minItems": 1 },
@@ -669,7 +673,7 @@
         "required": ["origin"]
       },
       "then": {
-        "required": ["proposal", "rationale"]
+        "required": ["proposal", "rationale", "dsh_session_id"]
       }
     },
     {

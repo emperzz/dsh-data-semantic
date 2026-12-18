@@ -1,11 +1,12 @@
+import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { PROPOSAL_KEYS, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
 import { createProperties, newDefinition } from './proposal-input.ts';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 import { fieldVocabulary } from './field-metadata.ts';
 
-export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProposalKind) {
+export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProposalKind, queries?: QueryEvidenceHost) {
   const name = `submit_${kind}_proposal`;
   const documentId = kind === 'field' ? 'field_id' : 'domain_id';
   const label = kind === 'field' ? 'logical field' : 'domain knowledge card';
@@ -42,7 +43,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: [`Proposal ${value.id} for ${value.document_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? []),
+        type: 'text', text: [`Proposal ${value.id} for ${value.document_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),
       }],
     },
@@ -62,8 +63,10 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
           : undefined;
       if (!draft) throw new ToolArgsError([`create requires ${kind} only; update requires ${documentId} and proposal only`]);
       try {
-        const { record, diagnostics, warnings } = store.submitAssistantKnowledgeProposal(draft);
-        return { ...proposalReceipt(record, diagnostics, warnings), document_id: record.document.id };
+        const resolve = await queryEvidence(queries, exec, [{ evidence }]);
+        exec.signal.throwIfAborted();
+        const { record, diagnostics, warnings } = store.submitAssistantKnowledgeProposal(draft, resolve);
+        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), document_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

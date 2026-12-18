@@ -5,7 +5,7 @@ export interface AssetCreationInput {
   proposer: string;
   rationale: string;
   evidence?: ChangeEvidence[];
-  dshSessionId?: string;
+  dshSessionId: string;
 }
 
 export interface AssetCreationReviewInput {
@@ -17,6 +17,7 @@ export interface AssetCreationRecord extends ChangeRecord {
   document: { type: "asset"; id: string };
   operation: "create";
   origin: "agent";
+  dsh_session_id: string;
   proposal: Record<string, unknown>;
   rationale: string;
 }

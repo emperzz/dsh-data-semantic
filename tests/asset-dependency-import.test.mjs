@@ -282,6 +282,8 @@ test("joint preflight separates similar members from pending duplicates and neve
   assert.equal(store.get("asset", asset.id), undefined);
   const accepted = await submit(input);
   assert.equal(accepted.status, "automatic-applied");
+  assert.equal(accepted.verification.verified, true);
+  assert.deepEqual(accepted.verification.approved.map(item => item.id), [asset.id, ...input.fields.map(f => f.id), ...input.metrics.map(m => m.id)]);
   assert.deepEqual(accepted.warnings, check.warnings);
   assert.equal(store.listDocumentHistory("asset", asset.id)[0].id, accepted.id);
   assert.equal(validateCatalog(root).ok, true);
@@ -309,6 +311,9 @@ test("previews and confirms a field-only edit that removes every draft", (t) => 
   assert.deepEqual(applied.proposal, record.proposal);
   assert.deepEqual(applied.apply.after, candidate.asset);
   assert.deepEqual(applied.apply.fields_after, []);
+  const [checked] = store.verifyKnowledgeChanges([record.id]).items;
+  assert.equal(checked.verified, true);
+  assert.deepEqual(checked.approved, [{ ...record.document, comparison: "match" }]);
   assert.equal(validateCandidate("change", applied).ok, true);
   assert.equal(validateCandidate("change", { ...applied, review: { ...applied.review, outcome: "approved" } }).ok, false);
   assert.deepEqual(store.listDocumentHistory("field", fresh.id), []);
@@ -588,6 +593,74 @@ function interrupt(root, submission, stage) {
   assert.equal(result.status, 42, result.stderr);
   rmdirSync(join(root, ".write-lock"));
 }
+
+test("publication checks isolate damaged files, compare every approved member and never settle on read", async t => {
+  const { root, store, metric, request } = setup(t);
+  const tool = knowledgeDiscoveryTools(store).find(tool => tool.name === "get_knowledge_change");
+  const ctx = { agent: { session: { id: "another-session" } }, signal: new AbortController().signal };
+  const verify = ids => tool.execute({ view: "verify", ids }, ctx);
+  const pending = store.submitAssetImport(request([metric]));
+  const { id } = pending;
+  const missing = "missing";
+  const corrupt = "01K00000000000000000000009";
+  const bad = join(root, "changes", corrupt + ".yaml");
+  writeFileSync(bad, "bad: [");
+  const mixed = (await verify([corrupt, missing, id])).items;
+  assert.deepEqual(mixed.map(item => [item.id, item.read]), [[corrupt, "error"], [missing, "not_found"], [id, "ok"]]);
+  assert.equal(mixed[2].status, "pending");
+  assert.equal(mixed[2].dsh_session_id, pending.dsh_session_id);
+  assert.equal(mixed[2].rationale, pending.rationale);
+  assert.equal(mixed[2].verified, false);
+  await assert.rejects(verify([id, id]), /distinct/);
+  await assert.rejects(verify(Array.from({ length: 51 }, (_, i) => String(i))), /50/);
+  await assert.rejects(tool.execute({ id, ids: [id] }, ctx), /id alone/);
+  rmSync(bad);
+  const applied = store.reviewAssetImport(id, "approve", review);
+  const recordFile = join(root, "changes", id + ".yaml");
+  const check = async () => (await verify([id])).items[0];
+  const initial = await check();
+  assert.equal(initial.verified, true);
+  assert.deepEqual(initial.approved.map(item => item.id), [applied.document.id, fresh.id, another.id, metric.id]);
+  writeFileSync(recordFile, stringify({ ...applied, status: "applying" }));
+  const unsettled = await check();
+  assert.equal(unsettled.status, "applying");
+  assert.equal(unsettled.verified, false);
+  assert.ok(unsettled.approved.every(item => item.comparison === "match" && item.applying.includes(id)));
+  assert.equal(store.getKnowledgeChange(id).change.status, "applying");
+  writeFileSync(recordFile, stringify(applied));
+  const path = join(root, "fields", fresh.id + ".yaml");
+  writeFileSync(path, stringify({ ...fresh, description: "unrecorded" }));
+  const different = await check();
+  assert.equal(different.status, "applied");
+  assert.equal(different.verified, false);
+  assert.equal(different.approved[1].comparison, "different");
+  assert.equal(different.approved[1].later, undefined);
+  writeFileSync(path, "id: [");
+  assert.equal((await check()).approved[1].comparison, "error");
+  rmSync(path);
+  assert.equal((await check()).approved[1].comparison, "not_found");
+  const [assetFile] = readdirSync(join(root, "assets"));
+  rmSync(join(root, "assets", assetFile));
+  const absent = await check();
+  assert.equal(absent.status, "applied");
+  assert.equal(absent.approved[0].comparison, "not_found");
+  mkdirSync(join(root, ".write-lock"));
+  assert.equal((await check()).diagnostics[0].code, "CATALOG_BUSY");
+});
+
+test("verification explicitly falls back to detail for oversized evidence", async t => {
+  const { store, request } = setup(t);
+  const detail = "长".repeat(26000);
+  const { id } = store.submitAssetImport({ ...request(), evidence: [{ source: "documentation", detail }] });
+  const tool = knowledgeDiscoveryTools(store).find(tool => tool.name === "get_knowledge_change");
+  const ctx = { agent: { session: { id: "history" } }, signal: new AbortController().signal };
+  const args = { ids: [id, "absent"], view: "verify" };
+  const receipt = await tool.execute(args, ctx);
+  assert.deepEqual(receipt.items.map(item => item.read), ["too_large", "not_found"]);
+  assert.equal(receipt.items[0].detail_required, true);
+  assert.ok(Buffer.byteLength(tool.output.render(args, receipt)[0].text) <= 64 * 1024);
+  assert.equal((await tool.execute({ id }, ctx)).change.evidence[0].detail, detail);
+});
 
 test("resumes a partially published automatic import after disabling the global policy", (t) => {
   const { root, store, metric, request } = setup(t);

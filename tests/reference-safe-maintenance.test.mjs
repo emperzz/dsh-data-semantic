@@ -81,8 +81,13 @@ test("renaming a recreated asset keeps the deleted lifecycle under its original 
   };
   const original = store.createAsset({ id: generateUlid(Date.now()), after: asset, by: "owner" });
   const removed = write({ kind: "asset", documentId: asset.id }, "Retired");
-  const second = store.createAsset({ id: generateUlid(Date.now()), after: { ...asset, description: "New lifecycle" }, by: "owner" });
+  const second = store.createAsset({ id: generateUlid(Date.now()), after: asset, by: "owner" });
+  const [old, current] = store.verifyKnowledgeChanges([original.id, second.id]).items;
+  assert.equal(old.verified, false);
+  assert.deepEqual(old.approved[0].later, [removed.id]);
+  assert.equal(current.verified, true);
   const moved = write({ kind: "asset", documentId: asset.id, target: { tableName: "orders_new", database: "analytics" } });
+  assert.deepEqual(store.verifyKnowledgeChanges([second.id]).items[0].approved[0].later, [moved.id]);
   assert.deepEqual(new Set(store.listDocumentHistory("asset", "analytics.orders_new").map(({ id }) => id)),
     new Set([second.id, moved.id]));
   assert.deepEqual(new Set(store.listDocumentHistory("asset", asset.id).map(({ id }) => id)),

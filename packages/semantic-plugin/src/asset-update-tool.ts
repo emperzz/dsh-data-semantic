@@ -1,9 +1,10 @@
+import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { columnPatchParameter, evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
+import { columnPatchParameter, evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
-export function assetUpdateTool(store: KnowledgeStore) {
+export function assetUpdateTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return defineTool({
     name: 'submit_asset_update',
     description: 'Submit changes to an existing asset for review in the Semantic Workbench. The owner policy determines whether a proposal can be automatically approved.',
@@ -30,7 +31,7 @@ export function assetUpdateTool(store: KnowledgeStore) {
       },
       render: (_args, value) => [{
         type: 'text', text: [`资产更新提案 ${value.id} · ${value.asset_id} · ${proposalBatchLabels[value.status]}`,
-          ...(value.diagnostics ?? [])].join('\n'),
+          ...verificationLines(value.verification), ...(value.diagnostics ?? [])].join('\n'),
       }],
     },
     async execute({ asset_id, proposal, rationale, evidence, column_patch, request_id, replaces, ...extra }, exec) {
@@ -40,9 +41,11 @@ export function assetUpdateTool(store: KnowledgeStore) {
       if (!dshSessionId) throw new Error('submit_asset_update requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
+        const resolve = await queryEvidence(queries, exec, [{ evidence }]);
+        exec.signal.throwIfAborted();
         const { record, diagnostics } = store.submitAssistantAssetUpdate({ assetId: asset_id, proposal, rationale, evidence,
-          columnPatch: column_patch, requestId: request_id, replaces, dshSessionId });
-        return { ...proposalReceipt(record, diagnostics), asset_id: record.document.id };
+          columnPatch: column_patch, requestId: request_id, replaces, dshSessionId }, resolve);
+        return { ...proposalReceipt(store, dshSessionId, record, diagnostics), asset_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

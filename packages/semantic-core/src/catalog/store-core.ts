@@ -144,6 +144,26 @@ export class CatalogCore {
 
   acceptProposal<T extends ChangeRecord>(context: ProposalContext, record: T, documents: CatalogWrite | CatalogWrite[]): T {
     const { baseline, comparison, preview } = context;
+    // Replay is resolved before this point. Only new acceptances bind live evidence.
+    if (!preview && Array.isArray(record.evidence)) {
+      record.evidence = record.evidence.map((item, index) => {
+        if (item?.source !== "query_log") return item;
+        const path = "/evidence/" + index;
+        const source = this.directory("change");
+        if (item.locator !== undefined) {
+          throw invalidMetadata(source, path + "/locator", "查询定位由系统生成，请仅提供 query_ref 和结论。", "QUERY_LOCATOR");
+        }
+        if (!item.query_ref || typeof item.query_ref !== "string") {
+          throw invalidMetadata(source, path + "/query_ref", "请提供本会话 query_sqlite 成功回执中的 query_ref。", "QUERY_REFERENCE");
+        }
+        const result = record.dsh_session_id && context.queryEvidence?.(record.dsh_session_id, item.query_ref);
+        if (!result || "code" in result) {
+          throw invalidMetadata(source, path + "/query_ref", result ? result.message : "需从原会话重试以核实查询。",
+            result ? result.code : "QUERY_SESSION_UNAVAILABLE");
+        }
+        return { ...item, locator: result.locator };
+      });
+    }
     const change = this.projection("change", record.id + ".yaml", record, changeYaml(record));
     const source = join(this.directory("change"), change.fileName);
     if (!preview) requireUnoccupiedPath("change", source);

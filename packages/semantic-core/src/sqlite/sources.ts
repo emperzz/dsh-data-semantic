@@ -24,6 +24,10 @@ function checkedSource(value: unknown): SQLiteSource {
   return { kind: value.kind, path: value.path };
 }
 
+function snapshotId(identity: string) {
+  return createHash('sha256').update(identity).digest('hex').slice(0, 24);
+}
+
 function discoveryPrefix(source: SQLiteSource): string {
   const key = createHash('sha256').update(source.kind).update('\0').update(source.path).digest('hex').slice(0, 32);
   return `${key}:`;
@@ -238,12 +242,19 @@ export class SQLiteSources {
     return await this.read(id, { kind: 'metadata', table }, signal) as SQLiteMetadata;
   }
 
-  async query(id: string, sql: string, { maxRows = sqliteLimits.defaultRows, signal }: { maxRows?: number; signal?: AbortSignal } = {}): Promise<SQLiteResult> {
+  /** Recheck the configured scope and file identity without repeating the SQL. */
+  currentSnapshotId(id: string): string {
+    return snapshotId(snapshotIdentity(this.resolveDatabase(id)));
+  }
+
+  async query(id: string, sql: string, { maxRows = sqliteLimits.defaultRows, signal, onSnapshot }: {
+    maxRows?: number; signal?: AbortSignal; onSnapshot?: (id: string) => void;
+  } = {}): Promise<SQLiteResult> {
     if (typeof sql !== 'string' || !sql.trim() || sql.length > sqliteLimits.sqlLength || sql.includes('\0') ||
         !Number.isInteger(maxRows) || maxRows < 1 || maxRows > sqliteLimits.maxRows) {
       throw new SQLiteSourceError(400, 'SQL 或行数上限无效。请提交单条 SQL，行数上限可设为 1 至 500。');
     }
-    return await this.read(id, { kind: 'query', sql, maxRows }, signal) as SQLiteResult;
+    return await this.read(id, { kind: 'query', sql, maxRows }, signal, requestTimeoutMs, onSnapshot) as SQLiteResult;
   }
 
   async compare(id: string, prediction: string, reference: string,
@@ -255,11 +266,12 @@ export class SQLiteSources {
   }
 
   private async read(id: string, read: SQLiteRead, signal?: AbortSignal,
-      timeoutMs = requestTimeoutMs): Promise<SQLiteMetadata | SQLiteResult | SQLiteComparison> {
+      timeoutMs = requestTimeoutMs, onSnapshot?: (id: string) => void): Promise<SQLiteMetadata | SQLiteResult | SQLiteComparison> {
     signal?.throwIfAborted();
     const path = this.resolveDatabase(id);
     if (this.activeReads >= concurrentReads) throw new SQLiteSourceError(429, 'SQLite 读取繁忙，请稍后重试。');
     const request: SQLiteWorkerRequest = { path, snapshot: snapshotIdentity(path), read };
+    onSnapshot?.(snapshotId(request.snapshot));
     const worker = fork(this.worker, [], { execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     this.activeReads++;
     return new Promise((resolve, reject) => {

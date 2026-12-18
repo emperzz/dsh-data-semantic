@@ -1,4 +1,5 @@
-import { KnowledgeStorageError, type ChangeRecord, type ProposalDiagnostic, type ProposalWarning } from 'dsh-semantic-core';
+import { KnowledgeStorageError, type KnowledgeStore, type ChangeRecord, type ProposalDiagnostic, type ProposalWarning } from 'dsh-semantic-core';
+import type { InferValue } from '@deepseek-ai/dsh-tools';
 import commonSchema from '../../semantic-core/schema/common.schema.json' with { type: 'json' };
 
 export const rationaleParameter = {
@@ -27,7 +28,8 @@ export const evidenceParameter = {
         description: 'Use user for information or clarification supplied directly by any user in the conversation.',
       },
       detail: { type: 'string', description: 'What the evidence supports.' },
-      locator: { type: 'string', description: 'Where to find the evidence.' },
+      locator: { type: 'string', description: 'Where to find non-query evidence. Omit for query_log.' },
+      query_ref: { type: 'string', description: 'Required for query_log only. Copy the exact query_ref of one successful query_sqlite result in this session. Locator and eligible simple counts are attached automatically. Explain conclusions and limits in detail.' },
     },
   },
 } as const;
@@ -45,17 +47,41 @@ export function warningLines(warnings?: { code: string; message: string }[]) {
   return warnings?.map(({ code, message }) => `提示 ${code} ${message}`) ?? [];
 }
 
+// Reserve space for every fallback before adding variable-size evidence and members.
+export function boundedChecks({ items }: ReturnType<KnowledgeStore['verifyKnowledgeChanges']>) {
+  const fallback = items.map(({ id }) => ({ id, verified: false, read: 'too_large', detail_required: true }));
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  let remaining = 64 * 1024 - 256 - bytes({ items: fallback });
+  return items.map((item, index) => {
+    const extra = bytes(item) - bytes(fallback[index]);
+    if (extra > remaining) return fallback[index];
+    remaining -= extra;
+    return item as InferValue<typeof proposalReceiptProperties.verification> & { id: string; verified: boolean };
+  });
+}
+
+export function verificationLines(verification?: Record<string, unknown>) {
+  return verification ? [`verification ${JSON.stringify(verification)}`] : [];
+}
+
 export const proposalReceiptProperties = {
+  verification: { type: 'object', additionalProperties: true },
   status: { type: 'string', required: true, enum: ['pending', 'applying', 'applied', 'rejected', 'withdrawn', 'superseded', 'automatic-applied'] },
   diagnostics: { type: 'array', items: { type: 'string' } },
   warnings: proposalWarnings,
 } as const;
 
-export function proposalReceipt(record: ChangeRecord, diagnostics: ProposalDiagnostic[], warnings?: ProposalWarning[]) {
+export function proposalReceipt(store: KnowledgeStore, sessionId: string, record: ChangeRecord,
+  diagnostics: ProposalDiagnostic[], warnings?: ProposalWarning[]) {
+  const automatic = record.status === 'applied' && record.review?.automatic;
+  const verification = automatic && boundedChecks(store.verifyKnowledgeChanges([record.id], {
+    sessionId, expected: new Map([[record.id, { document: record.document, operation: record.operation, record }]]),
+  }))[0];
   return {
     id: record.id,
+    ...(verification && { verification }),
     ...(warnings?.length && { warnings }),
-    status: record.status === 'applied' && record.review?.automatic ? 'automatic-applied' as const : record.status,
+    status: automatic ? 'automatic-applied' as const : record.status,
     ...(diagnostics.length ? {
       diagnostics: diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')),
     } : {}),

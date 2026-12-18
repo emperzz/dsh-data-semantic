@@ -7,7 +7,7 @@
 
 > 后续决定已取代第 4.3 节对结算记录豁免的建议。更新提案在各状态下的要求见[现行目录校验规格](../openspec/specs/knowledge-contract-validation/spec.md)，改名条件见[维护规格](../openspec/specs/reference-safe-delete-and-rename/spec.md)。
 >
-> 阶段 3B 后已重新核对旧宿主字段和会话来源。现行契约已移除三个旧字段，并保留可选的 `dsh_session_id`。[自定义目录迁移](../packages/semantic-core/schema/README.md#自定义知识目录升级)
+> 阶段 3B 时移除了三个旧宿主字段，当时保留的可选会话标识规则已被后续变更取代。现行升级边界见[自定义目录迁移](../packages/semantic-core/schema/README.md#自定义知识目录升级)。
 
 ---
 

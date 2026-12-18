@@ -88,3 +88,12 @@ The SQLite service SHALL enforce filesystem-safe read-only connections and autho
 
 - **WHEN** table 没有精确匹配或数据库 ID 已失效
 - **THEN** 未命中时明确提示核对原名或省略 table 发现名称，不静默放宽读取。失效 ID 仍按原来源边界拒绝
+
+### Requirement: 工作台查询提供可验证引用
+
+工作台 query_sqlite SHALL 在成功结果返回 query_ref 和不含绝对路径的快照标记，绑定本次执行会话、调用、查询参数、来源与返回结果。保留原行列、截断、权限、取消和只读边界。BIRD 共用工具与页面查询协议不变。
+
+#### Scenario: 同一来源重复查询
+
+- **WHEN** 同一会话不同调用成功查询相同 SQL，或来源在同一路径刷新
+- **THEN** 每次可独立定位，能区分不同快照。失败不产生可用引用，不将发现 ID 视作版本，不以新结果替代历史结果

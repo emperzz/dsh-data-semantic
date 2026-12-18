@@ -2,7 +2,7 @@ import { basename } from 'node:path';
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
 import { preflightImport, importFields, importMetrics, newDefinition, prepareEntry } from './proposal-input.ts';
-import { columnPatchParameter } from './proposal-tool-parameters.ts';
+import { boundedChecks, columnPatchParameter } from './proposal-tool-parameters.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
 const requiredKind = { ...kind, required: true } as const;
@@ -49,7 +49,8 @@ function readTool<const S extends ParameterSchemaSpec, R extends object>(
         const warning = receipt.applying_changes
           ? `待结算变更 ${receipt.applying_changes.map(item => item.id).join('、')}。文件落盘不能证明已结算，请勿重提。用 get_knowledge_change 逐条核对，由所有者从「变更」继续原记录。\n`
           : '';
-        return [{ type: 'text', text: `${warning}${summary(receipt, args)}\n${JSON.stringify(receipt, null, compact ? 0 : 2)}` }];
+        const dense = compact || ('view' in args && args.view === 'verify');
+        return [{ type: 'text', text: `${warning}${summary(receipt, args)}\n${JSON.stringify(receipt, null, dense ? 0 : 2)}` }];
       },
     },
     async execute(args, exec) {
@@ -148,12 +149,17 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         `，本页 ${changes.length} 条，符合条件共 ${total} 条。` +
         (truncated ? '还有后页，请用 next_cursor 继续查询或缩小范围。' : '') +
         (changes.some(item => item.status === 'applying') ? '存在待结算变更，请用 get_knowledge_change 核对原记录。' : ''), { search: true }),
-    readTool('get_knowledge_change', '读取变更详情', 'Read a change by ID, including status, original session if available, candidate, saved decision and diagnostics. For applying compare saved snapshots with get_knowledge for each target. Only the owner can resume in Changes.',
-      { id: { type: 'string', required: true, description: 'Change ID returned by listing or submitting changes.' } },
-      ({ id }) => {
+    readTool('get_knowledge_change', '读取变更详情',
+      'Use id for full detail. Or ids (1–50 distinct) with view=verify for ordered checks of decisions and current documents. Only applied + verified=true confirms a match. For too_large, detail_required, edits or unexpected differences read id and get_knowledge. Only the owner can resume applying.',
+      { id, ids: { type: 'array', items: { type: 'string' } }, view: { type: 'string', enum: ['verify'] } },
+      ({ id, ids, view }) => {
+        if (id === undefined && ids && view === 'verify') return { items: boundedChecks(store.verifyKnowledgeChanges(ids)) };
+        if (id === undefined || ids !== undefined || view !== undefined) throw new RangeError('Use id alone or ids with view=verify');
         const { diagnostics, ...detail } = store.getKnowledgeChange(id);
         return { ...detail, diagnostics: diagnostics.map(diagnostic) };
-      }, ({ change }) => `变更 ${change.id} · ${change.document.id} · ${change.status}`),
+      }, result => result.items
+        ? `批准内容与现状一致且已结算 ${result.items.filter(item => item.verified).length}/${result.items.length}。未核实项按 id 查详情，勿重提。`
+        : `变更 ${result.change.id} · ${result.change.document.id} · ${result.change.status}`),
     readTool('get_knowledge_schema', '读取知识契约',
       'Kind alone gives a modeling summary. Request path for constraints or view for an example or full JSON Schema, references and model.',
       { kind: requiredKind, view: { type: 'string', enum: ['summary', 'example', 'full'] },

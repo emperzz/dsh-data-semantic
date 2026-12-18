@@ -1,5 +1,7 @@
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { SQLiteSourceError, type SQLiteSources } from 'dsh-semantic-core';
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
+import { queryReference } from './query-evidence.ts';
 
 export async function sqliteRequest(request: Request, sources: SQLiteSources): Promise<Response> {
   const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -34,7 +36,7 @@ const resultSchema = { type: 'object', additionalProperties: true } as const;
 const database_id = { type: 'string', required: true, description: 'Database ID returned by list_sqlite_databases.' } as const;
 
 function sqliteTool<const S extends ParameterSchemaSpec>(name: string, title: string, description: string,
-  parameters: S, read: (args: InferArgs<S>, signal: AbortSignal) => Promise<object>) {
+  parameters: S, read: (args: InferArgs<S>, signal: AbortSignal, exec: ToolRunContext) => Promise<object>) {
   return defineTool({
     name, description, parameters,
     presentCall: () => ({ card: 'generic', kind: 'read', title }),
@@ -44,13 +46,13 @@ function sqliteTool<const S extends ParameterSchemaSpec>(name: string, title: st
       exec.signal.throwIfAborted();
       const unexpected = Object.keys(args).filter((key) => !Object.hasOwn(parameters, key));
       if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
-      return await read(args, exec.signal) as InferValue<typeof resultSchema>;
+      return await read(args, exec.signal, exec) as InferValue<typeof resultSchema>;
     },
   });
 }
 
 // The headless evaluation contract shares these tools and keeps its original schema.
-export function sqliteTools(sources: SQLiteSources, { tableFilter = false } = {}) {
+export function sqliteTools(sources: SQLiteSources, { tableFilter = false, workbench = false } = {}) {
   const table = { type: 'string', description: 'Exact table or view name, case-sensitive.' } as const;
   return [
     sqliteTool('list_sqlite_databases', '发现 SQLite 数据库',
@@ -65,9 +67,17 @@ export function sqliteTools(sources: SQLiteSources, { tableFilter = false } = {}
       { database_id, ...(tableFilter && { table }) },
       ({ database_id, table }, signal) => sources.metadata(database_id, signal, table)),
     sqliteTool('query_sqlite', '查询 SQLite',
-      'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. Returns ordered columns and rows. returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.',
+      'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. Returns ordered columns and rows. returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.' +
+      (workbench ? ' Use the returned query_ref for query_log evidence, never copy SQL. Only visible rows count. truncated=false does not exclude a SQL LIMIT.' : ''),
       { database_id, sql: { type: 'string', required: true, description: 'One read-only SQLite query.' },
         max_rows: { type: 'integer', description: 'Maximum number of rows, from 1 to 500. Defaults to 100.' } },
-      ({ database_id, sql, max_rows }, signal) => sources.query(database_id, sql, { maxRows: max_rows, signal })),
+      async (args, signal, exec) => {
+        const { database_id, sql, max_rows } = args;
+        if (!workbench) return sources.query(database_id, sql, { maxRows: max_rows, signal });
+        let snapshot_id = '';
+        const result = await sources.query(database_id, sql, { maxRows: max_rows, signal, onSnapshot: id => { snapshot_id = id; } });
+        const query_ref = queryReference(exec.agent!.session.id, exec.callId, args, snapshot_id, result);
+        return { ...result, snapshot_id, query_ref };
+      }),
   ];
 }

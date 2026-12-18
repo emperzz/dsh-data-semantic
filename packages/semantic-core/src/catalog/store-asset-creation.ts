@@ -38,7 +38,7 @@ export class AssetCreationStore {
     const { asset, proposer, rationale, evidence, dshSessionId } = this.#core.copy("change", input);
     requireText(proposer, source, "/proposer");
     requireText(rationale, source, "/rationale");
-    if (dshSessionId !== undefined) requireText(dshSessionId, source, "/dsh_session_id");
+    requireText(dshSessionId, source, "/dsh_session_id");
     const candidate = this.#core.validateDocument("asset", asset);
     const id = asString(candidate.id);
     const assetWrite = this.assetCreationWrite(candidate);
@@ -61,7 +61,7 @@ export class AssetCreationStore {
         proposer,
         rationale,
         ...(evidence === undefined ? {} : { evidence }),
-        ...(dshSessionId === undefined ? {} : { dsh_session_id: dshSessionId }),
+        dsh_session_id: dshSessionId,
         created_at: new Date(now).toISOString(),
       };
       this.#core.validateDocument("change", record);
@@ -69,8 +69,8 @@ export class AssetCreationStore {
     });
   }
 
-  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">) {
-    return this.#submitForAutomaticReview((context) => this.submitAssetCreation({ ...input, proposer: assistant }, context));
+  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">, queryEvidence?: ProposalContext["queryEvidence"]) {
+    return this.#submitForAutomaticReview((context) => this.submitAssetCreation({ ...input, proposer: assistant }, { ...context, queryEvidence }));
   }
 
   approveAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {

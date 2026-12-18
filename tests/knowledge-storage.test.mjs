@@ -150,7 +150,7 @@ test("checks existing records and reports an occupied asset filename before vali
   saveField(store, field());
   store.editKnowledgeObject({ kind: "metric", id: core.generateUlid(Date.now()), documentId: metric.id, by: "owner", after: metric });
   const proposed = { ...asset, id: "analytics.next", table_name: "next" };
-  store.submitAssetCreation({ asset: proposed, proposer: "sample", rationale: "Register the next asset" });
+  store.submitAssetCreation({ asset: proposed, proposer: "sample", dshSessionId: "sample-session", rationale: "Register the next asset" });
   assert.throws(() => createAsset(store, proposed), expectDiagnostic("ASSET_CREATION_PENDING"));
   assert.deepEqual(readdirSync(join(root, "assets")), []);
 

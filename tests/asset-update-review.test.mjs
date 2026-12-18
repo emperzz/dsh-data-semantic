@@ -230,6 +230,9 @@ test("only the originating session or owner can withdraw or replace a pending as
   assert.equal(withdrawn.status, "withdrawn");
   assert.deepEqual(store.withdrawAssetUpdate(next.id, actor), withdrawn);
   assert.equal(store.getAssetUpdate(pending.id).status, "superseded");
+  const { items } = store.verifyKnowledgeChanges([pending.id, next.id]);
+  assert.deepEqual(items.map(row => [row.status, row.verified]), [["superseded", false], ["withdrawn", false]]);
+  assert.equal(items[0].superseded_by, next.id);
   assert.equal(validateCatalog(root).ok, true);
 });
 
@@ -257,7 +260,7 @@ test("manual creation preserves the existing pending assistant proposal and repo
   const invalid = { ...newAsset, columns: [{ ...newAsset.columns[0], field_id: "01K00000000000000000000009" }] };
   assert.throws(() => store.createAsset({ ...creation, after: invalid }), (error) =>
     error.diagnostics.some((item) => item.path === "/columns/0/field_id" && item.source === error.candidateSource));
-  const pending = store.submitAssetCreation({ asset: newAsset, proposer: "assistant", rationale: "Verified" });
+  const pending = store.submitAssetCreation({ asset: newAsset, proposer: "assistant", dshSessionId: "orders-session", rationale: "Verified" });
   const before = readFileSync(changePath(pending.id));
   assert.throws(() => store.createAsset(creation), hasCode("ASSET_CREATION_PENDING"));
   assert.deepEqual(readFileSync(changePath(pending.id)), before);
@@ -339,6 +342,10 @@ test("human edit preserves audit and invalidates a pending assistant baseline", 
 
   const rejected = store.rejectAssetUpdate(pending.id, reviewer);
   assert.deepEqual(store.rejectAssetUpdate(rejected.id, { by: "other" }), rejected);
+  const [decision] = store.verifyKnowledgeChanges([rejected.id]).items;
+  assert.equal(decision.status, "rejected");
+  assert.deepEqual(decision.review, rejected.review);
+  assert.equal(decision.verified, false);
   assert.throws(() => store.approveAssetUpdate(rejected.id, reviewer), hasCode("ASSET_UPDATE_REVIEW_CONFLICT"));
   const fresh = submit(store, { description: null, usage_notes: ["Use for count queries"] });
   const applied = store.approveAssetUpdate(fresh.id, reviewer);

@@ -11,7 +11,7 @@ const question = '请帮我维护 orders 表的语义知识';
 const assetId = 'sales.orders';
 const evidence = [
   { source: 'ddl', locator: 'sales.sqlite#orders', detail: 'order_id 与 line_no 构成联合主键' },
-  { source: 'query_log', locator: 'sales.sqlite#orders', detail: '样本保留前导零，支付含义待确认' },
+  { source: 'query_log', detail: '样本保留前导零，支付含义待确认' },
 ];
 
 function toolText(result) {
@@ -69,7 +69,10 @@ test('locked DSH follows one maintenance request through a published orders impo
       }],
       ['sample', 'query_sqlite', () => ({ database_id: databaseId, sql:
         'SELECT order_id, line_no, status, note FROM orders ORDER BY order_id, line_no LIMIT 10' }), (result) => {
-        assert.deepEqual(toolJson(result).rows, [['0012', 1, 'paid', null], ['0012', 2, 'paid', 'gift'], ['12', 1, 'unpaid', null]]);
+        const { query_ref, rows } = toolJson(result);
+        assert.match(query_ref, /^q_[a-f0-9]{24}$/u);
+        evidence[1].query_ref = query_ref;
+        assert.deepEqual(rows, [['0012', 1, 'paid', null], ['0012', 2, 'paid', 'gift'], ['12', 1, 'unpaid', null]]);
       }],
       ['search', 'search_knowledge', { kind: 'asset', query: 'orders' }, (result) => {
         assert.deepEqual(toolJson(result).matches, []);
@@ -128,6 +131,17 @@ test('locked DSH follows one maintenance request through a published orders impo
         const match = /Asset import ([0-9A-Z]{26}) for sales\.orders · 已自动应用/u.exec(toolText(result));
         assert.ok(match, toolText(result));
         changeId = match[1];
+        const check = toolJson(result);
+        assert.equal(check.verified, true);
+        assert.equal(check.approved.length, 5);
+      }],
+      ['verify', 'get_knowledge_change', () => ({ ids: [changeId, 'missing'], view: 'verify' }), (result) => {
+        const [checked, missing] = toolJson(result).items;
+        assert.equal(checked.id, changeId);
+        assert.equal(checked.verified, true);
+        assert.equal(checked.evidence[1].query_ref, evidence[1].query_ref);
+        assert.deepEqual(checked.approved.map(item => item.id), [assetId, ...fields.map(field => field.id)]);
+        assert.equal(missing.read, 'not_found');
       }],
       ['read-change', 'get_knowledge_change', () => ({ id: changeId }), (result) => {
         const { change, candidate, diagnostics } = toolJson(result);
@@ -197,7 +211,11 @@ test('locked DSH follows one maintenance request through a published orders impo
     assert.equal(change.origin, 'agent');
     assert.equal(change.dsh_session_id, current);
     assert.equal(change.review.policy.version, policy.version);
-    assert.deepEqual(change.evidence, evidence);
+    const [, { locator, ...bound }] = change.evidence;
+    assert.deepEqual(change.evidence[0], evidence[0]);
+    assert.deepEqual(bound, evidence[1]);
+    assert.match(locator, /query_sqlite seq=.*returned_rows=3 truncated=false/u);
+    assert.doesNotMatch(locator, /0012|gift|SELECT|LIMIT/u);
     assert.deepEqual(store.get('asset', assetId), change.apply.after);
     for (const field of change.apply.fields_after) assert.deepEqual(store.get('field', field.id), field);
     assert.equal(validateCatalog(root).ok, true);

@@ -32,6 +32,7 @@ import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts'
 import { instanceSummary } from './instance-summary.ts';
 import { sqlitePath } from './sqlite-api.ts';
 import { sqliteRequest, sqliteTools } from './sqlite-host.ts';
+import type { QueryEvidenceHost } from './query-evidence.ts';
 import {
   assetCreationsPath, assetImportsPath, lineageAttachmentsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath,
   type AssetUpdateCheck, type AssetUpdateDetail, type AssetUpdateRequest, type AssetEditorDetail,
@@ -611,7 +612,13 @@ export function apply(ctx: Context, config: Config): void {
     fetch: (request) => sqliteRequest(request, sqlite),
   });
   ctx.provide('semanticInstance', { summary: instanceSummary(config.catalogRoot, store, sqlite) });
-  for (const tool of sqliteTools(sqlite, { tableFilter: true })) ctx.tools.register(tool);
+  const sqliteDefinitions = sqliteTools(sqlite, { tableFilter: true, workbench: true });
+  for (const tool of sqliteDefinitions) ctx.tools.register(tool);
+  const queries: QueryEvidenceHost = {
+    sources: sqlite, sessions: () => ctx.get('sessionQuery'),
+    allowed: exec => sqliteDefinitions.some(tool => tool.name === 'query_sqlite' &&
+      ctx.tools.executable(tool.name, exec.agent, exec.toolSet) === tool),
+  };
 
   ctx.inject(['skills'], (scope) => {
     const defaults = new Map(defaultSkillIds
@@ -631,13 +638,13 @@ export function apply(ctx: Context, config: Config): void {
     });
   });
 
-  ctx.tools.register(assetProposalTool(store));
-  ctx.tools.register(assetImportTool(store));
-  ctx.tools.register(assetUpdateTool(store));
-  ctx.tools.register(proposalBatchTool(store));
+  ctx.tools.register(assetProposalTool(store, queries));
+  ctx.tools.register(assetImportTool(store, queries));
+  ctx.tools.register(assetUpdateTool(store, queries));
+  ctx.tools.register(proposalBatchTool(store, queries));
   ctx.tools.register(withdrawAssetUpdateTool(store));
-  ctx.tools.register(metricProposalTool(store));
-  for (const kind of ['field', 'domain'] as const) ctx.tools.register(knowledgeProposalTool(store, kind));
+  ctx.tools.register(metricProposalTool(store, queries));
+  for (const kind of ['field', 'domain'] as const) ctx.tools.register(knowledgeProposalTool(store, kind, queries));
   for (const tool of knowledgeDiscoveryTools(store)) ctx.tools.register(tool);
   for (const [kind, path] of [['asset', assetCreationsPath], ['asset-update', assetUpdatesPath],
     ['metric', metricProposalsPath], ['field', knowledgeProposalPaths.field], ['domain', knowledgeProposalPaths.domain]] as const) {

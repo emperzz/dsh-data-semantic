@@ -28,6 +28,7 @@ export interface ChangeEvidence {
   source: string;
   detail?: string;
   locator?: string;
+  query_ref?: string;
 }
 
 export interface ChangeReview {
@@ -111,7 +112,7 @@ export interface ChangeRecord {
   rationale?: string;
   evidence?: ChangeEvidence[];
   proposer: string;
-  /** DSH session from the tool execution context. Phase 3A records omit it. */
+  /** Required for agent records and forbidden for human operations. */
   dsh_session_id?: string;
   created_at: string;
   review?: ChangeReview;

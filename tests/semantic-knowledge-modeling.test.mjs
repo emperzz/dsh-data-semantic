@@ -100,7 +100,7 @@ test('a single text alias survives metric preflight, resubmission and approval w
   const metric = { name: '已支付订单数', type: 'derived', aliases: { item: '支付成功订单量' },
     parent_metric_ids: [orders.id], where: group(condition({ id: payment }, 'paid')) };
   const evidence = [{ source: 'documentation', locator: '统计规范 §1' },
-    { source: 'ddl', detail: '订单编号按文本读取' }, { source: 'query_log', detail: '0012 与 12' }];
+    { source: 'ddl', detail: '订单编号按文本读取' }, { source: 'user', detail: '0012 与 12' }];
   const args = { operation: 'create', rationale: '按订单编号去重', evidence };
   const check = await preview.execute({ kind: 'metric', operation: 'create', metric, include_candidate: true }, context);
   assert.ok(check.ok, JSON.stringify(check));
@@ -116,6 +116,8 @@ test('a single text alias survives metric preflight, resubmission and approval w
   }
   await assert.rejects(tool.execute({ ...args, metric: expected, evidence: { item: evidence[0] } }, context), /evidence/u);
   assert.deepEqual(store.list('change'), []);
+  await assert.rejects(tool.execute({ ...args, metric: expected, evidence: [{ source: 'query_log', detail: '0012 与 12' }] },
+    context), /evidence\/0\/query_ref/u);
   const receipt = await tool.execute({ ...args, metric: { ...metric, id } }, context);
   assert.equal(receipt.metric_id, id);
   const record = store.get('change', receipt.id);

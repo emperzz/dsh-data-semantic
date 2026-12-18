@@ -663,7 +663,7 @@ test('owner approval resumes an applying record with the original review', async
     id: 'orders', kind: 'table', table_name: 'orders',
     source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
   };
-  const record = store.submitAssetCreation({ asset, proposer: 'dsh-assistant', rationale: 'Register orders' });
+  const record = store.submitAssetCreation({ asset, proposer: 'dsh-assistant', dshSessionId: 'orders-session', rationale: 'Register orders' });
   const review = { by: 'dsh-owner', outcome: 'approved', at: record.created_at, note: 'First review' };
   const applying = { ...record, status: 'applying', review, apply: { at: review.at, after: asset } };
   // Crash fixture at the persisted-intent boundary. The lock is already released.
@@ -769,7 +769,10 @@ test('the DSH owner controls global auto-review for both single and batch propos
   assert.deepEqual(receipt.items.map(({ status }) => status), ['automatic-applied', 'failed']);
   assert.equal((await get(batchPath, guest)).status, 403);
   assert.equal((await post(batchPath, { id: receipt.id, key: 'metric' }, guest)).status, 403);
-  assert.deepEqual(await (await get(`${batchPath}?id=${receipt.id}`)).json(), receipt);
+  const storedBatch = await (await get(`${batchPath}?id=${receipt.id}`)).json();
+  assert.deepEqual(storedBatch, { ...receipt, items: receipt.items.map(({ verification, ...item }) => item) });
+  assert.equal(receipt.items[0].verification.verified, true);
+  assert.equal(receipt.items[1].verification, undefined);
   const standalone = await metricTool.execute({ ...metricArgs, metric: { ...metric,
     id: '01K00000000000000000000003', name: 'Return count' } }, exec);
   assert.equal(standalone.status, 'automatic-applied');
@@ -787,6 +790,10 @@ test('the DSH owner controls global auto-review for both single and batch propos
   const edited = await domainTool.execute({ operation: 'update', domain_id: domain.id,
     proposal: { summary: 'Order and return context' }, rationale: 'Include returns' }, exec);
   assert.equal(edited.status, 'automatic-applied');
+  for (const item of [result, standalone, created, card, edited]) {
+    assert.equal(item.verification.verified, true);
+    assert.equal(item.verification.id, item.id);
+  }
   assert.equal(store.get('domain', domain.id).summary, 'Order and return context');
   const count = store.list('change').length;
   await assert.rejects(domainTool.execute({ operation: 'update', domain_id: domain.id,

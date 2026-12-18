@@ -38,7 +38,8 @@ function storedJson<T>(path: string): T | undefined {
 function retryableProposal(diagnostics: ProposalDiagnostic[]) {
   return diagnostics.some(({ code }) => code?.startsWith("STORAGE_") || code?.endsWith("_PENDING") ||
     code?.endsWith("_TARGET_MISSING") || code?.endsWith("_TARGET_EXISTS") || code?.endsWith("_BASE_CONFLICT") ||
-    ["DUPLICATE_KNOWLEDGE", "CATALOG_BUSY", "CATALOG_MISSING_REFERENCE", "CATALOG_MISSING_FIELD", "CATALOG_MISSING_METRIC", "CHANGE_NOT_SETTLED",
+    ["QUERY_SESSION_UNAVAILABLE", "QUERY_SOURCE_UNAVAILABLE", "QUERY_TOOL_UNAVAILABLE",
+      "DUPLICATE_KNOWLEDGE", "CATALOG_BUSY", "CATALOG_MISSING_REFERENCE", "CATALOG_MISSING_FIELD", "CATALOG_MISSING_METRIC", "CHANGE_NOT_SETTLED",
       "CATALOG_LINEAGE_CYCLE", "DOMAIN_UNKNOWN_RELATED_CARD", "FIELD_DUPLICATE_NAME", "KNOWLEDGE_TARGET_CONFLICT", "METRIC_UNKNOWN_FIELD",
       "METRIC_UNKNOWN_METRIC", "METRIC_DEPENDENCY_INVALID", "METRIC_DEPENDENCY_CYCLE", "METRIC_DUPLICATE_NAME",
       "METRIC_DUPLICATE_DERIVATION"].includes(code ?? ""));
@@ -57,7 +58,7 @@ function isPolicyInput(value: unknown): value is AutoReviewPolicyInput {
   return isPlainObject(value) && Object.keys(value).length === 1 && typeof value.enabled === "boolean";
 }
 
-function batchTarget(input: JsonObject): Pick<ProposalBatchItem, "document" | "operation"> {
+export function batchTarget(input: JsonObject): Pick<ProposalBatchItem, "document" | "operation"> {
   const { kind, operation } = input;
   if (kind !== "asset" && kind !== "field" && kind !== "domain" && kind !== "metric") return {};
   if (operation !== "create" && operation !== "update") return {};
@@ -117,7 +118,7 @@ export class ProposalBatchStore {
     });
   }
 
-  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[]): ProposalBatchResult {
+  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], queryEvidence?: ProposalContext["queryEvidence"]): ProposalBatchResult {
     const directory = join(this.#core.root, ".proposal-batches");
     const invalid = (path: string, message: string) => invalidMetadata(directory, path, message, "BATCH_METADATA");
     requireText(sessionId, directory, "/session", "BATCH_METADATA");
@@ -137,14 +138,14 @@ export class ProposalBatchStore {
             input.some((entry) => !isDeepStrictEqual(original.get(entry.key), entry.input))) {
           throw storageError("change", directory, "BATCH_REQUEST_CONFLICT", "此批次键已绑定其他条目内容。");
         }
-        return this.#processBatch(existing);
+        return this.#processBatch(existing, undefined, undefined, queryEvidence);
       }
       const first = this.#core.proposalContext();
       const now = this.#core.nextChangeTime(first.changes.entries);
       const batch: StoredProposalBatch = { id, sessionId, requestId, createdAt: new Date(now).toISOString(),
         entries: input.map((entry) => ({ ...entry, changeId: generateUlid(now) })) };
       this.#writeBatch(batch, "create");
-      return this.#processBatch(batch, undefined, first);
+      return this.#processBatch(batch, undefined, first, queryEvidence);
     });
   }
 
@@ -269,7 +270,8 @@ export class ProposalBatchStore {
     return { ...summary, counts, items };
   }
 
-  #processBatch(batch: StoredProposalBatch, key?: string, first?: ProposalContext): ProposalBatchResult {
+  #processBatch(batch: StoredProposalBatch, key?: string, first?: ProposalContext,
+    queryEvidence?: ProposalContext["queryEvidence"]): ProposalBatchResult {
     for (const entry of batch.entries) {
       if ((key !== undefined && key !== entry.key) || entry.accepted || entry.failure?.retryable === false) continue;
       const context = first ?? this.#core.proposalContext();
@@ -288,7 +290,7 @@ export class ProposalBatchStore {
       };
       try {
         const record = this.#submitBatchEntry(batch.sessionId, entry.input, {
-          ...context, reservedId: entry.changeId,
+          ...context, queryEvidence, reservedId: entry.changeId,
           beforePublish: () => {
             // If the final receipt is interrupted, replay must not recompute warnings against the new catalog.
             if (isDeepStrictEqual(entry.warnings ?? [], context.warnings)) return;

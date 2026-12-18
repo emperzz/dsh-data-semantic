@@ -257,7 +257,9 @@ test('warnings are stable, top three only and visible on preflight, automatic su
   assert.equal(batch.items[0].status, 'automatic-applied');
   assert.deepEqual(batch.items[0].warnings, checked.items[0].warnings);
   assert.equal(batch.items[0].warnings.length, 3);
-  assert.deepEqual(new KnowledgeStore(root).getProposalBatch(batch.id), batch);
+  const [{ verification, ...stored }] = batch.items;
+  assert.equal(verification.verified, true);
+  assert.deepEqual(new KnowledgeStore(root).getProposalBatch(batch.id), { ...batch, items: [stored] });
   assert.deepEqual(await run('submit_proposal_batch', input), batch);
   assert.equal(store.list('change').length, 2);
   const changed = await run(preview, { kind: 'domain', operation: 'update', domain_id: id(10), proposal: { body: description } });

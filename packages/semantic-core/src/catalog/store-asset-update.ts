@@ -97,7 +97,11 @@ export class AssetUpdateStore {
         // The same column intent already fixes the omitted columns against the original baseline.
         if (previous.document.id !== assetId || previous.rationale !== rationale || previous.replaces !== replaces ||
             (proposal !== undefined && !isDeepStrictEqual(previous.proposal, proposal)) ||
-            !isDeepStrictEqual(previous.evidence, evidence) ||
+            !isDeepStrictEqual(previous.evidence?.map(item => {
+              if (!item.query_ref) return item;
+              const { locator, ...original } = item;
+              return original;
+            }), evidence) ||
             !isDeepStrictEqual(previous.column_patch, columnPatch) ||
             (replacementBase !== undefined && !isDeepStrictEqual(previous.proposal_base, replacementBase))) {
           throw storageError("change", source, "ASSET_UPDATE_REQUEST_CONFLICT", "该提交标识已用于其他提案内容。");
@@ -139,8 +143,8 @@ export class AssetUpdateStore {
     });
   }
 
-  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">) {
-    return this.#submitForAutomaticReview((context) => this.submitAssetUpdate({ ...input, proposer: assistant }, undefined, context));
+  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">, queryEvidence?: ProposalContext["queryEvidence"]) {
+    return this.#submitForAutomaticReview((context) => this.submitAssetUpdate({ ...input, proposer: assistant }, undefined, { ...context, queryEvidence }));
   }
 
   preflightAssetUpdate(id: string, candidate?: unknown, draftBase?: unknown): AssetUpdatePreflight {

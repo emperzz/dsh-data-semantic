@@ -1,18 +1,20 @@
+import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
+import { batchTarget } from '../../semantic-core/src/catalog/store-batch.ts';
 import { normalizeAliases, prepareEntry } from './proposal-input.ts';
-import { proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
+import { boundedChecks, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
-export function proposalBatchTool(store: KnowledgeStore) {
+export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return defineTool({
     name: 'submit_proposal_batch',
-    description: 'Submit independent proposals. Check each changeId. Retry recoverable failures with the original key and identical entries. For corrections use a new batch key and only the remaining items.',
+    description: 'Submit independent proposals. Check each changeId and verification. Verified automatic publications need no additional read. Retry recoverable failures with the original key and identical entries. For corrections use a new batch key and only the remaining items.',
     parameters: {
       batch_key: { type: 'string', required: true, description: 'Stable batch key scoped to this session.' },
       entries: {
         type: 'array', required: true,
-        description: '1–50 independent entries. Each needs key, kind (asset, field, domain, metric), operation, non-blank rationale and any available evidence. For create, reuse the full preflight candidate with its id under its kind name. For update, give the target asset_id, field_id, domain_id or metric_id and proposal. For existing column attributes use asset_id and column_patch only.',
+        description: '1–50 independent entries. Each needs key, kind (asset, field, domain, metric), operation, non-blank rationale and any available evidence. For each query_log use {source:"query_log",query_ref,detail} from one success, omit locator. Simple counts are attached automatically. For create, reuse the full preflight candidate with its id under its kind name. For update, give the target asset_id, field_id, domain_id or metric_id and proposal. For existing column attributes use asset_id and column_patch only.',
         items: {
           type: 'object', additionalProperties: true,
           properties: { key: { type: 'string', required: true, description: 'Unique stable item key within the batch.' } },
@@ -41,6 +43,7 @@ export function proposalBatchTool(store: KnowledgeStore) {
                 operation: { type: 'string' },
                 retryable: { type: 'boolean', required: true },
                 warnings: proposalWarnings,
+                verification: proposalReceiptProperties.verification,
                 diagnostics: {
                   type: 'array', required: true,
                   items: { type: 'object', additionalProperties: false, properties: {
@@ -60,11 +63,11 @@ export function proposalBatchTool(store: KnowledgeStore) {
           ...batch.items.map((item) => [
             `• ${item.key}`, item.document?.id, proposalBatchLabels[item.status as keyof typeof proposalBatchLabels], item.changeId,
             ...item.diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')),
-            ...warningLines(item.warnings),
+            ...warningLines(item.warnings), ...verificationLines(item.verification),
             item.retryable ? '可重试' : undefined,
           ].filter(Boolean).join(' · ')),
           ...(batch.counts.failed ? ['修正内容后仅提交仍需处理的条目，使用新批次键。'] : []),
-          `在「语义工作台 → 变更 → 批量提案」查看批次 ${batch.id}。回查变更请使用成功条目的变更 ID。`,
+          `在「语义工作台 → 变更 → 批量提案」查看批次 ${batch.id}。verified=true 无需重复读取，其他项按变更 ID 核实。`,
         ].join('\n'),
       }],
     },
@@ -75,7 +78,23 @@ export function proposalBatchTool(store: KnowledgeStore) {
       if (!session) throw new Error('submit_proposal_batch requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        return store.submitProposalBatch(session, batch_key, entries.map(entry => prepareEntry(entry, normalizeAliases)));
+        const resolve = await queryEvidence(queries, exec, entries);
+        exec.signal.throwIfAborted();
+        const batch = store.submitProposalBatch(session, batch_key, entries.map(entry => prepareEntry(entry, normalizeAliases)), resolve);
+        const inputs = new Map(entries.map(entry => [entry.key, batchTarget(entry)]));
+        const expected = new Map<string, ReturnType<typeof batchTarget>>();
+        for (const { status, changeId, key } of batch.items) {
+          if (status === 'automatic-applied' && changeId) {
+            expected.set(changeId, expected.has(changeId) ? {} : inputs.get(key) ?? {});
+          }
+        }
+        if (!expected.size) return batch;
+        const checks = boundedChecks(store.verifyKnowledgeChanges([...expected.keys()], { sessionId: session, expected }));
+        const byId = new Map(checks.map(item => [item.id, item]));
+        return { ...batch, items: batch.items.map(item => {
+          const verification = item.changeId && byId.get(item.changeId);
+          return verification ? { ...item, verification } : item;
+        }) };
       } catch (error) {
         throw proposalToolError(error);
       }

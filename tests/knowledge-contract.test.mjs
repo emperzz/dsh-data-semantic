@@ -20,7 +20,7 @@ const field = { id: fieldId, name: "order_id", semantic_type: "identifier" };
 const domain = { id: fieldId, title: "Orders", summary: "Orders reference", status: "active", body: "Order definitions" };
 const change = {
   id: metricId, document: { type: "asset", id: "orders" },
-  operation: "create", status: "pending", origin: "agent",
+  operation: "create", status: "pending", origin: "agent", dsh_session_id: "real-dsh-session",
   proposal: asset, rationale: "Document orders", evidence: [{ source: "documentation" }],
   proposer: "example", created_at: at,
 };
@@ -34,27 +34,32 @@ const previousMetric = {
 };
 const cases = { asset, field, domain, change, metric };
 
-test("project change records allow optional DSH provenance and reject old host keys", async (t) => {
+test("agent changes require a session and query references and reject old host keys", async (t) => {
   const { KnowledgeStore, validateCandidate, validateCatalog } = await import("dsh-semantic-core");
   const root = mkdtempSync(join(tmpdir(), "semantic-change-source-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
   const path = join(root, "changes", change.id + ".yaml");
-  for (const record of [change, { ...change, dsh_session_id: "real-dsh-session" }]) {
-    writeFileSync(path, stringify(record));
-    assert.equal(validateCandidate("change", record).ok, true);
-    assert.equal(validateCatalog(root).ok, true);
-    assert.deepEqual(store.get("change", change.id), record);
-  }
-  rmSync(path);
-  for (const [key, value] of Object.entries({ thread: change.id, tool_call_id: "call", tool_item_index: 0 })) {
-    const record = { ...change, [key]: value };
-    const located = ({ path }) => path === "/" + key;
-    assert.ok(validateCandidate("change", record).diagnostics.some(located), key);
-    writeFileSync(path, stringify(record));
-    assert.ok(validateCatalog(root).diagnostics.some(located), key);
+  writeFileSync(path, stringify(change));
+  assert.equal(validateCandidate("change", change).ok, true);
+  assert.equal(validateCatalog(root).ok, true);
+  assert.deepEqual(store.get("change", change.id), change);
+  const { dsh_session_id, ...withoutSession } = change;
+  for (const [record, expected] of [
+    [withoutSession, "/dsh_session_id"],
+    [{ ...change, dsh_session_id: "  " }, "/dsh_session_id"],
+    [{ ...change, evidence: [{ source: "query_log", locator: "handwritten" }] }, "/evidence/0/query_ref"],
+    [{ ...change, thread: change.id }, "/thread"],
+    [{ ...change, tool_call_id: "call" }, "/tool_call_id"],
+    [{ ...change, tool_item_index: 0 }, "/tool_item_index"],
+  ]) {
+    const located = ({ path }) => path === expected;
+    const original = stringify(record);
+    writeFileSync(path, original);
+    assert.ok(validateCandidate("change", record).diagnostics.some(located), expected);
+    assert.ok(validateCatalog(root).diagnostics.some(located), expected);
     assert.throws(() => store.get("change", change.id), (error) => error.diagnostics?.some(located));
-    rmSync(path);
+    assert.equal(readFileSync(path, "utf8"), original);
   }
 });
 

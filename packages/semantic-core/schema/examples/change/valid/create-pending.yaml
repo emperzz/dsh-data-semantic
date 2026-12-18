@@ -3,6 +3,7 @@ document: { type: field, id: "01K00000000000000000000001" }
 operation: create
 status: pending
 origin: agent
+dsh_session_id: sample-session
 proposal:
   id: "01K00000000000000000000001"
   name: order_id

@@ -51,6 +51,7 @@ import { ProposalBatchStore } from "./store-batch.ts";
 import { LineageAttachmentStore } from "./store-lineage.ts";
 import { MaintenanceStore } from "./store-maintenance.ts";
 import { KnowledgeQueryStore } from "./store-query.ts";
+import type { SubmissionCheck } from "./publication-verification.ts";
 import {
   asChange, knowledgeKinds, proposalDiagnostics, requireDirectory, storageError, KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
@@ -174,6 +175,10 @@ export class KnowledgeStore {
     return this.#queries.listPendingChanges(options);
   }
 
+  verifyKnowledgeChanges(ids: readonly string[], submission?: SubmissionCheck) {
+    return this.#queries.verifyKnowledgeChanges(ids, submission);
+  }
+
   getKnowledgeChange(id: string) {
     return this.#queries.getKnowledgeChange(id);
   }
@@ -234,8 +239,8 @@ export class KnowledgeStore {
     return this.#batches.saveAutoReviewPolicy(scope, version, actor);
   }
 
-  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[]): ProposalBatchResult {
-    return this.#batches.submitProposalBatch(sessionId, requestId, entries);
+  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], queryEvidence?: ProposalContext["queryEvidence"]): ProposalBatchResult {
+    return this.#batches.submitProposalBatch(sessionId, requestId, entries, queryEvidence);
   }
 
   validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false) {
@@ -266,8 +271,8 @@ export class KnowledgeStore {
     return this.#updates.submitAssetUpdate(input, owner);
   }
 
-  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">) {
-    return this.#updates.submitAssistantAssetUpdate(input);
+  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">, queryEvidence?: ProposalContext["queryEvidence"]) {
+    return this.#updates.submitAssistantAssetUpdate(input, queryEvidence);
   }
 
   preflightAssetUpdate(id: string, candidate?: unknown, draftBase?: unknown): AssetUpdatePreflight {
@@ -302,8 +307,8 @@ export class KnowledgeStore {
     return this.#imports.submitAssetImport(input);
   }
 
-  submitAssistantAssetImport(input: AssetImportInput) {
-    return this.#imports.submitAssistantAssetImport(input);
+  submitAssistantAssetImport(input: AssetImportInput, queryEvidence?: ProposalContext["queryEvidence"]) {
+    return this.#imports.submitAssistantAssetImport(input, queryEvidence);
   }
 
   validateAssetImportCandidate(input: Pick<AssetImportInput, "asset" | "fields" | "metrics">, includeCandidate = false) {
@@ -331,8 +336,8 @@ export class KnowledgeStore {
     return this.#knowledge.submitKnowledgeProposal(input);
   }
 
-  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput) {
-    return this.#knowledge.submitAssistantKnowledgeProposal(input);
+  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput, queryEvidence?: ProposalContext["queryEvidence"]) {
+    return this.#knowledge.submitAssistantKnowledgeProposal(input, queryEvidence);
   }
 
   reviewKnowledgeProposal(kind: KnowledgeProposalKind, id: string, input: AssetCreationReviewInput,
@@ -360,8 +365,8 @@ export class KnowledgeStore {
     return this.#metrics.submitMetricProposal(input);
   }
 
-  submitAssistantMetricProposal(input: MetricProposalInput) {
-    return this.#metrics.submitAssistantMetricProposal(input);
+  submitAssistantMetricProposal(input: MetricProposalInput, queryEvidence?: ProposalContext["queryEvidence"]) {
+    return this.#metrics.submitAssistantMetricProposal(input, queryEvidence);
   }
 
   approveMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {
@@ -380,8 +385,8 @@ export class KnowledgeStore {
     return this.#creations.submitAssetCreation(input);
   }
 
-  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">) {
-    return this.#creations.submitAssistantAssetCreation(input);
+  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">, queryEvidence?: ProposalContext["queryEvidence"]) {
+    return this.#creations.submitAssistantAssetCreation(input, queryEvidence);
   }
 
   approveAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {

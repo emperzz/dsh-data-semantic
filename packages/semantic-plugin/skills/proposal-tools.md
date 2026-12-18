@@ -16,11 +16,13 @@ description: 处理开放变更、预检、提交、部分失败与按变更 ID 
    - 单项给 kind（asset、field、metric、domain）和 operation。create 用同名键装完整文档，update 给 *_id 和只含改动维度的 proposal。仅改已有资产列属性用 asset_id 和 column_patch，省略 proposal，见 asset-maintenance。
    - 独立批次顶层只放 entries（1–50 项）和 include_candidate。每项是唯一 key 加完整单项参数，如 `{"key":"a","kind":"field","operation":"create","field":{"name":"event_id","semantic_type":"identifier"}}`。只引用已发布定义，同批新定义不能互引。
    - 新字段、领域卡和指标可省略 id。设 include_candidate=true 取回含 id 的 candidate，批次按 key 对应。预检不预留 ID。按路径纠正再检，不重复同错。
-2. 正式提交才加非空 rationale 说明改动及影响，附可用 evidence。按对象和结论分条给 source、locator、detail。结构声明用 ddl，原文用 documentation（文件、版本与位置），用户直接说明或澄清用 user，推断用 agent_inference，不能替代核心证据。
-   - query_log 按成功的 query_sqlite 调用分条。locator 用库表、条件、分组和返回列名定位，无需抄 SQL。detail 只写该次回执支持的数值与局限，推算注明算法。总行数不能代替各列非空数。不要重构 SQL、混入另一次结果或引用失败、截断未见的内容。缺关键数才补查，否则缩小结论或省略。
+2. 正式提交才加非空 rationale 说明改动及影响，附可用 evidence。按对象和结论分条给 source 和 detail。非查询证据用 locator 标明出处。结构声明用 ddl，原文用 documentation（文件、版本与位置），用户直接说明或澄清用 user，推断用 agent_inference，不能替代核心证据。
+   - query_log 按本会话每次成功的 query_sqlite 分条，用 `{"source":"query_log","query_ref":"回执中的原值","detail":"支持的结论与适用范围、局限"}`。不要填 locator，程序按实际查询生成定位，对简单 COUNT 自动附上计数。无需抄 SQL 或这些数字。总行数不能代替各列非空数，推算注明算法。工具截断仅支持可见行，truncated=false 也可能有 SQL LIMIT。
+   - 引用无效、会话不可查、权限或快照变化时保留未知。在获准范围内按需重新查证，沿用原请求重试先查受理状态。不要拼接回执、改作手写、把新结果当历史事实，或为不依赖查询的证据额外执行 SQL。
    - 单项创建时将返回的 candidate 原样放回同名键，沿用其中的 id。提交前对照成功候选与依据，核准目标、绑定、去重键、筛选值和原值。纠错保留证据，实质修改后重新预检。新资产含新字段时按 asset-maintenance 用 asset、fields、metrics 整包预检和提交，不拆包。其他单项用 submit_field_proposal、submit_metric_proposal、submit_domain_proposal。
    - 多项独立提交用 submit_proposal_batch，给 batch_key，每项含 key、预检主体及理由和证据。按 key 核对部分成功，同会话仅对可重试故障沿用原批键和全部原始条目重试。修改输入须用新批键，仅提交仍需处理的项。
-3. 查变更。按单项回执 id 或批次每个成功项的 changeId 逐一调 get_knowledge_change。核对返回的 change.id、目标、dsh_session_id、理由和 evidence。pending 待审，applying 待结算，均未发布。applied 按 review.automatic 区分自动与人工。拒绝、撤回、替代和诊断照实报告。
-4. 核实发布。按类型用 get_knowledge 批读当前对象，逐 ID 对照 apply.after 和联合包的 fields_after、metrics_after。一致才按该快照引用。不一致时保留原审批状态，有后续变更依据就核实最新版本，否则报告差异和未知。
+3. 核对提交。按单项 id 或批次各成功项 changeId 对照 verification.id。自动应用且 verified=true 表示程序已按本会话、目标、决定和批准快照核实落盘，approved 给出可用的主体和成员 ID。复用已核实候选，无需重复查变更或重读全部对象。
+4. 续轮、超时、未决、缺少核实或出现异常时，用 get_knowledge_change 传 view=verify 和 ids（1–50 个不同变更 ID），按顺序核对 id、目标、dsh_session_id、理由和 evidence。pending 待审，applying 待结算，均未发布。applied 按 review.automatic 区分自动与人工。拒绝、撤回、替代和诊断照实报告。
+5. too_large、detail_required、编辑批准、恢复或需要理解完整内容时，用 id 查单条详情，按需用 get_knowledge 读对象，核对 apply.after、fields_after、metrics_after。different 保留原审批状态，按 later 核实后续变更，无依据时说明原因未知。verified=false 不直接引用。
 
-收尾用受理 ID 对照已成功回查的 change.id，漏查先补。逐项报告状态，分清未查、缺失和读取失败，不盲目重提。只读对象不算查过变更，受理、审批开关或待审列表为空都不能证明发布。自动审批由所有者控制，不直接改文件或代为审批。
+收尾用受理 ID 对照提交内核实或回查的 ID，漏查先补。逐项报告状态，分清未查、缺失和读取失败，不盲目重提。只读对象不算查过变更，受理、审批开关或待审列表为空都不能证明发布。自动审批由所有者控制，不直接改文件或代为审批。

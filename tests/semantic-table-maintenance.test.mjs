@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
+import { DatabaseSync } from 'node:sqlite';
+import { KnowledgeStore, validateCandidate, validateCatalog } from 'dsh-semantic-core';
+import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
+import { assetImportTool } from '../packages/semantic-plugin/src/asset-import-tool.ts';
 import { knowledgeDiscoveryTools } from '../packages/semantic-plugin/src/knowledge-discovery-tools.ts';
 import { assetProposalTool } from '../packages/semantic-plugin/src/asset-proposal-tool.ts';
 import { assetUpdateTool } from '../packages/semantic-plugin/src/asset-update-tool.ts';
@@ -26,6 +29,153 @@ const extra = [
 ];
 const entries = extra.map(({ field_id: id, name }) => ({ key: name, kind: 'field', operation: 'create',
   field: { id, name, semantic_type: name === 'note' ? 'text' : 'identifier' } }));
+
+// Drive real SQLite, tool rendering and managed storage. Only the DSH event transport is synthetic.
+async function queryFixture(t) {
+  const { home } = await hostFixture(t);
+  const fixture = ordersFixture(home);
+  const { sources, store } = fixture;
+  const { databases: [{ id: database_id }] } = await sources.list();
+  const context = { agent: { session: { id: 'query-session' } }, signal: new AbortController().signal };
+  const view = { header: { id: context.agent.session.id }, inheritedEventCount: 0, events: [], cursor: -1 };
+  const host = { sources, allowed: () => true, observations: 0, released: 0, sessions: () => ({
+    async observeSession(id) {
+      assert.equal(id, context.agent.session.id);
+      host.observations++;
+      return { ...view, [Symbol.dispose]() { host.released++; } };
+    },
+  }) };
+  const sqlite = sqliteTools(sources, { workbench: true }).find(tool => tool.name === 'query_sqlite');
+  const tools = [assetUpdateTool(store, host), assetImportTool(store, host), proposalBatchTool(store, host)];
+  const call = (name, args) => {
+    const seq = ++view.cursor;
+    const data = { name, arguments: JSON.stringify(args), callId: 'call-' + seq, step: seq, turn: 1 };
+    view.events.push({ seq, type: 'tool/call', data });
+    return { ...context, name, callId: data.callId };
+  };
+  async function query(sql, max_rows) {
+    const args = { database_id, sql, ...(max_rows && { max_rows }) };
+    const exec = call(sqlite.name, args);
+    const result = await sqlite.execute(args, exec);
+    const { seq, data: { step, turn, callId } } = view.events.at(-1);
+    const message = { role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId,
+      isError: false, content: sqlite.output.render(args, result) };
+    view.events.push({ seq: ++view.cursor, type: 'tool/result', sourceEventSeqs: [seq], data: { step, turn, message } });
+    return result.query_ref;
+  }
+  const run = (name, args) => tools.find(tool => tool.name === name).execute(args, call(name, args));
+  const update = evidence => run('submit_asset_update', { asset_id, proposal: { description: '按订单与行号记录销售明细' },
+    request_id: 'from-query', rationale, evidence });
+  return { ...fixture, run, update, host, view, query, context };
+}
+
+const queryLog = query_ref => ({ source: 'query_log', query_ref, detail: '仅当前快照' });
+
+test('query evidence binds real counts but never promotes short details, literals, aliases or truncated rows', async t => {
+  const { query, update, store, host, path, root } = await queryFixture(t);
+  const setup = new DatabaseSync(path);
+  try { setup.exec('ALTER TABLE orders ADD COLUMN "note\u00a0" TEXT DEFAULT \'other\''); } finally { setup.close(); }
+  const count = await query('SELECT COUNT(*) AS secret_alias, COUNT("note") AS n, COUNT(DISTINCT "order_id") AS "k" FROM "orders";');
+  const sample = await query("SELECT 424242 AS private_id, 'hidden-value' FROM orders LIMIT 1");
+  const limited = await query('SELECT * FROM orders ORDER BY order_id', 1);
+  const ambiguous = await query('SELECT COUNT(note\u00a0) FROM orders');
+  const evidence = [count, sample, limited, ambiguous].map(queryLog);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const first = await update(evidence);
+  assert.equal(first.verification.verified, true);
+  assert.equal(host.observations, 1);
+  assert.equal(host.released, 1);
+  const record = new KnowledgeStore(root).getKnowledgeChange(first.id).change;
+  const locators = record.evidence.map(item => item.locator);
+  assert.deepEqual(record.evidence.map(({ locator, ...rest }) => rest), evidence);
+  assert.match(locators[0], /seq=0→1 .*"orders" #1 COUNT\(\*\)=3, #2 COUNT\("note"\)=1, #3 COUNT\(DISTINCT "order_id"\)=2/u);
+  assert.match(locators[1], /returned_rows=1 truncated=false$/u);
+  assert.match(locators[2], /returned_rows=1 truncated=true \(row_limit\)$/u);
+  assert.doesNotMatch(locators[3], /COUNT/u);
+  assert.doesNotMatch(locators.join(' '), /secret_alias|private_id|424242|hidden-value|0012|SELECT|sales.sqlite|LIMIT 1/iu);
+  assert.equal(validateCandidate('change', { ...record, evidence: [{ source: 'user', query_ref: count }] }).ok, false);
+  const db = new DatabaseSync(path);
+  try { db.exec("UPDATE orders SET note='filled'"); } finally { db.close(); }
+  host.sessions = () => { throw new Error('session removed'); };
+  assert.deepEqual(await update(evidence), first);
+  await assert.rejects(update([queryLog(sample)]), /ASSET_UPDATE_REQUEST_CONFLICT/u);
+  assert.deepEqual(store.getKnowledgeChange(first.id).change, record);
+  assert.equal(store.list('change').length, 1);
+});
+
+test('only a prior unique successful query and result from the executing session can support new proposals', async t => {
+  const { query, update, view, host, store, path, sources, run } = await queryFixture(t);
+  const ref = await query('SELECT COUNT(*) FROM orders');
+  const evidence = [queryLog(ref)];
+  const original = structuredClone(view);
+  const reject = async (alter, diagnostic = /QUERY_REFERENCE/u) => {
+    Object.assign(view, structuredClone(original));
+    alter(view.events[0], view.events[1]);
+    await assert.rejects(update(evidence), diagnostic);
+    assert.equal(store.list('change').length, 0);
+  };
+  await assert.rejects(update([{ ...evidence[0], locator: 'hand-written' }]), /QUERY_LOCATOR/u);
+  await reject(() => { view.header.id = 'other'; }, /QUERY_SESSION_UNAVAILABLE/u);
+  await reject(() => { view.inheritedEventCount = 1; });
+  await reject(call => { call.data.name = 'read'; });
+  await reject(call => { call.data.arguments = JSON.stringify({ database_id: 'another', sql: 'SELECT COUNT(*) FROM orders' }); });
+  await reject((_, result) => { result.data.message.isError = true; });
+  await reject((_, result) => { result.data.message.source.callId = 'other'; });
+  await reject((_, result) => { result.sourceEventSeqs = []; });
+  await reject((_, result) => { result.data.turn++; });
+  await reject((_, result) => { result.seq = 50; });
+  await reject((_, result) => { view.events.push(structuredClone(result)); });
+  await reject(() => { view.events.pop(); });
+  await reject(() => { host.allowed = () => false; }, /QUERY_TOOL_UNAVAILABLE/u);
+  host.allowed = () => true;
+  Object.assign(view, structuredClone(original));
+  const asset = { ...store.get('asset', asset_id), id: 'sales.new', table_name: 'new',
+    columns: [{ name: 'note', data_type: 'TEXT', field_id: entries[1].field.id }] };
+  await assert.rejects(run('submit_asset_import', { asset, fields: [entries[1].field], metrics: [], rationale,
+    evidence: [...evidence, queryLog('q_' + '0'.repeat(24))] }), /QUERY_REFERENCE.*evidence\/1\/query_ref/u);
+  assert.equal(store.get('field', entries[1].field.id), undefined);
+  const db = new DatabaseSync(path);
+  try { db.exec("DELETE FROM orders WHERE note IS NULL"); } finally { db.close(); }
+  await assert.rejects(update(evidence), /QUERY_SNAPSHOT_CHANGED/u);
+  const next = await query('SELECT COUNT(*) FROM orders');
+  assert.notEqual(next, ref);
+  sources.configure({ kind: 'directory', path: join(path, '..') });
+  await assert.rejects(update([queryLog(next)]), /QUERY_SOURCE_UNAVAILABLE/u);
+  assert.equal(host.released, host.observations);
+  assert.equal(store.list('change').length, 0);
+});
+
+test('batch evidence is isolated by key and replay keeps the committed decision after a lost receipt', async t => {
+  const { query, run, view, host, root, store } = await queryFixture(t);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const ref = await query('SELECT COUNT(*) FROM orders');
+  const input = { batch_key: 'bound', entries: entries.map((entry, i) => ({
+    ...entry, rationale, evidence: [queryLog(i ? 'q_' + 'a'.repeat(24) : ref)],
+  })) };
+  const submit = () => run('submit_proposal_batch', input);
+  const batch = await submit();
+  assert.equal(host.observations, 1);
+  assert.equal(batch.items[0].verification.verified, true);
+  assert.equal(batch.items[1].status, 'failed');
+  assert.equal(batch.items[1].diagnostics[0].path, '/evidence/0/query_ref');
+  const file = join(root, '.proposal-batches', batch.id + '.json');
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(saved.entries.map(entry => entry.input), input.entries);
+  delete saved.entries[0].accepted;
+  delete saved.entries[1].failure;
+  writeFileSync(file, JSON.stringify(saved));
+  const unavailable = store.retryProposalBatchItem(batch.id, input.entries[1].key);
+  assert.equal(unavailable.items[1].diagnostics[0].code, 'QUERY_SESSION_UNAVAILABLE');
+  assert.equal(unavailable.items[1].retryable, true);
+  view.events.length = 0;
+  host.sessions = () => undefined;
+  const replay = await submit();
+  assert.deepEqual(replay.items[0], batch.items[0]);
+  assert.equal(replay.items[1].status, 'failed');
+  assert.equal(store.list('change').length, 1);
+  input.entries[1].evidence = [queryLog(ref)];
+  await assert.rejects(submit(), /BATCH_REQUEST_CONFLICT/u);
+});
 
 function completeColumns([order, status]) {
   return [order, extra[0], status, extra[1]];
@@ -70,12 +220,66 @@ test('column-only requests preflight, publish and replay after later edits witho
   assert.deepEqual(store.getAssetUpdate(receipt.items[0].changeId).apply.before, after);
   const replay = toolsFor(new KnowledgeStore(root));
   assert.deepEqual(await replay('submit_proposal_batch', batch), receipt);
-  assert.deepEqual(await replay('submit_asset_update', input), first);
+  const repeated = await replay('submit_asset_update', input);
+  assert.equal(first.verification.verified, true);
+  assert.equal(repeated.verification.verified, false);
+  assert.deepEqual(repeated.verification.approved[0].later, [receipt.items[0].changeId]);
+  assert.deepEqual({ ...repeated, verification: first.verification }, first);
   await assert.rejects(replay('submit_asset_update', { ...input, column_patch: item.column_patch }), /ASSET_UPDATE_REQUEST_CONFLICT/);
   await assert.rejects(replay('submit_proposal_batch', { ...batch, entries: [{ ...batch.entries[0], evidence: [] }] }), /BATCH_REQUEST_CONFLICT/);
   assert.deepEqual(store.get('asset', asset_id), final);
   assert.equal(store.list('change').length, 2);
   assert.ok(validateCatalog(root).ok);
+  const updateRecord = store.getAssetUpdate(receipt.items[0].changeId);
+  updateRecord.status = 'applying';
+  updateRecord.review.at = record.created_at;
+  writeFileSync(join(root, 'changes', updateRecord.id + '.yaml'), JSON.stringify(updateRecord));
+  const [previous] = store.verifyKnowledgeChanges([first.id]).items;
+  assert.deepEqual(previous.approved[0].applying, [updateRecord.id]);
+  assert.equal(previous.verified, false);
+});
+
+test('a busy catalog after commit leaves the automatic decision intact and can be verified later', async t => {
+  const { home } = await hostFixture(t);
+  const { store, root } = ordersFixture(home);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const run = toolsFor(store);
+  const submit = store.submitAssistantAssetUpdate.bind(store);
+  const lock = join(root, '.write-lock');
+  t.mock.method(store, 'submitAssistantAssetUpdate', (...args) => {
+    const result = submit(...args);
+    mkdirSync(lock);
+    return result;
+  });
+  const receipt = await run('submit_asset_update', { asset_id, proposal: { description: '核实过的销售订单明细表' }, rationale });
+  assert.equal(receipt.status, 'automatic-applied');
+  assert.equal(receipt.verification.verified, false);
+  assert.equal(receipt.verification.diagnostics[0].code, 'CATALOG_BUSY');
+  rmdirSync(lock);
+  const [verified] = (await run('get_knowledge_change', { ids: [receipt.id], view: 'verify' })).items;
+  assert.equal(verified.verified, true);
+  assert.equal(store.list('change').length, 1);
+});
+
+test('batch verification detects switched or repeated change IDs and keeps the prior submission status', async t => {
+  const { home } = await hostFixture(t);
+  const { store, root } = ordersFixture(home);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const submit = () => toolsFor(store)('submit_proposal_batch', {
+    batch_key: 'two-fields', entries: entries.map(entry => ({ ...entry, rationale })),
+  });
+  const result = await submit();
+  assert.ok(result.items.every(item => item.verification.verified));
+  const file = join(root, '.proposal-batches', result.id + '.json');
+  const [a, b] = result.items.map(item => item.changeId);
+  const batch = JSON.parse(readFileSync(file, 'utf8'));
+  for (const ids of [[b, a], [a, a]]) {
+    batch.entries.forEach((entry, index) => entry.changeId = ids[index]);
+    writeFileSync(file, JSON.stringify(batch));
+    const replay = await submit();
+    assert.ok(replay.items.every(item => item.status === 'automatic-applied' && !item.verification.verified));
+    assert.equal(store.list('change').length, 2);
+  }
 });
 
 test('invalid column intents fail each item without accepting partial changes', async t => {

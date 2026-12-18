@@ -40,7 +40,7 @@ function catalog(t) {
 
 function proposal(candidate = asset()) {
   return {
-    asset: candidate, proposer: "catalog-assistant", rationale: "Register the orders table",
+    asset: candidate, proposer: "catalog-assistant", dshSessionId: "orders-session", rationale: "Register the orders table",
     evidence: [{ source: "ddl", detail: "CREATE TABLE orders", locator: "orders.sql#L1" }],
   };
 }
@@ -68,11 +68,12 @@ test("refuses to recover an automatic creation without its authorizing policy", 
     review: { by: "automatic", at: pending.created_at, outcome: "approved", automatic: true },
     apply: { at: pending.created_at, after: pending.proposal } };
   writeFileSync(recordPath(root, pending), stringify(oldIntent));
-  assert.throws(() => store.approveAssetCreation(pending.id, review), diagnostic("ASSET_CREATION_RECOVERY_CONFLICT"));
+  const missingPolicy = error => error.diagnostics?.some(issue => issue.path === "/review/policy");
+  assert.throws(() => store.approveAssetCreation(pending.id, review), missingPolicy);
   assert.equal(store.get("asset", pending.document.id), undefined);
-  assert.deepEqual(store.getAssetCreation(pending.id), oldIntent);
-  assert.throws(() => store.getKnowledgeChange(pending.id), diagnostic("ASSET_CREATION_RECOVERY_CONFLICT"));
-  assert.throws(() => store.listPendingChanges({ status: "open" }), diagnostic("ASSET_CREATION_RECOVERY_CONFLICT"));
+  assert.throws(() => store.getAssetCreation(pending.id), missingPolicy);
+  assert.throws(() => store.getKnowledgeChange(pending.id), missingPolicy);
+  assert.throws(() => store.listPendingChanges({ status: "open" }), missingPolicy);
   const damaged = { ...oldIntent, review: { ...oldIntent.review, automatic: false },
     apply: { ...oldIntent.apply, after: { ...pending.proposal, columns: [] } } };
   writeFileSync(recordPath(root, pending), stringify(damaged));
@@ -87,7 +88,7 @@ test("persists the candidate, rationale and evidence for review without publishi
   assert.ok(Number.isFinite(Date.parse(pending.created_at)));
   assert.deepEqual(pending, {
     id: pending.id, document: { type: "asset", id: input.asset.id },
-    operation: "create", status: "pending", origin: "agent", proposer: input.proposer,
+    operation: "create", status: "pending", origin: "agent", proposer: input.proposer, dsh_session_id: input.dshSessionId,
     rationale: input.rationale, proposal: input.asset, evidence: input.evidence, created_at: pending.created_at,
   });
   input.asset.columns[0].name = "mutated";
@@ -113,6 +114,8 @@ test("returns the same optional values as the persisted proposal", (t) => {
 test("rejects malformed proposals, dangling references and duplicate targets before publishing", (t) => {
   const { root, store } = catalog(t);
   assert.throws(() => store.submitAssetCreation(null), diagnostic("ASSET_CREATION_METADATA", "/"));
+  const { dshSessionId, ...missingSession } = proposal();
+  assert.throws(() => store.submitAssetCreation(missingSession), diagnostic("ASSET_CREATION_METADATA", "/dsh_session_id"));
   assert.throws(() => store.submitAssetCreation({ ...proposal(), rationale: "  " }),
     diagnostic("ASSET_CREATION_METADATA", "/rationale"));
   assert.throws(() => store.submitAssetCreation({ ...proposal(), evidence: [{ source: "invalid" }] }),

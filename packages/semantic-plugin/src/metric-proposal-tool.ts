@@ -1,10 +1,11 @@
+import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { createProperties, newDefinition } from './proposal-input.ts';
-import { evidenceParameter, proposalReceipt, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
-export function metricProposalTool(store: KnowledgeStore) {
+export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return defineTool({
     name: 'submit_metric_proposal',
     description: 'Propose an independent metric creation or update for review in the Semantic Workbench.',
@@ -44,7 +45,7 @@ export function metricProposalTool(store: KnowledgeStore) {
         },
       },
       render: (_args, value) => [{
-        type: 'text', text: [`Proposal ${value.id} for ${value.metric_id} · ${proposalBatchLabels[value.status]}`, ...(value.diagnostics ?? []),
+        type: 'text', text: [`Proposal ${value.id} for ${value.metric_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),
       }],
     },
@@ -62,8 +63,10 @@ export function metricProposalTool(store: KnowledgeStore) {
           : undefined;
       if (!draft) throw new ToolArgsError(['create requires metric only; update requires metric_id and proposal only']);
       try {
-        const { record, diagnostics, warnings } = store.submitAssistantMetricProposal(draft);
-        return { ...proposalReceipt(record, diagnostics, warnings), metric_id: record.document.id };
+        const resolve = await queryEvidence(queries, exec, [{ evidence }]);
+        exec.signal.throwIfAborted();
+        const { record, diagnostics, warnings } = store.submitAssistantMetricProposal(draft, resolve);
+        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), metric_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

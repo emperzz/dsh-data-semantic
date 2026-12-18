@@ -193,13 +193,11 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
     </div>
     <div>
       <h4>来源会话</h4>
-      {sourceSession ? <>
-        <p className="sw-review-text"><code>{sourceSession}</code></p>
-        <button className="sw-change-link" type="button" onClick={() => setMissingSession(!onOpenSourceSession(sourceSession))}>
-          打开来源会话
-        </button>
-        {missingSession && <p role="status">当前 DSH 无法打开这条来源会话。</p>}
-      </> : <p className="sw-review-text sw-review-subdued">来源会话未记录。</p>}
+      <p className="sw-review-text"><code>{sourceSession}</code></p>
+      <button className="sw-change-link" type="button" onClick={() => setMissingSession(!onOpenSourceSession(sourceSession))}>
+        打开来源会话
+      </button>
+      {missingSession && <p role="status">当前 DSH 无法打开这条来源会话。</p>}
     </div>
   </section>;
   return (
