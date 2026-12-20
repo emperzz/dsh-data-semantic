@@ -31,6 +31,8 @@
 
 ### Requirement: 通过 DSH 原生目录发现和按需读取
 
+工作台 SHALL 为所有内置和自定义技能保留 `semantic-` 作为调用名前缀，业务 ID 不得以此前缀开头。调用名统一由此前缀加上符合 DSH 格式的 ID 或其无冲突编码组成。内置技能正文引用其他受管技能时 SHALL 使用其原生调用名。
+
 语义宿主 SHALL 提供已启用且合法的技能及其调用名与描述。原生会话 SHALL 支持从斜杠菜单调用，在同一已打开会话中，新建、编辑、停用、删除成功后打开斜杠菜单 SHALL 使用更新后的目录。模型 SHALL 能用原生 `skill` 工具读取。调用时重新检查技能状态并读取当前正文。技能在现有 DSH 工具和知识审批权限内运行。
 
 #### Scenario: 在原会话刷新技能
@@ -38,13 +40,23 @@
 - **WHEN** 用户编辑已加载技能并在同一个会话再次调用，然后禁用该技能
 - **THEN** 再次调用使用最新已保存正文，历史保留先前正文，随后目录省略停用的技能且模型无法再读
 
+#### Scenario: 统一注册和引用
+
+- **WHEN** 加载默认技能目录并读取技能正文
+- **THEN** 每个业务 ID 仅注册一个调用名，例如 `asset-maintenance` 对应 `semantic-asset-maintenance`。技能间的引用可在默认目录中找到，不提供历史别名
+
+#### Scenario: 避免重复前缀
+
+- **WHEN** 用户输入以 `semantic-` 开头的业务 ID 或直接放置对应的 Markdown 文件
+- **THEN** 表单和接口拒绝创建，文件显示为非法且不注册。启动时不迁移实例文件
+
 #### Scenario: 保留业务 ID
 
 - **WHEN** 创建同时存在点、下划线和连字符的 ID
 - **THEN** 调用名带 semantic- 前缀且稳定互异，管理页使用原始业务 ID
 
 ### Requirement: 数据探查与字段建模默认技能
-工作台 SHALL 默认提供 source-profiling 和 field-modeling，沿用原生发现和按需读取，指导助手只读核对数据库、真实结构、粒度、分布和已发布知识。新增默认 SHALL 保留同 ID 实例覆盖、禁用、删除以及既有调用名。
+工作台 SHALL 默认提供 source-profiling 和 field-modeling，沿用原生发现和按需读取，指导助手只读核对数据库、真实结构、粒度、分布和已发布知识。默认技能 SHALL 保留同 ID 实例覆盖、禁用和删除设置。
 
 #### Scenario: 只问 orders 粒度和复用
 - **WHEN** 用户询问 orders 的粒度和哪些字段可以复用
@@ -55,8 +67,8 @@
 - **THEN** 即使 exact 且目录校验通过，仍区分发货与支付，不直接复用
 
 #### Scenario: 默认技能与自定义冲突
-- **WHEN** 升级时已有同 ID 文件或 maintenance 已占用 semantic-maintenance
-- **THEN** 自定义内容与调用名保留，新增默认不抢占调用名，启动不写实例文件
+- **WHEN** 已有同 ID 实例文件
+- **THEN** 使用实例内容和启停状态，启动不写实例文件
 
 #### Scenario: 数字编码与封闭取值
 - **WHEN** 字段有明确的封闭码表，或只有少量取值样本，工具回执提示编码类型错误
@@ -64,12 +76,12 @@
 
 ### Requirement: 一句话维护单表
 
-默认 semantic-maintenance SHALL 按原生目录按需加载，与资产维护、提案工具分工，保留用户覆盖、禁用、删除及原调用名。助手 SHALL 自主查已发布和开放变更，按目标与可用来源核实结构、数据、粒度、依赖和逐列差异。查库限获准的快照，查材料限 DSH 原生能力实际读到的内容，区分事实、推断与未知。
+默认 `maintenance` SHALL 按原生目录按需加载，与资产维护、提案工具分工，保留用户覆盖、禁用和删除设置。助手 SHALL 自主查已发布和开放变更，按目标与可用来源核实结构、数据、粒度、依赖和逐列差异。查库限获准的快照，查材料限 DSH 原生能力实际读到的内容，区分事实、推断与未知。
 
 #### Scenario: 既有调用名与设置
 
-- **WHEN** 已有 maintenance 和同 ID 自定义覆盖，刷新或重启，用户停用或删除默认
-- **THEN** maintenance 仍用 semantic-maintenance，新默认用 semantic-semantic-maintenance，遵守实例正文和可用状态
+- **WHEN** 用户刷新或重启实例
+- **THEN** 单表维护以 `semantic-maintenance` 调用，遵守实例正文和可用状态
 
 #### Scenario: 维护或解释
 
@@ -126,11 +138,11 @@
 
 ### Requirement: 指标建模默认技能与实例设置
 
-工作台 SHALL 在现有七项之上提供 metric-modeling，按原生目录按需读取，并保留实例覆盖、停用、删除、同会话刷新与重启行为。
+工作台 SHALL 默认提供 `metric-modeling`，按原生目录按需读取，并保留实例覆盖、停用、删除、同会话刷新与重启行为。
 
 #### Scenario: 升级和停用
 - **WHEN** 新建实例或已有实例覆盖或停用指标建模
-- **THEN** 新默认以 semantic-metric-modeling 调用，领域与来源保持原名，已有正文和状态优先，停用后不再提供正文，不绕过设置
+- **THEN** 指标、领域与来源分别以 `semantic-metric-modeling`、`semantic-domain-knowledge` 和 `semantic-source-library` 调用，已有正文和状态优先，停用后不再提供正文，不绕过设置
 
 ### Requirement: 指标建模与等价核实
 
@@ -247,12 +259,12 @@ Semantic 固定身份和默认来源技能 SHALL 要求按材料限制定位和�
 
 ### Requirement: 按需加载全库自主构建技能
 
-工作台 SHALL 在原八项专业技能之外默认提供 `semantic-build`，通过原生目录按需调用。默认指引 SHALL 让助手从用户要求、业务主题、指定库或材料明确交付范围与深度，盘点获准来源、已发布知识和开放变更，自主选择主题、优先级、依赖和批次。
+工作台 SHALL 默认提供 `build`，通过原生目录按需调用。默认指引 SHALL 让助手从用户要求、业务主题、指定库或材料明确交付范围与深度，盘点获准来源、已发布知识和开放变更，自主选择主题、优先级、依赖和批次。
 
 #### Scenario: 发现与升级
 
-- **WHEN** 新建实例，或已有 `build` 和 `semantic-build` 自定义技能的实例升级
-- **THEN** 新默认原生名为 `semantic-semantic-build`，自定义 `build` 仍叫 `semantic-build`。保留原有调用名、同 ID 覆盖和启停状态，启动不写实例文件，停用或删除后不再提供正文，重启仍生效
+- **WHEN** 新建实例或重启已有实例
+- **THEN** 构建技能以 `semantic-build` 调用，同 ID 实例正文和状态优先，启动不写实例文件，停用或删除后不再提供正文，重启仍生效
 
 #### Scenario: 从空目录或部分目录开始
 
@@ -416,12 +428,12 @@ Semantic 固定身份和默认来源技能 SHALL 要求按材料限制定位和�
 
 ### Requirement: 默认提供语义知识复核
 
-工作台 SHALL 通过原有受管技能提供 `semantic-review`，支持原生目录发现、斜杠菜单调用和按需读取。沿用实例覆盖、停用、删除和同会话刷新规则。
+工作台 SHALL 通过受管技能提供 `review`，支持原生目录发现、斜杠菜单调用和按需读取。沿用实例覆盖、停用、删除和同会话刷新规则。
 
 #### Scenario: 新实例与升级
 
-- **WHEN** 新建实例，或已有自定义 `review` 或 `semantic-review` 的实例升级
-- **THEN** 默认复核技能原生名为 `semantic-semantic-review`，自定义 `review` 仍叫 `semantic-review`。同 ID 实例内容与状态优先，启动不改写实例文件，停用或删除后不可加载，重启仍生效
+- **WHEN** 新建实例或重启已有实例
+- **THEN** 复核技能以 `semantic-review` 调用，同 ID 实例内容与状态优先，启动不改写实例文件，停用或删除后不可加载，重启仍生效
 
 ### Requirement: 从已有知识主动核实影响使用的结论
 

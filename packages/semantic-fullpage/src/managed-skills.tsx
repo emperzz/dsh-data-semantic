@@ -2,8 +2,8 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useEffect, useId, useRef, useState } from 'react';
 import { requestWorkbench, useWorkbenchQuery } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import {
-  isSkillId, managedSkillsPath, skillDraftError, skillLimits, type SkillDetail, type SkillDraft,
-  type SkillMutation, type SkillSummary,
+  invalidSkillIdMessage, isSkillId, managedSkillsPath, skillDraftError, skillInvocationPrefix, skillLimits,
+  type SkillDetail, type SkillDraft, type SkillMutation, type SkillSummary,
 } from '../../semantic-plugin/src/skill-api.ts';
 import { KnowledgeMarkdown } from './knowledge-object-fields.tsx';
 
@@ -77,7 +77,7 @@ export function ManagedSkillsPane() {
             </div>
             {skill.status === 'valid' ? <>
               <p>{skill.description}</p>
-              <small>{skill.chars} 字符{skill.invocationName !== skill.id && <> · <code>/{skill.invocationName}</code></>}</small>
+              <small>{skill.chars} 字符 · <code>/{skill.invocationName}</code></small>
             </> : <p className="sw-error">{skill.error}</p>}
           </div>
           <div className="sw-actions">
@@ -118,7 +118,7 @@ function SkillEditor({ existing, onDirtyChange, saving, onSavingChange, onCancel
   }, [dirty, onDirtyChange]);
 
   async function save() {
-    const failure = !isSkillId(id) ? '技能 ID 格式无效。' : skillDraftError(draft);
+    const failure = !isSkillId(id) ? invalidSkillIdMessage(id) : skillDraftError(draft);
     if (failure) { setError(failure); return; }
     onSavingChange(true);
     setError('');
@@ -144,7 +144,7 @@ function SkillEditor({ existing, onDirtyChange, saving, onSavingChange, onCancel
         技能 ID
         <input aria-label="技能 ID" value={id} readOnly={Boolean(existing)} maxLength={skillLimits.id} required aria-describedby="sw-skill-id-hint"
           onChange={(event) => setId(event.target.value)} />
-        <small id="sw-skill-id-hint">以小写字母或数字开头，可使用点、下划线和连字符。保存后固定。</small>
+        <small id="sw-skill-id-hint">以小写字母或数字开头，可使用点、下划线和连字符。调用前缀 <code>{skillInvocationPrefix}</code> 由系统添加。保存后 ID 固定。</small>
       </label>
       <label className="sw-field">
         名称

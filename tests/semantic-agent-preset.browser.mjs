@@ -17,7 +17,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   seedDocument(root, 'field', { id, name: 'order_key', semantic_type: 'identifier' });
   const requests = [];
   const model = await proposalModel(t, {
-    lookup: { kind: 'field', id }, review: { name: 'semantic-semantic-review' }, load: { name: 'office-xlsx' },
+    lookup: { kind: 'field', id }, review: { name: 'semantic-review' }, load: { name: 'office-xlsx' },
     propose: {
       asset: { id: 'analytics.orders', database: 'analytics', table_name: 'orders',
         kind: 'table', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: id }] },
@@ -50,10 +50,10 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   await button('Semantic').waitFor();
   const semantic = await session();
   assert.ok(semantic);
-  await composer.fill('/asset-maintenance');
-  await page.getByRole('option', { name: /asset-maintenance/u }).waitFor();
-  await composer.fill('/semantic-semantic-review');
-  await page.getByRole('option', { name: /semantic-semantic-review/u }).waitFor();
+  await composer.fill('/semantic-asset-maintenance');
+  await page.getByRole('option', { name: /semantic-asset-maintenance/u }).waitFor();
+  await composer.fill('/semantic-review');
+  await page.getByRole('option', { name: /semantic-review/u }).waitFor();
   await composer.fill('/goal');
   await page.getByRole('option', { name: /goal/iu }).waitFor();
   async function send(text, index) {
@@ -74,7 +74,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
     '值匹配不能证明实体同一或加工血缘', '无库可依据适用的文档、业务规则或用户确认']) {
     assert.ok(identity.includes(term), term);
   }
-  for (const term of ['asset-maintenance', 'office-xlsx', 'semantic-semantic-build', 'semantic-semantic-review']) assert.ok(context.includes(term), term);
+  for (const term of ['semantic-asset-maintenance', 'office-xlsx', 'semantic-build', 'semantic-review']) assert.ok(context.includes(term), term);
   assert.doesNotMatch(context, /在预检前判断是否值得改|从来源到行粒度|先确定交付范围|什么证据能推翻这条结论/u);
   const developer = ['LOCAL_DEVELOPER_INSTRUCTION_AGENTS.md', 'LOCAL_DEVELOPER_INSTRUCTION_CLAUDE.md',
     'UNRELATED_DEVELOPER_SKILL', 'implementation checkout', 'pnpm run dev:web', 'coding agent'];
@@ -126,7 +126,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.ok(!standardContext.includes('你是 Semantic'));
   assert.ok(!standardContext.includes('查找材料限当前工作区'));
   assert.ok(!standardContext.includes('当前语义实例'));
-  for (const term of [...developer, 'asset-maintenance']) assert.ok(standardContext.includes(term), term);
+  for (const term of [...developer, 'semantic-asset-maintenance']) assert.ok(standardContext.includes(term), term);
   for (const name of ['write', 'edit', 'get_knowledge', 'skill', 'get_goal', 'create_goal', 'update_goal']) {
     assert.ok(names(last).includes(name), name);
   }

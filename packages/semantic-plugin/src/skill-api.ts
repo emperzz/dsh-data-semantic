@@ -1,4 +1,5 @@
 export const managedSkillsPath = 'api/semantic-workbench.skills';
+export const skillInvocationPrefix = 'semantic-';
 export const skillLimits = { id: 64, name: 64, description: 300, body: 20_000 };
 
 export type SkillDraft = { name: string; description: string; body: string; enabled: boolean };
@@ -14,8 +15,14 @@ export type SkillMutation =
   { operation: 'delete'; id: string; version: string };
 
 export function isSkillId(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(value) &&
+  return typeof value === 'string' && !value.startsWith(skillInvocationPrefix) && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(value) &&
     !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/u.test(value);
+}
+
+export function invalidSkillIdMessage(id: string): string {
+  return id.startsWith(skillInvocationPrefix)
+    ? '技能 ID 不能以 ' + skillInvocationPrefix + ' 开头。调用时会自动添加此前缀。'
+    : '技能 ID 格式无效。';
 }
 
 export function skillDraftError(value: unknown): string | undefined {

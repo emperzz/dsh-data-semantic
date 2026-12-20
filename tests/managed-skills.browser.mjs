@@ -13,7 +13,7 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
     'load-managed': { name: 'semantic-demo-orders' },
     'load-external': { name: 'semantic-demo-orders' },
     'load-disabled': { name: 'semantic-demo-orders' },
-    'load-build': { name: 'semantic-semantic-build' },
+    'load-build': { name: 'semantic-build' },
   }, 'skill', undefined, (body) => {
     const last = body.messages.at(-1)?.content;
     observed.push({ system: body.system, last });
@@ -38,8 +38,8 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
   await page.getByRole('button', { name: 'New session', exact: true }).last().click();
   const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
   const menu = page.getByRole('listbox', { name: 'Trigger suggestions' });
-  await composer.fill('/asset-maintenance');
-  await menu.getByRole('option', { name: /asset-maintenance/u }).waitFor();
+  await composer.fill('/semantic-asset-maintenance');
+  await menu.getByRole('option', { name: /semantic-asset-maintenance/u }).waitFor();
   await composer.fill('');
   await page.getByRole('button', { name: '收起会话', exact: true }).click();
   const nav = page.getByRole('navigation', { name: '语义工作台导航' });
@@ -50,7 +50,8 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
   await assert.rejects(readdir(join(home, 'semantic-skills')), { code: 'ENOENT' });
 
   await region.getByRole('button', { name: '新建技能' }).click();
-  await region.getByLabel('技能 ID', { exact: true }).fill('demo-orders');
+  const skillId = region.getByLabel('技能 ID', { exact: true });
+  await skillId.fill('demo-orders');
   await region.getByLabel('名称', { exact: true }).fill('订单核对');
   await region.getByLabel('描述', { exact: true }).fill('检查订单编号');
   await region.getByLabel('正文', { exact: true }).fill('# Version A\n\nWORKBENCH_SKILL_VERSION_A');
@@ -63,6 +64,10 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
   await region.getByRole('button', { name: '预览正文' }).click();
   await region.getByRole('heading', { name: 'Version A', exact: true }).waitFor();
   await capture('preview');
+  await skillId.fill('semantic-demo-orders');
+  await region.getByRole('button', { name: '保存技能' }).click();
+  await region.getByRole('alert').filter({ hasText: 'semantic-' }).waitFor();
+  await skillId.fill('demo-orders');
   await region.getByRole('button', { name: '保存技能' }).click();
   await row.getByText('已启用', { exact: true }).waitFor();
   assert.match(await readFile(join(home, 'semantic-skills', 'demo-orders.md'), 'utf8'), /WORKBENCH_SKILL_VERSION_A/u);
@@ -111,8 +116,8 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
   await region.getByLabel('启用技能', { exact: true }).uncheck();
   await region.getByRole('button', { name: '保存技能' }).click();
   await row.getByText('已停用', { exact: true }).waitFor();
-  await composer.fill('/asset-maintenance');
-  await menu.getByRole('option', { name: /asset-maintenance/u }).waitFor();
+  await composer.fill('/semantic-asset-maintenance');
+  await menu.getByRole('option', { name: /semantic-asset-maintenance/u }).waitFor();
   await composer.fill('/semantic-demo-orders');
   await catalogEntry.waitFor({ state: 'hidden' });
   await composer.fill('load-disabled');
@@ -124,8 +129,8 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
   assert.equal(await currentSession(), session);
   await capture('disabled');
 
-  await composer.fill('/semantic-semantic-build');
-  await menu.getByRole('option', { name: /semantic-semantic-build/u }).waitFor();
+  await composer.fill('/semantic-build');
+  await menu.getByRole('option', { name: /semantic-build/u }).waitFor();
   await composer.fill('load-build');
   await composer.press('Enter');
   await finished.nth(4).waitFor();
@@ -154,7 +159,7 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
     const remove = region.getByRole('button', { name: '删除' + name, exact: true });
     if (name === 'Bad Name') {
       const bad = region.getByRole('listitem').filter({ hasText: name });
-      await bad.getByText('技能文件名不符合 ID 格式。').waitFor();
+      await bad.getByText('技能 ID 格式无效。').waitFor();
       assert.equal(await bad.getByRole('button', { name: /编辑/u }).count(), 0);
       await capture('invalid');
     }

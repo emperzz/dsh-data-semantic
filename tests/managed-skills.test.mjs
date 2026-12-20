@@ -26,17 +26,23 @@ test('bundled skills use stable native names and respect disabled instance overr
     return () => undefined;
   } }, store);
   const catalog = await provider.list({});
-  assert.deepEqual(Object.fromEntries(catalog.map(({ locator, name }) => [locator, name])), {
-    'asset-maintenance': 'asset-maintenance', 'proposal-tools': 'proposal-tools',
-    'source-library': 'source-library', 'domain-knowledge': 'domain-knowledge',
-    'semantic-maintenance': 'semantic-semantic-maintenance', 'field-modeling': 'semantic-field-modeling',
-    'source-profiling': 'semantic-source-profiling', 'metric-modeling': 'semantic-metric-modeling',
-    'semantic-build': 'semantic-semantic-build', 'semantic-review': 'semantic-semantic-review',
-  });
+  const ids = [
+    'asset-maintenance', 'domain-knowledge', 'source-library', 'proposal-tools',
+    'source-profiling', 'field-modeling', 'maintenance', 'metric-modeling', 'build', 'review',
+  ];
+  assert.deepEqual(catalog.map(({ locator }) => locator).sort(), ids.sort());
+  const names = new Set(catalog.map(({ name }) => name));
+  for (const entry of catalog) {
+    assert.equal(entry.name, 'semantic-' + entry.locator);
+    const { content } = await provider.get(entry);
+    for (const ref of content.match(/[a-z]+(?:-[a-z]+)+/gu) ?? []) {
+      if (ref.startsWith('semantic-') || ids.includes(ref)) assert.ok(names.has(ref), entry.name + ' references ' + ref);
+    }
+  }
   const metric = catalog.find(({ locator }) => locator === 'metric-modeling');
   assert.match((await provider.get(metric, {})).content, /editing_id/u);
-  const build = catalog.find(({ locator }) => locator === 'semantic-build');
-  const review = catalog.find(({ locator }) => locator === 'semantic-review');
+  const build = catalog.find(({ locator }) => locator === 'build');
+  const review = catalog.find(({ locator }) => locator === 'review');
   assert.match(review.description, /语义知识复核.*纠错/u);
   assert.match((await provider.get(review, {})).content, /等价修正[^。]*不重复预检或提交/u);
   for (const skill of [metric, build, review]) {
@@ -49,27 +55,20 @@ test('bundled skills use stable native names and respect disabled instance overr
   }
 });
 
-test('new defaults preserve overrides, invocation names and deletion across upgrade', (t) => {
+test('instance files override bundled skills without startup writes', (t) => {
   const { dir, store, defaults } = fixture(t);
-  const originals = ['source-profiling', 'semantic-maintenance', 'metric-modeling', 'semantic-build', 'semantic-review']
+  const originals = ['source-profiling', 'maintenance', 'metric-modeling', 'build', 'review']
     .map((id) => store.create(id, { ...draft, enabled: false }));
-  const custom = ['maintenance', 'build', 'review'].map((id) => store.create(id, draft));
   const before = readdirSync(dir).map((file) => readFileSync(join(dir, file), 'utf8'));
   const upgraded = new Map(defaults);
   for (const id of defaultSkillIds) upgraded.set(id, readFileSync(new URL('../packages/semantic-plugin/skills/' + id + '.md', import.meta.url), 'utf8'));
   const next = new ManagedSkills(dir, upgraded);
   for (const original of originals) assert.deepEqual(next.get(original.id), original);
-  for (const skill of custom) {
-    assert.deepEqual(next.get(skill.id), skill);
-    assert.equal(skill.invocationName, 'semantic-' + skill.id);
-    assert.equal(next.get(skill.invocationName).invocationName, 'semantic-' + skill.invocationName);
-  }
   assert.equal(new Set(next.list().map((skill) => skill.invocationName)).size, next.list().length);
   assert.deepEqual(readdirSync(dir).map((file) => readFileSync(join(dir, file), 'utf8')), before);
   for (const original of originals) next.remove(original.id, original.version);
   const restarted = new ManagedSkills(dir, upgraded);
   for (const original of originals) assert.equal(restarted.get(original.id), undefined);
-  for (const skill of custom) assert.deepEqual(restarted.get(skill.id), skill);
 });
 
 test('managed Markdown survives reload and guards duplicate or stale writes', (t) => {
@@ -116,7 +115,7 @@ test('a deleted default stays deleted across restart, and malformed files remain
 });
 
 test('native provider advertises summaries and rereads current enabled content', async (t) => {
-  const { store } = fixture(t);
+  const { dir, store } = fixture(t);
   let implementation;
   let revisions = 0;
   const invalidated = registerManagedSkills({ registerProvider(create) {
@@ -124,10 +123,17 @@ test('native provider advertises summaries and rereads current enabled content',
     return () => undefined;
   } }, store);
   const records = ['a.b', 'a_b', 'a-b', 'id-612e62'].map((id) => store.create(id, draft));
+  const prefixedPath = join(dir, 'semantic-orders.md');
+  const markdown = readFileSync(join(dir, 'a-b.md'), 'utf8');
+  writeFileSync(prefixedPath, markdown);
   invalidated();
   assert.equal(revisions, 1);
   const candidates = await implementation.list({});
+  assert.match(store.get('semantic-orders').error, /semantic-/u);
+  assert.ok(!candidates.some(({ locator }) => locator === 'semantic-orders'));
+  assert.equal(readFileSync(prefixedPath, 'utf8'), markdown);
   assert.equal(new Set(candidates.map(({ name }) => name)).size, 5);
+  assert.ok(candidates.every(({ name }) => name.startsWith('semantic-')));
   assert.equal(store.create('compact', draft).invocationName, 'semantic-compact');
   const item = candidates.find(({ locator }) => locator === records[0].id);
   assert.match(item.description, /订单知识.*核对/u);
@@ -151,6 +157,7 @@ test('the management endpoint separates summaries from bodies and invalidates on
   const create = { operation: 'create', id: 'my-skill', draft };
   assert.equal((await request(base, { method: 'POST', body: JSON.stringify(create) })).status, 415);
   assert.equal((await post({ ...create, id: '../next' })).status, 422);
+  assert.equal((await post({ ...create, id: 'semantic-orders' })).status, 422);
   const response = await post(create);
   assert.equal(response.status, 201);
   const record = await response.json();

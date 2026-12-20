@@ -5,16 +5,15 @@ import type { SkillRegistry } from '@deepseek-ai/dsh-skill';
 import { parse, stringify } from 'yaml';
 import { publishYaml } from '../../semantic-core/src/fs/atomic-write.ts';
 import {
-  isSkillId, skillDraftError, type SkillDetail, type SkillDraft, type SkillMutation, type SkillSummary,
+  invalidSkillIdMessage, isSkillId, skillDraftError, skillInvocationPrefix,
+  type SkillDetail, type SkillDraft, type SkillMutation, type SkillSummary,
 } from './skill-api.ts';
 
 const deletionMarker = '# Deleted bundled skill\n';
-// Only the original defaults predate the custom invocation namespace.
-const legacyNames = new Set(['asset-maintenance', 'domain-knowledge', 'source-library', 'proposal-tools']);
 export const defaultSkillIds = [
-  ...legacyNames, 'source-profiling', 'field-modeling', 'semantic-maintenance', 'metric-modeling', 'semantic-build', 'semantic-review',
+  'asset-maintenance', 'domain-knowledge', 'source-library', 'proposal-tools',
+  'source-profiling', 'field-modeling', 'maintenance', 'metric-modeling', 'build', 'review',
 ];
-const invocationPrefix = 'semantic-';
 const encodedIdPrefix = 'id-';
 const provider = 'semantic-workbench-managed-skills';
 
@@ -43,10 +42,10 @@ function skillFileId(id: unknown): id is string {
   return typeof id === 'string' && id.length > 0 && !/^[.]|[<>:"/\\|?*\u0000-\u001f]/u.test(id);
 }
 
-function decodeSkill(id: string, text: string, bundled: boolean): SkillRecord {
+function decodeSkill(id: string, text: string): SkillRecord {
   const version = hash(text);
   const invalid = (error: string): InvalidSkill => ({ id, version, status: 'invalid', error });
-  if (!isSkillId(id)) return invalid('技能文件名不符合 ID 格式。');
+  if (!isSkillId(id)) return invalid(invalidSkillIdMessage(id));
   const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/u.exec(text);
   if (!frontmatter) return invalid('缺少 YAML frontmatter。');
   let metadata: unknown;
@@ -65,7 +64,7 @@ function decodeSkill(id: string, text: string, bundled: boolean): SkillRecord {
   const { name, description, body, enabled } = draft as SkillDraft;
   const nativeId = !id.startsWith(encodedIdPrefix) && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)
     ? id : encodedIdPrefix + Buffer.from(id).toString('hex');
-  const invocationName = bundled && legacyNames.has(id) ? id : invocationPrefix + nativeId;
+  const invocationName = skillInvocationPrefix + nativeId;
   return { id, version, name, description, body, enabled, chars: body.length, invocationName, status: 'valid' };
 }
 
@@ -117,7 +116,7 @@ export class ManagedSkills {
       if (!hasCode(error, 'ENOENT')) throw error;
       text = this.defaults.get(id);
     }
-    return text === undefined || (this.defaults.has(id) && text === deletionMarker) ? undefined : decodeSkill(id, text, this.defaults.has(id));
+    return text === undefined || (this.defaults.has(id) && text === deletionMarker) ? undefined : decodeSkill(id, text);
   }
 
   private save(id: string, draft: SkillDraft, operation: 'create' | 'replace') {
@@ -135,11 +134,11 @@ export class ManagedSkills {
       if (hasCode(error, 'EEXIST')) throw new SkillError('SKILL_EXISTS', '该技能 ID 已存在。');
       throw error;
     }
-    return decodeSkill(id, text, this.defaults.has(id));
+    return decodeSkill(id, text);
   }
 
   create(id: string, draft: SkillDraft) {
-    if (!isSkillId(id)) throw new SkillError('SKILL_INVALID', '技能 ID 无效。');
+    if (!isSkillId(id)) throw new SkillError('SKILL_INVALID', invalidSkillIdMessage(id));
     if (this.get(id)) throw new SkillError('SKILL_EXISTS', '该技能 ID 已存在。');
     return this.save(id, draft, this.defaults.has(id) ? 'replace' : 'create');
   }

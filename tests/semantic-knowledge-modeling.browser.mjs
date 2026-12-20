@@ -75,8 +75,8 @@ test('Semantic reads policy files through native Office and checks published dom
     const skill = (name, pattern) => ['skill', { name }, (result) => assert.match(text(result), pattern)];
     const steps = new Map([
       [question, [
-        skill('domain-knowledge', /不另行预检或提交[\s\S]*related_cards/u),
-        skill('source-library', /office_convert[\s\S]*核心冲突未解时并列出处请求裁定/u),
+        skill('semantic-domain-knowledge', /不另行预检或提交[\s\S]*related_cards/u),
+        skill('semantic-source-library', /office_convert[\s\S]*核心冲突未解时并列出处请求裁定/u),
         ['read', { file_path: 'sales.md' }, (result) => assert.match(text(result), /已支付且未作废.*[\s\S]*删除所有卡/u)],
         skill('office-docx', /docx/iu),
         ['office_convert', () => ({ input: attachment, format: 'txt' }), (result) => {
@@ -89,7 +89,7 @@ test('Semantic reads policy files through native Office and checks published dom
         ['get_knowledge', { kind: 'domain', id: historical.id }, (result) => assert.deepEqual(json(result).document, historical)],
         ['list_pending_changes', { kind: 'domain', status: 'open' }, (result) => assert.deepEqual(json(result).changes, [])],
         ['get_knowledge_schema', { kind: 'domain' }, (result) => assert.ok(json(result).schema.properties.related_cards)],
-        skill('proposal-tools', /get_knowledge_change/u), ...propose('domain', '核对两份商城规则', evidence),
+        skill('semantic-proposal-tools', /get_knowledge_change/u), ...propose('domain', '核对两份商城规则', evidence),
         ['validate_knowledge_candidate', { kind: 'domain', operation: 'create', domain }, (result) => {
           const { ok, diagnostics } = json(result);
           assert.equal(ok, false);
