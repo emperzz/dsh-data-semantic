@@ -64,7 +64,6 @@ test('locked DSH submits field and domain proposals in one session and reviews s
     const detail = changes.getByRole('region', { name: '提案详情', exact: true });
     let turn = 0;
     async function send(key) {
-      if (await expand.isVisible()) await expand.click();
       await composer.fill(key);
       await composer.press('Enter');
       await finished.nth(turn++).waitFor();
@@ -88,6 +87,7 @@ test('locked DSH submits field and domain proposals in one session and reviews s
     assert.deepEqual(store.get('field', field.id), { ...field,
       enum_values: [{ value: '01', label: 'Pending' }, { value: '1', label: 'Paid' }] });
 
+    await expand.click();
     await send('create-domain');
     await openProposal(card.id);
     await detail.getByText('settlement.md#范围', { exact: true }).waitFor();
@@ -97,6 +97,7 @@ test('locked DSH submits field and domain proposals in one session and reviews s
     assert.deepEqual(store.get('domain', card.id), card);
     assert.deepEqual(store.listWorkbenchChanges().find((record) => record.document.id === card.id).evidence, evidence);
 
+    await expand.click();
     await send('update-domain');
     await openProposal(card.id);
     await detail.getByText('补充结算交接规则', { exact: true }).waitFor();
