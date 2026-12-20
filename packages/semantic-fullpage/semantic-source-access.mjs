@@ -184,7 +184,7 @@ async function check(ctx, exec, state, cwd) {
   return exec.name !== 'grep' || searchable(path, signal);
 }
 
-export function apply(ctx) {
+export function apply(ctx, { workspaceOnly = false } = {}) {
   // A preset revision is shared by many Agents. Reopening or retrying a turn
   // never reconstructs authority from the transcript.
   const turns = new WeakMap();
@@ -198,6 +198,9 @@ export function apply(ctx) {
       state = { turn, signal, text: [], resources: new Map(), failedBinaries: new Set() };
       turns.set(agent, state);
     }
+    // DSH labels a delegated prompt as user input. It must not nominate
+    // external files for approval or convey the parent's attachment grants.
+    if (workspaceOnly) return decision;
     for (const message of messages) {
       if (message.source.kind !== 'user') continue;
       for (const block of message.content) {

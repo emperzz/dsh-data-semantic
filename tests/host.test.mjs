@@ -10,7 +10,9 @@ import { Context } from '@deepseek-ai/cordis';
 import { HostConnectionService } from '@deepseek-ai/dsh-client-connection';
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt';
+import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope';
 import { ToolsService } from '@deepseek-ai/dsh-tools';
+import * as reviewer from 'dsh-semantic-fullpage/semantic-reviewer';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { assetFileName } from '../packages/semantic-core/src/fs/file-names.ts';
 import { stringify } from 'yaml';
@@ -212,6 +214,21 @@ async function setup(t) {
     mount: (options = {}) => root.plugin(workbench, { catalogRoot, ...options }),
   };
 }
+
+test('reviewer excludes proposals even when the workbench registers after the preset', async (t) => {
+  const { root, mount, tools } = await setup(t);
+  const preset = {}, agent = {};
+  bindScopeParent(agent, preset);
+  const scope = createScope(root, preset);
+  await scope.ctx.plugin(reviewer).await();
+  await mount().await();
+  assert.ok(tools.executable('get_knowledge', agent));
+  assert.ok(tools.executable('submit_field_proposal'));
+  assert.equal(tools.executable('submit_field_proposal', agent), undefined);
+  assert.ok(tools.checkGuards({ name: 'submit_field_proposal', agent }));
+  assert.equal(tools.checkGuards({ name: 'get_knowledge', agent }), undefined);
+  await scope.dispose();
+});
 
 function countChangeScans(t, catalogRoot) {
   const root = fs.realpathSync.native(catalogRoot);

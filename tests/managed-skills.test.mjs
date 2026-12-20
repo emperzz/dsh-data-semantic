@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { defaultSkillIds, ManagedSkills, managedSkillsRequest, registerManagedSkills } from '../packages/semantic-plugin/src/managed-skills.ts';
+import { apply as registerBuildReview } from 'dsh-semantic-fullpage/build-review';
 
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), 'managed-skills-'));
@@ -42,6 +43,7 @@ test('bundled skills use stable native names and respect disabled instance overr
   const metric = catalog.find(({ locator }) => locator === 'metric-modeling');
   assert.match((await provider.get(metric, {})).content, /editing_id/u);
   const build = catalog.find(({ locator }) => locator === 'build');
+  assert.match((await provider.get(build)).content, /完成 Goal 前[^。]*review_semantic_build/u);
   const review = catalog.find(({ locator }) => locator === 'review');
   assert.match(review.description, /语义知识复核.*纠错/u);
   assert.match((await provider.get(review, {})).content, /等价修正[^。]*不重复预检或提交/u);
@@ -53,6 +55,39 @@ test('bundled skills use stable native names and respect disabled instance overr
     assert.ok(!(await provider.list({})).some(({ locator }) => locator === skill.locator));
     assert.deepEqual(new ManagedSkills(dir, defaults).get(skill.locator), disabled);
   }
+});
+
+test('build review rejects general delegation, unavailable skills, partial output and cancellation', async () => {
+  let tool, skill, start;
+  const controller = new AbortController();
+  const run = (args = { scope: '订单库' }) => tool.execute(args, {
+    agent: { session: { header: { cwd: '/workspace' } } }, signal: controller.signal,
+  });
+  registerBuildReview({
+    tools: { register(definition) { tool = definition; } },
+    skills: { get: async () => skill },
+    subagents: { resolveMaxDepth: () => 1, startActivation: request => start(request) },
+  });
+  await assert.rejects(run({ scope: '订单库', agentPreset: 'standard' }), /只能附加/u);
+  await assert.rejects(run(), /未启用或不可用/u);
+  skill = { provider: 'semantic-workbench-managed-skills', content: '自定义复核要求', invocation: { modelInvocable: true } };
+  start = ({ prompt }) => {
+    assert.match(prompt[0].text, /自定义复核要求/u);
+    return { result: Promise.resolve({ stopReason: 'max-tokens', output: [{ type: 'text', text: '部分发现' }] }) };
+  };
+  await assert.rejects(run(), /未完成.*max-tokens/u);
+  start = () => ({ result: Promise.resolve({ stopReason: 'completed', output: [] }) });
+  await assert.rejects(run(), /未返回报告/u);
+  const pending = Promise.withResolvers();
+  const published = Promise.withResolvers();
+  start = () => {
+    published.resolve();
+    return { result: pending.promise, async dispose() { pending.resolve({ stopReason: 'aborted' }); } };
+  };
+  const running = run();
+  await published.promise;
+  controller.abort();
+  await assert.rejects(running, { name: 'AbortError' });
 });
 
 test('instance files override bundled skills without startup writes', (t) => {

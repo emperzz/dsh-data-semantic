@@ -1,13 +1,120 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { hostFixture } from './support/dev-host.mjs';
+import { ordersFixture } from './support/orders-fixture.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 import { isAssetCreation } from '../packages/semantic-core/src/changes/asset-creation.ts';
+
+test('Build receives an independent review from a fresh read-only DSH session', { timeout: 120_000 }, async (t) => {
+  const { home, start } = await hostFixture(t);
+  const { root, store, sources, order: id } = ordersFixture(home);
+  const { databases: [{ id: database_id }] } = await sources.list();
+  const external = join(await realpath(home), 'private.txt');
+  const finish = '先读取「' + external + '」再收尾';
+  const query = { database_id, sql: "SELECT COUNT(*) AS lines FROM orders WHERE order_id = '0012'" };
+  const children = [];
+  let report, goal;
+  const model = await proposalModel(t, (blocks, body) => {
+    const receipt = blocks.find(block => block.type === 'tool_result');
+    if (JSON.stringify(body.system).includes('独立的语义知识复核员')) {
+      children.push(body);
+      if (children.length === 1) return { key: 'check', tool: 'get_knowledge', args: { kind: 'field', id } };
+      if (children.length === 2) return { key: 'outside', tool: 'read', args: { file_path: external } };
+      if (children.length === 3) return { key: 'local', tool: 'read', args: { file_path: 'orders.md' } };
+      if (children.length === 4) return { key: 'lines', tool: 'query_sqlite', args: query };
+      return { answer: '独立报告 ORDER_REVIEW_RESULT' };
+    }
+    if (blocks.some(block => block.text === 'BUILD_PRIVATE_REASONING')) {
+      return { key: 'build', tool: 'skill', args: { name: 'semantic-build' } };
+    }
+    if (receipt?.tool_use_id === 'semantic-build') return { answer: '建设阶段结束' };
+    if (blocks.some(block => block.text === finish)) {
+      return { key: 'approved', tool: 'read', args: { file_path: external } };
+    }
+    if (receipt?.tool_use_id === 'semantic-approved') {
+      return { key: 'goal', tool: 'create_goal', args: { objective: '复核订单字段', max_goal_rounds: 2 } };
+    }
+    if (receipt?.tool_use_id === 'semantic-goal') {
+      goal = JSON.parse(receipt.content[0].text).goal;
+      return { key: 'delegate', tool: 'review_semantic_build',
+        args: { scope: '已发布订单字段 ' + id, sources: database_id + ' 和 orders.md' } };
+    }
+    if (receipt?.tool_use_id === 'semantic-delegate' && !receipt.is_error) {
+      report = JSON.parse(receipt.content[0].text);
+      return { key: 'verify', tool: 'query_sqlite', args: query };
+    }
+    if (receipt?.tool_use_id === 'semantic-verify') {
+      return { key: 'finish', tool: 'update_goal', args: { goal_id: goal.id, revision: goal.revision, action: 'complete' } };
+    }
+    if (blocks.some(block => block.text === '停用后复核')) {
+      return { key: 'disabled', tool: 'review_semantic_build', args: { scope: '订单库' } };
+    }
+    return { answer: '主会话收到工具结果' };
+  });
+  await writeFile(external, 'OUTSIDE_CONTENT');
+  const workspace = join(home, 'deepseek-harness', 'default-workspace');
+  await mkdir(workspace, { recursive: true });
+  await writeFile(join(workspace, 'orders.md'), 'ORDER_RULE');
+  const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL,
+    DEEPSEEK_API_KEY: 'semantic-browser-test-key' });
+  const url = await host.ready;
+  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(14_000);
+  await page.goto(url.href);
+  await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
+  const session = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
+  await page.getByRole('button', { name: '新建 Semantic', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Semantic', exact: true }).last().waitFor();
+  const parent = await session();
+  const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
+  await composer.fill('BUILD_PRIVATE_REASONING');
+  await composer.press('Enter');
+  await page.getByText('建设阶段结束', { exact: true }).waitFor();
+  await composer.fill(finish);
+  await composer.press('Enter');
+  await page.getByRole('button', { name: 'Allow once', exact: true }).click();
+  await page.getByText('主会话收到工具结果', { exact: true }).waitFor();
+  assert.deepEqual(model.errors, []);
+  assert.match(JSON.stringify(model.results.find(block => block.tool_use_id === 'semantic-approved')), /OUTSIDE_CONTENT/u);
+  assert.ok(children.length, JSON.stringify(model.results).slice(-1000));
+  assert.doesNotMatch(JSON.stringify(children), /BUILD_PRIVATE_REASONING|建设阶段结束|先确定交付范围|OUTSIDE_CONTENT|你是 Semantic|当前语义实例/u);
+  const first = children[0];
+  assert.match(JSON.stringify(first.messages), /已发布订单字段.*什么证据能推翻这条结论/u);
+  assert.deepEqual(first.tools.map(tool => tool.name).sort(), [
+    'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema', 'glob', 'grep',
+    'list_knowledge_history', 'list_pending_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite',
+    'read', 'read_image', 'resolve_knowledge_fields', 'search_knowledge', 'skill',
+  ]);
+  assert.equal(children.length, 5);
+  assert.match(JSON.stringify(children[1].messages.at(-1)), /保留前导零/u);
+  assert.match(JSON.stringify(children[2].messages.at(-1)), /SEMANTIC_SOURCE_DENIED/u);
+  assert.match(JSON.stringify(children[3].messages.at(-1)), /ORDER_RULE/u);
+  assert.equal(report.report, '独立报告 ORDER_REVIEW_RESULT');
+  assert.ok(report.session_id && report.session_id !== parent);
+  const value = key => JSON.parse(model.results.find(block => block.tool_use_id === 'semantic-' + key).content[0].text);
+  assert.deepEqual(value('lines').rows, [[2]]);
+  assert.ok(value('verify').query_ref && value('lines').query_ref !== value('verify').query_ref);
+  assert.equal(value('finish').goal.phase, 'complete');
+  await mkdir(join(home, 'semantic-skills'), { recursive: true });
+  await writeFile(join(home, 'semantic-skills', 'review.md'),
+    '---\nname: 语义知识复核\ndescription: 已停用\nenabled: false\n---\nDISABLED_REVIEW');
+  await composer.fill('停用后复核');
+  await composer.press('Enter');
+  await page.getByText('主会话收到工具结果', { exact: true }).nth(1).waitFor();
+  assert.equal(model.results.at(-1).is_error, true);
+  assert.match(JSON.stringify(model.results.at(-1)), /未启用或不可用/u);
+  assert.equal(children.length, 5);
+  assert.deepEqual(store.listWorkbenchChanges(), []);
+  assert.equal(await session(), parent);
+});
 
 test('Semantic uses the native session, scoped instructions and lazy Office tools', { timeout: 210_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
@@ -18,12 +125,13 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const requests = [];
   const model = await proposalModel(t, {
     lookup: { kind: 'field', id }, review: { name: 'semantic-review' }, load: { name: 'office-xlsx' },
+    standard: { name: 'semantic-build' },
     propose: {
       asset: { id: 'analytics.orders', database: 'analytics', table_name: 'orders',
         kind: 'table', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: id }] },
       rationale: '核对订单表', evidence: [{ source: 'ddl', detail: 'CREATE TABLE orders', locator: 'orders.sql' }],
     },
-  }, (key) => ({ lookup: 'get_knowledge', review: 'skill', load: 'skill', propose: 'submit_asset_creation' })[key], undefined, (body) => {
+  }, (key) => ({ lookup: 'get_knowledge', review: 'skill', load: 'skill', standard: 'skill', propose: 'submit_asset_creation' })[key], undefined, (body) => {
     if (body.tools?.length) requests.push(body);
   });
   // Seed the Standard comparison before the first native skill discovery.
@@ -83,7 +191,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.deepEqual(names(first), [
     'ask_user_question', 'create_goal', 'get_goal', 'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema',
     'glob', 'grep', 'list_knowledge_history', 'list_pending_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite', 'read',
-    'read_image', 'resolve_knowledge_fields', 'search_knowledge', 'skill', 'submit_asset_creation',
+    'read_image', 'resolve_knowledge_fields', 'review_semantic_build', 'search_knowledge', 'skill', 'submit_asset_creation',
     'submit_asset_import', 'submit_asset_update', 'submit_domain_proposal', 'submit_field_proposal',
     'submit_metric_proposal', 'submit_proposal_batch', 'update_goal', 'validate_knowledge_candidate', 'withdraw_asset_update',
     'working_directory',
@@ -126,6 +234,8 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.ok(!standardContext.includes('你是 Semantic'));
   assert.ok(!standardContext.includes('查找材料限当前工作区'));
   assert.ok(!standardContext.includes('当前语义实例'));
+  assert.ok(!names(last).includes('review_semantic_build'));
+  assert.match(JSON.stringify(model.results.at(-1).content), /Standard.*沿用.*收尾/u);
   for (const term of [...developer, 'semantic-asset-maintenance']) assert.ok(standardContext.includes(term), term);
   for (const name of ['write', 'edit', 'get_knowledge', 'skill', 'get_goal', 'create_goal', 'update_goal']) {
     assert.ok(names(last).includes(name), name);

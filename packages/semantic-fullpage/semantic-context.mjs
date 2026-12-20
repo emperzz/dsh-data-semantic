@@ -45,7 +45,11 @@ export function apply(ctx) {
     return decision;
   });
 
-  // Shadow both halves of dsh-harness-dev-context in this preset only.
+  hideDeveloperContext(ctx);
+}
+
+// Shadow both halves of dsh-harness-dev-context only in the calling preset.
+export function hideDeveloperContext(ctx) {
   for (const name of ['harness:source', 'app:web-surface']) {
     ctx.systemPrompt.section({ name, order: 0, text: '' });
     ctx.systemPrompt.context({ name, order: 0, text: '' });

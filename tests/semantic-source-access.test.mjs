@@ -14,7 +14,7 @@ const text = (text) => ({ type: 'text', text });
 
 // Drive the preset hooks independently to cover abort, stale dispatch and
 // missing services. Use the locked DSH filesystem for actual resolution.
-async function fixture(t) {
+async function fixture(t, config) {
   const { home } = await hostFixture(t);
   const root = await realpath(home);
   const workspace = join(root, 'workspace');
@@ -44,7 +44,7 @@ async function fixture(t) {
     fs: cordis.get('fs'),
     agents: { turnBoundaryOf: (session) => session.boundary },
     workingDirectory: { get: (session) => session.cwd },
-  });
+  }, config);
   const controller = new AbortController();
   const { signal } = controller;
   async function enter(turn, ...messages) {
@@ -125,6 +125,17 @@ test('only the user-named external file can prompt, and only a host grant permit
   for (const value of ['~', '~/file', '\\\\host\\share\\file', '\0', undefined, 10]) {
     assert.equal(await permitted(read(value)), false);
   }
+});
+
+test('a review handoff cannot nominate external files for approval even as a user message', async (t) => {
+  const { outside, services, enter, permitted, read } = await fixture(t, { workspaceOnly: true });
+  const file = join(outside, 'policy.md');
+  await writeFile(file, 'private');
+  const request = t.mock.fn(async () => 'allowed-once');
+  services.approval = { request };
+  await enter(1, user(text('核对「' + file + '」')));
+  assert.equal(await permitted(read(file)), false);
+  assert.equal(request.mock.callCount(), 0);
 });
 
 test('attachment and output grants expire on replacement, retry and loss of the original agent', async (t) => {
