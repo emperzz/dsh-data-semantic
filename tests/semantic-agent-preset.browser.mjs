@@ -17,13 +17,13 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   seedDocument(root, 'field', { id, name: 'order_key', semantic_type: 'identifier' });
   const requests = [];
   const model = await proposalModel(t, {
-    lookup: { kind: 'field', id }, load: { name: 'office-xlsx' },
+    lookup: { kind: 'field', id }, review: { name: 'semantic-semantic-review' }, load: { name: 'office-xlsx' },
     propose: {
       asset: { id: 'analytics.orders', database: 'analytics', table_name: 'orders',
         kind: 'table', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: id }] },
       rationale: '核对订单表', evidence: [{ source: 'ddl', detail: 'CREATE TABLE orders', locator: 'orders.sql' }],
     },
-  }, (key) => ({ lookup: 'get_knowledge', load: 'skill', propose: 'submit_asset_creation' })[key], undefined, (body) => {
+  }, (key) => ({ lookup: 'get_knowledge', review: 'skill', load: 'skill', propose: 'submit_asset_creation' })[key], undefined, (body) => {
     if (body.tools?.length) requests.push(body);
   });
   // Seed the Standard comparison before the first native skill discovery.
@@ -52,6 +52,8 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.ok(semantic);
   await composer.fill('/asset-maintenance');
   await page.getByRole('option', { name: /asset-maintenance/u }).waitFor();
+  await composer.fill('/semantic-semantic-review');
+  await page.getByRole('option', { name: /semantic-semantic-review/u }).waitFor();
   await composer.fill('/goal');
   await page.getByRole('option', { name: /goal/iu }).waitFor();
   async function send(text, index) {
@@ -68,12 +70,12 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const identity = JSON.stringify(first.system);
   for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答和只读任务不写入',
     'create_goal', '简单单项维护不主动建目标', '自动续轮不继承', '全库', '按需加载',
-    '范围外不预检、不提交', '提交前用真实结构和必要查询核实', '复用同范围仍有效的证据',
+    '从启用目录加载「语义知识复核」', '范围外不预检、不提交', '提交前用真实结构和必要查询核实', '复用同范围仍有效的证据',
     '值匹配不能证明实体同一或加工血缘', '无库可依据适用的文档、业务规则或用户确认']) {
     assert.ok(identity.includes(term), term);
   }
-  for (const term of ['asset-maintenance', 'office-xlsx', 'semantic-semantic-build']) assert.ok(context.includes(term), term);
-  assert.doesNotMatch(context, /在预检前判断是否值得改|从来源到行粒度|先确定交付范围/u);
+  for (const term of ['asset-maintenance', 'office-xlsx', 'semantic-semantic-build', 'semantic-semantic-review']) assert.ok(context.includes(term), term);
+  assert.doesNotMatch(context, /在预检前判断是否值得改|从来源到行粒度|先确定交付范围|什么证据能推翻这条结论/u);
   const developer = ['LOCAL_DEVELOPER_INSTRUCTION_AGENTS.md', 'LOCAL_DEVELOPER_INSTRUCTION_CLAUDE.md',
     'UNRELATED_DEVELOPER_SKILL', 'implementation checkout', 'pnpm run dev:web', 'coding agent'];
   for (const term of developer) assert.ok(!context.includes(term), term);
@@ -91,14 +93,17 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   await page.locator('.sw-native-sidebar').getByRole('button', { name: '语义工作台', exact: true }).click();
   await button('展开会话').click();
   assert.equal(await session(), semantic);
-  await send('load', 1);
+  await send('review', 1);
+  assert.match(JSON.stringify(model.results.at(-1)?.content), /什么证据能推翻这条结论/u);
+  assert.deepEqual(names(requests.at(-1)), names(first));
+  await send('load', 2);
   assert.deepEqual(names(requests.at(-2)), names(first));
   assert.deepEqual(names(requests.at(-1)), [...names(first), 'office_convert', 'office_recalculate', 'office_render'].sort());
   await page.reload();
   await composer.waitFor();
   assert.equal(await session(), semantic);
   assert.deepEqual(store.listWorkbenchChanges().filter(isAssetCreation), []);
-  await send('propose', 2);
+  await send('propose', 3);
   const [pending] = store.listWorkbenchChanges().filter(isAssetCreation);
   assert.equal(pending.status, 'pending');
   assert.equal(pending.dsh_session_id, semantic);
@@ -148,7 +153,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '变更' }).click();
   await page.getByRole('row').filter({ hasText: 'analytics.orders' }).getByRole('button').click();
   await button('打开来源会话').click();
-  await page.getByText('Synthetic model turn finished.', { exact: true }).nth(2).waitFor();
+  await page.getByText('Synthetic model turn finished.', { exact: true }).nth(3).waitFor();
   assert.equal(await session(), semantic);
   // With no bound main view the native picker stages a choice for the next blank.
   for (const entry of ['展开会话', '新建 Semantic']) {

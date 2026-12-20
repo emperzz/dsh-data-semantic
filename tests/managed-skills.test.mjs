@@ -31,12 +31,15 @@ test('bundled skills use stable native names and respect disabled instance overr
     'source-library': 'source-library', 'domain-knowledge': 'domain-knowledge',
     'semantic-maintenance': 'semantic-semantic-maintenance', 'field-modeling': 'semantic-field-modeling',
     'source-profiling': 'semantic-source-profiling', 'metric-modeling': 'semantic-metric-modeling',
-    'semantic-build': 'semantic-semantic-build',
+    'semantic-build': 'semantic-semantic-build', 'semantic-review': 'semantic-semantic-review',
   });
   const metric = catalog.find(({ locator }) => locator === 'metric-modeling');
   assert.match((await provider.get(metric, {})).content, /editing_id/u);
   const build = catalog.find(({ locator }) => locator === 'semantic-build');
-  for (const skill of [metric, build]) {
+  const review = catalog.find(({ locator }) => locator === 'semantic-review');
+  assert.match(review.description, /语义知识复核.*纠错/u);
+  assert.match((await provider.get(review, {})).content, /等价修正[^。]*不重复预检或提交/u);
+  for (const skill of [metric, build, review]) {
     const override = store.update(skill.locator, store.get(skill.locator).version, draft);
     assert.equal((await provider.get(skill, {})).content, draft.body);
     const disabled = store.update(skill.locator, override.version, { ...draft, enabled: false });
@@ -48,27 +51,25 @@ test('bundled skills use stable native names and respect disabled instance overr
 
 test('new defaults preserve overrides, invocation names and deletion across upgrade', (t) => {
   const { dir, store, defaults } = fixture(t);
-  const originals = ['source-profiling', 'semantic-maintenance', 'metric-modeling', 'semantic-build']
+  const originals = ['source-profiling', 'semantic-maintenance', 'metric-modeling', 'semantic-build', 'semantic-review']
     .map((id) => store.create(id, { ...draft, enabled: false }));
-  const maintenance = store.create('maintenance', draft);
-  const build = store.create('build', draft);
+  const custom = ['maintenance', 'build', 'review'].map((id) => store.create(id, draft));
   const before = readdirSync(dir).map((file) => readFileSync(join(dir, file), 'utf8'));
   const upgraded = new Map(defaults);
   for (const id of defaultSkillIds) upgraded.set(id, readFileSync(new URL('../packages/semantic-plugin/skills/' + id + '.md', import.meta.url), 'utf8'));
   const next = new ManagedSkills(dir, upgraded);
   for (const original of originals) assert.deepEqual(next.get(original.id), original);
-  assert.deepEqual(next.get(maintenance.id), maintenance);
-  assert.equal(maintenance.invocationName, 'semantic-maintenance');
-  assert.equal(next.get('semantic-maintenance').invocationName, 'semantic-semantic-maintenance');
-  assert.equal(build.invocationName, 'semantic-build');
-  assert.equal(next.get('semantic-build').invocationName, 'semantic-semantic-build');
+  for (const skill of custom) {
+    assert.deepEqual(next.get(skill.id), skill);
+    assert.equal(skill.invocationName, 'semantic-' + skill.id);
+    assert.equal(next.get(skill.invocationName).invocationName, 'semantic-' + skill.invocationName);
+  }
   assert.equal(new Set(next.list().map((skill) => skill.invocationName)).size, next.list().length);
   assert.deepEqual(readdirSync(dir).map((file) => readFileSync(join(dir, file), 'utf8')), before);
   for (const original of originals) next.remove(original.id, original.version);
   const restarted = new ManagedSkills(dir, upgraded);
   for (const original of originals) assert.equal(restarted.get(original.id), undefined);
-  assert.deepEqual(restarted.get(maintenance.id), maintenance);
-  assert.deepEqual(restarted.get(build.id), build);
+  for (const skill of custom) assert.deepEqual(restarted.get(skill.id), skill);
 });
 
 test('managed Markdown survives reload and guards duplicate or stale writes', (t) => {
