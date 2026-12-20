@@ -22,6 +22,10 @@ P0、P1、P2、P3 已归档。现行行为见[工作台规格](../openspec/specs
 | 1 | [同题结论、来源标识与成本](bird-evaluation.md#在工作台浏览-bird-批次) | [提案](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/proposal.md) · [设计](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/design.md) · [增量规格](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/specs/bird-web-evaluation/spec.md) · [验收](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/verification.md) |
 | 2 | [整轮策略预检、确认和恢复](bird-evaluation.md#安排整轮策略) | [提案](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/proposal.md) · [设计](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/design.md) · [工作台规格](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/specs/bird-web-evaluation/spec.md) · [恢复规格](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/specs/bird-offline-evaluation/spec.md) · [验收](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/verification.md) |
 
+### 本地 Semantic 知识策略 D（已归档）
+
+[使用指南](bird-evaluation.md#使用本地-semantic-知识) · [提案](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/proposal.md) · [设计](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/design.md) · [答题与知识快照](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/specs/bird-offline-evaluation/spec.md) · [调度与对照](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/specs/bird-web-evaluation/spec.md) · [验收记录](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/verification.md)
+
 ### 另一台机器从哪里开始
 
 1. 后续开发遵循 [AGENTS.md](../AGENTS.md)，先检查活动变更和对应的增量规格。归档中的设计可用于定位实现与相邻测试。

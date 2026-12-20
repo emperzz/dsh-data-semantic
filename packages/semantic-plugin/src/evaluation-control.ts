@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { evaluationSchema, supportsEvaluationSchema } from './evaluation-schema.ts';
+import { enableSemanticStrategy, evaluationFormat, evaluationSchema } from './evaluation-schema.ts';
 import { verifyBatchSource, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
 import { snapshotCheckLabels } from '../../semantic-eval/src/report.ts';
@@ -22,7 +22,7 @@ export type PreviewInput = EvaluationPair & { questionIds: number[] };
 export type SamplingAllocation = { scope: string; settingsRevision: number; previous: string | null;
   assigned: number; order?: number[] };
 export type PreviewData = PreviewInput & { source: BatchSource; model: DshModelDescriptor; sampling?: SamplingAllocation };
-export type DescriptionTicket = {
+export type MaterialTicket = {
   batchId: string; sourceDigest: string; version: string; usable: boolean; strategy: Strategy;
   model: DshModelDescriptor; image: { id: string; tag: string };
 };
@@ -33,7 +33,7 @@ export type BatchState = 'frozen' | 'preparing' | 'ready' | 'prepare_failed' | '
 
 export const messages = {
   ...snapshotCheckLabels,
-  unsupported_store: '不支持旧版或损坏的评测记录。请使用现行 A/B/C 控制库或配置新的空目录。',
+  unsupported_store: '不支持旧版或损坏的评测记录。请使用现行 A/B/C 或 A/B/C/D 控制库或配置新的空目录。',
   unverified_execution: '无法核实原批次的题单、策略或运行契约。',
   execution_model: '没有登记与该批次匹配的 DSH 模型。',
   strategy_exists: '该批次已有此策略，请选择已有执行。',
@@ -58,10 +58,15 @@ export const messages = {
   execution_unavailable: '执行已保留，暂时无法核实所属批次或执行记录。请恢复原目录后继续此执行。',
   runtime_mismatch: '当前模型、指令或评分版本与批次计划不符。请恢复原配置和版本后继续。',
   snapshot_mismatch: '批次 SQLite 快照缺失或与计划不符。请恢复原位快照。',
-  material_mismatch: '执行绑定的原生说明缺失或已损坏，请恢复原版本后继续。',
+  material_mismatch: '执行绑定的评测资料缺失或已损坏，请恢复原版本后继续。',
   material_source: '请核对已登记的候选库、批次快照和原生说明目录，确保数据库内容与批次一致。',
-  material_publish: '原生说明发布或校验失败，请检查运行目录中的资料版本与写入权限。',
-  material_stale: '原生说明、候选库或运行条件已变化，请重新预检所选策略。',
+  material_publish: '评测资料发布或校验失败，请检查运行目录中的资料版本与写入权限。',
+  material_stale: '评测资料、候选库或运行条件已变化，请重新预检所选策略。',
+  semantic_source: '无法读取或校验本实例的 Semantic 知识，请检查知识目录、文档及目录校验结果。',
+  semantic_unsettled: 'Semantic 知识正在写入或存在待结算变更，请完成结算后重新预检。',
+  semantic_private: 'Semantic 知识仍有题集、参考答案或来源标记，请核查评测用的知识内容。',
+  semantic_empty: '本实例没有可用的已发布 Semantic 知识，请先维护知识。',
+  semantic_image: '缺少 D 策略的本地 Semantic 答题镜像，请按 README 构建。',
   material_empty: '没有可用的原生说明，无法新增所选策略的执行。',
   snapshot_volume_unavailable: '无法准备 Docker 本地答题快照。请检查 Docker Linux 引擎、卷和剩余空间后继续。',
   model_unavailable: '所选模型凭据不可用，请检查该模型的宿主凭据配置。',
@@ -119,7 +124,7 @@ export function verifyPreview(config: ReturnType<typeof managedEvaluationConfig>
   }
 }
 
-// Check before enabling WAL, installing tables, or starting recovery. Never migrate a result store.
+// Check before enabling WAL, installing tables, or starting recovery. An ABC store stays unchanged until the first confirmed D reservation.
 export function checkEvaluationStore(root: string) {
   const file = join(root, 'control.sqlite');
   function checkEmpty() {
@@ -134,7 +139,7 @@ export function checkEvaluationStore(root: string) {
   const db = new DatabaseSync(uri.href, { readOnly: true });
   try {
     if (!db.prepare('SELECT 1 FROM main.sqlite_schema LIMIT 1').get()) return checkEmpty();
-    if (!supportsEvaluationSchema(db)) throw new EvaluationError('unsupported_store');
+    if (!evaluationFormat(db)) throw new EvaluationError('unsupported_store');
     const unbound = db.prepare(`SELECT 1 FROM batches b LEFT JOIN execution_links e ON b.id = e.execution_id
       LEFT JOIN batches parent ON parent.id = e.batch_id
       WHERE (b.frozen_digest IS NULL AND (e.strategy IS NULL OR e.strategy NOT IN (${strategyIds.map(() => '?').join(',')})
@@ -230,7 +235,7 @@ export class EvaluationControl {
     return { ...this.savePreview(data), planned: data.questionIds.length, candidateDatabases: data.source.files.length };
   }
 
-  savePreview(data: PreviewData | DescriptionTicket | PlanTicket) {
+  savePreview(data: PreviewData | MaterialTicket | PlanTicket) {
     const previewId = randomUUID();
     const now = Date.now();
     const expires = now + 10 * 60 * 1000;
@@ -241,7 +246,7 @@ export class EvaluationControl {
     return { previewId, expiresAt: new Date(expires).toISOString() };
   }
 
-  private storedPreview(id: string): PreviewData | DescriptionTicket | PlanTicket {
+  private storedPreview(id: string): PreviewData | MaterialTicket | PlanTicket {
     const row = this.db.prepare('SELECT * FROM previews WHERE id = ?').get(id) as PreviewRecord | undefined;
     if (!row || row.expires <= Date.now()) throw new EvaluationError('preview_expired', 409);
     return JSON.parse(row.data);
@@ -259,13 +264,13 @@ export class EvaluationControl {
     return data;
   }
 
-  descriptionTicket(id: string, batchId: string, sourceDigest: string, strategy: Strategy) {
+  materialTicket(id: string, batchId: string, sourceDigest: string, strategy: Strategy) {
     const data = this.storedPreview(id);
     if (!('version' in data) || data.batchId !== batchId || data.sourceDigest !== sourceDigest ||
         data.strategy !== strategy) {
       throw new EvaluationError('material_stale', 409);
     }
-    if (!data.usable) throw new EvaluationError('material_empty');
+    if (!data.usable) throw new EvaluationError(strategy === 'D' ? 'semantic_empty' : 'material_empty');
     return data;
   }
 
@@ -295,6 +300,7 @@ export class EvaluationControl {
     const parent = this.batch(batchId);
     if (parent?.state !== 'frozen' || parent.frozen_digest !== digest) throw new EvaluationError('unverified_execution');
     if (this.hasStrategy(batchId, strategy)) throw new EvaluationError('strategy_exists', 409);
+    if (strategy === 'D') enableSemanticStrategy(this.db);
     const id = 'exec-' + randomUUID();
     const job = this.insertJob(id, 'add-execution', data, receipt);
     this.db.prepare(

@@ -160,7 +160,13 @@ docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v1 -f packages/semantic
 
 <a name="运行-bird-批次并查看-dashboard"></a>
 
-在「评测 → 评测设置」登记题集、候选库和 DSH 模型。建议先[用固定批次跑一道题](docs/bird-evaluation.md#先跑一道题)，再[对照策略 A、B、C](docs/bird-evaluation.md#在已有批次对照原生说明)或[安排整轮策略](docs/bird-evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。
+使用 D 时，另外构建独立的 Semantic 答题镜像。已有上述标签的基础镜像时可直接复用，避免覆盖历史执行绑定的镜像。下面这一步不需要实例知识或网络。
+
+```sh
+docker build --network=none --pull=false -t dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v1 -f packages/semantic-eval/headless/Dockerfile.semantic .
+```
+
+在「评测 → 评测设置」登记题集、候选库和 DSH 模型。建议先[用固定批次跑一道题](docs/bird-evaluation.md#先跑一道题)，再[对照策略 A、B、C](docs/bird-evaluation.md#在已有批次对照原生说明)、[用 D 查本地 Semantic 知识](docs/bird-evaluation.md#使用本地-semantic-知识)或[安排整轮策略](docs/bird-evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。
 
 ### 在工作台浏览 BIRD 批次
 
@@ -172,7 +178,7 @@ docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v1 -f packages/semantic
 
 ### 容器验收
 
-构建工作台和上面的镜像后，在装有 Chrome 的新 PowerShell 终端运行。用例使用临时目录和本地合成模型。只有 `BIRD_TEST_CONTAINER=1` 才会检查镜像并启用容器，镜像不可读时测试失败。此开关也适用于完整回归。关闭时仍验证设置保存与重启。
+构建工作台和上面的两个镜像后，在装有 Chrome 的新 PowerShell 终端运行。用例使用临时目录和本地合成模型。只有 `BIRD_TEST_CONTAINER=1` 才会检查镜像并启用容器，镜像不可读时测试失败。此开关也适用于完整回归。关闭时仍验证设置保存与重启。
 
 ```powershell
 $env:SEMANTIC_BROWSER_CHANNEL = 'chrome'

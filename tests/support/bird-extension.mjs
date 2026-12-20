@@ -40,7 +40,7 @@ async function settle({ jobId }) {
 
 try {
   await jobs.ready;
-  assert.deepEqual((await get({ view: 'overview', batchId })).availableStrategies, ['B', 'C']);
+  assert.deepEqual((await get({ view: 'overview', batchId })).availableStrategies, ['B', 'C', 'D']);
   const preview = await post({ action: 'preview-descriptions', strategy: 'C', requestId: undefined }, 200);
   const command = { action: 'add-execution', strategy: 'C', previewId: preview.previewId, requestId: randomUUID() };
   const ready = await settle(await post(command));
@@ -65,9 +65,9 @@ try {
   jobs = new EvaluationJobs(file, dirname(file), options);
   await jobs.ready;
   reader = new EvaluationReader(file, jobs);
-  assert.deepEqual(jobs.round(resultId).graded, { A: 2, B: 0, C: 2 });
+  assert.deepEqual(jobs.round(resultId).graded, { A: 2, B: 0, C: 2, D: 0 });
   const scope = await get({ view: 'overview', batchId });
-  assert.deepEqual(scope.availableStrategies, ['B']);
+  assert.deepEqual(scope.availableStrategies, ['B', 'D']);
   const pair = { left: 'A', right: 'C' };
   const batch = batchStrategies(scope, 'current', pair);
   assert.equal(batch.C.batch.executionId, right);

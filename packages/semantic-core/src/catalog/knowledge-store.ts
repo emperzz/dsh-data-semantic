@@ -73,6 +73,9 @@ export class KnowledgeStore {
   readonly #maintenance: MaintenanceStore;
   readonly #queries: KnowledgeQueryStore;
 
+  /** Canonical root bound once at startup, shared with read-only evaluation workers. */
+  get catalogRoot() { return this.#core.root; }
+
   constructor(catalogRoot: string, { bundle = getSchemaBundle() }: { bundle?: SchemaBundle } = {}) {
     if (!catalogRoot.trim()) {
       throw storageError("catalog", catalogRoot, "STORAGE_ROOT", "An explicit catalog directory is required");

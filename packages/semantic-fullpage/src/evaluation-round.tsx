@@ -5,7 +5,7 @@ import type { EvaluationRoundOverview } from '../../semantic-plugin/src/evaluati
 import { Cost, pairLabels, rate } from './evaluation-comparison.tsx';
 import { states } from './evaluation-controls.tsx';
 import { roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
-import { Conditions, DescriptionSummary } from './evaluation-descriptions.tsx';
+import { Conditions, DescriptionSummary, SemanticSummary } from './evaluation-descriptions.tsx';
 import { inPairFilter, type Segment } from './evaluation-groups.ts';
 import { type Drill, type roundStrategies } from './evaluation-strategies.ts';
 
@@ -33,9 +33,10 @@ function StrategyCard({ id, data, open }: { id: Strategy; data: Round; open: () 
       <button type="button" className="sw-eval-filter" onClick={open}>查看 {id} 逐题结果</button>
       <Cost cost={cost} />
     </> : <small>暂无可读成绩</small>}
+    {side.semantic && <SemanticSummary stats={side.semantic} roundTotal={summary.planned} />}
     {side.descriptions && <DescriptionSummary stats={side.descriptions} roundTotal={summary.planned} strategy={id} />}
     {side.mixedVersions && <p className="sw-eval-condition-note">
-      {side.materialCount > 1 && '本轮使用 ' + side.materialCount + ' 个说明版本。'}执行条件或评分版本混合或未知，请核对各批来源。
+      {side.materialCount > 1 && '本轮使用 ' + side.materialCount + (side.semantic ? ' 个知识版本。' : ' 个说明版本。')}执行条件或评分版本混合或未知，请核对各批来源。
     </p>}
   </section>;
 }

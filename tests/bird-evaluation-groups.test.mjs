@@ -106,7 +106,7 @@ test('selected sides govern batch, round and evidence groups even when another s
   const first = batch('first', [0, 1, 2], { A: [1, 1, 1], B: [0, 1, 0], C: [1, 0, 1] });
   const last = batch('last', [3], { A: [1], C: [1] });
   const round = { total: 5, assigned: 4, batches: [first, last] };
-  assert.deepEqual(comparisonPairs.map(({ left, right }) => [left, right]), [['A', 'B'], ['A', 'C'], ['B', 'C']]);
+  assert.deepEqual(comparisonPairs.map(({ left, right }) => [left, right]), [['A', 'B'], ['A', 'C'], ['B', 'C'], ['A', 'D'], ['B', 'D'], ['C', 'D']]);
   const pair = comparisonPairs[2];
   assert.equal(batchStrategies(first, 'current', pair).comparison.net, 1);
   const scope = roundStrategies(round, 'current', pair);

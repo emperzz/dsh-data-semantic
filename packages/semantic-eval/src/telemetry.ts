@@ -2,7 +2,7 @@ import { isRecord, submission } from './bird.ts';
 import { queryReference } from '../headless/query-reference.ts';
 type ToolArguments = { database_id?: string; sql?: string; max_rows?: number };
 type ObservedCall = { name: string; call_id: string; status?: string; arguments?: unknown;
-  description?: string; delivered?: boolean };
+  description?: string; semantic?: string; delivered?: boolean };
 
 export function descriptionScope(args: unknown) {
   if (!isRecord(args)) return {};

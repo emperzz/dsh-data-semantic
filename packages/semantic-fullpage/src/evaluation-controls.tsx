@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import { isStrategy, needsDescriptions, strategies, strategyIds, type Strategy, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
+import { isStrategy, needsMaterial, usesSemantic, strategies, strategyIds, type Strategy, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
 import { RegradeReport } from './evaluation-report.tsx';
 import { roundLabel, shortId } from './evaluation-identity.ts';
-import { DescriptionPreview } from './evaluation-descriptions.tsx';
-import type { EvaluationDescriptionPreview } from '../../semantic-plugin/src/evaluation-api.ts';
+import { MaterialPreview } from './evaluation-descriptions.tsx';
+import type { EvaluationMaterialPreview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { evaluationPath, observationHeader, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
   type EvaluationRegrade, type EvaluationReport, type EvaluationRound, type EvaluationSamplePreview,
   type EvaluationSampling } from '../../semantic-plugin/src/evaluation-api.ts';
@@ -200,8 +200,8 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
   const [modelId, setModel] = useSelection('evaluation-model');
   const [ids, setIds] = useState('');
   const [preview, setPreview] = useState<EvaluationPreview>();
-  const [native, setNative] = useState<EvaluationDescriptionPreview>();
-  const nativeRequest = useRef<AbortController | undefined>(undefined);
+  const [material, setMaterial] = useState<EvaluationMaterialPreview>();
+  const materialRequest = useRef<AbortController | undefined>(undefined);
   const [inspecting, setInspecting] = useState<Strategy>();
   const [samplePreview, setSamplePreview] = useState<EvaluationSamplePreview>();
   const [samplingRevision, setSamplingRevision] = useState(0);
@@ -271,9 +271,9 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
 
   useEffect(() => {
     setConfirm(undefined);
-    setNative(undefined);
+    setMaterial(undefined);
     setError(undefined);
-    return () => nativeRequest.current?.abort();
+    return () => materialRequest.current?.abort();
   }, [batch?.batchId, executionId, screen, settingsRevision, canAdd]);
 
   const scope = useRef('');
@@ -307,23 +307,23 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
     });
   }
 
-  function previewNative(selected: EvaluationBatch, strategy: Strategy) {
+  function previewMaterial(selected: EvaluationBatch, strategy: Strategy) {
     void run(async () => {
       const initial = scope.current;
       setConfirm(undefined);
-      setNative(undefined);
+      setMaterial(undefined);
       setInspecting(strategy);
       const controller = new AbortController();
-      nativeRequest.current = controller;
+      materialRequest.current = controller;
       try {
-        const value = await evaluationRequest<EvaluationDescriptionPreview>({}, controller.signal, {
-          action: 'preview-descriptions', batchId: selected.batchId, strategy,
+        const value = await evaluationRequest<EvaluationMaterialPreview>({}, controller.signal, {
+          action: usesSemantic(strategy) ? 'preview-semantic' : 'preview-descriptions', batchId: selected.batchId, strategy,
         });
-        if (!controller.signal.aborted && scope.current === initial && value.conditions.strategy === strategy) setNative(value);
+        if (!controller.signal.aborted && scope.current === initial && value.conditions.strategy === strategy) setMaterial(value);
       } catch (error) {
         if (!controller.signal.aborted) throw error;
       } finally {
-        nativeRequest.current = undefined;
+        materialRequest.current = undefined;
         setInspecting(undefined);
       }
     });
@@ -362,7 +362,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
         clear();
         if (scope.current !== initial) return;
         setConfirm(undefined);
-        setNative(undefined);
+        setMaterial(undefined);
         if (receipt.action === 'create') setPreview(undefined);
         if (receipt.action === 'sample-confirm') {
           setSamplePreview(undefined);
@@ -373,7 +373,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
       } catch (failure) {
         if (failure instanceof EvaluationError && failure.status !== 401 && failure.status < 500) {
           clear();
-          if (submission.action === 'add-execution') setNative(undefined);
+          if (submission.action === 'add-execution') setMaterial(undefined);
           if (submission.action === 'create') setPreview(undefined);
           if (submission.action === 'sample-confirm') {
             setSamplePreview(undefined);
@@ -414,7 +414,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
   }
 
   const locked = disabled || busy || !!pending;
-  const previewStrategy = native?.conditions.strategy;
+  const previewStrategy = material?.conditions.strategy;
   const actions = batch?.availability === 'available' ? batch.actions ?? [] : [];
   const pairLocked = locked || !options?.available || !configuredPair;
   const sampleLocked = pairLocked || !sampling || batchSizeChanged || preparing;
@@ -431,9 +431,9 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
         <div className="sw-eval-actions" role="group" aria-label="选择答题策略">
           {availableStrategies.map(id => <Button key={id} size="sm" variant="outline" disabled={locked}
             onClick={() => {
-              if (needsDescriptions(id)) previewNative(batch, id);
-              else { setNative(undefined); setConfirm(id); }
-            }}>{inspecting === id ? '正在核验原生说明…' : '策略 ' + id + ' · ' + strategies[id].action}</Button>)}
+              if (needsMaterial(id)) previewMaterial(batch, id);
+              else { setMaterial(undefined); setConfirm(id); }
+            }}>{inspecting === id ? (usesSemantic(id) ? '正在核验本地知识…' : '正在核验原生说明…') : '策略 ' + id + ' · ' + strategies[id].action}</Button>)}
         </div>}
       {!hasExecutions && batch?.controlState && <p className="sw-eval-control-state" role="status">
         {batch.conditions?.strategy && <>策略 {batch.conditions.strategy} · </>}
@@ -444,16 +444,16 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
     </div>
     {!hasExecutions && batch?.controlState === 'frozen' && <p>尚无策略执行。{screen === 'regrade' ? '请先运行策略并保存预测。' : '选择策略并确认创建，单独启动后才会答题。'}</p>}
     {executionIssue && screen !== 'regrade' && <small className="sw-field-description">暂不能新增执行。{executionIssue}</small>}
-    {previewStrategy && needsDescriptions(previewStrategy) && availableStrategies.includes(previewStrategy) &&
-      native && batch && !executionIssue && screen !== 'regrade' && <section className="sw-eval-confirm" aria-label={previewStrategy + ' 执行预检'}>
-      <DescriptionPreview value={native} current={previewSource ?? batch.conditions} />
+    {previewStrategy && needsMaterial(previewStrategy) && availableStrategies.includes(previewStrategy) &&
+      material && batch && !executionIssue && screen !== 'regrade' && <section className="sw-eval-confirm" aria-label={previewStrategy + ' 执行预检'}>
+      <MaterialPreview value={material} current={previewSource ?? batch.conditions} />
       <div className="sw-eval-actions">
-        <Button size="sm" disabled={locked || !native.coverage.columns[0]} onClick={() =>
-          submit({ action: 'add-execution', strategy: previewStrategy, batchId: batch.batchId, previewId: native.previewId })}>确认创建 {previewStrategy}</Button>
-        <Button size="sm" variant="outline" disabled={locked} onClick={() => setNative(undefined)}>取消</Button>
+        <Button size="sm" disabled={locked || !material.usable} onClick={() =>
+          submit({ action: 'add-execution', strategy: previewStrategy, batchId: batch.batchId, previewId: material.previewId })}>确认创建 {previewStrategy}</Button>
+        <Button size="sm" variant="outline" disabled={locked} onClick={() => setMaterial(undefined)}>取消</Button>
       </div>
     </section>}
-    {isStrategy(confirm) && !needsDescriptions(confirm) && availableStrategies.includes(confirm) && batch && !executionIssue && <div className="sw-eval-confirm">
+    {isStrategy(confirm) && !needsMaterial(confirm) && availableStrategies.includes(confirm) && batch && !executionIssue && <div className="sw-eval-confirm">
       <p>策略 {confirm} 使用{strategies[confirm].name}，复用本批 {batch.planned} 道题和 11 个候选库快照。创建后需单独启动。</p>
       <div className="sw-eval-actions">
         <Button size="sm" disabled={locked} onClick={() => submit({ action: 'add-execution', strategy: confirm, batchId: batch.batchId })}>确认创建 {confirm}</Button>
@@ -475,11 +475,11 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
         {selectedRound && <RoundProgress round={selectedRound} times={times} historical selectedBatch={batch.batchId}
           onPlan={onPlan} onSelect={onAccepted} disabled={locked} />}
         <div className="sw-eval-actions">
-          {actions.includes('start') && <Button size="sm" disabled={locked || !!native} onClick={() => setConfirm('start')}>启动模型答题</Button>}
+          {actions.includes('start') && <Button size="sm" disabled={locked || !!material} onClick={() => setConfirm('start')}>启动模型答题</Button>}
           {actions.includes('pause') && <Button size="sm" disabled={locked} onClick={() => issue('pause')}>暂停</Button>}
           {actions.includes('resume') && batch.controlState === 'prepare_failed' &&
             <Button size="sm" disabled={locked} onClick={() => issue('resume')}>重新准备批次</Button>}
-          {actions.includes('resume') && batch.controlState !== 'prepare_failed' && <Button size="sm" disabled={locked || !!native} onClick={() => setConfirm('resume')}>继续运行</Button>}
+          {actions.includes('resume') && batch.controlState !== 'prepare_failed' && <Button size="sm" disabled={locked || !!material} onClick={() => setConfirm('resume')}>继续运行</Button>}
         </div>
         {confirm && !isStrategy(confirm) && actions.includes(confirm) && <div className="sw-eval-confirm">
           <p>{confirm === 'start' ? '启动后，宿主将使用所选模型答题，页面关闭后仍会继续。' :

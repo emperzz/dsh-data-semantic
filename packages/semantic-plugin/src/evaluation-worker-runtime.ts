@@ -1,22 +1,23 @@
 import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { loadSchemaBundle, type SchemaBundle } from 'dsh-semantic-core';
 import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import { BatchExecutionError, batchRuntime, createBatch, createExecution, planDigest, inspectBatchSource, inspectRoundSource, publishedGrades, readPlan, reconcilePublishedAttempts,
   executionIssue, readBatch, regradeBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
-import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
-import { DescriptionSourceChanged, inspectDescriptions, publishDescriptions } from '../../semantic-eval/src/descriptions.ts';
+import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer, semanticAnswerImage } from '../../semantic-eval/src/container.ts';
+import { previewMaterial, freezeMaterial } from './evaluation-material.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
-import { isStrategy, needsDescriptions, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { isStrategy, needsMaterial, usesSemantic, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { isSnapshotCheckCode } from '../../semantic-eval/src/report.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
 import { managedEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
-import { checkedPlan, descriptionConditions, indexAssignments, registeredFiles, roundParent } from './evaluation-host.ts';
+import { checkedPlan, materialConditions, indexAssignments, registeredFiles, roundParent } from './evaluation-host.ts';
 import { confirmPlan, previewPlan, type Schedule } from './evaluation-plan.ts';
 import { finishPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationControl, EvaluationError, verifyPreview, type BatchState, type EvaluationCode, type JobRecord, type JobState,
-  type DescriptionTicket, type PreviewData } from './evaluation-control.ts';
+  type MaterialTicket, type PreviewData } from './evaluation-control.ts';
 import { requestAnswer, resolveDshModel } from './evaluation-answer-rpc.ts';
 import type { EvaluationReadRequest } from './evaluation-jobs.ts';
 import { EvaluationRounds, roundScope } from './evaluation-rounds.ts';
@@ -27,9 +28,18 @@ export function serveEvaluationWorker({
 } = {}) {
   type Request = { kind: 'wake' | 'stop' } | EvaluationReadRequest;
   const port = parentPort!;
-  const { file, home, root, sqliteWorker, hostBindsDispatch } = workerData as {
-    file: string; home: string; root: string; sqliteWorker?: string; hostBindsDispatch?: boolean;
+  const { file, home, root, catalogRoot, schemaDir, sqliteWorker, hostBindsDispatch } = workerData as {
+    file: string; home: string; root: string; catalogRoot?: string; schemaDir?: string; sqliteWorker?: string; hostBindsDispatch?: boolean;
   };
+  let bundle: SchemaBundle | undefined;
+  function semantic() {
+    return { catalogRoot: catalogRoot ?? join(home, 'knowledge'), bundle: bundle ??= loadSchemaBundle(schemaDir) };
+  }
+  function localImage(strategy: Strategy) {
+    return image(usesSemantic(strategy) ? semanticAnswerImage : undefined).catch(() => {
+      throw new EvaluationError(usesSemantic(strategy) ? 'semantic_image' : 'image_unavailable');
+    });
+  }
   if (sqliteWorker) configureEvaluationSQLiteWorker(new URL(sqliteWorker));
 
   // The separate SQLite lock is held for the consumer's entire lifetime, including recovery.
@@ -73,7 +83,7 @@ export function serveEvaluationWorker({
     return true;
   }
 
-  async function descriptions({ batchId, original, previewId, strategy }: {
+  async function material({ batchId, original, previewId, strategy }: {
     batchId: string; original: string; previewId?: string; strategy: Strategy;
   }) {
     const current = config();
@@ -82,35 +92,30 @@ export function serveEvaluationWorker({
     if (executionIssue(plan)) throw new EvaluationError('unverified_execution');
     const sourceDigest = planDigest(plan);
     if (plan.kind !== 'batch' || control.batch(batchId)?.state !== 'frozen') throw new EvaluationError('unverified_execution');
-    const dataset = [...current.datasets.values()].find(d => relative(d.dbRoot, plan.source.databases) === '');
-    if (!dataset) throw new EvaluationError('material_source');
     const reference = [...current.models.values()].find(m => matchesModelReference(m.descriptor, plan.model));
     if (!reference) throw new EvaluationError('execution_model');
     const model = await resolveModel(reference, plan.sampled ? plan.model : undefined);
-    const local = await image().catch(() => { throw new EvaluationError('image_unavailable'); });
+    const local = await localImage(strategy);
     if (previewId) {
-      const ticket = control.descriptionTicket(previewId, batchId, sourceDigest, strategy);
+      const ticket = control.materialTicket(previewId, batchId, sourceDigest, strategy);
       if (JSON.stringify(ticket.model) !== JSON.stringify(model) || ticket.image.id !== local.id) {
         throw new EvaluationError('material_stale', 409);
       }
-      await publishDescriptions(root, dataset.dbRoot, plan.snapshot, ticket.version).catch(error => {
-        if (error instanceof DescriptionSourceChanged) throw new EvaluationError('material_stale', 409);
-        throw new EvaluationError('material_publish');
-      });
+      if (usesSemantic(strategy)) await verifyBatchSnapshot(entry.path).catch(() => { throw new EvaluationError('snapshot_mismatch'); });
+      await freezeMaterial(strategy, plan, current, semantic, ticket.version);
       return { version: ticket.version };
     }
     await verifyBatchSnapshot(entry.path).catch(() => { throw new EvaluationError('snapshot_mismatch'); });
-    const { preview } = await inspectDescriptions(dataset.dbRoot, plan.snapshot)
-      .catch(() => { throw new EvaluationError('material_source'); });
+    const preview = await previewMaterial(strategy, plan, current, semantic);
     const ticket = control.savePreview({ batchId, sourceDigest, strategy, version: preview.version,
-      usable: preview.coverage.columns[0] > 0, model, image: local });
-    return { ...preview, ...ticket, conditions: descriptionConditions(plan, model, local, preview.version, strategy) };
+      usable: preview.usable, model, image: local });
+    return { ...preview, ...ticket, conditions: materialConditions(plan, model, local, preview.version, strategy) };
   }
 
   async function read({ id, input, kind }: EvaluationReadRequest) {
     try {
       if (kind === 'preview-plan' || kind === 'confirm-plan') {
-        const context = { control, rounds, image, resolveModel, config };
+        const context = { control, rounds, image, resolveModel, config, semantic };
         const data = kind === 'preview-plan' ? await previewPlan(context, input) : await confirmPlan(context, input);
         port.postMessage({ kind: 'read', id, data });
         if (kind === 'confirm-plan') void pump();
@@ -128,8 +133,8 @@ export function serveEvaluationWorker({
         await resolveModel(model, input.expected);
         return port.postMessage({ kind: 'read', id, data: { matched: true } });
       }
-      if (kind === 'preview-descriptions' || kind === 'publish-descriptions') {
-        return port.postMessage({ kind: 'read', id, data: await descriptions(input) });
+      if (kind === 'preview-material' || kind === 'publish-material') {
+        return port.postMessage({ kind: 'read', id, data: await material(input) });
       }
       const current = config();
       const dataset = current.datasets.get(input.datasetId);
@@ -170,20 +175,19 @@ export function serveEvaluationWorker({
   }
 
   async function prepare(job: JobRecord) {
-    const localImage = () => image().catch(() => { throw new EvaluationError('image_unavailable'); });
     const current = config();
     const parent = join(root, 'batches');
     mkdirSync(parent, { mode: 0o700, recursive: true });
     if (relative(parent, realpathSync.native(parent)) !== '') throw new EvaluationError('prepare_failed');
     if (job.action === 'add-execution') {
-      const answerImage = await localImage();
       const link = control.execution(job.batch_id)!;
+      const answerImage = await localImage(link.strategy);
       const batch = control.batch(job.batch_id)!;
       const entry = originalEntry(link.batch_id, link.original);
       const model = current.models.get(batch.model_id);
       if (!model || !matchesModelReference(model.descriptor, JSON.parse(batch.model))) throw new EvaluationError('runtime_mismatch');
       const source = checkedPlan(entry, registeredFiles(entry));
-      const ticket = JSON.parse(job.input) as Partial<DescriptionTicket> & { planId?: string };
+      const ticket = JSON.parse(job.input) as Partial<MaterialTicket> & { planId?: string };
       const expected = source.sampled ? source.model : ticket.planId ? ticket.model : undefined;
       const descriptor = await resolveModel(model, expected);
       if (ticket.planId && (ticket.batchId !== link.batch_id || ticket.strategy !== link.strategy ||
@@ -191,7 +195,7 @@ export function serveEvaluationWorker({
           ticket.image.tag !== answerImage.tag || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
         throw new EvaluationError('plan_stale');
       }
-      if (!isStrategy(link.strategy) || needsDescriptions(link.strategy) !== !!ticket.version) throw new EvaluationError('material_stale');
+      if (!isStrategy(link.strategy) || needsMaterial(link.strategy) !== !!ticket.version) throw new EvaluationError('material_stale');
       if (ticket.version && (ticket.strategy !== link.strategy ||
           ticket.batchId !== link.batch_id || ticket.sourceDigest !== link.source_digest ||
           ticket.image?.id !== answerImage.id || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {

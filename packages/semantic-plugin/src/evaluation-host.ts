@@ -2,13 +2,13 @@ import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, r
 import { dirname, isAbsolute, join, parse, relative, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
-import { batchSnapshotDirectory, checkedDescriptions, datasetDigest, executionIssue, planDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
+import { batchSnapshotDirectory, checkedMaterial, datasetDigest, executionIssue, planDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
   recoverableScore, workDigest, type BatchFiles } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
 import { canonicalModel, matchesModelReference, strategyPrompt } from '../../semantic-eval/src/model-gateway.ts';
-import { isStrategy, needsDescriptions, strategyIds, usesQuestionEvidence } from '../../semantic-eval/src/strategies.ts';
+import { isStrategy, needsDescriptions, needsMaterial, strategyIds, usesQuestionEvidence, usesSemantic } from '../../semantic-eval/src/strategies.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
-import { descriptionTrace, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
+import { descriptionTrace, semanticTrace, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { EvaluationAllocations, EvaluationOverview, EvaluationExecutions, ExecutionConditions, EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
   EvaluationResult, EvaluationResultRegrade, EvaluationResults, EvaluationRoundOverview, EvaluationRoundOption } from './evaluation-api.ts';
@@ -262,6 +262,7 @@ function textProjection(paths: string[], records: unknown[]) {
 function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion {
   const { question, answer, result, attempts } = item;
   const version = plan.execution?.material_version;
+  const semantic = !!plan.execution && usesSemantic(plan.execution.strategy);
   const redact = textProjection([entry.path, plan.source.dataset, plan.source.databases],
     [answer, ...attempts.map(({ end }) => end)]);
   const allowedId = (value: unknown) => typeof value === 'string' && discoveryId.test(value) ? value : undefined;
@@ -277,12 +278,13 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
       ['resource_limit', '预测 SQL 验证超过资源上限。'],
     ]).get(validation) : undefined;
     const sessionId = value?.session_id;
-    return { usage, diagnostic, ...(version && { descriptions: descriptionTrace(value, version, redact) }),
+    return { usage, diagnostic, ...(version && (semantic ? { semantic: semanticTrace(value, version, redact) }
+      : { descriptions: descriptionTrace(value, version, redact) })),
       ...(value?.dsh_session_archived === true && typeof sessionId === 'string' &&
       sessionId.startsWith('session-') && uuidPattern.test(sessionId.slice(8)) && { sessionId }) };
   }
 
-  const [row] = projectReport([item], plan.snapshot, version).rows;
+  const [row] = projectReport([item], plan.snapshot, version, semantic).rows;
   const predicted = answer?.submission;
   const target = plan.snapshot.find(({ db_id }) => db_id === question.db_id);
   return {
@@ -338,7 +340,7 @@ function conditions(plan: Plan | ConditionInput): ExecutionConditions {
   } catch { return fields; }
 }
 
-export function descriptionConditions(plan: Plan, model: Plan['model'], image: { id: string; tag: string }, version: string, strategy: Strategy): ExecutionConditions {
+export function materialConditions(plan: Plan, model: Plan['model'], image: { id: string; tag: string }, version: string, strategy: Strategy): ExecutionConditions {
   return conditions({ source: plan.source, image, model, scorer,
     execution: { strategy, material_version: version },
     prompt: strategyPrompt(strategy) });
@@ -414,11 +416,11 @@ function reportSide({ location, batch, canRegrade }: ReportSide, parent: Plan, g
   const items: Item[] = [];
   const plan = checkedExecution(location, parent, batch.controlState, grades.get(batch.executionId!), item => items.push(item));
   batch.conditions = conditions(plan);
-  try { checkedDescriptions(location.path, plan); }
+  try { checkedMaterial(location.path, plan); }
   catch { batch.message = messages.material_mismatch; }
   Object.assign(batch, { availability: 'available', createdAt: plan.created_at, planned: plan.questions.length });
   if (canRegrade && items.some(({ answer }) => answer)) (batch.actions ??= []).push('regrade');
-  return projectReport(items, plan.snapshot, plan.execution.material_version);
+  return projectReport(items, plan.snapshot, plan.execution.material_version, usesSemantic(plan.execution.strategy));
 }
 
 function datasetLabel(parent: Entry) {
@@ -1018,13 +1020,13 @@ export class EvaluationReader {
           return response(this.backend().setBatchSize({ datasetId, modelId }, batchSize));
         }
       }
-      if (action === 'preview-descriptions' && fields('action', 'batchId', 'strategy') &&
+      if ((action === 'preview-descriptions' || action === 'preview-semantic') && fields('action', 'batchId', 'strategy') &&
           typeof batchId === 'string' && managedBatchPattern.test(batchId)) {
         const { strategy } = body;
-        if (!isStrategy(strategy) || !needsDescriptions(strategy)) throw new EvaluationError('invalid_request', 400);
+        if (!isStrategy(strategy) || !(action === 'preview-semantic' ? usesSemantic(strategy) : needsDescriptions(strategy))) throw new EvaluationError('invalid_request', 400);
         const parent = this.managedEntries().find(entry => entry.id === batchId);
         if (!parent) throw new EvaluationError('not_found', 404);
-        return response(await this.backend().previewDescriptions(batchId, parent.path, strategy));
+        return response(await this.backend().previewMaterial(batchId, parent.path, strategy));
       }
       const { roundId, strategies, continueIds, planId } = body;
       const validRound = typeof roundId === 'string' && (uuidPattern.test(roundId) || managedBatchPattern.test(roundId));
@@ -1057,7 +1059,7 @@ export class EvaluationReader {
         if (action === 'add-execution' && isStrategy(body.strategy)) {
           const strategy = body.strategy;
           const keys = ['action', 'batchId', 'requestId', 'strategy'];
-          const selection = needsDescriptions(strategy)
+          const selection = needsMaterial(strategy)
             ? fields(...keys, 'previewId') && typeof previewId === 'string' && uuidPattern.test(previewId) && { strategy, previewId }
             : fields(...keys) && { strategy };
           if (!selection) throw new EvaluationError('invalid_request', 400);

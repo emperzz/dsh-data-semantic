@@ -1,10 +1,12 @@
 import { lstatSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import { batchSnapshotDirectory, executionIssue, planDigest, type readPlan } from '../../semantic-eval/src/batch.ts';
-import { frozenCoverage, inspectDescriptions, publishDescriptions } from '../../semantic-eval/src/descriptions.ts';
+import { semanticAnswerImage } from '../../semantic-eval/src/container.ts';
+import type { SemanticSource } from '../../semantic-eval/src/semantic.ts';
+import { freezeMaterial, frozenMaterial, previewMaterial } from './evaluation-material.ts';
 import { canonicalModel, matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import { readSharedSnapshot, snapshotVersion } from '../../semantic-eval/src/snapshot.ts';
-import { needsDescriptions, strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { needsMaterial, strategyIds, usesSemantic, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { PlanConfirmation, PlanPreview, PlanRow, PlanSelection } from './evaluation-api.ts';
 import type { EvaluationModel, managedEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationError, executionPattern, managedBatchPattern, messages, uuidPattern, type EvaluationControl } from './evaluation-control.ts';
@@ -17,6 +19,7 @@ type Material = PlanPreview['materials'][number];
 type Context = {
   control: EvaluationControl; rounds: EvaluationRounds; config: () => ReturnType<typeof managedEvaluationConfig>;
   resolveModel: (model: EvaluationModel, expected?: DshModelDescriptor) => Promise<DshModelDescriptor>;
+  semantic: () => SemanticSource;
   image: (tag?: string) => Promise<Image>;
 };
 type Target = {
@@ -54,11 +57,12 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
   const materials = new Map<string, Material>();
   const frozenVersions = new Set<string>();
   const finalChecks: (() => void)[] = [];
-  function verifyMaterial(plan: Plan, version: string) {
-    if (frozenVersions.has(version)) return;
+  function verifyMaterial(strategy: Strategy, plan: Plan, version: string) {
+    const key = [usesSemantic(strategy), plan.snapshot_id, version].join('/');
+    if (frozenVersions.has(key)) return;
     try {
-      materials.set(version, { version, coverage: frozenCoverage(control.root, plan.snapshot, version) });
-      frozenVersions.add(version);
+      materials.set(version, frozenMaterial(strategy, control.root, plan, version));
+      frozenVersions.add(key);
     } catch { throw new EvaluationError('material_mismatch'); }
   }
   const models = new Map<string, Promise<DshModelDescriptor>>();
@@ -66,19 +70,17 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
   const rows: PlanRow[] = [], accepted: Target[] = [];
   let assigned = 0;
 
-  async function descriptions(plan: Plan, version?: string) {
-    const dataset = [...config.datasets.values()].find(d => relative(d.dbRoot, plan.source.databases) === '');
-    if (!dataset) throw new EvaluationError('material_source');
+  async function inspectMaterial(strategy: Strategy, plan: Plan, version?: string) {
     if (version) {
-      await publishDescriptions(control.root, dataset.dbRoot, plan.snapshot, version)
-        .catch(() => { throw new EvaluationError('material_stale'); });
+      await freezeMaterial(strategy, plan, config, context.semantic, version);
       return version;
     }
-    const { preview } = await inspectDescriptions(dataset.dbRoot, plan.snapshot)
-      .catch(() => { throw new EvaluationError('material_source'); });
-    materials.set(preview.version, { version: preview.version, coverage: preview.coverage });
-    if (!preview.coverage.columns[0]) throw new EvaluationError('material_empty');
-    if (lstatSync(join(control.root, 'descriptions', preview.version), { throwIfNoEntry: false })) verifyMaterial(plan, preview.version);
+    const preview = await previewMaterial(strategy, plan, config, context.semantic);
+    const summary = 'counts' in preview ? { counts: preview.counts } : { coverage: preview.coverage };
+    materials.set(preview.version, { version: preview.version, ...summary });
+    if (!preview.usable) throw new EvaluationError(usesSemantic(strategy) ? 'semantic_empty' : 'material_empty');
+    const folder = usesSemantic(strategy) ? 'semantic' : 'descriptions';
+    if (lstatSync(join(control.root, folder, preview.version), { throwIfNoEntry: false })) verifyMaterial(strategy, plan, preview.version);
     return preview.version;
   }
 
@@ -163,8 +165,8 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
           const version = plan.execution.material_version;
           if (version) {
             row.version = version;
-            if (previous) finalChecks.push(() => verifyMaterial(plan, version));
-            else verifyMaterial(plan, version);
+            if (previous) finalChecks.push(() => verifyMaterial(strategy, plan, version));
+            else verifyMaterial(strategy, plan, version);
           }
           if (['queued', 'running', 'pause_requested'].includes(item.state)) {
             row.action = 'skip';
@@ -196,17 +198,19 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
           if (!models.has(model.id)) models.set(model.id, resolveModel(model));
           descriptor = canonicalModel(await models.get(model.id)!);
           if ((plan.sampled || plan.execution) && !same(descriptor, plan.model)) throw new EvaluationError('round_model_mismatch');
-          const tag = local?.tag;
+          const tag = local?.tag ?? (usesSemantic(strategy) ? semanticAnswerImage : undefined);
           if (!images.has(tag ?? '')) images.set(tag ?? '', image(tag));
-          const found = await images.get(tag ?? '')!.catch(() => { throw new EvaluationError('image_unavailable'); });
+          const found = await images.get(tag ?? '')!.catch(() => {
+            throw new EvaluationError(usesSemantic(strategy) ? 'semantic_image' : 'image_unavailable');
+          });
           if (local && (local.id !== found.id || local.tag !== found.tag)) throw new EvaluationError('image_unavailable');
           local = found;
         }
-        if (needsDescriptions(strategy) && !plan.execution) {
-          const source = JSON.stringify([plan.source.databases, plan.snapshot_id]);
-          if (!sources.has(source)) sources.set(source, descriptions(plan, previous?.version));
+        if (needsMaterial(strategy) && !plan.execution) {
+          const source = JSON.stringify([usesSemantic(strategy) ? 'semantic' : plan.source.databases, plan.snapshot_id]);
+          if (!sources.has(source)) sources.set(source, inspectMaterial(strategy, plan, previous?.version));
           row.version = await sources.get(source)!;
-          if (previous) finalChecks.push(() => verifyMaterial(plan, row.version!));
+          if (previous) finalChecks.push(() => verifyMaterial(strategy, plan, row.version!));
         }
         row.answers = answers.length;
         row.awaiting = awaiting.length;

@@ -1,6 +1,7 @@
-import type { compareReports, descriptionTrace, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
+import type { compareReports, descriptionTrace, semanticTrace, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { Strategy, BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
 import type { ScoringVersion } from '../../semantic-eval/src/run.ts';
+import type { SemanticPreview } from '../../semantic-eval/src/semantic.ts';
 import type { DescriptionPreview } from '../../semantic-eval/src/descriptions.ts';
 export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts';
 
@@ -50,7 +51,8 @@ export type EvaluationOptions = {
   models: { id: string; label: string }[];
 };
 export type EvaluationPreview = { previewId: string; planned: number; candidateDatabases: number; expiresAt: string };
-export type EvaluationDescriptionPreview = DescriptionPreview & {
+export type EvaluationMaterialPreview = (DescriptionPreview | SemanticPreview) & {
+  usable: boolean;
   previewId: string; expiresAt: string; conditions: ExecutionConditions;
 };
 export type EvaluationSamplePreview = EvaluationPreview & { available: number; startsRound: boolean };
@@ -97,7 +99,7 @@ export type PlanRow = {
 };
 export type PlanPreview = PlanSelection & {
   previewId: string; expiresAt: string; modelLabel: string; total: number; assigned: number;
-  rows: PlanRow[]; materials: Pick<DescriptionPreview, 'version' | 'coverage'>[];
+  rows: PlanRow[]; materials: (Pick<DescriptionPreview, 'version' | 'coverage'> | SemanticPreview)[];
 };
 export type ScheduledItem = {
   batchId: string; executionId: string; strategy: Strategy; jobId: string; planned: number;
@@ -119,6 +121,7 @@ export type EvaluationRow = EvaluationReport['rows'][number];
 export type EvaluationUsage = ReturnType<typeof projectEvidence>['usage'];
 export type EvaluationEvidence = {
   descriptions?: ReturnType<typeof descriptionTrace>;
+  semantic?: ReturnType<typeof semanticTrace>;
   usage: EvaluationUsage;
   diagnostic?: string;
   sessionId?: string;

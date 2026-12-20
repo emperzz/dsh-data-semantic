@@ -11,7 +11,10 @@ import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { batchSnapshotDirectory, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
-import { localAnswerImage } from '../packages/semantic-eval/src/container.ts';
+import { KnowledgeStore } from 'dsh-semantic-core';
+import { atomic, branded, seedMetrics } from './support/metric-discovery.mjs';
+import { seedDocument } from './support/seed-document.mjs';
+import { localAnswerImage, semanticAnswerImage } from '../packages/semantic-eval/src/container.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
@@ -24,7 +27,7 @@ const api = 'api/semantic-workbench.evaluation';
 const launch = () => chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
 const skipContainer = process.env.BIRD_TEST_CONTAINER !== '1';
 
-async function controlledBirdModel(questions, { outputLimit, truncateId, compareNative, nativeOnly, simpleNative } = {}) {
+async function controlledBirdModel(questions, { outputLimit, truncateId, compareNative, nativeOnly, simpleNative, semantic } = {}) {
   const counts = new Map();
   const first = [], pages = [];
   const databases = new Map(questions.map(({ question_id, db_id }) => [question_id, db_id]));
@@ -43,7 +46,13 @@ async function controlledBirdModel(questions, { outputLimit, truncateId, compare
       const names = tools.map(({ function: tool }) => tool.name).sort();
       const native = (nativeOnly || simpleNative || compareNative) && names.includes('read_database_description');
       if (nativeOnly) assert.ok(native, 'An A request reached a B-only evaluation');
-      assert.deepEqual(names, ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite',
+      if (semantic) {
+        assert.deepEqual(names, ['get_knowledge', 'get_sqlite_schema', 'list_sqlite_databases', 'match_metric',
+          'query_sqlite', 'resolve_knowledge_fields', 'search_knowledge', 'submit_answer']);
+        assert.match(messages[0].content, /search_knowledge and get_knowledge/);
+        assert.equal(messages[1].content, questions[0].question);
+        assert.doesNotMatch(raw, /dev\.json|LIVE_EDIT|OPERATOR_ONLY|ONLY_IN_CSV/);
+      } else assert.deepEqual(names, ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite',
         ...(native ? ['read_database_description'] : []), 'submit_answer']);
       const questionId = Number(messages[1].content.split('\n\nEvidence:\n')[0].split(' ').at(-1));
       counts.set(questionId, (counts.get(questionId) ?? 0) + 1);
@@ -92,10 +101,23 @@ async function controlledBirdModel(questions, { outputLimit, truncateId, compare
           pages.push(page);
         }
         const tryDocumentRef = native && compareNative && questionId === 37;
-        const queryStep = scopes.length + (tryDocumentRef ? 2 : 1);
-        if (step <= scopes.length) delta = tool('read_database_description', scopes[step - 1][0]);
+        const queryStep = semantic ? 5 : scopes.length + (tryDocumentRef ? 2 : 1);
+        if (semantic && step === 1) delta = tool('search_knowledge', { kind: 'asset', query: 'sample' });
+        else if (semantic && step === 2) {
+          const hit = JSON.parse(messages.at(-1).content).result.matches[0];
+          assert.equal(hit.id, 'db0.sample');
+          delta = tool('get_knowledge', { kind: hit.kind, ids: [hit.id] });
+        } else if (semantic && step === 3) {
+          const read = JSON.parse(messages.at(-1).content).result.items[0];
+          assert.equal(read.document.columns[0].notes, 'SEMANTIC_ONLY');
+          delta = tool('resolve_knowledge_fields', { queries: [{ key: 'v', query: 'value' }] });
+        } else if (semantic && step === 4) {
+          assert.equal(JSON.parse(messages.at(-1).content).result.items[0].status, 'exact');
+          delta = tool('match_metric', { draft: { parent_metric_ids: [atomic.id], where: branded.where } });
+        } else if (step <= scopes.length) delta = tool('read_database_description', scopes[step - 1][0]);
         else if (step < queryStep) delta = tool('submit_answer', { query_ref: 'synthetic-' + scopes.length });
         else if (step === queryStep) {
+          if (semantic) assert.equal(JSON.parse(messages.at(-1).content).result.identical[0].id, branded.id);
           if (tryDocumentRef) assert.match(messages.at(-1).content, /successful query_ref/);
           delta = tool('query_sqlite', { database_id: id(db), sql });
         } else if (step === queryStep + 1) {
@@ -199,7 +221,8 @@ async function managedBirdHost(t, fixture, questions, options) {
   }));
   const chatModel = await proposalModel(t, {});
   const environment = { SEMANTIC_EVAL_CONFIG: config, DEEPSEEK_BASE_URL: chatModel.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' };
-  return { model, runRoot, start: (port) => start(port, environment) };
+  return { model, runRoot, start: (port) => start(port, { ...environment,
+    ...(options?.catalogRoot && { SEMANTIC_CATALOG_ROOT: options.catalogRoot }) }) };
 }
 
 test('locked DSH saves BIRD settings from a fresh browser and loads them after restart', { timeout: 300_000 }, async (t) => {
@@ -390,6 +413,97 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
         .getByText('Find the values for question 37', { exact: true }).waitFor();
       assert.deepEqual([...model.counts], [[37, 3], [1, 4]]);
     }
+  } finally {
+    await browser.close();
+    await host.stop();
+  }
+});
+
+test('locked DSH strategy D consults a custom frozen Semantic catalog and reports delivered definitions', {
+  skip: skipContainer, timeout: 180_000,
+}, async t => {
+  await localAnswerImage(semanticAnswerImage);
+  const f = await birdFixture(t);
+  const catalogRoot = join(f.directory, 'custom-catalog');
+  new KnowledgeStore(catalogRoot);
+  seedMetrics(catalogRoot, [atomic, branded]);
+  const field = { id: '01K00000000000000000000003', name: 'value', semantic_type: 'identifier' };
+  seedDocument(catalogRoot, 'field', field);
+  seedDocument(catalogRoot, 'asset', { id: 'db0.sample', database: 'db0', table_name: 'sample', kind: 'table',
+    source_system: 'sqlite', columns: [{ name: 'value', data_type: 'int', field_id: field.id, notes: 'SEMANTIC_ONLY' }] });
+  seedDocument(catalogRoot, 'domain', { id: '01K00000000000000000000004', title: 'Sample', summary: '规则',
+    status: 'active', body: '按行统计\n## 依据\ndev.json OPERATOR_ONLY' });
+  const questions = JSON.parse(await readFile(f.dataset, 'utf8')).slice(0, 1);
+  const { start, model, runRoot } = await managedBirdHost(t, f, questions, { semantic: true, catalogRoot });
+  const host = start(0);
+  const browser = await launch();
+  try {
+    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 1000 } });
+    const view = await openEvaluation(page, await host.ready);
+    const button = name => view.getByRole('button', { name, exact: true });
+    await button('运行模型').click();
+    await view.getByLabel('数据集', { exact: true }).selectOption('dev');
+    await view.getByLabel('模型', { exact: true }).selectOption('synthetic');
+    await view.getByLabel('题号', { exact: true }).fill('37');
+    await button('预检').click();
+    await button('创建批次').click();
+    await view.getByText(/尚无策略执行/).waitFor({ timeout: 30_000 });
+    const batch = view.getByLabel('评测批次', { exact: true });
+    const batchId = await batch.inputValue();
+    await button('查看结果').click();
+    await batch.selectOption('');
+    await button('补齐 D · 缺 1 题').click();
+    await button('预检执行计划').click();
+    const planner = view.getByRole('region', { name: '整轮执行计划' });
+    await planner.getByText(/已发布知识 · 资产 1 · 字段 3/).waitFor();
+    await planner.getByText(/待答 1 题.*知识 /).waitFor();
+    assert.equal(model.counts.size, 0);
+    await batch.selectOption(batchId);
+    await button('运行模型').click();
+    await button('策略 D · 本地 Semantic 知识').click({ timeout: 30_000 });
+    await view.getByText(/已发布知识 · 资产 1 · 字段 3 · 指标 2 · 领域卡 1|无法读取或校验/).waitFor();
+    assert.match(await view.innerText(), /已发布知识 · 资产 1 · 字段 3 · 指标 2 · 领域卡 1/);
+    await page.setViewportSize({ width: 390, height: 850 });
+    await page.waitForFunction(() => {
+      const pane = document.querySelector('.sw-evaluation').closest('.sw-pane');
+      return pane.scrollWidth <= pane.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+    });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await button('确认创建 D').click();
+    await button('启动模型答题').waitFor({ timeout: 30_000 });
+    assert.equal(model.counts.size, 0);
+    const executionId = await view.getByLabel('评测执行', { exact: true }).inputValue();
+    const run = join(runRoot, 'batches', executionId);
+    const plan = readPlan(run);
+    const material = await readFile(join(runRoot, 'semantic', plan.execution.material_version, 'material.json'), 'utf8');
+    assert.doesNotMatch(material, /OPERATOR_ONLY|dev\.json|changes/);
+    const [asset] = await readdir(join(catalogRoot, 'assets'));
+    await writeFile(join(catalogRoot, 'assets', asset), 'LIVE_EDIT');
+    await button('启动模型答题').click();
+    await button('确认启动').click();
+    await view.getByText(/^(已完成|已结束，有基础设施失败|运行受阻)$/u).first().waitFor({ timeout: 100_000 });
+    assert.equal(model.errors.length, 0, model.errors.map(String).join('\n'));
+    assert.ok(await view.getByText('已完成', { exact: true }).isVisible(), await view.innerText());
+    const { evidence } = JSON.parse(await readFile(join(run, 'questions', '37', 'answer.json'), 'utf8'));
+    assert.equal(evidence.access.semantic_read_only, true);
+    assert.equal(evidence.access.unreadable.native_descriptions, 1);
+    assert.equal(evidence.question_only_verified, true);
+    assert.equal(evidence.sql_validation.status, 'verified');
+    assert.equal(evidence.material_version, plan.execution.material_version);
+    assert.deepEqual(evidence.tool_calls.filter(call => call.semantic).map(call => call.delivered), [true, true, true, true]);
+    await button('查看结果').click();
+    await view.getByText('命中知识 1 / 1 题 · 读取完整定义 1 题').first().waitFor();
+    await view.getByLabel('对照策略', { exact: true }).selectOption({ label: 'D 相对 A' });
+    const group = view.getByLabel('分组分析', { exact: true });
+    await group.selectOption({ label: 'D 知识查阅' });
+    await button('已读取完整定义').waitFor();
+    await button('查看 D 逐题结果').click();
+    await view.getByRole('button', { name: /#37/ }).first().click();
+    const definition = view.locator('details').filter({ has: page.getByText('get_knowledge · 完整定义 · 已送达', { exact: true }) }).last();
+    await definition.locator('summary').click();
+    await definition.getByText('命中对象 db0.sample', { exact: true }).waitFor();
+    await view.getByText('match_metric · 命中候选 · 已送达', { exact: true }).first().waitFor();
+    assert.equal(model.counts.get(37), 7);
   } finally {
     await browser.close();
     await host.stop();
@@ -1118,7 +1232,7 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     const button = (name) => view.getByRole('button', { name, exact: true });
     const batchSize = () => view.getByLabel('每批题数', { exact: true });
     const progress = (name, graded, total) => view.getByRole('region', { name, exact: true })
-      .getByText(`已判分 · A 0 / ${total} · B ${graded} / ${total} · C 0 / ${total}`, { exact: true }).waitFor({ timeout: 60_000 });
+      .getByText(`已判分 · A 0 / ${total} · B ${graded} / ${total} · C 0 / ${total} · D 0 / ${total}`, { exact: true }).waitFor({ timeout: 60_000 });
     const waitForRound = (graded) => progress('本轮进度', graded, 3);
     async function setSize(size) {
       await batchSize().fill(String(size));
@@ -1164,7 +1278,7 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     await button('查看结果').click();
     const empty = view.getByRole('region', { name: '批次策略总览' });
     await empty.getByText(/轮次 .* · 批次 .* · 2 题/).waitFor();
-    assert.equal(await empty.getByText('未创建执行', { exact: true }).count(), 3);
+    assert.equal(await empty.getByText('未创建执行', { exact: true }).count(), 4);
     assert.doesNotMatch(await empty.innerText(), /0\.0%/);
     await view.getByLabel('评测批次', { exact: true }).selectOption('');
     const allocation = view.getByRole('region', { name: '整轮进度', exact: true });
@@ -1268,7 +1382,10 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     const tailRun = await selectStrategy(view, 'B');
     await button('启动模型答题').click();
     await button('确认启动').click();
-    await waitForRound(3);
+    await waitForRound(3).catch(async error => {
+      throw new Error(JSON.stringify({ sampling: await sampling(), requests: [...model.counts], errors: model.errors.map(String) }) +
+        '\n' + await view.innerText(), { cause: error });
+    });
     await progress('最近批次进度', 1, 1);
     await view.getByRole('region', { name: '本轮进度', exact: true })
       .getByText('本轮已分配完毕', { exact: true }).waitFor();
@@ -1342,10 +1459,14 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     await button('查看结果').click();
     await view.getByLabel('评测批次').selectOption('');
     await roundProgress.getByText(new RegExp('轮次 ' + initial.roundId.slice(-8))).waitFor();
+    // Completed reports stop polling. Pin the round and explicitly recheck
+    // an externally removed score, independently of the next round's activity.
+    await view.getByLabel('评测轮次', { exact: true }).selectOption(initial.roundId);
     nextRound.release();
     const earlyScore = join(batchPath(firstRun), 'questions', String(firstQuestion), 'score', 'results.json');
     await rename(earlyScore, earlyScore + '.held');
     try {
+      await button('刷新评测').click();
       await view.getByRole('alert').filter({ hasText: /批次缺失/u }).waitFor({ timeout: 35_000 });
       await roundProgress.getByText('部分来源不可用').waitFor();
       await roundProgress.getByRole('region', { name: '策略 B' }).getByText('1 / 3', { exact: true }).waitFor();
@@ -1353,6 +1474,7 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     } finally {
       await rename(earlyScore + '.held', earlyScore);
     }
+    await button('刷新评测').click();
     await roundProgress.getByText('完整判分').waitFor({ timeout: 35_000 });
     await view.getByLabel('评测轮次').locator('option[value="' + initial.roundId + '"]').filter({ hasText: '有完整成绩' }).waitFor({ state: 'attached' });
     t.diagnostic(JSON.stringify({ image, roundId: initial.roundId, firstBatch, tailBatch, assigned, tailIds }));
@@ -1417,7 +1539,7 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
     otherBatch = (await settle(jobs.create(extra.previewId, crypto.randomUUID()))).batchId;
     const original = jobs.batchPath(batchId);
     for (const strategy of ['A', 'B']) {
-      const choice = strategy === 'B' ? { strategy, previewId: (await jobs.previewDescriptions(batchId, original, strategy)).previewId } : { strategy };
+      const choice = strategy === 'B' ? { strategy, previewId: (await jobs.previewMaterial(batchId, original, strategy)).previewId } : { strategy };
       const ready = await settle(await jobs.addExecution(batchId, crypto.randomUUID(), () => ({ original, plan: readPlan(original) }), choice));
       if (strategy === 'A') a = ready.executionId;
       const running = jobs.change('start', ready.executionId, ready.revision, crypto.randomUUID());
@@ -1942,7 +2064,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
       batches.push(batch);
       await writeFile(join(csv, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,sample value,' + batches.length + ',');
       for (const strategy of batches.length === 2 ? ['A'] : ['B', 'A']) {
-        const choice = strategy === 'A' ? { strategy } : { strategy, previewId: (await jobs.previewDescriptions(batchId, original, strategy)).previewId };
+        const choice = strategy === 'A' ? { strategy } : { strategy, previewId: (await jobs.previewMaterial(batchId, original, strategy)).previewId };
         const ready = await done(await jobs.addExecution(batchId, crypto.randomUUID(), () => ({ original, plan }), choice));
         batch[strategy] = ready.executionId;
         await done(jobs.change('start', ready.executionId, ready.revision, crypto.randomUUID()));
@@ -1957,7 +2079,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     };
     fixed = await freeze(order);
     subset = await freeze(order.slice(0, 3));
-    assert.deepEqual(jobs.round(id).graded, { A: 8, B: 4, C: 0 });
+    assert.deepEqual(jobs.round(id).graded, { A: 8, B: 4, C: 0, D: 0 });
     assert.equal(calls.length, 12);
   } finally { await jobs.close(); }
 

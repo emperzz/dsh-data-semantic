@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import { strategies, strategyIds, usesQuestionEvidence, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { strategies, strategyIds, usesQuestionEvidence, usesSemantic, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { EvaluationRoundOverview, PlanConfirmation, PlanPreview, PlanRow, RoundPlan } from '../../semantic-plugin/src/evaluation-api.ts';
+import { SemanticCoverage } from './evaluation-descriptions.tsx';
 import { activeJob, EvaluationError, evaluationRequest, jobStates, states } from './evaluation-controls.tsx';
 import { requestId, roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
 import type { roundStrategies } from './evaluation-strategies.ts';
@@ -66,10 +67,14 @@ function PlanProgress({ plan, data, disabled, pause }: {
 function Preview({ preview, ids, onChange }: { preview: PlanPreview; ids: string[]; onChange: (ids: string[]) => void }) {
   return <>
     <small>已分配 {preview.assigned} / {preview.total} 题 · 未分配 {preview.total - preview.assigned} 题不纳入 · 预检至 {timeLabel(preview.expiresAt)} 有效</small>
-    {preview.materials.map(({ version, coverage: { databases, tables, columns } }) => <div key={version}>
-      <p>说明覆盖 · 库 {databases.join(' / ')} · 表 {tables.join(' / ')} · 列 {columns.join(' / ')}</p>
-      <small>说明版本 <code>{version}</code></small>
-    </div>)}
+    {preview.materials.map(material => {
+      if ('counts' in material) return <div key={material.version}><SemanticCoverage {...material} /></div>;
+      const { version, coverage: { databases, tables, columns } } = material;
+      return <div key={version}>
+        <p>说明覆盖 · 库 {databases.join(' / ')} · 表 {tables.join(' / ')} · 列 {columns.join(' / ')}</p>
+        <small>说明版本 <code>{version}</code></small>
+      </div>;
+    })}
     <div>
       {preview.rows.map(row => {
         const { batchId, strategy, executionId, state, action } = row;
@@ -81,7 +86,7 @@ function Preview({ preview, ids, onChange }: { preview: PlanPreview; ids: string
             onChange={event => onChange(event.target.checked ? [...ids, executionId!] : ids.filter(id => id !== executionId))} />
             {choices[action]} {strategy} · {shortId(batchId)}</label> : <b>{choices[action]}</b>}
           <small>{row.reason}{(actionable(row) || !!row.answers || !!row.awaiting) && ' · 待答 ' + row.answers + ' 题 · 待评分 ' + row.awaiting + ' 题'}
-            {row.version && ' · 说明 ' + shortId(row.version)}</small>
+            {row.version && (usesSemantic(strategy) ? ' · 知识 ' : ' · 说明 ') + shortId(row.version)}</small>
         </div>;
       })}
     </div>

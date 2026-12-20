@@ -14,7 +14,7 @@ import { RoundOverview } from './evaluation-round.tsx';
 import { batchLabel, requestId, roundLabel, roundTimes, scopeId, shortId, timeLabel } from './evaluation-identity.ts';
 import { RoundPlanner } from './evaluation-plan.tsx';
 import { revoked, unavailableSources, verifiedEntries, verifiedRound, type Revocations } from './evaluation-sources.ts';
-import { AccessLabel, Conditions, DescriptionReads, DescriptionSummary } from './evaluation-descriptions.tsx';
+import { AccessLabel, Conditions, DescriptionReads, DescriptionSummary, SemanticReads, SemanticSummary } from './evaluation-descriptions.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
 import { AccuracyMetrics, AllocationReport, RegradeReport, roundSource } from './evaluation-report.tsx';
 
@@ -648,6 +648,7 @@ function Report({ report, onBatch, criteria, onFilter, expanded, onExpand, detai
         <p>有 EX {summary.graded} · 未完成 {summary.incomplete} · 基础设施失败 {summary.infrastructure}</p></div>
       {'batch' in report && <small>{report.batch.conditions?.strategy ? '策略 ' + report.batch.conditions.strategy : '策略未知'}
         {' · '}{report.batch.executionId}</small>}
+      {'semantic' in report && report.semantic && <SemanticSummary stats={report.semantic} roundTotal={round?.summary.planned} />}
       {'descriptions' in report && report.descriptions && <DescriptionSummary stats={report.descriptions}
         roundTotal={round?.summary.planned} strategy={round?.strategy} />}
       {'batch' in report && report.batch.message && <small role="alert">{report.batch.message}</small>}
@@ -713,6 +714,7 @@ function Evidence({ evidence, onReplay }: { evidence: EvaluationEvidence; onRepl
   const { usage, diagnostic, sessionId } = evidence;
   return <>
     {diagnostic && <p>{diagnostic}</p>}
+    {evidence.semantic && <SemanticReads trace={evidence.semantic} />}
     {evidence.descriptions && <DescriptionReads trace={evidence.descriptions} />}
     <p>Token 输入 {count(usage.input)} · 输出 {count(usage.output)}
       {usage.cacheApplicable && <> · 缓存创建 {count(usage.cacheCreation)} · 缓存读取 {count(usage.cacheRead)}</>}</p>
@@ -748,7 +750,7 @@ function Question({ detail, basis, onReplay }: {
     <h5>答题过程与用量</h5>
     <p>含重试合计 · 输入 {count(question.cost.input)} · 输出 {count(question.cost.output)} · 工具 {count(question.cost.tools)} 次 · {elapsed(question.cost.durationMs)}</p>
     <p>答题耗时 {elapsed(answer?.durationMs)}{answer?.startedAt && <> · {date(answer.startedAt)} → {date(answer.endedAt)}</>}</p>
-    {answer?.descriptions && <p>已保存预测 · 尝试 {answer.attempt ?? '未知'}</p>}
+    {(answer?.descriptions || answer?.semantic) && <p>已保存预测 · 尝试 {answer.attempt ?? '未知'}</p>}
     {answer ? <Evidence evidence={answer} onReplay={onReplay} /> : <p>预测尚未保存。</p>}
     <h5>尝试记录</h5>
     {attempts.length ? <ol className="sw-eval-attempts">{attempts.map((attempt) => <li key={attempt.number}>

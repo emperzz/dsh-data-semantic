@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from 'react';
 import { reportTotals, comparisonScore, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview } from '../../semantic-plugin/src/evaluation-api.ts';
-import { AccessLabel, DescriptionSummary } from './evaluation-descriptions.tsx';
+import { AccessLabel, DescriptionSummary, SemanticSummary } from './evaluation-descriptions.tsx';
 import { comparisonPairs, type ComparisonPair, strategies as definitions, strategyIds, type Strategy as StrategyId } from '../../semantic-eval/src/strategies.ts';
 import { type batchStrategies, type Drill } from './evaluation-strategies.ts';
 import { accessSide, dimensions, inPairFilter, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
@@ -77,13 +77,14 @@ function Strategy({ id, entry, planned, open }: {
       <button type="button" className="sw-eval-filter" onClick={open}>查看 {id} 逐题结果</button>
     </>}
     {cost && <Cost cost={cost} />}
+    {report?.semantic && <SemanticSummary stats={report.semantic} />}
     {report?.descriptions && <DescriptionSummary stats={report.descriptions} />}
     {batch?.conditions && report && <details>
       <summary>执行来源与版本</summary>
       <small>{batch.executionId}</small>
       <p>{batch.conditions.provider} · {batch.conditions.model} · {batch.conditions.promptVersion ?? '指令未知'}</p>
       <p>评分版本 {batch.conditions.scorer ?? '未知'}</p>
-      {batch.conditions.materialVersion && <p>说明版本 {batch.conditions.materialVersion}</p>}
+      {batch.conditions.materialVersion && <p>{report.semantic ? '知识版本' : '说明版本'} {batch.conditions.materialVersion}</p>}
     </details>}
   </section>;
 }
@@ -205,8 +206,8 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
       </> : <p>尚无共同有效判分，请核对下方不可比原因。</p>}
       <small>各自有效题正确率（仅供核对覆盖）　<span>{baseline} {left.overall.denominator ? rate(left.overall) : '—'} · {candidate} {right.overall.denominator ? rate(right.overall) : '—'}</span></small>
     </section> : !!total && <p>范围内 {total} 题暂无可读摘要，无法配对。</p>}
-    {selection.dimension === 'evidence' && <small>按题集是否提供非空 evidence 分组。仅 C 随题接收提示，和原生说明查阅情况分开统计。</small>}
-    {accessSide(selection.dimension) && <small>按原生说明实际送达情况分组。题目和运行条件可能不同，组间差异不能说明查阅带来的收益。</small>}
+    {selection.dimension === 'evidence' && <small>按题集是否提供非空 evidence 分组。仅 C 随题接收提示，和资料查阅情况分开统计。</small>}
+    {accessSide(selection.dimension) && <small>按资料实际送达情况分组。题目和运行条件可能不同，组间差异不能说明查阅带来的收益。</small>}
     {(selection.dimension === 'left' || selection.dimension === 'right') &&
       <small>分组依据是该策略的当前正式判定和运行状态，切换原版 EX 只改变同题比较。</small>}
     {selection.dimension && !selection.key && <GroupTable pair={pair} groups={groups} selection={selection} onSelect={onSelect} />}

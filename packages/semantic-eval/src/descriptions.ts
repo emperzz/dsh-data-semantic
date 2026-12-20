@@ -1,12 +1,12 @@
-import { createHash } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { checkPath, digest, materialBinding, materialManifest, MaterialSourceChanged, publishMaterial } from './material.ts';
 import { join } from 'node:path';
 import { parse } from 'csv-parse/sync';
 import { sqliteDiscoveryId } from 'dsh-semantic-core';
 import { hasDescription, loadDescriptions } from '../headless/descriptions.ts';
 import { withSQLite } from './run.ts';
 import { snapshotMount } from './single.ts';
-import { birdDatabases, fingerprintSnapshot, isCanonicalPath, snapshotVersion, validSnapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
+import { birdDatabases, fingerprintSnapshot, snapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
 
 const fields = ['original_column_name', 'column_name', 'column_description', 'data_format', 'value_description'] as const;
 export type DescriptionRecord = Record<typeof fields[number], string> & { column: string; source: string; record: number };
@@ -17,12 +17,6 @@ type Issue = 'missing_file' | 'unknown_table' | 'ambiguous_table' | 'duplicate_t
 type Diagnostic = { code: Issue; source: string; record?: number; column?: string };
 type Coverage = Record<'databases' | 'tables' | 'columns', [covered: number, total: number]>;
 export type DescriptionPreview = { version: string; coverage: Coverage; diagnostics: Diagnostic[] };
-
-const digest = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
-const parser = 'bird-native-csv-v1';
-function checkPath(path: string, kind: 'directory' | 'file') {
-  if (!isCanonicalPath(path, kind)) throw new Error('原生说明路径无效。');
-}
 
 function rows(bytes: Buffer, fallback: () => void): string[][] {
   let text: string;
@@ -166,59 +160,19 @@ export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFing
     checked.verifyStable();
   }
   verifySource();
-  const manifest = { parser, snapshotId, sources, sha256: digest(JSON.stringify(material)) };
-  const preview: DescriptionPreview = { version: digest(JSON.stringify(manifest)), coverage: descriptionCoverage(material), diagnostics };
+  const { manifest, version } = materialManifest('descriptions', snapshotId, material, sources);
+  const preview: DescriptionPreview = { version, coverage: descriptionCoverage(material), diagnostics };
   return { preview, material, manifest, verifySource };
 }
 
-function verifyFiles(dir: string, version: string, snapshot: SnapshotFingerprint) {
-  checkPath(dir, 'directory');
-  const manifestFile = join(dir, 'manifest.json');
-  const file = join(dir, 'material.json');
-  checkPath(manifestFile, 'file');
-  checkPath(file, 'file');
-  const raw = readFileSync(manifestFile);
-  if (digest(raw) !== version) throw new Error('原生说明清单与版本不符。');
-  const manifest = JSON.parse(raw.toString('utf8'));
-  if (manifest.parser !== parser || manifest.snapshotId !== snapshotVersion(snapshot) ||
-      digest(readFileSync(file)) !== manifest.sha256) throw new Error('原生说明内容或数据库版本不符。');
-  return { version, file, sha256: manifest.sha256 as string };
-}
-
 export function descriptionBinding(root: string, snapshot: SnapshotFingerprint, version: string) {
-  if (!validSnapshotVersion(version)) throw new Error('原生说明版本无效。');
-  const store = join(root, 'descriptions');
-  checkPath(store, 'directory');
-  return verifyFiles(join(store, version), version, snapshot);
-}
-
-export class DescriptionSourceChanged extends Error {
-  constructor(cause?: unknown) { super('原生说明或候选库已变化，请重新预检。', { cause }); }
+  return materialBinding('descriptions', root, snapshot, version);
 }
 
 export async function publishDescriptions(root: string, dbRoot: string, snapshot: SnapshotFingerprint, version: string) {
   const { preview, manifest, material, verifySource } = await inspectDescriptions(dbRoot, snapshot)
-    .catch(error => { throw new DescriptionSourceChanged(error); });
-  if (version !== preview.version) throw new DescriptionSourceChanged();
+    .catch(error => { throw new MaterialSourceChanged(error); });
+  if (version !== preview.version) throw new MaterialSourceChanged();
   if (!preview.coverage.columns[0]) throw new Error('无有效原生说明。');
-  const store = join(root, 'descriptions');
-  checkPath(root, 'directory');
-  mkdirSync(store, { recursive: true, mode: 0o700 });
-  checkPath(store, 'directory');
-  const directory = join(store, version);
-  if (!lstatSync(directory, { throwIfNoEntry: false })) {
-    const staged = mkdtempSync(join(store, '.prepare-'));
-    try {
-      writeFileSync(join(staged, 'manifest.json'), JSON.stringify(manifest), { flag: 'wx', flush: true });
-      const file = join(staged, 'material.json');
-      writeFileSync(file, JSON.stringify(material), { flag: 'wx', flush: true });
-      if (process.platform !== 'win32') chmodSync(file, 0o444);
-      verifyFiles(staged, version, snapshot);
-      try { verifySource(); } catch (error) { throw new DescriptionSourceChanged(error); }
-      // Atomic directory rename cannot overwrite a complete competing publication.
-      try { renameSync(staged, directory); }
-      catch (error) { if (!lstatSync(directory, { throwIfNoEntry: false })) throw error; }
-    } finally { rmSync(staged, { recursive: true, force: true }); }
-  }
-  return descriptionBinding(root, snapshot, version);
+  return publishMaterial('descriptions', root, snapshot, version, manifest, material, verifySource);
 }

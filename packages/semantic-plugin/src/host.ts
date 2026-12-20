@@ -585,6 +585,7 @@ export function apply(ctx: Context, config: Config): void {
       if (stopping) return;
       evaluationJobs = new EvaluationJobs(registry, home, {
         worker: new URL('./evaluation-worker.js', import.meta.url), sqliteWorker, dshModels,
+        catalogRoot: store.catalogRoot, schemaDir,
       });
       evaluation = new EvaluationReader(registry, evaluationJobs, reports);
       await evaluationJobs.ready;
@@ -611,7 +612,7 @@ export function apply(ctx: Context, config: Config): void {
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
     fetch: (request) => sqliteRequest(request, sqlite),
   });
-  ctx.provide('semanticInstance', { summary: instanceSummary(config.catalogRoot, store, sqlite) });
+  ctx.provide('semanticInstance', { summary: instanceSummary(store.catalogRoot, store, sqlite) });
   const sqliteDefinitions = sqliteTools(sqlite, { tableFilter: true, workbench: true });
   for (const tool of sqliteDefinitions) ctx.tools.register(tool);
   const queries: QueryEvidenceHost = {

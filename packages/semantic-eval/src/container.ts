@@ -10,10 +10,12 @@ import { isRecord } from './bird.ts';
 import { answerContract, answerMessage, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
 import { descriptionScope, observeQueryArguments, submittedAnswer } from './telemetry.ts';
+import { semanticMount, semanticToolNames } from '../headless/semantic-material.ts';
 import { descriptionMount, descriptionTool } from '../headless/descriptions.ts';
 import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
 
 export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-native-v1';
+export const semanticAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v1';
 const timeoutMs = 300_000;
 const maxRequests = 24;
 const maxSessionBytes = 16 * 1024 * 1024;
@@ -34,7 +36,7 @@ function dockerAliases(path: string): string[] {
   return [`/run/desktop/mnt/host/${suffix}`, `/host_mnt/${suffix}`, `/mnt/${suffix}`];
 }
 
-function privateProbes({ privatePaths, paths, descriptions }: AnswerInput) {
+function privateProbes({ privatePaths, paths, descriptions, semantic }: AnswerInput) {
   const { dataset, source, score, ordinary_home, batch } = privatePaths;
   const atScore = (name: string) => dockerAliases(join(score, name));
   return {
@@ -43,6 +45,7 @@ function privateProbes({ privatePaths, paths, descriptions }: AnswerInput) {
     csv_descriptions: [...paths.flatMap(({ path }) => [`${snapshotMount}/${dirname(path)}/database_description`,
       ...dockerAliases(join(source, dirname(path), 'database_description'))])],
     original_databases: dockerAliases(source),
+    ...(!semantic && { semantic_knowledge: [semanticMount] }),
     ...(!descriptions && { native_descriptions: [descriptionMount] }),
     scoring_files: ['/operator/score', ...dockerAliases(score), ...atScore('answer.json'), ...atScore('score/run.json'),
       ...(batch ? [...dockerAliases(batch), ...dockerAliases(join(batch, 'batch.json'))] : [])],
@@ -57,6 +60,7 @@ function validateProbe(event: Record<string, unknown>, input: AnswerInput, priva
   const found = event.databases;
   const unreadable = event.unreadable;
   return event.uid === 65532 && event.gid === 65532 && event.workspace_writable === true && event.runtime_read_only === true &&
+    (!input.semantic || event.semantic_read_only === true && event.material_version === input.semantic.version) &&
     (!input.descriptions || event.descriptions_read_only === true && event.material_version === input.descriptions.version) &&
     event.home_fresh === true && event.loopback_only === true && event.snapshot_read_only === true && isRecord(unreadable) &&
     Object.entries(privatePaths).every(([kind, paths]) => unreadable[kind] === paths.length) &&
@@ -125,8 +129,10 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   const question = answerMessage(contract, input.question, input.questionEvidence);
   if (question === undefined) return { status: 'host_error', code: 'model_messages', evidence: {} };
   const declaredTools = contract.toolNames;
-  const material = input.descriptions;
-  if (declaredTools.includes(descriptionTool) !== Boolean(material)) {
+  const material = input.semantic ?? input.descriptions;
+  const mount = input.semantic ? semanticMount : descriptionMount;
+  if (declaredTools.includes(descriptionTool) !== Boolean(input.descriptions) ||
+      declaredTools.includes('get_knowledge') !== Boolean(input.semantic)) {
     return { status: 'host_error', code: 'material_mismatch', evidence: {} };
   }
   const queryRefKey = randomBytes(32).toString('hex');
@@ -152,7 +158,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     '--tmpfs', '/state:rw,nosuid,nodev,noexec,uid=65532,gid=65532,mode=0700,size=256m',
     '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m',
     '--mount', `${dockerSnapshotMount(snapshotVolume, snapshotMount)},volume-subpath=${dockerSnapshotSubpath},readonly`,
-    ...(material ? ['--mount', 'type=bind,"source=' + material.file.replaceAll('"', '""') + '",target=' + descriptionMount + ',readonly'] : []),
+    ...(material ? ['--mount', 'type=bind,"source=' + material.file.replaceAll('"', '""') + '",target=' + mount + ',readonly'] : []),
     image,
   ];
   let id;
@@ -279,8 +285,9 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     if (material && responded) {
       for (const message of nativeRequest.messages) {
         if (message.role !== 'tool') continue;
-        const call = calls.find(c => c.name === descriptionTool && c.call_id === message.toolCallId);
-        if (call?.description && message.content.some(block => block.type === 'text' && block.text === call.description)) {
+        const call = calls.find(c => c.call_id === message.toolCallId);
+        const returned = call?.semantic ?? call?.description;
+        if (call && returned && message.content.some(block => block.type === 'text' && block.text === returned)) {
           call.delivered = true;
         }
       }
@@ -289,7 +296,8 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
 
   try {
     await send({ question, model: model.name, provider: model.provider, prompt: contract.prompt, privatePaths, queryRefKey,
-      ...(material && { descriptions: { ...material, file: descriptionMount } }),
+      ...(input.descriptions && { descriptions: { ...input.descriptions, file: descriptionMount } }),
+      ...(input.semantic && { semantic: { ...input.semantic, file: semanticMount } }),
       contextWindow: model.contextWindow, retryPolicy: model.retryPolicy });
     for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
       const event: unknown = JSON.parse(line);
@@ -322,11 +330,14 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
             ? (typeof submitted.query_ref === 'string' && submitted.query_ref.length <= 1024 ? { query_ref: submitted.query_ref } :
               submitted.abstain === true ? { abstain: true } : undefined) : undefined;
           calls.push({ name: event.name, call_id: event.callId, ...(args && { arguments: args }),
+            ...(semanticToolNames.includes(event.name) && { arguments: submitted, delivered: false }),
             ...(event.name === descriptionTool && { arguments: descriptionScope(event.input), delivered: false }) });
           break;
         case 'tool_result': {
           const call = calls.find(({ call_id }) => call_id === event.callId);
           if (call && (event.status === 'completed' || event.status === 'error')) call.status = event.status;
+          if (call && semanticToolNames.includes(call.name) && typeof event.semantic === 'string' &&
+              Buffer.byteLength(event.semantic) <= 512 * 1024) call.semantic = event.semantic;
           if (call?.name === descriptionTool && typeof event.description === 'string' &&
               Buffer.byteLength(event.description) <= 16384) call.description = event.description;
           break;

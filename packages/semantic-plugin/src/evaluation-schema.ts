@@ -64,10 +64,42 @@ function definitions(db: DatabaseSync) {
       .replace(/\s+/gu, ' ').replace(/\s*([(),])\s*/gu, '$1').trim()]);
 }
 
-export function supportsEvaluationSchema(db: DatabaseSync) {
+const abc = "'A', 'B', 'C'";
+function referenceDefinitions(schema: string) {
   const reference = new DatabaseSync(':memory:');
   try {
-    reference.exec(evaluationSchema);
-    return isDeepStrictEqual(definitions(db), definitions(reference)) && !db.prepare('PRAGMA foreign_key_check').get();
+    reference.exec(schema);
+    return definitions(reference);
   } finally { reference.close(); }
+}
+
+const currentDefinitions = referenceDefinitions(evaluationSchema);
+const abcDefinitions = referenceDefinitions(evaluationSchema.replace(allowed, abc));
+
+export function evaluationFormat(db: DatabaseSync) {
+  const actual = definitions(db);
+  if (db.prepare('PRAGMA foreign_key_check').get()) return;
+  if (isDeepStrictEqual(actual, currentDefinitions)) return 'current';
+  if (isDeepStrictEqual(actual, abcDefinitions) &&
+      !db.prepare("SELECT 1 FROM execution_links WHERE strategy NOT IN ('A','B','C') LIMIT 1").get()) return 'abc';
+}
+
+// SQLite cannot widen a CHECK in place. Rebuild its table and referencing
+// grades together, only inside the first confirmed D reservation transaction.
+export function enableSemanticStrategy(db: DatabaseSync) {
+  if (!db.isTransaction) throw new Error('Missing execution reservation transaction');
+  const format = evaluationFormat(db);
+  if (format === 'current') return;
+  if (format !== 'abc') throw new Error('Unsupported evaluation schema');
+  db.exec(`
+    ALTER TABLE sample_grades RENAME TO previous_grades;
+    ALTER TABLE execution_links RENAME TO previous_links;
+    DROP INDEX executions_by_batch;
+    ${evaluationSchema}
+    INSERT INTO execution_links SELECT * FROM previous_links;
+    INSERT INTO sample_grades SELECT * FROM previous_grades;
+    DROP TABLE previous_grades;
+    DROP TABLE previous_links;
+  `);
+  if (evaluationFormat(db) !== 'current') throw new Error('Cannot extend evaluation schema');
 }

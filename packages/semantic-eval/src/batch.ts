@@ -5,8 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { publishText, snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
 import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
-import { isStrategy, needsDescriptions, usesQuestionEvidence, type Strategy, type StrategyBinding } from './strategies.ts';
-import { descriptionBinding } from './descriptions.ts';
+import { isStrategy, needsMaterial, usesSemantic, usesQuestionEvidence, type Strategy, type StrategyBinding } from './strategies.ts';
+import { materialBinding } from './material.ts';
 import { scoreRun, scorer, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
 import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion,
@@ -167,7 +167,7 @@ export function planDigest(plan: Plan) {
 
 function strategyBinding(strategy: unknown, version: unknown): StrategyBinding | undefined {
   if (!isStrategy(strategy)) return;
-  if (needsDescriptions(strategy)) return validSnapshotVersion(version) ? { strategy, material_version: version } : undefined;
+  if (needsMaterial(strategy)) return validSnapshotVersion(version) ? { strategy, material_version: version } : undefined;
   if (version === null) return { strategy, material_version: null };
 }
 
@@ -207,7 +207,7 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
     execution: { batch_id: batchId, id: basename(run), original_run: original, source_digest: sourceDigest,
       ...binding },
   };
-  checkedDescriptions(run, plan);
+  checkedMaterial(run, plan);
   if (executionIssue(plan)) throw new BatchExecutionError('runtime_mismatch', '新增执行的运行契约无效。');
   const staging = mkdtempSync(join(dirname(run), '.prepare-'));
   try {
@@ -315,20 +315,22 @@ async function checkedSnapshot(run: string, plan: Plan) {
   }
 }
 
-export function checkedDescriptions(run: string, plan: Plan) {
-  if (!plan.execution || !needsDescriptions(plan.execution.strategy)) return;
+export function checkedMaterial(run: string, plan: Plan) {
+  if (!plan.execution || !needsMaterial(plan.execution.strategy)) return;
   try {
-    if (basename(dirname(run)) !== 'batches' || !plan.execution.material_version) throw new Error('原生说明绑定无效。');
-    return descriptionBinding(dirname(dirname(run)), plan.snapshot, plan.execution.material_version);
+    if (basename(dirname(run)) !== 'batches' || !plan.execution.material_version) throw new Error('资料绑定无效。');
+    const semantic = usesSemantic(plan.execution.strategy);
+    const binding = materialBinding(semantic ? 'semantic' : 'descriptions', dirname(dirname(run)), plan.snapshot, plan.execution.material_version);
+    return semantic ? { semantic: binding } : binding;
   } catch (error) {
-    throw new BatchExecutionError('material_mismatch', '执行绑定的原生说明缺失或已损坏。', error);
+    throw new BatchExecutionError('material_mismatch', '执行绑定的资料缺失或已损坏。', error);
   }
 }
 
 export async function verifyBatchSnapshot(run: string) {
   const plan = readPlan(run);
   await checkedSnapshot(run, plan);
-  checkedDescriptions(run, plan);
+  checkedMaterial(run, plan);
 }
 
 function itemDirectory(run: string, id: number) {
@@ -549,7 +551,7 @@ export async function runBatch(run: string, answerer: Answerer,
         }
       }
       if (result) continue;
-      const descriptions = answer ? undefined : checkedDescriptions(run, plan);
+      const material = answer ? undefined : checkedMaterial(run, plan);
       processed++;
       const path = attemptDirectory(directory, next);
       mkdirSync(path);
@@ -579,7 +581,7 @@ export async function runBatch(run: string, answerer: Answerer,
           const captured = await captureAnswer(question.question, grading, {
             dataset: plan.source.dataset, source: plan.source.databases, score: directory, batch: run,
             ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
-          }, answerer, plan.snapshot, plan.prompt.version, descriptions,
+          }, answerer, plan.snapshot, plan.prompt.version, material,
           usesQuestionEvidence(plan.execution.strategy) ? question.evidence : undefined);
           verifyAttempt();
           verifyReceipts?.();

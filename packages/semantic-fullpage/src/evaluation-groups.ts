@@ -1,5 +1,5 @@
 import { comparisonScore, summarizePairs, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
-import { defaultPair, needsDescriptions, type ComparisonPair, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { defaultPair, needsMaterial, usesSemantic, type ComparisonPair, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview, EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
 
 type Pair = EvaluationComparison['rows'][number];
@@ -80,6 +80,15 @@ export function analyze(segments: Segment[], basis: ComparisonBasis, pair = defa
 export type Analysis = ReturnType<typeof analyze>;
 
 export function accessLabel(row: EvaluationRow) {
+  const semantic = row.semanticAccess;
+  if (semantic) {
+    if (semantic.full) return '已读取完整定义';
+    if (semantic.read) return '命中知识候选';
+    if (semantic.unknown) return '查阅未知';
+    if (semantic.unconfirmed) return '知识命中未确认送达';
+    if (semantic.called) return '调用无有效知识';
+    return semantic.attempted ? '未调用知识工具' : '尚未运行';
+  }
   const access = row.descriptionAccess;
   if (!access) return '查阅未知';
   if (access.read) return '已查阅说明';
@@ -93,8 +102,8 @@ export function dimensions({ left, right }: ComparisonPair) {
   return {
     target: '目标库', difficulty: '难度', evidence: '题目提示（evidence）',
     left: left + ' 当前失败原因', right: right + ' 当前失败原因',
-    ...(needsDescriptions(left) && { leftAccess: left + ' 原生说明查阅' }),
-    ...(needsDescriptions(right) && { access: right + ' 原生说明查阅' }),
+    ...(needsMaterial(left) && { leftAccess: left + (usesSemantic(left) ? ' 知识查阅' : ' 原生说明查阅') }),
+    ...(needsMaterial(right) && { access: right + (usesSemantic(right) ? ' 知识查阅' : ' 原生说明查阅') }),
   };
 }
 export type Dimension = keyof ReturnType<typeof dimensions>;
