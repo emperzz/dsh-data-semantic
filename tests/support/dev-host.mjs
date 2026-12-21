@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { birdEnvironment, createBirdHome } from '../../scripts/bird.mjs';
 
 // Deliver the same event as Ctrl+C through a pipe, including on Windows where
@@ -26,7 +27,34 @@ export async function hostFixture(t, { bird = false } = {}) {
   };
 }
 
-export function startHost(home, port = 0, environment = {}, bird = false) {
+// Changing only SEMANTIC_DSH_HOME would still target the developer's BIRD
+// environment. Run copies of the actual launchers against the pinned build.
+export async function launcherFixture(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'semantic-launcher-')));
+  const formal = join(root, '.dsh');
+  const instances = [];
+  await mkdir(join(root, 'packages/semantic-plugin/src'), { recursive: true });
+  for (const name of ['scripts', 'package.json', 'packages/semantic-plugin/src/evaluation-environment.ts',
+    'packages/semantic-plugin/src/evaluation-api.ts']) {
+    await cp(join(import.meta.dirname, '../..', name), join(root, name), { recursive: true });
+  }
+  await symlink(join(import.meta.dirname, '../../node_modules'), join(root, 'node_modules'), 'junction');
+  const cli = await import(pathToFileURL(join(root, 'scripts/bird.mjs')).href);
+  const home = join(root, '.semantic-evaluations/bird-dev');
+  if (cli.birdHome !== home) throw new Error('Invalid isolated BIRD home');
+  t.after(async () => {
+    await Promise.allSettled(instances.map(instance => instance.stop()));
+    await cli.stopBird();
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  return { root, formal, home, cli, start(environment) {
+    const instance = startHost(formal, 0, environment, false, root);
+    instances.push(instance);
+    return instance;
+  } };
+}
+
+export function startHost(home, port = 0, environment = {}, bird = false, checkout) {
   const env = bird ? birdEnvironment(home) : { ...process.env, SEMANTIC_DSH_HOME: home };
   if (!bird) for (const name of Object.keys(env)) {
     if (/^(DEEPSEEK_|OPENAI_|ANTHROPIC_|GEMINI_|DSH_)|_API_KEY$|^SEMANTIC_(CATALOG_ROOT|EVAL_CONFIG)$/iu.test(name)) delete env[name];
@@ -36,7 +64,7 @@ export function startHost(home, port = 0, environment = {}, bird = false) {
   const child = spawn(process.execPath, [
     '--import', `data:text/javascript,${encodeURIComponent(shutdown)}`,
     bird ? join(import.meta.dirname, '../../scripts/bird-host.mjs') : 'scripts/dev.mjs', '--port', String(port),
-  ], { env, cwd: bird ? home : undefined, stdio: ['pipe', 'pipe', 'pipe'] });
+  ], { env, cwd: bird ? home : checkout, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let output = '';
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');

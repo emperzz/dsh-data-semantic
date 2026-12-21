@@ -1,8 +1,20 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import type { EvaluationEntry } from './evaluation-api.ts';
 
 export const marker = '.semantic-environment.json';
 export const workspace = join('deepseek-harness', 'default-workspace');
+
+// The project launcher and the bundled plugin run in the same Node process.
+// A manually composed DSH profile has no authority to launch a checkout.
+export const runtime = globalThis as typeof globalThis & {
+  semanticLauncher?: {
+    status(): Promise<{ state: 'stopped' | 'starting' | 'running' | 'stopping'; revision?: string }>;
+    enter(): Promise<EvaluationEntry>;
+    stop(revision: string): Promise<void>;
+  };
+  semanticBird?: { id: string; port?: number };
+};
 
 function contains(dir: string, path: string) {
   const local = relative(dir, path);

@@ -7,6 +7,7 @@ import type { AskAboutObject } from './assistant-object-context.ts';
 import { AssistantObjectActions } from './ask-assistant.tsx';
 import { AssetDirectory } from './asset-directory.tsx';
 import { EvaluationPane } from './evaluation.tsx';
+import { EvaluationEnvironments } from './evaluation-environments.tsx';
 import { EvaluationReplay, replaySlot, type OpenEvaluationReplay } from './evaluation-replay.tsx';
 import { ChangeList } from './changes.tsx';
 import { KnowledgeObjectDirectory } from './knowledge-object-directory.tsx';
@@ -30,8 +31,8 @@ export type WorkbenchControls = {
 export function WorkbenchPanel({ environment, startProposal, openConversation, openSourceSession, openEvaluationReplay, askAboutObject,
   usePanelInfo, SessionProvider, renderSlot }: PropsRuntime<'main'> & InjectFace<WorkbenchControls> & PropsRenderSlots<typeof replaySlot>) {
   const [savedTab, saveTab] = useSelection('tab');
-  const bird = useSyncExternalStore(environment.subscribe, environment.getSnapshot) === 'bird-dev';
-  const tab: Tab = Object.hasOwn(tabs, savedTab) && (savedTab !== 'evaluation' || bird) ? savedTab as Tab : 'assets';
+  const mode = useSyncExternalStore(environment.subscribe, environment.getSnapshot);
+  const tab: Tab = Object.hasOwn(tabs, savedTab) && (savedTab !== 'evaluation' || mode !== 'unknown') ? savedTab as Tab : 'assets';
   const [visited, setVisited] = useState(() => new Set<Tab>([tab]));
   const [asset, selectAsset] = useSelection('asset');
   const [assetRevision, setAssetRevision] = useState(0);
@@ -63,7 +64,7 @@ export function WorkbenchPanel({ environment, startProposal, openConversation, o
   return <AssistantObjectActions activePage={active ? tab : undefined} insert={askAboutObject}><div className="sw-workbench">
     <nav className="sw-business-nav" aria-label="语义工作台导航">
       <p className="sw-business-label">业务</p>
-      {(Object.entries(tabs) as [Tab, string][]).filter(([key]) => key !== 'evaluation' || bird).map(([key, label]) =>
+      {(Object.entries(tabs) as [Tab, string][]).filter(([key]) => key !== 'evaluation' || mode !== 'unknown').map(([key, label]) =>
         <button type="button" key={key} aria-current={tab === key ? 'page' : undefined} onClick={() => pick(key)}>
           {label}
         </button>)}
@@ -80,7 +81,10 @@ export function WorkbenchPanel({ environment, startProposal, openConversation, o
         </div>)}
       {visited.has('skills') && <div className="sw-pane" hidden={tab !== 'skills'}><ManagedSkillsPane /></div>}
       {visited.has('sqlite') && <div className="sw-pane" hidden={tab !== 'sqlite'}><SQLiteSourcesPane /></div>}
-      {bird && (visited.has('evaluation') || tab === 'evaluation') && <div className="sw-pane" hidden={tab !== 'evaluation'}>
+      {mode === 'formal' && tab === 'evaluation' && <div className="sw-pane">
+        <EvaluationEnvironments active={active} />
+      </div>}
+      {mode === 'bird-dev' && (visited.has('evaluation') || tab === 'evaluation') && <div className="sw-pane" hidden={tab !== 'evaluation'}>
         <EvaluationPane active={active && tab === 'evaluation'} renderReplay={(id, onClose) =>
           <EvaluationReplay key={id} id={id} openReplay={openEvaluationReplay} onClose={onClose}
             SessionProvider={SessionProvider} renderSlot={renderSlot} />} />

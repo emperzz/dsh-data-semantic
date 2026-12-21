@@ -25,6 +25,7 @@ import { defaultSkillIds, ManagedSkills, managedSkillsRequest, registerManagedSk
 import { managedSkillsPath } from './skill-api.ts';
 import { environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
 import { assertFormalPath, checkBirdHome } from './evaluation-environment.ts';
+import { registerBirdControl, registerEnvironmentList } from './evaluation-launcher.ts';
 import { birdSourceScope, restrictEvaluationAgents } from './evaluation-access.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
 import { DshEvaluationModels } from './evaluation-dsh-models.ts';
@@ -593,13 +594,24 @@ function registerEvaluation(ctx: Context, home: string, catalogRoot: string, sch
     await evaluationJobs?.close();
   });
   const settings = new BirdEvaluationSettings(registry, home, dshModels, activateEvaluation);
+  let writes = 0;
+  registerBirdControl(ctx, home, () => {
+    if (stopping || startup || writes || evaluationJobs?.busy) return false;
+    stopping = true;
+    return true;
+  });
+  async function write(operation: () => Promise<Response>) {
+    if (stopping) return json({ message: '评测环境正在停止。' }, 503);
+    writes++;
+    try { return await operation(); } finally { writes--; }
+  }
   ctx.connection.fetch.register({
     path: '/' + evaluationSettingsPath, methods: ['GET', 'POST'], requestBody: 'buffered',
-    fetch: (request) => settings.request(request),
+    fetch: request => request.method === 'POST' ? write(() => settings.request(request)) : settings.request(request),
   });
   ctx.connection.fetch.register({
     path: '/' + evaluationPath, methods: ['GET', 'POST'], requestBody: 'buffered',
-    fetch: async (request) => request.method === 'POST' ? evaluation.operate(request) : evaluation.fetch(request),
+    fetch: async request => request.method === 'POST' ? write(() => evaluation.operate(request)) : evaluation.fetch(request),
   });
 }
 
@@ -626,7 +638,7 @@ export function apply(ctx: Context, config: Config): void {
   if (bird) {
     restrictEvaluationAgents(ctx, home);
     registerEvaluation(ctx, home, store.catalogRoot, schemaDir, sqliteWorker);
-  }
+  } else registerEnvironmentList(ctx);
   const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), sqliteWorker, bird ? birdSourceScope(home) : undefined);
   ctx.connection.fetch.register({
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',

@@ -371,6 +371,10 @@ export class EvaluationJobs {
   }
 
   get available() { return this.online; }
+  get busy() {
+    // Once the worker exits, only startup recovery can settle these rows.
+    return this.online && !!this.control?.db.prepare("SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1").get();
+  }
 
   regrades(batchId: string) {
     return this.store().regrades(batchId);

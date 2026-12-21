@@ -254,6 +254,27 @@ function countChangeScans(t, catalogRoot) {
   return (directory = 'changes') => readdirSync.mock.calls.filter(({ arguments: [path] }) => path === join(root, directory)).length;
 }
 
+test('only a local DSH owner can reach the project environment launcher', async t => {
+  const { root, shared, mount, connection } = await setup(t);
+  const origin = 'http://127.0.0.1:3080';
+  const endpoint = origin + '/api/semantic-workbench.evaluation-environments';
+  root.provide('webServer', { getOrigin: () => origin });
+  globalThis.semanticLauncher = {
+    status: async () => ({ state: 'stopped' }),
+    enter: async () => assert.fail('rejected request reached launcher'),
+  };
+  try { await mount().await(); } finally { delete globalThis.semanticLauncher; }
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  const headers = { host: new URL(origin).host, origin, 'content-type': 'application/json' };
+  const post = { method: 'POST', body: JSON.stringify({ action: 'enter', id: 'bird-dev' }) };
+  for (const options of [{}, post]) {
+    assert.equal((await shared.fetch(new Request(endpoint, { headers, ...options }), guest)).status, 403);
+    const remote = { ...headers, host: 'outside.example', origin: 'http://outside.example' };
+    assert.equal((await shared.fetch(new Request(endpoint, { headers: remote, ...options }), connection.browserPeer)).status, 403);
+  }
+  assert.equal((await shared.fetch(new Request(endpoint, { headers }), connection.browserPeer)).status, 200);
+});
+
 test('the exact evaluation route requires an owner before reading a registry', async (t) => {
   const { connection, shared, mount } = await setup(t, true);
   await mount().await();

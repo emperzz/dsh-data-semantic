@@ -3,7 +3,7 @@ import { access, link, mkdir, readFile, realpath, symlink, unlink, writeFile } f
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { assertFormalPath, checkBirdHome } from '../packages/semantic-plugin/src/evaluation-environment.ts';
+import { assertFormalPath, checkBirdHome, runtime } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const host = '127.0.0.1';
@@ -95,6 +95,7 @@ export async function runWorkbench(evaluation = false) {
       args.push('--dump-config');
     } else {
       args.push('--host', host, '--port', String(port), '--no-open');
+      if (!evaluation) runtime.semanticLauncher = (await import('./bird.mjs')).launcher;
     }
   }
 

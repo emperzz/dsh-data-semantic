@@ -2058,6 +2058,8 @@ test('worker exit cancels an in-flight host answer and allows explicit resume', 
   await writeFile(join(f.runRoot, 'exit-during-answer'), '');
   const started = f.jobs.change('start', batch.id, batch.revision, randomUUID());
   await waitForFile(join(f.runRoot, 'answer-cancelled'));
+  await t.waitFor(() => assert.equal(f.jobs.available, false));
+  assert.equal(f.jobs.busy, false, 'an abandoned receipt must not prevent restarting the host');
   assert.equal(await readFile(join(f.runRoot, 'entered-37'), 'utf8'), '1');
   await rm(join(f.runRoot, 'exit-during-answer'));
   const jobs = await f.restart();
@@ -2076,8 +2078,10 @@ test('a pause during the only question is honored even if that question fails', 
   const running = f.jobs.change('start', batch.id, batch.revision, randomUUID());
   await waitForFile(join(f.runRoot, 'entered-37'));
   const pause = f.jobs.change('pause', batch.id, f.jobs.executions(batch.batch_id)[0].revision, randomUUID());
+  assert.equal(f.jobs.busy, true, 'the current question is still in flight');
   await writeFile(join(f.runRoot, 'release-37'), '');
   assert.equal((await settled(f.jobs, pause.jobId)).state, 'completed');
+  assert.equal(f.jobs.busy, false);
   assert.equal(f.jobs.job(running.jobId).state, 'paused');
   assert.equal(f.jobs.executions(batch.batch_id)[0].state, 'paused');
   await rm(join(f.runRoot, 'failure-37'));

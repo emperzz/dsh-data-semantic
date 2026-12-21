@@ -7,6 +7,15 @@ export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts
 
 export const evaluationPath = 'api/semantic-workbench.evaluation';
 export const environmentPath = 'api/semantic-workbench.environment';
+export const environmentsPath = 'api/semantic-workbench.evaluation-environments';
+export const birdControlPath = '/semantic-bird';
+export const birdNonce = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+export type EvaluationEnvironment = {
+  id: 'bird-dev'; label: string;
+  state: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed';
+  revision?: string; message?: string;
+};
+export type EvaluationEntry = { port: number; ticket: string };
 export const observationHeader = 'X-BIRD-Observation';
 export const evaluationSettingsPath = 'api/semantic-workbench.evaluation-settings';
 export type EvaluationSettings = {

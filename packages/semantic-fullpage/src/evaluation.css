@@ -2,6 +2,14 @@
 .sw-evaluation .sw-index { padding: 16px; min-width: 0; }
 .sw-evaluation :is(h3, h4, h5, p) { margin: 0; }
 .sw-evaluation :is(p, small, code) { overflow-wrap: anywhere; }
+.sw-eval-environment { display: grid; gap: 8px; margin-bottom: 12px; }
+.sw-eval-environment small, .sw-eval-environment [role="status"] { color: var(--sw-muted); font-size: var(--sw-text-sm); }
+.sw-eval-environment [role="status"]::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; margin-inline-end: 6px;
+  border-radius: 50%; vertical-align: 0.08em; background: currentColor;
+}
+.sw-eval-environment [data-state="running"] { color: var(--sw-accent); }
+.sw-eval-environment [data-state="failed"] { color: var(--sw-risk); }
 .sw-eval-selector, .sw-eval-progress, .sw-eval-records, .sw-eval-metrics { margin-bottom: 12px; }
 .sw-eval-selector { display: grid; grid-template-columns: minmax(0, 32rem) auto; justify-content: start; gap: 8px 12px; align-items: end; }
 .sw-eval-selector:has(.sw-eval-source) { grid-template-columns: minmax(0, 24rem) minmax(0, 32rem) auto; }
