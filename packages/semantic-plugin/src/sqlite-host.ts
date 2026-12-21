@@ -1,21 +1,39 @@
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { SQLiteSourceError, type SQLiteSources } from 'dsh-semantic-core';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
-import { queryReference } from './query-evidence.ts';
+import { join } from 'node:path';
 
-export async function sqliteRequest(request: Request, sources: SQLiteSources): Promise<Response> {
+// The answer image ships this file alone. Load workbench services only in host paths.
+export async function sqliteRequest(request: Request, sources: SQLiteSources, birdHome?: string): Promise<Response> {
   const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
+  const candidates = async (home: string) => (await import('./evaluation-datasets.ts')).managedBird(home);
   try {
     if (request.method === 'GET') {
       const id = new URL(request.url).searchParams.get('id');
-      return json(id === null ? await sources.list(request.signal) : await sources.metadata(id, request.signal));
+      if (id !== null) return json(await sources.metadata(id, request.signal));
+      const discovery = await sources.list(request.signal);
+      if (!birdHome) return json(discovery);
+      const bird = await candidates(birdHome);
+      const selected = bird?.databases.find(name => join(bird.dbRoot, name, name + '.sqlite') === discovery.source?.path);
+      return json({ ...discovery, candidates: bird?.databases ?? [],
+        selected: bird && discovery.source?.path === bird.dbRoot ? '*' : selected });
     }
     if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
       return json({ message: '需要 JSON 请求。' }, 415);
     }
     const body: unknown = await request.json().catch(() => undefined);
     if (body && typeof body === 'object' && 'operation' in body) {
-      if (body.operation === 'configure' && 'source' in body && Object.keys(body).length === 2) {
+      if (birdHome && body.operation === 'configure' && 'candidate' in body && typeof body.candidate === 'string' &&
+          Object.keys(body).length === 2) {
+        const bird = await candidates(birdHome);
+        const name = body.candidate;
+        if (!bird || (name !== '*' && !bird.databases.includes(name))) {
+          throw new SQLiteSourceError(422, 'BIRD Dev 候选库不可用，请重新扫描。');
+        }
+        return json(sources.configure(name === '*' ? { kind: 'directory', path: bird.dbRoot }
+          : { kind: 'file', path: join(bird.dbRoot, name, name + '.sqlite') }));
+      }
+      if (!birdHome && body.operation === 'configure' && 'source' in body && Object.keys(body).length === 2) {
         return json(sources.configure(body.source));
       }
       if (body.operation === 'query' && 'id' in body && typeof body.id === 'string' && 'sql' in body &&
@@ -74,6 +92,7 @@ export function sqliteTools(sources: SQLiteSources, { tableFilter = false, workb
       async (args, signal, exec) => {
         const { database_id, sql, max_rows } = args;
         if (!workbench) return sources.query(database_id, sql, { maxRows: max_rows, signal });
+        const { queryReference } = await import('./query-evidence.ts');
         let snapshot_id = '';
         const result = await sources.query(database_id, sql, { maxRows: max_rows, signal, onSnapshot: id => { snapshot_id = id; } });
         const query_ref = queryReference(exec.agent!.session.id, exec.callId, args, snapshot_id, result);

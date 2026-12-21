@@ -20,7 +20,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
 import { atomic, branded, brand, condition, group, id, seedMetrics } from './support/metric-discovery.mjs';
-import { birdFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, installFixture, publishFixture } from './support/bird-evaluation-fixture.mjs';
 import { createBirdHome } from '../scripts/bird.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 import { isAssetEdit } from '../packages/semantic-core/src/changes/asset-update.ts';
@@ -58,15 +58,17 @@ test('only the owner can add BIRD settings while preserving an existing registry
   assert.equal((await request(undefined, guest)).status, 403);
   const [model] = original.models;
   assert.match(model.id, /^dsh-/u);
-  const input = { revision: original.revision, datasetFile: fixture.dataset, dbRoot: fixture.dbRoot, modelId: model.id };
+  const input = { revision: original.revision, modelId: model.id };
   assert.equal((await request(input, guest)).status, 403);
+  assert.equal(original.available, undefined);
+  assert.equal((await request(input)).status, 422);
+  await installFixture(home, fixture);
   assert.equal((await request({ ...input, modelId: 'unregistered' })).status, 422);
-  assert.equal((await request({ ...input, dbRoot: fixture.directory + '/missing' })).status, 422);
+  assert.equal((await request({ ...input, dbRoot: fixture.dbRoot })).status, 400);
   const unsafe = join(home, 'deepseek-harness', 'default-workspace', 'dev.json');
   await writeFile(unsafe, await readFile(fixture.dataset));
   const overlap = await request({ ...input, datasetFile: unsafe });
-  assert.equal(overlap.status, 422);
-  assert.match((await overlap.json()).message, /工作区/u);
+  assert.equal(overlap.status, 400);
   assert.equal(await readFile(file, 'utf8'), JSON.stringify(registry));
   await unlink(unsafe);
   const invalidDb = join(fixture.dbRoot, 'db10', 'db10.sqlite');
@@ -74,13 +76,14 @@ test('only the owner can add BIRD settings while preserving an existing registry
   await writeFile(invalidDb, Buffer.concat([originalDb.subarray(0, 16), Buffer.alloc(112)]));
   assert.equal((await request(input)).status, 422);
   await writeFile(invalidDb, originalDb);
+  await publishFixture(fixture.dbRoot);
   assert.equal((await request(input)).status, 503);
   assert.equal(await readFile(file, 'utf8'), JSON.stringify(registry));
   await unlink(registry.runRoot);
   await mkdir(registry.runRoot);
   const { EvaluationControl } = await import('../packages/semantic-plugin/src/evaluation-control.ts');
   const { db: control } = new EvaluationControl(registry.runRoot);
-  control.exec("INSERT INTO sample_settings VALUES ('bird-dev-web', 'registered', 10, 1)");
+  control.exec("INSERT INTO sample_settings VALUES ('dev', 'registered', 10, 1)");
   control.close();
   const attempts = await Promise.all([request(input), request(input)]);
   assert.deepEqual(attempts.map(({ status }) => status).sort(), [200, 409]);
@@ -92,17 +95,18 @@ test('only the owner can add BIRD settings while preserving an existing registry
   assert.deepEqual(updated.legacyBatches, registry.legacyBatches);
   assert.deepEqual(updated.models, registry.models);
   assert.equal(updated.webSettings.modelId, 'registered');
-  assert.equal(updated.webSettings.datasetId, 'bird-dev-web');
-  assert.deepEqual(updated.datasets, registry.datasets);
-  const configure = dbRoot => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.sqlite', {
+  assert.equal(updated.datasets, undefined);
+  const configure = selection => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.sqlite', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ operation: 'configure', source: { kind: 'file', path: join(dbRoot, 'db0', 'db0.sqlite') } }),
+    body: JSON.stringify({ operation: 'configure', ...selection }),
   }), connection.browserPeer);
-  assert.equal((await configure(previous.dbRoot)).status, 422);
-  assert.equal((await configure(fixture.dbRoot)).status, 200);
+  assert.equal((await configure({ source: { kind: 'directory', path: previous.dbRoot } })).status, 400);
+  assert.equal((await configure({ candidate: '../outside' })).status, 422);
+  assert.equal((await configure({ candidate: 'db0' })).status, 200);
+  assert.equal((await configure({ candidate: '*' })).status, 200);
   assert.equal((await (await request()).json()).modelId, model.id);
   const sampling = await shared.fetch(new Request(
-    'http://127.0.0.1/api/semantic-workbench.evaluation?view=sampling&datasetId=bird-dev-web&modelId=registered'), connection.browserPeer);
+    'http://127.0.0.1/api/semantic-workbench.evaluation?view=sampling&datasetId=dev&modelId=registered'), connection.browserPeer);
   assert.equal(sampling.status, 200);
   assert.equal((await sampling.json()).batchSize, 10);
   assert.equal((await request(input)).status, 409);
@@ -263,11 +267,12 @@ function countChangeScans(t, catalogRoot) {
 }
 
 test('only a local DSH owner can reach the project environment launcher', async t => {
-  const { root, shared, mount, connection } = await setup(t);
+  const { root, shared, mount, connection, home } = await setup(t);
   const origin = 'http://127.0.0.1:3080';
   const endpoint = origin + '/api/semantic-workbench.evaluation-environments';
   root.provide('webServer', { getOrigin: () => origin });
   globalThis.semanticLauncher = {
+    datasets: join(home, '..', 'isolated-test-datasets'),
     status: async () => ({ state: 'stopped' }),
     enter: async () => assert.fail('rejected request reached launcher'),
   };
@@ -277,6 +282,7 @@ test('only a local DSH owner can reach the project environment launcher', async 
   const post = { method: 'POST', body: JSON.stringify({ action: 'enter', id: 'bird-dev' }) };
   for (const options of [{}, post]) {
     assert.equal((await shared.fetch(new Request(endpoint, { headers, ...options }), guest)).status, 403);
+    assert.equal((await shared.fetch(new Request(endpoint.replace('environments', 'datasets'), { headers, ...options }), guest)).status, 403);
     const remote = { ...headers, host: 'outside.example', origin: 'http://outside.example' };
     assert.equal((await shared.fetch(new Request(endpoint, { headers: remote, ...options }), connection.browserPeer)).status, 403);
   }

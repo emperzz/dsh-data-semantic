@@ -20,7 +20,7 @@ import { EvaluationRounds, roundScope } from '../packages/semantic-plugin/src/ev
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { seedDocument } from './support/seed-document.mjs';
-import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, fixtureAnswer, installFixture, publishFixture } from './support/bird-evaluation-fixture.mjs';
 
 async function fixture(t, synthetic = false, prepareModel = model => model, observeAnswer) {
   let jobs;
@@ -29,10 +29,12 @@ async function fixture(t, synthetic = false, prepareModel = model => model, obse
   const dataset = JSON.parse(await readFile(source.dataset, 'utf8'));
   dataset[1].db_id = 'db1';
   await writeFile(source.dataset, JSON.stringify(dataset));
+  source.directory = join(source.directory, 'bird-dev');
+  await mkdir(source.directory);
+  await installFixture(source.directory, source);
   const file = join(source.directory, 'config.json');
   const runRoot = join(source.directory, 'semantic-eval');
   const config = { version: 1, runRoot, legacyBatches: [],
-    datasets: [{ id: 'dev', label: 'BIRD Dev', datasetFile: source.dataset, dbRoot: source.dbRoot }],
     models: [{ ...source.model, id: 'fixture', label: 'Fixture' }] };
   const save = () => writeFile(file, JSON.stringify(config));
   await save();
@@ -95,6 +97,7 @@ async function nativeTicket(f, batchId, jobs = f.jobs) {
   const dir = join(f.dbRoot, 'db0', 'database_description');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,synthetic,,');
+  await publishFixture(f.dbRoot);
   const { previewId } = await jobs.previewMaterial(batchId, jobs.batchPath(batchId), 'B');
   return { strategy: 'B', previewId };
 }
@@ -563,6 +566,7 @@ test('B and C tickets are distinct and only authorized C details expose the froz
   rows[0].evidence = 'Use column value. password=hidden';
   rows[1].evidence = '   ';
   await writeFile(f.dataset, JSON.stringify(rows));
+  await publishFixture(f.dbRoot);
   const { id: batchId } = await frozen(f);
   const { get, post } = executionApi(f);
   const b = await nativeTicket(f, batchId);
@@ -636,7 +640,8 @@ test('B preflight and confirmation bind a registered source, reject stale versio
   const source = join(dbRoot, 'db0', 'database_description');
   await mkdir(source);
   const csv = text => writeFile(join(source, 'sample.csv'),
-    'original_column_name,column_name,column_description,data_format,value_description\nvalue,,' + text + ',,');
+    'original_column_name,column_name,column_description,data_format,value_description\nvalue,,' + text + ',,')
+    .then(() => publishFixture(dbRoot));
   await csv('first');
   const old = await post(inspect, 200);
   await csv('second');
@@ -1306,10 +1311,11 @@ test('a verified original BIRD comparison survives a later current EX failure wi
 });
 
 test('complete evaluation results aggregate unequal batches and keep the previous result during the next round', async (t) => {
-  const { jobs, runRoot, dataset, file } = await fixture(t, true);
+  const { jobs, runRoot, dataset, dbRoot, file } = await fixture(t, true);
   const questions = JSON.parse(await readFile(dataset, 'utf8'));
   questions.push({ ...questions[1], question_id: 2, question: 'Fixture question 2' });
   await writeFile(dataset, JSON.stringify(questions));
+  await publishFixture(dbRoot);
   await writeFile(join(runRoot, 'wrong-database-37'), '');
   const pair = { datasetId: 'dev', modelId: 'fixture' };
   const reader = new EvaluationReader(file, jobs);
@@ -1388,6 +1394,7 @@ test('complete evaluation results aggregate unequal batches and keep the previou
 
   questions[0].question = 'Changed question 37';
   await writeFile(dataset, JSON.stringify(questions));
+  await publishFixture(dbRoot);
   const newerScope = await run(3);
   const separateScopes = await read('view=results');
   assert.deepEqual(separateScopes.completed[0].batchIds, [newerScope]);
@@ -1668,6 +1675,7 @@ test('sampled scope tracks data contents and model descriptor across registratio
   await writeFile(f.dataset, original + '\n');
   await assert.rejects(jobs.sampleConfirm(dataPreview.previewId, randomUUID()), { code: 'preview_stale' });
   await writeFile(f.dataset, original);
+  await publishFixture(f.dbRoot);
   const beforeInventoryChange = await jobs.samplePreview(pair);
   const extra = join(f.dbRoot, 'extra');
   await mkdir(extra);
@@ -1683,7 +1691,6 @@ test('sampled scope tracks data contents and model descriptor across registratio
   const { snapshot_id: originalSnapshot } = readPlan(jobs.batchPath(firstJob.batchId));
   const originalModel = config.models[0].name;
   config.models[0].label = 'Renamed model';
-  config.datasets[0].label = 'Renamed data';
   await f.save();
   assert.equal((await jobs.sampling(pair)).current.roundId, originalRound.roundId);
   config.models[0].name = originalModel + '-revision';
@@ -1697,13 +1704,16 @@ test('sampled scope tracks data contents and model descriptor across registratio
   await f.save();
   assert.equal((await jobs.sampling(pair)).current.roundId, originalRound.roundId);
   await writeFile(f.dataset, original + '\n');
+  await publishFixture(f.dbRoot);
   assert.equal((await jobs.sampling(pair)).current, undefined);
   assert.equal((await jobs.samplePreview(pair)).startsRound, true);
   await writeFile(f.dataset, original);
+  await publishFixture(f.dbRoot);
   const beforeSnapshot = await jobs.samplePreview(pair);
   const db = new DatabaseSync(join(f.dbRoot, 'db5', 'db5.sqlite'));
   db.exec('UPDATE sample SET value = 123');
   db.close();
+  await publishFixture(f.dbRoot);
   await assert.rejects(jobs.sampleConfirm(beforeSnapshot.previewId, randomUUID()), { code: 'preview_stale' });
   assert.equal((await jobs.sampling(pair)).current, undefined);
   const changedSnapshot = await jobs.samplePreview(pair);
@@ -1762,6 +1772,7 @@ test('sampled preparation and scoring failures keep the same reservation and pub
   assert.equal(jobs.round(roundId).remaining, 0);
   assert.equal(jobs.round(roundId).graded.A, 0);
   await utimes(join(f.dbRoot, 'db5', 'db5.sqlite'), new Date(), new Date());
+  await publishFixture(f.dbRoot);
   const retry = jobs.change('resume', receipt.batchId, jobs.batches()[0].revision, randomUUID());
   assert.equal((await settled(jobs, retry.jobId)).state, 'completed');
   assert.equal(jobs.batches()[0].state, 'frozen');
@@ -1859,6 +1870,7 @@ test('preflight rejects invalid questions, changed datasets, library files and m
   const expectStale = (id) => assert.throws(() => jobs.create(id, randomUUID()), { code: 'preview_stale' });
   await writeFile(dataset, (await readFile(dataset, 'utf8')) + '\n');
   expectStale(initial.previewId);
+  await publishFixture(dbRoot);
   const second = await preview();
   const db = new DatabaseSync(join(dbRoot, 'db1', 'db1.sqlite'));
   db.exec('BEGIN IMMEDIATE; UPDATE sample SET value = 7');
@@ -1867,6 +1879,7 @@ test('preflight rejects invalid questions, changed datasets, library files and m
   db.exec('UPDATE sample SET value = 8');
   db.close();
   expectStale(second.previewId);
+  await publishFixture(dbRoot);
   const third = await preview();
   config.models[0].provider = 'other-provider';
   await save();
@@ -1935,12 +1948,12 @@ test('background creation publishes a fixed plan without requesting an answer', 
   assert.equal(jobs.create(previewId, requestId).jobId, receipt.jobId);
 });
 
-test('managed batches share identical databases across sources and keep using the original version after an update', async (t) => {
+test('managed batches reuse the fixed source and keep using the original version after an update', async (t) => {
   const f = await fixture(t, true);
   const { jobs, runRoot } = f;
   const alternate = join(f.directory, 'alternate');
   await cp(f.dbRoot, alternate, { recursive: true });
-  f.config.datasets.push({ ...f.config.datasets[0], id: 'alternate', dbRoot: alternate });
+  f.config.datasets = [{ id: 'alternate', label: 'Ignored', datasetFile: f.dataset, dbRoot: alternate }];
   await f.save();
   const first = await prepared(f);
   const run = jobs.batchPath(first.id);
@@ -1950,7 +1963,8 @@ test('managed batches share identical databases across sources and keep using th
   const databases = join(versions, plan.snapshot_id, 'databases');
   const file = join(databases, 'db0', 'db0.sqlite');
   const before = await stat(file);
-  const preview = await jobs.preview({ datasetId: 'alternate', modelId: 'fixture', questionIds: [1] });
+  await assert.rejects(jobs.preview({ datasetId: 'alternate', modelId: 'fixture', questionIds: [1] }), { code: 'unknown_option' });
+  const preview = await jobs.preview({ datasetId: 'dev', modelId: 'fixture', questionIds: [1] });
   const second = jobs.create(preview.previewId, randomUUID());
   assert.equal((await settled(jobs, second.jobId)).state, 'completed');
   const secondRun = jobs.batchPath(second.batchId);
@@ -1968,6 +1982,7 @@ test('managed batches share identical databases across sources and keep using th
   const db = new DatabaseSync(join(f.dbRoot, 'db1', 'db1.sqlite'));
   db.exec('DROP TABLE sample');
   db.close();
+  await publishFixture(f.dbRoot);
   const third = await prepared(f, [1]);
   assert.notEqual(readPlan(jobs.batchPath(third.id)).snapshot_id, plan.snapshot_id);
   await rm(f.dbRoot, { recursive: true });
@@ -2304,6 +2319,7 @@ test('round plan validates scope, explicit strategy, expiry, concurrent state, m
   await assert.rejects(jobs.confirmPlan(planCommand(expired)), { code: 'preview_expired' });
   const material = await f.plan('A', 'B');
   await appendFile(join(f.dbRoot, 'db0', 'database_description', 'sample.csv'), 'changed');
+  await publishFixture(f.dbRoot);
   await assert.rejects(jobs.confirmPlan(planCommand(material)), { code: 'plan_stale' });
   assert.deepEqual(jobs.executions(batchId), []);
   const pending = await f.plan('A');
@@ -2373,6 +2389,7 @@ test('round plan on 1534 questions schedules only 934 B answers and preserves 21
   const [row] = JSON.parse(await readFile(f.dataset, 'utf8'));
   await writeFile(f.dataset, JSON.stringify(Array.from({ length: 1534 }, (_, question_id) =>
     ({ ...row, question_id, question: 'Synthetic question ' + question_id }))));
+  await publishFixture(f.dbRoot);
   const pair = { datasetId: 'dev', modelId: 'fixture' };
   const batches = [], completed = [];
   for (let n = 0; n < 8; n++) {
@@ -2458,6 +2475,8 @@ test('round plan restart interrupts queued starts, preserves the saved answer an
   assert.deepEqual(await f.calls(), ['entered-' + first]);
   assert.equal(await readFile(join(runRoot, 'entered-' + first), 'utf8'), '1');
   await rm(join(runRoot, 'model-unavailable'));
+  // Retrying an unpublished B reads the current source and requires a verified release.
+  await publishFixture(f.dbRoot);
   const retry = await reopened.previewPlan({ roundId, strategies: ['B'] });
   assert.equal(retry.rows[1].action, 'retry');
   await reopened.confirmPlan(planCommand(retry, tail.executionId));

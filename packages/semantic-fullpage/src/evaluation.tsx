@@ -593,7 +593,7 @@ export function EvaluationPane({ active, renderReplay }: {
     {!batches && !listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
     {listError && <p className="sw-error" role="alert">{(report || overview || whole) && '上次数据已过时。'}{listError}</p>}
     {batches && !batches.configured && <div className="sw-index sw-eval-empty">
-      <h3>尚未配置评测</h3><p>打开「评测设置」登记 BIRD 数据集和模型。</p>
+      <h3>尚未配置评测</h3><p>打开「评测设置」核对受管 BIRD Dev 并选择模型。</p>
     </div>}
     {batches?.configured && !batches.batches.length && <div className="sw-index sw-eval-empty">
       <h3>暂无评测批次</h3><p>选择「运行模型」创建批次。</p>

@@ -60,6 +60,8 @@
 
 ## BIRD 评测
 
+[受管数据集](../README.md#下载评测数据集)的入口为[下载任务](../packages/semantic-plugin/src/dataset-download.ts)、[解包与内容检查](../packages/semantic-plugin/src/dataset-install.ts)和[清单及路径解析](../packages/semantic-plugin/src/evaluation-datasets.ts)。对应[传输、发布及重试测试](../tests/bird-datasets.test.mjs)。
+
 默认环境的创建、进程和停止入口见 [bird.mjs](../scripts/bird.mjs) 和 [bird-host.mjs](../scripts/bird-host.mjs)。装配见 [BIRD 预设](../scripts/bird.patch.yml)，身份与来源检查见 [环境路径](../packages/semantic-plugin/src/evaluation-environment.ts) 和 [Agent 权限](../packages/semantic-plugin/src/evaluation-access.ts)。对应[实例测试](../tests/bird-environment.test.mjs)和[锁版 DSH 浏览器验收](../tests/bird-environment.browser.mjs)。
 
 [正式页环境列表](../packages/semantic-fullpage/src/evaluation-environments.tsx)和[本机认证、停止控制](../packages/semantic-plugin/src/evaluation-launcher.ts)对应[评测环境规格](../openspec/specs/evaluation-environment/spec.md)。用[启动器测试](../tests/bird-launcher.test.mjs)查进程与权限，用[跨标签验收](../tests/bird-launcher.browser.mjs)查会话和重开。两者通过 [launcherFixture](../tests/support/dev-host.mjs) 复制启动脚本到临时检出目录，单改正式实例路径仍会指向原检出的评测目录。

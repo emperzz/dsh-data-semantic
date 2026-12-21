@@ -67,7 +67,7 @@ export function MaterialPreview({ value, current }: { value: EvaluationMaterialP
         {d.record && ' · 记录 ' + d.record}{d.column && ' · ' + d.column}</li>)}</ul>
     </details>}
     <Conditions a={current} b={value.conditions} preview />
-    {!columns[0] ? <p role="alert">没有有效说明，无法新增 {value.conditions.strategy}。请核对登记目录后重新预检。</p> :
+    {!columns[0] ? <p role="alert">没有有效说明，无法新增 {value.conditions.strategy}。请核对受管数据后重新预检。</p> :
       <p>{columns[0] < columns[1] && '仅部分列有说明。'}确认后冻结本版资料，复用原题单和数据库快照。另行启动才会调用模型。</p>}
   </>;
 }

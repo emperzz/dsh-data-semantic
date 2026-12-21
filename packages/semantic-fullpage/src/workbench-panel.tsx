@@ -80,7 +80,7 @@ export function WorkbenchPanel({ environment, startProposal, openConversation, o
             onOpenConversation={startProposal} onOpenAsset={openAsset} />
         </div>)}
       {visited.has('skills') && <div className="sw-pane" hidden={tab !== 'skills'}><ManagedSkillsPane /></div>}
-      {visited.has('sqlite') && <div className="sw-pane" hidden={tab !== 'sqlite'}><SQLiteSourcesPane /></div>}
+      {visited.has('sqlite') && <div className="sw-pane" hidden={tab !== 'sqlite'}><SQLiteSourcesPane bird={mode === 'bird-dev'} /></div>}
       {mode === 'formal' && tab === 'evaluation' && <div className="sw-pane">
         <EvaluationEnvironments active={active} />
       </div>}

@@ -8,7 +8,7 @@ import { KnowledgeStore, SQLiteSources, sqliteDiscoveryId } from 'dsh-semantic-c
 import { birdEnvironment, createBirdHome, stopBird } from '../scripts/bird.mjs';
 import { assertFormalPath, checkBirdHome, marker } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 import { birdSourceScope } from '../packages/semantic-plugin/src/evaluation-access.ts';
-import { birdFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, installFixture } from './support/bird-evaluation-fixture.mjs';
 import { hostFixture, launcherFixture } from './support/dev-host.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
@@ -110,18 +110,23 @@ test('SQLite authorization follows the candidate layout on discovery, direct IDs
   const f = await birdFixture(t);
   const registry = join(home, 'semantic-evaluation.json');
   const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, birdSourceScope(home));
-  const source = { kind: 'directory', path: f.dbRoot };
-  const single = { kind: 'file', path: join(f.dbRoot, 'db0', 'db0.sqlite') };
-  assert.throws(() => sqlite.configure(single));
+  const old = { kind: 'directory', path: f.dbRoot };
   await writeFile(registry, JSON.stringify({ version: 1, datasets: [
     { id: 'dev', label: 'BIRD Dev', datasetFile: f.dataset, dbRoot: f.dbRoot },
   ] }));
+  assert.throws(() => sqlite.configure(old));
+  await installFixture(home, f);
+  assert.throws(() => sqlite.configure(old));
+  const source = { kind: 'directory', path: f.dbRoot };
+  const single = { kind: 'file', path: join(f.dbRoot, 'db0', 'db0.sqlite') };
   const extra = join(f.dbRoot, 'control.sqlite');
   await writeFile(extra, await readFile(single.path));
   assert.throws(() => sqlite.configure({ kind: 'file', path: extra }));
+  await unlink(extra);
   const sibling = join(dirname(f.dbRoot), '...sqlite');
   await writeFile(sibling, await readFile(single.path));
   assert.throws(() => sqlite.configure({ kind: 'file', path: sibling }), { status: 422 });
+  await unlink(sibling);
   sqlite.configure(source);
   assert.equal((await sqlite.list()).databases.length, 11);
   await assert.rejects(sqlite.metadata(sqliteDiscoveryId(source, 'control.sqlite')));
@@ -130,7 +135,7 @@ test('SQLite authorization follows the candidate layout on discovery, direct IDs
   assert.equal(databases.length, 1);
   const id = databases[0].id;
   assert.equal((await sqlite.query(id, 'select value from sample')).returned_rows, 1);
-  await writeFile(registry, JSON.stringify({ version: 1, runRoot: f.directory }));
+  await unlink(f.dataset);
   await assert.rejects(sqlite.query(id, 'select value from sample'));
   assert.equal((await sqlite.list()).databases.length, 0);
 });
@@ -138,9 +143,7 @@ test('SQLite authorization follows the candidate layout on discovery, direct IDs
 test('a newly added SQLite backup cannot silently expand the registered eleven maintenance candidates', async t => {
   const { home } = await hostFixture(t, { bird: true });
   const f = await birdFixture(t);
-  await writeFile(join(home, 'semantic-evaluation.json'), JSON.stringify({ version: 1, datasets: [
-    { id: 'dev', label: 'BIRD Dev', datasetFile: f.dataset, dbRoot: f.dbRoot },
-  ] }));
+  await installFixture(home, f);
   const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, birdSourceScope(home));
   const source = sqlite.configure({ kind: 'directory', path: f.dbRoot });
   assert.equal((await sqlite.list()).databases.length, 11);

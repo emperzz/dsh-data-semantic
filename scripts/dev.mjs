@@ -68,7 +68,7 @@ export async function runWorkbench(evaluation = false) {
   const home = evaluation ? process.cwd() : resolve(root, process.env.SEMANTIC_DSH_HOME || '.dsh');
   const catalog = evaluation ? join(home, 'knowledge') : resolve(root, process.env.SEMANTIC_CATALOG_ROOT || join(home, 'knowledge'));
   if (evaluation) checkBirdHome(home);
-  else checkFormalPaths(home, catalog);
+  else checkFormalPaths(home, catalog, join(root, '.semantic-evaluations', 'datasets'));
   process.env.DSH_HOME = home;
   process.env.SEMANTIC_CATALOG_ROOT = catalog;
   process.env.DSH_TELEMETRY_DISABLED = '1';

@@ -17,9 +17,12 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'SQLite 服务无法完成请求。';
 }
 
-export function SQLiteSourcesPane() {
+export function SQLiteSourcesPane({ bird }: { bird: boolean }) {
   const [revision, setRevision] = useState(0);
-  const discovery = useWorkbenchQuery<SQLiteDiscovery>(sqlitePath, revision, undefined, true);
+  const discovery = useWorkbenchQuery<SQLiteDiscovery & { candidates?: string[]; selected?: string }>(sqlitePath, revision, undefined, true);
+  const [candidate, setCandidate] = useState('');
+  const candidates = discovery.data?.candidates ?? [];
+  useEffect(() => { setCandidate(discovery.data?.selected ?? ''); }, [discovery.data?.selected]);
   const [draft, setDraft] = useState(emptySource);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ error?: string; status?: string }>({});
@@ -39,7 +42,7 @@ export function SQLiteSourcesPane() {
     setSaving(true);
     setFeedback({});
     try {
-      setDraft(await post<SQLiteSource>({ operation: 'configure', source: draft }));
+      setDraft(await post<SQLiteSource>(bird ? { operation: 'configure', candidate } : { operation: 'configure', source: draft }));
       setFeedback({ status: '已保存数据源。' });
       refresh();
     } catch (error) {
@@ -53,7 +56,13 @@ export function SQLiteSourcesPane() {
     <header className="sw-page-title"><h2>SQLite 数据源</h2></header>
     <div className="sw-sqlite-source sw-index">
       <form className="sw-sqlite-form" onSubmit={save}>
-        <label className="sw-field">来源类型
+        {bird ? <label className="sw-field">BIRD Dev 维护范围
+          <select required value={candidate} disabled={saving || !candidates.length} onChange={event => setCandidate(event.target.value)}>
+            <option value="">{candidates.length ? '选择授权的候选库' : 'BIRD Dev 未就绪'}</option>
+            {candidates.map(name => <option key={name} value={name}>{name}</option>)}
+            {!!candidates.length && <option value="*">全部 {candidates.length} 个候选库</option>}
+          </select>
+        </label> : <><label className="sw-field">来源类型
           <select value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value as SQLiteSource['kind'] })} disabled={saving}>
             <option value="file">单个文件</option><option value="directory">目录（递归发现）</option>
           </select>
@@ -61,10 +70,14 @@ export function SQLiteSourcesPane() {
         <label className="sw-field">宿主绝对路径
           <input type="text" required value={draft.path} onChange={(event) => setDraft({ ...draft, path: event.target.value })}
             spellCheck={false} disabled={saving} aria-describedby="sw-sqlite-path-help" />
-        </label>
-        <Button size="sm" type="submit" variant="primary" disabled={saving}>{saving ? '保存中…' : '保存数据源'}</Button>
+        </label></>}
+        <Button size="sm" type="submit" variant="primary" disabled={saving || (bird && (!candidate || !candidates.length))}>
+          {saving ? '保存中…' : '保存数据源'}</Button>
+        {bird && !discovery.data?.source && <Button size="sm" type="button" variant="outline" onClick={refresh}>重新扫描</Button>}
       </form>
-      <p id="sw-sqlite-path-help" className="sw-field-description">填写运行 DSH 的机器上的路径，并使用读取期间保持稳定的 SQLite 快照。</p>
+      <p id="sw-sqlite-path-help" className="sw-field-description">{bird
+        ? candidates.length ? '仅授权维护所需的库。更改后请新开会话，答题始终使用全部候选库。' : '请先在正式工作台的「评测」中下载 BIRD Dev，再重新扫描。'
+        : '填写运行 DSH 的机器上的路径，并使用读取期间保持稳定的 SQLite 快照。'}</p>
       {(feedback.error || discovery.error) && <p className="sw-error" role="alert">{feedback.error ?? discovery.error}</p>}
       {feedback.status && <p className="sw-field-description" role="status">{feedback.status}</p>}
       {discovery.data && !discovery.data.source && <p className="sw-loading">尚未配置 SQLite 数据源。</p>}

@@ -1,10 +1,49 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { birdControlPath, birdNonce, environmentsPath, type EvaluationEntry, type EvaluationEnvironment } from '../../semantic-plugin/src/evaluation-api.ts';
+import { datasetsPath, type DatasetStatus } from '../../semantic-plugin/src/evaluation-api.ts';
 import { EvaluationError, evaluationRequest, pollWhileVisible } from './evaluation-controls.tsx';
 
 const states = { stopped: '已停止', starting: '启动中', running: '运行中', stopping: '停止中', failed: '无法确认' };
 const message = (error: unknown) => error instanceof EvaluationError ? error.message : '无法连接评测环境，请刷新后重试。';
+const phases = { missing: '未下载', downloading: '下载中', checking: '正在校验', extracting: '解压并检查内容', ready: '已就绪', failed: '未就绪' };
+const transferring = ({ state }: DatasetStatus) => ['downloading', 'checking', 'extracting'].includes(state);
+const size = (bytes: number) => bytes >= 1e9 ? Number((bytes / 1e9).toFixed(2)) + ' GB' : Number((bytes / 1e6).toFixed(2)) + ' MB';
+
+function DatasetDetails({ item, onChange }: { item: DatasetStatus; onChange: () => void }) {
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const active = transferring(item);
+  async function download() {
+    setSending(true);
+    setError('');
+    try {
+      await evaluationRequest({}, undefined, { action: 'download', id: item.id }, datasetsPath);
+      onChange();
+    } catch (cause) { setError(message(cause)); }
+    finally { setSending(false); }
+  }
+  return <div className="sw-eval-dataset">
+    <header className="sw-eval-action-bar">
+      <div className="sw-eval-actions">
+        <h3>{item.label}</h3>
+        <span role="status" data-state={item.state}>{phases[item.state]}</span>
+      </div>
+      {!active && item.state !== 'ready' &&
+        <Button type="button" size="sm" variant="outline" disabled={sending} onClick={() => void download()}>
+          {sending ? '正在提交…' : item.state === 'failed' ? '重试下载' : '下载'} · {size(item.bytes)}
+        </Button>}
+    </header>
+    <p>{item.summary}</p>
+    <small><a href={item.source} target="_blank" rel="noreferrer">来源 · {item.version}</a> · {item.license}
+      {item.state !== 'ready' && <> · 预留 {size(item.space)}</>}</small>
+    {active && <>
+      <progress aria-label={item.label + ' 下载进度'} max={item.bytes} value={item.received ?? 0} />
+      <small>{item.file} {size(item.received ?? 0)} / {size(item.bytes)} · 请保持正式宿主运行</small>
+    </>}
+    {(error || item.message) && <p role="alert" className="sw-error">{error || [item.file, item.message].filter(Boolean).join(' · ')}</p>}
+  </div>;
+}
 
 export function EvaluationEnvironments({ active }: { active: boolean }) {
   const [list, setList] = useState<EvaluationEnvironment[]>();
@@ -12,6 +51,22 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
   const [error, setError] = useState('');
   const [pending, setPending] = useState<'enter' | 'stop'>();
   const [refresh, reload] = useState(0);
+  const [resources, setResources] = useState<DatasetStatus[]>([]);
+  const [resourceError, setResourceError] = useState('');
+  const refreshList = () => reload(value => value + 1);
+
+  useEffect(() => {
+    if (!active) return;
+    return pollWhileVisible(async signal => {
+      try {
+        const result = await evaluationRequest<DatasetStatus[]>({}, signal, undefined, datasetsPath);
+        if (!signal.aborted) { setResources(result); setResourceError(''); }
+        return result.some(transferring) ? 1000 : 5000;
+      } catch (cause) {
+        if (!signal.aborted) { setResources([]); setResourceError(message(cause)); }
+      }
+    });
+  }, [active, refresh]);
 
   useEffect(() => {
     if (!active || pending) return;
@@ -70,14 +125,17 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
       <Button type="button" variant="outline" size="sm" disabled={!!pending}
         onClick={() => { setError(''); setReadError(''); reload(value => value + 1); }}>{readError ? '重试' : '刷新'}</Button>
     </header>
+    {resourceError && <p role="alert" className="sw-error">{resourceError}</p>}
     {!list && !readError && <p role="status">正在读取评测环境…</p>}
     {list?.map(item => {
       const state = pending === 'stop' ? 'stopping' : pending && item.state !== 'running' ? 'starting' : item.state;
       const running = state === 'running';
-      return <article className="sw-index sw-eval-environment" key={item.id}>
-        <header className="sw-eval-action-bar">
+      const resource = resources.find(entry => entry.id === item.id);
+      return <article className="sw-index sw-eval-environment" key={item.id} aria-label={item.label}>
+        {resource ? <DatasetDetails item={resource} onChange={refreshList} /> : <h3>{item.label}</h3>}
+        <header className="sw-eval-action-bar sw-eval-launch">
           <div className="sw-eval-actions">
-            <h3>{item.label}</h3>
+            <strong>独立工作台</strong>
             <span role="status" data-state={state}>{states[state]}</span>
           </div>
           <div className="sw-eval-actions">
@@ -89,11 +147,15 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
             </Button>
           </div>
         </header>
-        <p>在新标签页维护独立的语义知识，运行评测并查看结果。</p>
-        <small>{running ? '关闭标签页后作业会继续运行。停止前请先暂停答题。' : '首次进入会创建本机环境。重开时保留知识、会话、设置和批次。'}</small>
+        <small>{running ? '关闭标签页后作业会继续运行。停止前请先暂停答题。' : '在新标签页维护知识、运行评测并查看结果。重开时保留会话和批次。'}</small>
         {item.message && !error && <p className="sw-error" role="alert">{item.message}</p>}
       </article>;
     })}
+    {resources.filter(item => item.id !== 'bird-dev').map(item =>
+      <article className="sw-index sw-eval-environment" key={item.id} aria-label={item.label}>
+        <DatasetDetails item={item} onChange={refreshList} />
+        <small>仅提供数据下载</small>
+      </article>)}
     {(readError || error) && <p className="sw-error" role="alert">{readError || error}</p>}
   </section>;
 }

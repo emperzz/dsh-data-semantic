@@ -1,11 +1,32 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { createBatch, createExecution, planDigest, readPlan } from '../../packages/semantic-eval/src/batch.ts';
 import { EvaluationControl } from '../../packages/semantic-plugin/src/evaluation-control.ts';
+import { birdDirectory, datasets, inventory } from '../../packages/semantic-plugin/src/evaluation-datasets.ts';
+
+// Model a completed publication for tests that intentionally change the synthetic sources.
+export async function publishFixture(dbRoot) {
+  const directory = dirname(dbRoot);
+  const questions = JSON.parse(await readFile(join(directory, 'dev.json'), 'utf8')).length;
+  await writeFile(join(directory, '.ready.json'), JSON.stringify({
+    id: 'bird-dev', version: datasets['bird-dev'].version, questions, files: inventory(directory),
+  }));
+}
+
+export async function installFixture(home, f) {
+  const directory = birdDirectory(home);
+  const dataset = join(directory, 'dev.json');
+  const dbRoot = join(directory, 'databases');
+  await mkdir(directory, { recursive: true });
+  await cp(f.dataset, dataset);
+  await cp(f.dbRoot, dbRoot, { recursive: true });
+  Object.assign(f, { dataset, dbRoot });
+  await publishFixture(dbRoot);
+}
 
 export async function createTestExecution(f) {
   const sharedRunRoot = f.sharedRunRoot ?? await realpath(f.directory);

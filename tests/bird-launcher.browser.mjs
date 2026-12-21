@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
-import { birdFixture, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, installFixture, reportFixture } from './support/bird-evaluation-fixture.mjs';
 import { launcherFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
@@ -17,7 +17,7 @@ const evaluation = page => button(page.getByRole('navigation', { name: '语义�
 
 test('the formal workbench opens, reuses and restarts the native BIRD tab without replacing the owner session',
   { timeout: 300_000 }, async t => {
-    const { home, start, cli } = await launcherFixture(t);
+    const { home, start, cli, formal: formalHome } = await launcherFixture(t);
     const requests = [];
     const model = await proposalModel(t, {}, undefined, undefined, body => requests.push(body));
     const host = start({ DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'formal-only' });
@@ -44,6 +44,24 @@ test('the formal workbench opens, reuses and restarts the native BIRD tab withou
       await evaluation(page);
       const list = page.getByRole('region', { name: '评测环境' });
       await list.getByText('已停止').waitFor();
+      const bird = list.getByRole('article', { name: 'BIRD Dev' });
+      await bird.getByText('未下载').waitFor();
+      for (const name of ['KaggleDBQA', 'EntSQL']) {
+        const item = list.getByRole('article', { name });
+        await item.getByRole('button', { name: /下载/u }).waitFor();
+        assert.equal(await item.getByRole('button').count(), 1);
+      }
+      // Exercise the real download endpoint without contacting an external server.
+      const cache = join(cli.launcher.datasets, '.bird-dev.partial');
+      await mkdir(cache, { recursive: true });
+      await writeFile(join(cache, 'progress.json'), '{"state":"downloading"}');
+      const broken = join(cache, 'unpacked');
+      await symlink(formalHome, broken, 'junction');
+      await bird.getByRole('button', { name: /下载/u }).click();
+      await bird.getByRole('button', { name: /重试下载/u }).waitFor();
+      await bird.getByRole('alert').waitFor();
+      await unlink(broken);
+      await rm(cache, { recursive: true });
       await button(list, '刷新').click();
       await capture(page, 'formal');
       await page.evaluate(() => { window.savedOpen = window.open; window.open = () => null; });
@@ -59,8 +77,10 @@ test('the formal workbench opens, reuses and restarts the native BIRD tab withou
       await button(list, '刷新').click();
       await list.getByText('无法确认').waitFor();
       await list.getByText(/环境标记/u).waitFor();
-      await writeFile(marker, identity);
       const f = await birdFixture(t, join(home, 'semantic-eval'));
+      await installFixture(home, f);
+      await button(list, '刷新').click();
+      await bird.getByText('已就绪').waitFor();
       const { batchId, executionId } = await reportFixture(f, join(home, 'semantic-evaluation.json'));
       const store = new KnowledgeStore(join(home, 'knowledge'));
       const field = { id: '01K00000000000000000000001', name: 'bird_value', semantic_type: 'identifier' };
@@ -93,6 +113,7 @@ test('the formal workbench opens, reuses and restarts the native BIRD tab withou
         return tab;
       };
 
+      await writeFile(marker, identity);
       const first = await open('重试进入', true);
       const firstOrigin = new URL(first.url()).origin;
       await capture(first, 'bird');

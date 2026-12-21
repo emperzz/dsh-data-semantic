@@ -1,18 +1,17 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { publishText } from 'dsh-semantic-core';
 import { isRecord, loadDataset } from '../../semantic-eval/src/bird.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { birdDatabases } from '../../semantic-eval/src/snapshot.ts';
 import type { EvaluationSettings } from './evaluation-api.ts';
-import { evaluationLocalPath, parseManagedEvaluationConfig, readEvaluationConfig } from './evaluation-config.ts';
-import { overlapsWorkspace } from './evaluation-environment.ts';
+import { parseManagedEvaluationConfig, readEvaluationConfig } from './evaluation-config.ts';
+import { managedBird } from './evaluation-datasets.ts';
+import { checkDatabase } from './dataset-install.ts';
 import type { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { checkEvaluationStore, EvaluationError, openEvaluationRoot } from './evaluation-control.ts';
 
-const fields = ['revision', 'datasetFile', 'dbRoot', 'modelId'] as const;
+const fields = ['revision', 'modelId'] as const;
 type Draft = Pick<EvaluationSettings, typeof fields[number]>;
 
 function isDraft(value: unknown): value is Draft {
@@ -52,12 +51,12 @@ export class BirdEvaluationSettings {
 
   private async form({ raw, config, revision }: ReturnType<BirdEvaluationSettings['registry']>): Promise<EvaluationSettings> {
     const saved = isRecord(raw.webSettings) ? raw.webSettings : undefined;
-    const dataset = typeof saved?.datasetId === 'string' ? config.datasets.get(saved.datasetId) : undefined;
+    const bird = managedBird(this.home);
     const models = await this.dshModels.options();
     const registration = typeof saved?.modelId === 'string' ? config.models.get(saved.modelId) : undefined;
     const selected = registration && models.find(({ descriptor }) => matchesModelReference(descriptor, registration.descriptor));
     return {
-      revision, datasetFile: dataset?.datasetFile ?? '', dbRoot: dataset?.dbRoot ?? '',
+      revision, available: bird && { questions: bird.questions, databases: bird.databases.length },
       modelId: selected?.id ?? '',
       models: models.map(({ id, label }) => ({ id, label })),
     };
@@ -72,48 +71,27 @@ export class BirdEvaluationSettings {
     try { await this.dshModels.prepare(model.descriptor); }
     catch { throw new SettingsError(422, '所选 DSH 模型不可用，请检查 DSH 模型设置。'); }
 
-    let datasetFile, questions;
+    const dataset = config.datasets.get('dev');
+    if (!dataset) throw new SettingsError(422, 'BIRD Dev 未就绪，请先在正式工作台的「评测」中下载。');
+    let questions, discovery;
     try {
-      datasetFile = realpathSync.native(evaluationLocalPath(draft.datasetFile.trim()));
-      if (!lstatSync(datasetFile).isFile()) throw new Error('Invalid dataset file');
-      ({ questions } = loadDataset(datasetFile));
-      if (!questions.length) throw new Error('Empty dataset');
-    } catch { throw new SettingsError(422, '题集文件必须是宿主上可读的 BIRD Dev JSON 文件，且至少包含一道题。'); }
-    let discovery;
-    try {
-      discovery = await birdDatabases(evaluationLocalPath(draft.dbRoot.trim()), [...new Set(questions.map(({ db_id }) => db_id))]);
-      for (const { path } of discovery.databases) {
-        const database = new DatabaseSync(join(discovery.db_root, path), { readOnly: true });
-        try { database.prepare('SELECT name FROM sqlite_schema LIMIT 1').get(); }
-        finally { database.close(); }
-      }
-    } catch { throw new SettingsError(422, '候选数据库目录必须包含可读取的 11 个 BIRD Dev 库，并覆盖题集中的目标库。'); }
-    if (overlapsWorkspace(this.home, datasetFile) || overlapsWorkspace(this.home, discovery.db_root)) {
-      throw new SettingsError(422, '请将题集和候选库放在维护工作区之外，工作区仅放获准业务文档。');
-    }
+      ({ questions } = loadDataset(dataset.datasetFile));
+      discovery = await birdDatabases(dataset.dbRoot, [...new Set(questions.map(({ db_id }) => db_id))]);
+      for (const { path } of discovery.databases) checkDatabase(join(dataset.dbRoot, path));
+    } catch { throw new SettingsError(422, '受管题集或候选库不可用，请在正式工作台核对 BIRD Dev。'); }
     expectRevision(this.registry().revision, draft.revision);
     try { openEvaluationRoot(config.runRoot); }
     catch { throw new SettingsError(503, '评测运行目录不可用，请检查宿主路径和写入权限后重试。'); }
     checkEvaluationStore(config.runRoot);
 
-    const saved = isRecord(raw.webSettings) ? raw.webSettings : undefined;
-    const previousDataset = typeof saved?.datasetId === 'string' ? config.datasets.get(saved.datasetId) :
-      [...config.datasets.values()].find((entry) => entry.datasetFile === datasetFile && entry.dbRoot === discovery.db_root);
-    let datasetId = previousDataset?.id ?? 'bird-dev-web';
-    if (!previousDataset) {
-      for (let suffix = 2; config.datasets.has(datasetId); suffix++) datasetId = 'bird-dev-web-' + suffix;
-    }
-    const dataset = { id: datasetId, label: previousDataset?.label ?? 'BIRD Dev（工作台）', datasetFile, dbRoot: discovery.db_root };
     const existing = [...config.models.values()].find(({ descriptor }) => matchesModelReference(descriptor, model.descriptor));
     const modelId = existing?.id ?? model.id;
     if (!existing && config.models.has(modelId)) throw new SettingsError(422, '模型标识已绑定其他 DSH 路由，请核对登记文件。');
     const next = {
-      ...raw,
-      datasets: [...config.datasets.values()].map((entry) => entry.id === datasetId ? dataset : entry)
-        .concat(previousDataset ? [] : [dataset]),
+      version: 1, runRoot: raw.runRoot, legacyBatches: raw.legacyBatches,
       models: [...config.models.values()].map(({ id, label, descriptor }) => ({ id, label, ...descriptor }))
         .concat(existing ? [] : [{ id: modelId, label: model.label, ...model.descriptor }]),
-      webSettings: { datasetId, modelId },
+      webSettings: { modelId },
     };
     publishText(this.file, JSON.stringify(next, null, 2) + '\n', current.exists ? 'replace' : 'create');
     try { await this.activate(); }

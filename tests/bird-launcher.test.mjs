@@ -17,7 +17,7 @@ async function owner(instance) {
   const auth = await fetch(url, { redirect: 'manual' });
   const cookie = auth.headers.getSetCookie()[0].split(';')[0];
   const endpoint = new URL(path, url);
-  const request = (body, origin = url.origin) => fetch(endpoint, {
+  const request = (body, origin = url.origin, target = endpoint) => fetch(target, {
     headers: { cookie, origin, 'content-type': 'application/json' },
     ...(body && { method: 'POST', body: JSON.stringify(body) }),
   });
@@ -34,6 +34,17 @@ test('owner enters one BIRD host concurrently, reconnects after formal shutdown 
     const { start, home, cli } = await launcherFixture(t);
     const formal = start({ DEEPSEEK_API_KEY: 'DO_NOT_COPY_THIS', SEMANTIC_EVAL_CONFIG: 'ignored' });
     const { request, status, endpoint } = await owner(formal);
+    const datasets = new URL('/api/semantic-workbench.evaluation-datasets', endpoint);
+    assert.equal((await fetch(datasets)).status, 401);
+    const items = await (await request(undefined, undefined, datasets)).json();
+    assert.deepEqual(items.map(item => [item.id, item.state]),
+      [['bird-dev', 'missing'], ['kaggledbqa', 'missing'], ['entsql', 'missing']]);
+    const download = { action: 'download', id: 'bird-dev' };
+    assert.equal((await request(download, 'https://example.org', datasets)).status, 403);
+    for (const extras of [{ id: '../bird' }, { path: home }, { url: 'https://example.org' }, { id: 'constructor' }]) {
+      assert.equal((await request({ ...download, ...extras }, undefined, datasets)).status, 400);
+    }
+    assert.equal(existsSync(cli.launcher.datasets), false);
     assert.equal((await fetch(endpoint)).status, 401);
     assert.equal((await request(enter, 'https://example.org')).status, 403);
     assert.equal((await request({ ...enter, port: 3080 })).status, 400);
@@ -64,6 +75,7 @@ test('owner enters one BIRD host concurrently, reconnects after formal shutdown 
     } })).status, 403);
     const bird = suffix => fetch(origin + '/api/semantic-workbench.' + suffix, { headers: { cookie } });
     assert.equal((await bird('evaluation-environments')).status, 404);
+    assert.equal((await bird('evaluation-datasets')).status, 404);
     assert.deepEqual(await (await bird('environment')).json(), { environment: 'bird-dev' });
     assert.doesNotMatch(await readFile(join(home, '.credentials.yaml'), 'utf8'), /DO_NOT_COPY_THIS/u);
     const stopped = await formal.stop();

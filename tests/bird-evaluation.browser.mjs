@@ -18,7 +18,7 @@ import { localAnswerImage, semanticAnswerImage } from '../packages/semantic-eval
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
-import { birdFixture, fixtureAnswer, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, fixtureAnswer, installFixture, publishFixture, reportFixture } from './support/bird-evaluation-fixture.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
@@ -214,10 +214,10 @@ async function managedBirdHost(t, fixture, questions, options) {
   t.after(() => model.stop());
   const { home, start } = await hostFixture(t, { bird: true });
   await configureBirdModel(home, model);
+  await installFixture(home, fixture);
   const config = join(home, 'semantic-evaluation.json');
   const runRoot = join(home, 'semantic-eval');
   await writeFile(config, JSON.stringify({ version: 1, runRoot, legacyBatches: [],
-    datasets: [{ id: 'dev', label: 'BIRD Dev 合成夹具', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
     models: [{ id: 'synthetic', label: '合成模型', protocol: 'dsh', provider: 'bird-fixture', name: 'synthetic' }],
   }));
   const chatModel = await proposalModel(t, {});
@@ -233,6 +233,7 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
   const data = JSON.parse(await readFile(fixture.dataset, 'utf8')).map((row) =>
     ({ ...row, question: 'Find the values for question ' + row.question_id }));
   await writeFile(fixture.dataset, JSON.stringify(data));
+  await installFixture(home, fixture);
   const outputLimit = 12_345;
   const model = await controlledBirdModel(data, { outputLimit, truncateId: 1 });
   t.after(() => model.stop());
@@ -253,18 +254,18 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
     assert.doesNotMatch(JSON.stringify(initial), new RegExp(key, 'u'));
     const native = initial.models.find(({ label }) => label.includes('synthetic'));
     assert.ok(native, JSON.stringify(initial));
-    const draft = { revision: initial.revision, datasetFile: fixture.dataset, dbRoot: fixture.dbRoot, modelId: native.id };
+    const draft = { revision: initial.revision, modelId: native.id };
     const guest = await browser.newContext();
     try {
       const result = await guest.request.post(settingsUrl(), { data: draft, maxRedirects: 0 });
       assert.ok([302, 401, 403].includes(result.status()));
     } finally { await guest.close(); }
     assert.equal((await post({ ...draft, endpoint: 'https://other.invalid' })).status(), 400);
-    assert.equal((await post({ ...draft, datasetFile: 'relative.json' })).status(), 422);
+    assert.equal((await post({ ...draft, datasetFile: 'relative.json' })).status(), 400);
     await assert.rejects(readFile(registry), { code: 'ENOENT' });
 
-    await settings.getByLabel('题集文件', { exact: true }).fill(fixture.dataset);
-    await settings.getByLabel('候选数据库目录', { exact: true }).fill(fixture.dbRoot);
+    await settings.getByText(/受管 BIRD Dev 已就绪/u).waitFor();
+    assert.equal(await settings.locator('input').count(), 0);
     await settings.getByLabel('评测模型', { exact: true }).selectOption(native.id);
     await settings.getByRole('button', { name: '保存设置' }).click();
     await settings.getByText('2 题 · 11 个候选库', { exact: true }).waitFor();
@@ -276,7 +277,7 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
     assert.equal(await readFile(registry, 'utf8'), saved);
 
     await settings.getByRole('button', { name: '去运行模型' }).click();
-    await view.getByLabel('数据集', { exact: true }).selectOption('bird-dev-web');
+    await view.getByLabel('数据集', { exact: true }).selectOption('dev');
     await view.getByLabel('模型', { exact: true }).selectOption(native.id);
     await view.getByLabel('题号', { exact: true }).fill('37,1');
     await view.getByRole('button', { name: '预检', exact: true }).click();
@@ -311,7 +312,8 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
     const restartedPage = await reopened.newPage();
     view = await openEvaluation(restartedPage, url, false);
     await view.getByRole('button', { name: '评测设置', exact: true }).click();
-    assert.equal(await view.getByLabel('题集文件', { exact: true }).inputValue(), fixture.dataset);
+    await view.getByText(/受管 BIRD Dev 已就绪/u).waitFor();
+    assert.equal(await view.getByLabel('评测模型', { exact: true }).inputValue(), native.id);
     if (image) {
       const { batches: [batch] } = await (await restartedPage.request.get(new URL(api + '?view=batches', url).href)).json();
       assert.equal(batch.controlState, 'frozen');
@@ -1164,6 +1166,7 @@ test('locked DSH continues and pauses managed batches across page and host lifet
     const source = new DatabaseSync(join(fixture.dbRoot, 'db1', 'db1.sqlite'));
     source.exec('DROP TABLE sample');
     source.close();
+    await publishFixture(fixture.dbRoot);
     const updated = await create(false, [1]);
     const newVersion = readPlan(batchPath(updated)).snapshot_id;
     assert.notEqual(newVersion, firstPlan.snapshot_id);
@@ -1497,8 +1500,8 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
   await mkdir(csv);
   await writeFile(join(csv, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,test,,');
   const runRoot = join(home, 'semantic-eval');
+  await installFixture(home, f);
   await writeFile(config, JSON.stringify({ version: 1, runRoot,
-    datasets: [{ id: 'dev', label: '合成题集', datasetFile: f.dataset, dbRoot: f.dbRoot }],
     models: [{ id: 'fixture', label: '合成模型', ...f.model }],
   }));
   const gate = Promise.withResolvers(), release = Promise.withResolvers();
@@ -1790,8 +1793,8 @@ test('locked DSH switches one round or batch report for results and offline regr
   const config = join(home, 'semantic-evaluation.json');
   const runRoot = join(home, 'semantic-eval');
   const pair = { datasetId: 'dev', modelId: 'fixture' };
+  await installFixture(home, fixture);
   await writeFile(config, JSON.stringify({ version: 1, runRoot, legacyBatches: [],
-    datasets: [{ id: pair.datasetId, label: 'BIRD Dev 合成夹具', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
     models: [{ id: pair.modelId, label: '合成模型', ...fixture.model }],
   }));
   const jobs = new EvaluationJobs(config, home, {
@@ -1880,7 +1883,7 @@ test('locked DSH switches one round or batch report for results and offline regr
     await batchRegrade.getByText('已重评 1 / 1 题', { exact: true }).waitFor({ timeout: 35_000 });
     await chooseBatch.selectOption('');
     await roundRegrade.getByText('已重评 1 / 2 题', { exact: true }).waitFor();
-    await roundRegrade.getByText(/BIRD Dev 合成夹具 · 合成模型/u).waitFor();
+    await roundRegrade.getByText(/BIRD Dev · 合成模型/u).waitFor();
     await roundRegrade.getByText(new RegExp('轮次 ' + shortId + ' · 2 题 .*策略 A')).waitFor();
     await roundRegrade.getByText(new RegExp('批次 ' + first.slice(6, 14) + ' · 执行 [a-f0-9]{8} · 重评 ' + regradeId.slice(0, 8))).waitFor();
     assert.equal(await batchRegrade.count(), 0);
@@ -1993,7 +1996,7 @@ test('locked DSH shows setup guidance for missing and empty evaluation registrie
     const view = await openEvaluation(page, await empty.ready, false);
     await view.getByText('暂无评测批次', { exact: true }).waitFor();
     await view.getByRole('button', { name: '运行模型', exact: true }).click();
-    await view.getByText('请在「评测设置」中登记数据集和模型。', { exact: true }).waitFor();
+    await view.getByText('请在「评测设置」中核对受管数据并选择模型。', { exact: true }).waitFor();
   } finally { await browser.close(); }
 });
 
@@ -2005,11 +2008,11 @@ test('locked DSH compares an eight-question round by matched scope and returns t
   const [sample] = JSON.parse(await readFile(f.dataset, 'utf8'));
   await writeFile(f.dataset, JSON.stringify(Array.from({ length: 8 }, (_, i) =>
     ({ ...sample, question_id: i, question: 'Find values for ' + i }))));
+  await installFixture(home, f);
   const csv = join(f.dbRoot, 'db0', 'database_description');
   await mkdir(csv);
   const pair = { datasetId: 'dev', modelId: 'fixture' };
   await writeFile(config, JSON.stringify({ version: 1, runRoot,
-    datasets: [{ id: 'dev', label: '合成题集', datasetFile: f.dataset, dbRoot: f.dbRoot }],
     models: [{ id: 'fixture', label: '合成模型', ...f.model }],
   }));
   const order = [], batches = [], calls = [];
@@ -2062,6 +2065,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
       const batch = { batchId };
       batches.push(batch);
       await writeFile(join(csv, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,sample value,' + batches.length + ',');
+      await publishFixture(f.dbRoot);
       for (const strategy of batches.length === 2 ? ['A'] : ['B', 'A']) {
         const choice = strategy === 'A' ? { strategy } : { strategy, previewId: (await jobs.previewMaterial(batchId, original, strategy)).previewId };
         const ready = await done(await jobs.addExecution(batchId, crypto.randomUUID(), () => ({ original, plan }), choice));
@@ -2611,7 +2615,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await button('#' + order[1]).click();
     await view.getByRole('region', { name: 'B 详情' }).getByText('sample value', { exact: true }).waitFor();
     await page.route('**/' + api + '-settings', route => route.fulfill({ json: { revision: 'test', models: [],
-      modelId: '', datasetFile: '', dbRoot: '', counts: { questions: 8, databases: 11 } } }), { times: 1 });
+      modelId: '', available: { questions: 8, databases: 11 }, counts: { questions: 8, databases: 11 } } }), { times: 1 });
     await button('评测设置').click();
     await button('去运行模型').waitFor();
     const beforeModel = requests.length;
@@ -2912,9 +2916,7 @@ test('locked DSH opens a managed execution, refreshes published scores and prote
   const options = await birdFixture(t, join(home, 'semantic-eval'));
   const config = join(home, 'semantic-evaluation.json');
   const { run: path, batchId, executionId } = await reportFixture(options, config, '验收批次');
-  await writeFile(config, JSON.stringify({ version: 1, datasets: [
-    { id: 'dev', label: 'BIRD Dev', datasetFile: options.dataset, dbRoot: options.dbRoot },
-  ] }));
+  await installFixture(home, options);
   setExecutionState(options.directory, executionId, 'running');
   const planPath = join(path, 'batch.json');
   const snapshot = batchSnapshotDirectory(path, readPlan(path));
@@ -3063,7 +3065,7 @@ test('locked DSH opens a managed execution, refreshes published scores and prote
     await page.getByRole('complementary', { name: '工作台侧栏' }).getByRole('button', { name: '语义工作台', exact: true }).click();
     await nav.getByRole('button', { name: '数据源', exact: true }).click();
     const sqlite = page.getByRole('region', { name: 'SQLite 数据源' });
-    await sqlite.getByLabel('宿主绝对路径').fill(join(options.dbRoot, 'db0', 'db0.sqlite'));
+    await sqlite.getByLabel('BIRD Dev 维护范围').selectOption('db0');
     await sqlite.getByRole('button', { name: '保存数据源' }).click();
     await sqlite.getByLabel('只读 SQL').fill('SELECT value FROM sample');
     await sqlite.getByRole('button', { name: '运行查询' }).press('Enter');

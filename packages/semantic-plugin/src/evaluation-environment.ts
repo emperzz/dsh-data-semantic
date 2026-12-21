@@ -16,6 +16,7 @@ const catalogPaths = ['.auto-review.json', '.proposal-batches', 'changes', 'asse
 // A manually composed DSH profile has no authority to launch a checkout.
 export const runtime = globalThis as typeof globalThis & {
   semanticLauncher?: {
+    datasets: string;
     status(): Promise<{ state: 'stopped' | 'starting' | 'running' | 'stopping'; revision?: string }>;
     enter(): Promise<EvaluationEntry>;
     stop(revision: string): Promise<void>;
@@ -28,28 +29,29 @@ function contains(dir: string, path: string) {
   return !isAbsolute(local) && local !== '..' && !local.startsWith('..' + sep);
 }
 
-export function overlapsWorkspace(home: string, path: string) {
-  const root = join(home, workspace);
-  return contains(root, path) || contains(path, root);
-}
-
-export function assertFormalPath(path: string, children: string[] = []) {
+export function assertFormalPath(path: string, children: string[] = [], datasets = runtime.semanticLauncher?.datasets) {
   // The formal host can use links, but a nested junction must not redirect
   // its profile, sessions or knowledge into a marked evaluation home.
   for (const child of children) {
     const target = join(path, child);
-    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) assertFormalPath(target);
+    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) assertFormalPath(target, [], datasets);
   }
   // Check the existing physical ancestor too, including when creating a new catalog.
-  while (!lstatSync(path, { throwIfNoEntry: false }) && dirname(path) !== path) path = dirname(path);
-  for (let dir = realpathSync.native(path); dir !== dirname(dir); dir = dirname(dir)) {
+  let ancestor = path;
+  while (!lstatSync(ancestor, { throwIfNoEntry: false }) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor);
+  const physical = realpathSync.native(ancestor);
+  const resolved = join(physical, relative(ancestor, path));
+  if (datasets && (contains(datasets, resolved) || contains(resolved, datasets))) {
+    throw new Error('正式工作台不能与受管评测数据目录重叠。');
+  }
+  for (let dir = physical; dir !== dirname(dir); dir = dirname(dir)) {
     if (lstatSync(join(dir, marker), { throwIfNoEntry: false })) throw new Error('正式工作台不能使用评测实例目录。');
   }
 }
 
-export function checkFormalPaths(home: string, catalog: string) {
-  assertFormalPath(home, instancePaths);
-  assertFormalPath(catalog, catalogPaths);
+export function checkFormalPaths(home: string, catalog: string, datasets = runtime.semanticLauncher?.datasets) {
+  assertFormalPath(home, instancePaths, datasets);
+  assertFormalPath(catalog, catalogPaths, datasets);
 }
 
 export function checkLocalPath(path: string) {

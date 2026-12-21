@@ -13,7 +13,7 @@ BIRD Dev 用自然语言问题测试选库和 SQL 执行结果。**模型答题�
 
 按 README [进入 BIRD Dev](../README.md#bird-评测)并[构建答题镜像](../README.md#从工作台运行和重评-bird-批次)。以下操作都在顶部标有「BIRD Dev 评测」的标签页内进行。在该实例的 DSH 中配置可用模型，用实例所有者身份打开「语义工作台 → 评测」。
 
-1. **登记数据**。在「评测设置」填写题集 `dev.json` 和候选库根目录 `dev_databases` 在 DSH 所在机器上的绝对路径。根目录下应能完整发现 11 个 `<db_id>/<db_id>.sqlite`，覆盖题集用到的库。使用稳定快照。选择「评测模型」并「保存设置」，核对题数和库数后点「去运行模型」。
+1. **核对数据并选模型**。在「评测设置」确认 BIRD Dev 已就绪。若尚未就绪，先回正式页[下载数据集](../README.md#下载评测数据集)，完成后点「重新载入设置」。选择「评测模型」并「保存设置」，核对题数和库数后点「去运行模型」。
 2. **冻结题单**。选定数据集和模型，在「新建固定批次」填入题集中的一个 `question_id`（例如 `0`）。点「预检」，确认显示 1 题、11 个候选库，再点「创建批次」。预检有效期为 10 分钟。多题可用逗号或换行分隔，按输入顺序执行。
 3. **准备执行**。看到「题单已冻结」后选择「策略 A · 基础工具」，点「确认创建 A」。等到「待启动」即可结束预演。到这一步为止，宿主已准备题单、判分输入和快照，还没有请求模型答题。
 4. **启动答题**。确认允许调用所选模型后，点「启动模型答题」→「确认启动」。首次答题需要将快照发布到 Docker 本地卷，耗时取决于数据量和磁盘速度。
@@ -30,14 +30,14 @@ BIRD Dev 用自然语言问题测试选库和 SQL 执行结果。**模型答题�
 | C · 原生说明 + 题目提示 | 与 B 同一套系统指令和工具，还会收到题目的 `evidence` | C 相对 B，逐题提示有何影响？ |
 | D · 本地 Semantic 知识 | 原题、基础工具和本地已发布知识的只读查阅工具 | D 相对 A，加入知识和检索指引后，哪些题有改善或退化？ |
 
-1. 保留登记目录下的 `<db_id>/database_description/<table>.csv` 和与批次一致的 SQLite 文件。选回原批次，选择 B 或 C。两种策略都能独立创建。
+1. 选回原批次，选择 B 或 C。两种策略都能独立创建。预检使用受管候选库下的 `<db_id>/database_description/<table>.csv`，会核对 SQLite 与批次快照是否一致。
 2. 检查说明预检中的有效覆盖、导入诊断和运行条件。没有有效说明时无法创建该策略。预检只对所选策略有效。切换策略、预检过期、票据缺少策略或文件变化后，重新预检。确认创建后，还需单独启动执行。
 3. 模型可以调用 `read_database_description`，也可以直接查询。到「同题差异」中核对是否实际查阅、原文、来源和分页。C 的首条用户消息按 Question、Evidence 分段，空白提示只发送原题。
 4. 比较时核对模型、调用限制、镜像和说明版本。新建的 B、C 可能绑定不同版本。要判断提示的作用，选「C 相对 B」，再按有无题目提示分组。
 
 ## 在评测环境维护知识
 
-1. 核对顶部的「BIRD Dev 评测」。先在「评测设置」登记完整题集和 11 库。维护单库时，在「数据源」选择「单个文件」，填写其中一个 `<db_id>/<db_id>.sqlite` 的绝对路径。要允许全部候选库时才选「目录」，填写已登记的候选库根目录。变更来源后新开会话，旧会话和已发布定义可能留有先前授权的内容。答题始终从完整 11 库自主选库。
+1. 核对顶部的「BIRD Dev 评测」。在「数据源 → BIRD Dev 维护范围」选一个候选库，点「保存数据源」。仅在确实需要时授权「全部 11 个候选库」。若刚完成下载，点「重新扫描」。维护无需先保存评测模型，下载和保存模型也不会自动授权访问。变更来源后新开会话，旧会话和已发布定义可能留有先前授权的内容。答题始终从完整 11 库自主选库。
 2. 把筛选过的业务文档放进评测实例的 `deepseek-harness/default-workspace/`，建议使用 Markdown 或文本。题集和候选库目录须与工作区分开。点「新建 Semantic」交办建设、复核或纠错，明确目标和获准资料。可用 Goal 持续推进，由独立只读复核员查证。通过「变更」审批后请助手回查。新环境默认关闭自动审批，只有所有者可显式开启。
 3. 维护与复核只能使用专用工作区、受管知识和授权的 SQLite。其他工作区、附件、外部文件授权、会话引用和派生都不能为模型增加资料。普通编程预设和任意命令工具不开放。所有者可以从结果页查看原生答题回放。
 
@@ -111,15 +111,15 @@ node $cli regrade --from $run --run "$run\regraded"
 
 ## 给已有 SQL 评分
 
-仅需按 README [安装依赖](../README.md#本地开发)，不必启动 Web 或 Docker。以下示例在仓库根目录用 PowerShell 运行。将 `$data` 改为含 `dev.json` 和 `dev_databases` 的目录。为 `$out` 选择一个新的私有目录，示例假设其父目录已存在。
+已有数据时仅需按 README [安装依赖](../README.md#本地开发)，不必启动 Web 或 Docker。以下示例在仓库根目录用 PowerShell 运行，使用[已下载的 BIRD Dev](../README.md#下载评测数据集)。独立 CLI 也可显式指定其他快照。为 `$out` 选择一个新的私有目录，示例假设其父目录已存在。
 
 ```powershell
 $cli = 'packages/semantic-eval/src/cli.ts'
-$data = 'D:\BIRD\dev'
+$data = (Resolve-Path '.semantic-evaluations\datasets\bird-dev').Path
 $out = 'D:\BirdRuns\offline'
 New-Item -ItemType Directory -Path $out
 node $cli prepare --dataset "$data\dev.json" --out "$out\questions.json"
-node $cli databases --db-root "$data\dev_databases"
+node $cli databases --db-root "$data\databases"
 ```
 
 `questions.json` 按原顺序仅导出题干。由评分者按 `dev.json` 关联 `question_id`。在 `$out` 下保存 `predictions.json`，用题号作键，用 `databases` 输出的 `database_id` 选库。下面示例中题 0 提交了 SQL，题 1 弃答。请替换示例库 ID，并确保题号属于当前题集。
@@ -132,7 +132,7 @@ node $cli databases --db-root "$data\dev_databases"
 ```
 
 ```powershell
-node $cli score --dataset "$data\dev.json" --db-root "$data\dev_databases" --predictions "$out\predictions.json" --run "$out\run"
+node $cli score --dataset "$data\dev.json" --db-root "$data\databases" --predictions "$out\predictions.json" --run "$out\run"
 node $cli show --run "$out\run" --question-id 0
 node $cli regrade --from "$out\run" --run "$out\regraded"
 ```
@@ -144,7 +144,7 @@ node $cli regrade --from "$out\run" --run "$out\regraded"
 
 登记文件和运行目录（下称 `runRoot`）固定在 [BIRD Dev 实例](../README.md#bird-评测)内。旧正式实例内的登记、历史报告和快照保留原位，不会自动接入。请勿将旧登记文件或批准策略直接复制到新实例。
 
-**备份时先[停止独立评测宿主](../README.md#bird-评测)，再一起备份登记文件和整个 `runRoot`。** 恢复时使用原来的绝对路径，SQLite 发现 ID 与规范路径绑定。
+**备份时先[停止独立评测宿主](../README.md#bird-评测)，再一起备份登记文件和整个 `runRoot`。** 需要离线复现时也请备份完整的[受管 BIRD Dev 目录](../README.md#下载评测数据集)，包括隐藏清单及原文件时间。恢复时使用原来的绝对路径，SQLite 发现 ID 与规范路径绑定。
 
 | `runRoot` 下的位置 | 恢复时要保留的内容 |
 | --- | --- |

@@ -9,7 +9,7 @@ import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import * as jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { runBatch } from '../packages/semantic-eval/src/batch.ts';
-import { birdFixture, fixtureAnswer, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, fixtureAnswer, installFixture, reportFixture } from './support/bird-evaluation-fixture.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
@@ -21,9 +21,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
       SQL: 'SELECT value AS SECRET_GOLD FROM sample', evidence: 'PRIVATE_EVIDENCE', difficulty: 'simple' }]));
     const workspace = join(home, 'deepseek-harness', 'default-workspace');
     await writeFile(join(workspace, 'manual.md'), 'APPROVED_RULE');
-    await writeFile(join(home, 'semantic-evaluation.json'), JSON.stringify({ version: 1, datasets: [
-      { id: 'dev', label: 'BIRD Dev', datasetFile: f.dataset, dbRoot: f.dbRoot },
-    ] }));
+    await installFixture(home, f);
     const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
     sqlite.configure({ kind: 'file', path: join(f.dbRoot, 'db0', 'db0.sqlite') });
     const { databases: [{ id: database_id }] } = await sqlite.list();

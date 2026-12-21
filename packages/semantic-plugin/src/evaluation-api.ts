@@ -8,6 +8,16 @@ export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts
 export const evaluationPath = 'api/semantic-workbench.evaluation';
 export const environmentPath = 'api/semantic-workbench.environment';
 export const environmentsPath = 'api/semantic-workbench.evaluation-environments';
+export const datasetsPath = 'api/semantic-workbench.evaluation-datasets';
+export type DatasetId = 'bird-dev' | 'kaggledbqa' | 'entsql';
+export type DatasetProgress = {
+  state: 'missing' | 'downloading' | 'checking' | 'extracting' | 'ready' | 'failed';
+  received?: number; file?: string; message?: string;
+};
+export type DatasetStatus = DatasetProgress & {
+  id: DatasetId; label: string; version: string; source: string; license: string;
+  bytes: number; space: number; summary: string;
+};
 export const birdControlPath = '/semantic-bird';
 export const birdNonce = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 export type EvaluationEnvironment = {
@@ -20,8 +30,7 @@ export const observationHeader = 'X-BIRD-Observation';
 export const evaluationSettingsPath = 'api/semantic-workbench.evaluation-settings';
 export type EvaluationSettings = {
   revision: string;
-  datasetFile: string;
-  dbRoot: string;
+  available?: { questions: number; databases: number };
   modelId: string;
   models: { id: string; label: string }[];
   counts?: { questions: number; databases: number };

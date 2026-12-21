@@ -492,7 +492,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
       </div>}
       {optionsError && <p className="sw-error" role="alert">{optionsError}</p>}
       {!options && !optionsError && <p role="status">正在读取评测配置…</p>}
-      {options && (!options.datasets.length || !options.models.length) && <p>请在「评测设置」中登记数据集和模型。</p>}
+      {options && (!options.datasets.length || !options.models.length) && <p>请在「评测设置」中核对受管数据并选择模型。</p>}
       {options && !options.available && <p role="status">评测后台暂不可用。</p>}
       {options && !!options.datasets.length && !!options.models.length && <>
         <div className="sw-eval-options">

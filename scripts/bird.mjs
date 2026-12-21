@@ -152,6 +152,7 @@ async function ensureRunning() {
 }
 
 export const launcher = {
+  datasets: join(parent, 'datasets'),
   async status() {
     if (stopping) return { state: 'stopping' };
     if (startup) return { state: 'starting' };

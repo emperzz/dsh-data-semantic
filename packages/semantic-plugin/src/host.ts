@@ -639,7 +639,7 @@ export function apply(ctx: Context, config: Config): void {
   const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), sqliteWorker, bird ? birdSourceScope(home) : undefined);
   ctx.connection.fetch.register({
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
-    fetch: (request) => sqliteRequest(request, sqlite),
+    fetch: (request) => sqliteRequest(request, sqlite, bird ? home : undefined),
   });
   ctx.provide('semanticInstance', { bird, summary: instanceSummary(store.catalogRoot, store, sqlite) });
   const sqliteDefinitions = sqliteTools(sqlite, { tableFilter: true, workbench: true });
