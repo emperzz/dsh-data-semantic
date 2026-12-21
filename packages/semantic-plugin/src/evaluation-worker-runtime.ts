@@ -33,7 +33,9 @@ export function serveEvaluationWorker({
   };
   let bundle: SchemaBundle | undefined;
   function semantic() {
-    return { catalogRoot: catalogRoot ?? join(home, 'knowledge'), bundle: bundle ??= loadSchemaBundle(schemaDir) };
+    if (!catalogRoot || catalogRoot !== join(realpathSync.native(home), 'knowledge') ||
+        catalogRoot !== realpathSync.native(catalogRoot)) throw new EvaluationError('semantic_source');
+    return { catalogRoot, bundle: bundle ??= loadSchemaBundle(schemaDir) };
   }
   function localImage(strategy: Strategy) {
     return image(usesSemantic(strategy) ? semanticAnswerImage : undefined).catch(() => {

@@ -21,14 +21,15 @@ import addFormats from 'ajv-formats';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
 import { atomic, branded, brand, condition, group, id, seedMetrics } from './support/metric-discovery.mjs';
 import { birdFixture } from './support/bird-evaluation-fixture.mjs';
+import { createBirdHome } from '../scripts/bird.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 import { isAssetEdit } from '../packages/semantic-core/src/changes/asset-update.ts';
 
 test('only the owner can add BIRD settings while preserving an existing registry', async (t) => {
-  const { connection, shared, mount, root } = await setup(t);
+  const { connection, shared, mount, root, home } = await setup(t, true);
   const fixture = await birdFixture(t);
-  const file = join(await realpath(fixture.directory), 'evaluation.json');
-  const registry = { version: 1, runRoot: join(fixture.directory, 'managed'),
+  const file = join(home, 'semantic-evaluation.json');
+  const registry = { version: 1, runRoot: join(home, 'semantic-eval'),
     legacyBatches: [],
     datasets: [{ id: 'bird-dev-web', label: 'Existing', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
     models: [{ id: 'registered', label: 'Registered', ...fixture.model }],
@@ -43,7 +44,7 @@ test('only the owner can add BIRD settings while preserving an existing registry
     }
     llm.registerAdapter([fixture.model.provider], new FixtureAdapter());
   }).await();
-  await mount({ evaluationConfigFile: file }).await();
+  await mount().await();
   const path = 'http://127.0.0.1/api/semantic-workbench.evaluation-settings';
   const request = (body, peer = connection.browserPeer) => shared.fetch(new Request(path, body && {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -59,6 +60,13 @@ test('only the owner can add BIRD settings while preserving an existing registry
   assert.equal((await request(input, guest)).status, 403);
   assert.equal((await request({ ...input, modelId: 'unregistered' })).status, 422);
   assert.equal((await request({ ...input, dbRoot: fixture.directory + '/missing' })).status, 422);
+  const unsafe = join(home, 'deepseek-harness', 'default-workspace', 'dev.json');
+  await writeFile(unsafe, await readFile(fixture.dataset));
+  const overlap = await request({ ...input, datasetFile: unsafe });
+  assert.equal(overlap.status, 422);
+  assert.match((await overlap.json()).message, /工作区/u);
+  assert.equal(await readFile(file, 'utf8'), JSON.stringify(registry));
+  await unlink(unsafe);
   const invalidDb = join(fixture.dbRoot, 'db10', 'db10.sqlite');
   const originalDb = await readFile(invalidDb);
   await writeFile(invalidDb, Buffer.concat([originalDb.subarray(0, 16), Buffer.alloc(112)]));
@@ -195,13 +203,18 @@ test('the owner can preview and settle document maintenance through the DSH conn
   assert.deepEqual(await (await write({ id })).json(), audit);
 });
 
-async function setup(t) {
-  const home = await mkdtemp(join(tmpdir(), 'semantic-plugin-'));
+async function setup(t, bird = false) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'semantic-plugin-')));
+  const home = bird ? createBirdHome(join(base, 'bird-dev')) : base;
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
   const catalogRoot = join(home, 'knowledge');
   const root = new Context();
   t.after(async () => {
     await root.fiber.dispose();
-    await rm(home, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+    await rm(base, { recursive: true, force: true });
   });
   const provider = root.plugin((ctx) => { new HostConnectionService(ctx, [], {}); });
   await provider.await();
@@ -210,8 +223,8 @@ async function setup(t) {
   const connection = root.get('connection');
   const shared = connection.createSharedFetchHandler('/api');
   return {
-    catalogRoot, connection, root, shared, tools: root.get('tools'),
-    mount: (options = {}) => root.plugin(workbench, { catalogRoot, ...options }),
+    catalogRoot, home, connection, root, shared, tools: root.get('tools'),
+    mount: (options = {}) => root.plugin(workbench, { catalogRoot, ...(bird && { environment: 'bird-dev' }), ...options }),
   };
 }
 
@@ -242,7 +255,7 @@ function countChangeScans(t, catalogRoot) {
 }
 
 test('the exact evaluation route requires an owner before reading a registry', async (t) => {
-  const { connection, shared, mount } = await setup(t);
+  const { connection, shared, mount } = await setup(t, true);
   await mount().await();
   const guest = connection.createPeer({ principal: { kind: 'guest' } });
   const endpoint = 'http://127.0.0.1/api/semantic-workbench.evaluation';

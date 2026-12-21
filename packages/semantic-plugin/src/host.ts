@@ -23,7 +23,9 @@ import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discove
 import { proposalBatchTool } from './proposal-batch-tool.ts';
 import { defaultSkillIds, ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
 import { managedSkillsPath } from './skill-api.ts';
-import { evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
+import { environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
+import { assertFormalPath, checkBirdHome } from './evaluation-environment.ts';
+import { birdSourceScope, restrictEvaluationAgents } from './evaluation-access.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
 import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { EvaluationJobs } from './evaluation-jobs.ts';
@@ -47,7 +49,7 @@ export const inject = ['connection', 'tools'];
 
 export interface Config {
   catalogRoot: string;
-  evaluationConfigFile?: string;
+  environment?: 'bird-dev';
 }
 
 const owner = 'dsh-owner';
@@ -550,18 +552,10 @@ async function autoReviewPolicyRequest(request: Request, store: KnowledgeStore):
   }
 }
 
-export function apply(ctx: Context, config: Config): void {
-  if (typeof config?.catalogRoot !== 'string' || !isAbsolute(config.catalogRoot)) {
-    throw new Error('semantic-workbench requires an absolute catalogRoot');
-  }
-  const schemaDir = fileURLToPath(new URL('./schema/', import.meta.url));
-  const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
-  const home = resolveDshHome();
-  const sqliteWorker = new URL('./sqlite-worker.js', import.meta.url);
+function registerEvaluation(ctx: Context, home: string, catalogRoot: string, schemaDir: string, sqliteWorker: URL) {
   const reports = new BatchReportReader(new URL('./evaluation-report-worker.js', import.meta.url));
   configureEvaluationSQLiteWorker(sqliteWorker);
-  // The DSH home may use Windows short-path aliases or may not exist in an embedding.
-  const registry = config.evaluationConfigFile || join(existsSync(home) ? realpathSync.native(home) : home, 'semantic-evaluation.json');
+  const registry = join(home, 'semantic-evaluation.json');
   const dshModels = new DshEvaluationModels(() => ctx.get('llm'), () => ctx.get('settings'), async ({ id, createdAt, events }) => {
     const persistence = ctx.get('sessionPersistence');
     const workspaces = ctx.get('workspaceRegistry');
@@ -576,7 +570,7 @@ export function apply(ctx: Context, config: Config): void {
   let evaluationJobs: EvaluationJobs | undefined;
   let startup: Promise<void> | undefined;
   let stopping = false;
-  let evaluation = new EvaluationReader(config.evaluationConfigFile || undefined, undefined, reports);
+  let evaluation = new EvaluationReader(undefined, undefined, reports);
   const activateEvaluation = async () => {
     if (startup) return startup;
     if (evaluationJobs?.available) return;
@@ -585,7 +579,7 @@ export function apply(ctx: Context, config: Config): void {
       if (stopping) return;
       evaluationJobs = new EvaluationJobs(registry, home, {
         worker: new URL('./evaluation-worker.js', import.meta.url), sqliteWorker, dshModels,
-        catalogRoot: store.catalogRoot, schemaDir,
+        catalogRoot, schemaDir,
       });
       evaluation = new EvaluationReader(registry, evaluationJobs, reports);
       await evaluationJobs.ready;
@@ -607,12 +601,38 @@ export function apply(ctx: Context, config: Config): void {
     path: '/' + evaluationPath, methods: ['GET', 'POST'], requestBody: 'buffered',
     fetch: async (request) => request.method === 'POST' ? evaluation.operate(request) : evaluation.fetch(request),
   });
-  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), sqliteWorker);
+}
+
+export function apply(ctx: Context, config: Config): void {
+  if (typeof config?.catalogRoot !== 'string' || !isAbsolute(config.catalogRoot)) {
+    throw new Error('semantic-workbench requires an absolute catalogRoot');
+  }
+  const bird = config.environment === 'bird-dev';
+  const home = bird ? realpathSync.native(resolveDshHome()) : resolveDshHome();
+  if (bird) {
+    checkBirdHome(home);
+    if (join(home, 'knowledge') !== config.catalogRoot) throw new Error('BIRD Dev 知识目录与实例不匹配。');
+  } else {
+    assertFormalPath(home);
+    assertFormalPath(config.catalogRoot);
+  }
+  const schemaDir = fileURLToPath(new URL('./schema/', import.meta.url));
+  const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
+  const sqliteWorker = new URL('./sqlite-worker.js', import.meta.url);
+  ctx.connection.fetch.register({
+    path: '/' + environmentPath, methods: ['GET'], requestBody: 'buffered',
+    fetch: async () => json({ environment: bird ? 'bird-dev' : 'formal' }),
+  });
+  if (bird) {
+    restrictEvaluationAgents(ctx, home);
+    registerEvaluation(ctx, home, store.catalogRoot, schemaDir, sqliteWorker);
+  }
+  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), sqliteWorker, bird ? birdSourceScope(home) : undefined);
   ctx.connection.fetch.register({
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
     fetch: (request) => sqliteRequest(request, sqlite),
   });
-  ctx.provide('semanticInstance', { summary: instanceSummary(store.catalogRoot, store, sqlite) });
+  ctx.provide('semanticInstance', { bird, summary: instanceSummary(store.catalogRoot, store, sqlite) });
   const sqliteDefinitions = sqliteTools(sqlite, { tableFilter: true, workbench: true });
   for (const tool of sqliteDefinitions) ctx.tools.register(tool);
   const queries: QueryEvidenceHost = {

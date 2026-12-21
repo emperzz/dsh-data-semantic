@@ -127,8 +127,11 @@ export class SQLiteSources {
   private activeReads = 0;
   private readonly configFile: string;
   private readonly worker: URL;
+  private readonly scope?: (source: SQLiteSource) => (file: string) => boolean;
 
-  constructor(configFile: string, worker = new URL('./worker.ts', import.meta.url)) {
+  constructor(configFile: string, worker = new URL('./worker.ts', import.meta.url),
+    scope?: (source: SQLiteSource) => (file: string) => boolean) {
+    this.scope = scope;
     this.configFile = configFile;
     this.worker = worker;
   }
@@ -159,6 +162,7 @@ export class SQLiteSources {
 
   configure(input: unknown): SQLiteSource {
     const requested = checkedSource(input);
+    this.scope?.(requested);
     const path = checkPath(normalize(requested.path), requested.kind, false);
     if (requested.kind === 'file' && !isSQLiteFile(path)) {
       throw new SQLiteSourceError(422, '所选文件没有有效的 SQLite 文件头。');
@@ -199,6 +203,7 @@ export class SQLiteSources {
 
   private async discover(source: SQLiteSource, signal?: AbortSignal): Promise<SQLiteDiscovery> {
     try {
+      const allowed = this.scope?.(source);
       checkPath(source.path, source.kind);
       if (source.kind === 'file') {
         if (!isSQLiteFile(source.path)) throw new Error();
@@ -206,7 +211,7 @@ export class SQLiteSources {
       }
       const { paths, skipped } = await scan(source.path, signal);
       signal?.throwIfAborted();
-      return { source, databases: identify(source, paths),
+      return { source, databases: identify(source, allowed ? paths.filter(path => allowed(join(source.path, path))) : paths),
         ...(skipped && { warning: `有 ${skipped} 个项目无法读取，已跳过。` }) };
     } catch {
       signal?.throwIfAborted();
@@ -218,6 +223,7 @@ export class SQLiteSources {
     const source = this.configuration();
     const invalid = new SQLiteSourceError(404, '数据库不在当前配置的 SQLite 发现范围内。');
     if (!source) throw invalid;
+    const allowed = this.scope?.(source);
     const path = sqliteDiscoveryPath(source, id);
     if (path === undefined) throw invalid;
     const parts = path.split('/');
@@ -230,6 +236,7 @@ export class SQLiteSources {
         return source.path;
       }
       const target = join(source.path, ...parts);
+      if (allowed && !allowed(target)) throw invalid;
       const actual = checkPath(target, 'file');
       if (relative(source.path, actual).split(sep).join('/') !== path || !isSQLiteFile(actual)) throw invalid;
       return actual;

@@ -1,40 +1,42 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { birdEnvironment, createBirdHome } from '../../scripts/bird.mjs';
 
 // Deliver the same event as Ctrl+C through a pipe, including on Windows where
 // ChildProcess.kill('SIGINT') terminates Node without running its handlers.
 const shutdown = "process.stdin.resume(); process.stdin.once('end', () => process.emit('SIGINT'));";
 
-export async function hostFixture(t) {
-  const home = await mkdtemp(join(tmpdir(), 'semantic-workbench-'));
+export async function hostFixture(t, { bird = false } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'semantic-workbench-')));
+  const home = bird ? createBirdHome(join(root, 'bird-dev')) : root;
   const instances = [];
   t.after(async () => {
     await Promise.allSettled(instances.map((instance) => instance.stop()));
-    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   return {
     home,
     start: (port, environment) => {
-      const instance = startHost(home, port, environment);
+      const instance = startHost(home, port, environment, bird);
       instances.push(instance);
       return instance;
     },
   };
 }
 
-export function startHost(home, port = 0, environment = {}) {
-  const env = { ...process.env, SEMANTIC_DSH_HOME: home };
-  for (const name of Object.keys(env)) {
+export function startHost(home, port = 0, environment = {}, bird = false) {
+  const env = bird ? birdEnvironment(home) : { ...process.env, SEMANTIC_DSH_HOME: home };
+  if (!bird) for (const name of Object.keys(env)) {
     if (/^(DEEPSEEK_|OPENAI_|ANTHROPIC_|GEMINI_|DSH_)|_API_KEY$|^SEMANTIC_(CATALOG_ROOT|EVAL_CONFIG)$/iu.test(name)) delete env[name];
   }
   Object.assign(env, environment);
 
   const child = spawn(process.execPath, [
     '--import', `data:text/javascript,${encodeURIComponent(shutdown)}`,
-    'scripts/dev.mjs', '--port', String(port),
-  ], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    bird ? join(import.meta.dirname, '../../scripts/bird-host.mjs') : 'scripts/dev.mjs', '--port', String(port),
+  ], { env, cwd: bird ? home : undefined, stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');

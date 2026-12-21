@@ -11,7 +11,7 @@ const paths = new Map([
   ['office_recalculate', 'input'],
 ]);
 const denied = {
-  reason: 'SEMANTIC_SOURCE_DENIED。来源未获授权或无法安全读取。停止查找该材料，请用户上传可读副本。其他材料请限定在不含链接的工作区子目录。',
+  reason: 'SEMANTIC_SOURCE_DENIED。来源未获授权或无法安全读取。停止查找该材料，请用户在工作区提供获准的可读副本。其他材料请限定在不含链接的工作区子目录。',
   info: { name: 'SemanticSourceError', code: 'SEMANTIC_SOURCE_DENIED' },
 };
 
@@ -200,7 +200,7 @@ export function apply(ctx, { workspaceOnly = false } = {}) {
     }
     // DSH labels a delegated prompt as user input. It must not nominate
     // external files for approval or convey the parent's attachment grants.
-    if (workspaceOnly) return decision;
+    if (workspaceOnly || ctx.root.get('semanticInstance')?.bird) return decision;
     for (const message of messages) {
       if (message.source.kind !== 'user') continue;
       for (const block of message.content) {

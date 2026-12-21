@@ -21,6 +21,7 @@ import type { HostObservable, InjectFace, PropsRenderSlots, PropsRuntime, PropsS
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { readSelection, writeSelection } from '../../semantic-plugin/src/browser-state.ts';
+import { environmentPath } from '../../semantic-plugin/src/evaluation-api.ts';
 import { injectStyle } from '../../semantic-plugin/src/style.ts';
 import { injectWorkbenchStyles, injectWorkbenchTokens } from '../../semantic-plugin/src/workbench-styles.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
@@ -51,6 +52,7 @@ const children = {
 const shellStyleAttribute = 'data-semantic-workbench-shell-style';
 type WidthPreferences = { sidebar?: number; chat?: number };
 type FrameControls = {
+  environment: WorkbenchControls['environment'];
   conversation: HostObservable<boolean>;
   hasConversation: HostObservable<boolean>;
   setConversation: (value: boolean) => void;
@@ -63,13 +65,14 @@ type FrameControls = {
 type FrameProps = PropsRuntime<'root'> & PropsStore<ReturnType<typeof createLayoutStore>> &
   PropsRenderSlots<keyof typeof children> & InjectFace<FrameControls>;
 
-function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversation, hasConversation, setConversation, showWorkbench,
+function WorkbenchFrame({ environment, renderSlot, usePanelInfo, useStore, actions, conversation, hasConversation, setConversation, showWorkbench,
   toggleSidebar, widthPreferences, openBusiness, creation }: FrameProps) {
   const activePanel = usePanelInfo((info) => info.activePanelId);
   const conversationOnly = activePanel === null;
   const workbenchVisible = activePanel === workbenchPanelId;
   const geometry = useStore((state) => state.layoutInfo);
   const creating = useSyncExternalStore(creation.subscribe, creation.getSnapshot);
+  const mode = useSyncExternalStore(environment.subscribe, environment.getSnapshot);
   const chatRequested = useSyncExternalStore(conversation.subscribe, conversation.getSnapshot);
   const chatOpen = conversationOnly || chatRequested;
   const chatAvailable = useSyncExternalStore(hasConversation.subscribe, hasConversation.getSnapshot);
@@ -156,6 +159,9 @@ function WorkbenchFrame({ renderSlot, usePanelInfo, useStore, actions, conversat
         {narrow && <Button ref={navTrigger} type="button" size="sm" variant="outline" aria-expanded={drawerOpen}
           aria-controls="sw-sidebar" onClick={toggleSidebar}>导航</Button>}
         <h1>语义工作台</h1>
+        <span className="sw-environment" data-bird={mode === 'bird-dev' || undefined}>
+          {mode === 'bird-dev' ? 'BIRD Dev 评测' : mode === 'formal' ? '正式环境' : '环境未确认'}
+        </span>
         {workbenchVisible && <Button type="button" size="sm" variant="outline" disabled={creating === 'pending'}
           title="默认使用 Semantic，已在原生选择器暂存的模式优先" onClick={() => openBusiness(true)}>新建 Semantic</Button>}
         {creating === 'failed' && <span className="sw-session-error" role="alert">创建会话失败，请检查工作区后重试。</span>}
@@ -294,6 +300,13 @@ export function apply(ctx: Context): void {
     const unavailable: WorkbenchControls['askAboutObject'] = async () => 'unavailable';
     let askAboutObject = unavailable;
     const creation = createSnapshotStore<'idle' | 'pending' | 'failed'>('idle');
+    const environment = createSnapshotStore<'formal' | 'bird-dev' | 'unknown'>('unknown');
+    void fetch(new URL(environmentPath, document.baseURI), { cache: 'no-store' })
+      .then(async response => {
+        if (!response.ok) return;
+        const { environment: mode } = await response.json();
+        if (mode === 'bird-dev' || mode === 'formal') environment.set(mode);
+      }).catch(() => {});
     const unavailableSession = () => creation.set('failed');
     let openBusiness: FrameControls['openBusiness'] = unavailableSession;
     let openSource: WorkbenchControls['openSourceSession'] = () => false;
@@ -414,6 +427,7 @@ export function apply(ctx: Context): void {
       const unregister = ctx.slots.register({
         name: 'main', key: workbenchPanelId, children: { [replaySlot]: { kind: 'single', scope: 'session' } },
         inject: (): WorkbenchControls => ({
+          environment,
           startProposal: () => openBusiness(true), openConversation: () => openBusiness(false),
           openSourceSession: (id) => openSource(id),
           askAboutObject: (object, origin) => askAboutObject(object, origin),
@@ -434,6 +448,7 @@ export function apply(ctx: Context): void {
       name: 'root', store,
       children: { ...children, rightbar: rightbar as typeof children.rightbar },
       inject: (): FrameControls => ({
+        environment,
         conversation, hasConversation, setConversation, creation, openBusiness: (fresh) => openBusiness(fresh), toggleSidebar: layout.toggleSidebar, widthPreferences,
         showWorkbench: () => layout.selectPanel(workbenchPanelId),
       }),

@@ -6,6 +6,7 @@ import type { DescriptionPreview } from '../../semantic-eval/src/descriptions.ts
 export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts';
 
 export const evaluationPath = 'api/semantic-workbench.evaluation';
+export const environmentPath = 'api/semantic-workbench.environment';
 export const observationHeader = 'X-BIRD-Observation';
 export const evaluationSettingsPath = 'api/semantic-workbench.evaluation-settings';
 export type EvaluationSettings = {

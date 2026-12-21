@@ -28,7 +28,7 @@ type Outcome = { status: 'correct'; ex: 1 } |
   { status: 'prediction_sql_error' | 'reference_sql_error' | 'timeout' | 'resource_limit' | 'infrastructure_error';
     ex: 0 | null; stage: SQLiteComparisonStage; message: string };
 
-function birdId(path: string): string | null {
+export function birdId(path: string): string | null {
   const [directory, filename, ...rest] = path.split('/');
   return !rest.length && directory && filename === `${directory}.sqlite` ? directory : null;
 }

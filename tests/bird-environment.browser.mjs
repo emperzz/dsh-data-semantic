@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright';
+import { KnowledgeStore, SQLiteSources } from 'dsh-semantic-core';
+import { Context } from '@deepseek-ai/cordis';
+import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import * as jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
+import { runBatch } from '../packages/semantic-eval/src/batch.ts';
+import { birdFixture, fixtureAnswer, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { hostFixture } from './support/dev-host.mjs';
+import { proposalModel } from './support/proposal-model.mjs';
+
+test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlement without leaking private files',
+  { timeout: 180_000 }, async t => {
+    const { home, start } = await hostFixture(t, { bird: true });
+    const f = await birdFixture(t);
+    await writeFile(f.dataset, JSON.stringify([{ question_id: 37, db_id: 'db0', question: 'PRIVATE_QUESTION',
+      SQL: 'SELECT value AS SECRET_GOLD FROM sample', evidence: 'PRIVATE_EVIDENCE', difficulty: 'simple' }]));
+    const workspace = join(home, 'deepseek-harness', 'default-workspace');
+    await writeFile(join(workspace, 'manual.md'), 'APPROVED_RULE');
+    await writeFile(join(home, 'semantic-evaluation.json'), JSON.stringify({ version: 1, datasets: [
+      { id: 'dev', label: 'BIRD Dev', datasetFile: f.dataset, dbRoot: f.dbRoot },
+    ] }));
+    const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
+    sqlite.configure({ kind: 'file', path: join(f.dbRoot, 'db0', 'db0.sqlite') });
+    const { databases: [{ id: database_id }] } = await sqlite.list();
+    const store = new KnowledgeStore(join(home, 'knowledge'));
+    const secret = join(home, 'for-owner.txt');
+    await writeFile(secret, 'OPERATOR_ONLY');
+    const requests = [], children = [];
+    let goal, change, step = 0;
+    const model = await proposalModel(t, (blocks, body) => {
+      const call = (key, tool, args) => ({ key, tool, args });
+      const last = blocks.find(block => block.type === 'tool_result');
+      if (JSON.stringify(body.system).includes('独立的语义知识复核员')) {
+        children.push(body);
+        if (children.length === 1) return call('outside', 'read', { file_path: secret });
+        if (children.length === 2) return call('local', 'read', { file_path: 'manual.md' });
+        if (children.length === 3) return call('query', 'query_sqlite', { database_id, sql: 'SELECT value FROM sample' });
+        return { answer: 'CHECKED_BY_REVIEWER' };
+      }
+      switch (++step) {
+        case 1: return call('private', 'read', { file_path: f.dataset });
+        case 2: return call('report', 'read', { file_path: secret });
+        case 3: return call('goal', 'create_goal', { objective: '核对单库字段', max_goal_rounds: 2 });
+        case 4:
+          goal = JSON.parse(last.content[0].text).goal;
+          return call('build', 'skill', { name: 'semantic-build' });
+        case 5: return call('dbs', 'list_sqlite_databases', {});
+        case 6: return call('doc', 'read', { file_path: 'manual.md' });
+        case 7: return call('propose', 'submit_field_proposal', { operation: 'create',
+          field: { name: 'sample_value', semantic_type: 'identifier' }, rationale: 'APPROVED_RULE',
+          evidence: [{ source: 'user', detail: '本次委托核实字段标识' }] });
+        case 8: return call('review', 'review_semantic_build', { scope: '复核字段', sources: database_id + ', manual.md' });
+        case 9: return call('finish', 'update_goal', { goal_id: goal.id, revision: goal.revision, action: 'complete' });
+        case 10: return { answer: 'WAITING_FOR_OWNER' };
+        case 11: return call('verify', 'get_knowledge_change', { id: change.id });
+        default: return { answer: 'PUBLICATION_CHECKED' };
+      }
+    }, undefined, undefined, body => requests.push(body));
+    const instance = start(0, { DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'fixture' });
+    const url = await instance.ready;
+    const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(25_000);
+    const button = name => page.getByRole('button', { name, exact: true }).last();
+    await page.goto(url.href);
+    await button('Continue').click();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
+    await button('新建 Semantic').click();
+    await button('Semantic').waitFor();
+    const session = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current')).sessionId);
+    const parent = await session();
+    const input = page.locator('[data-composer-input][contenteditable="true"]').first();
+    await input.fill('核实 db0 字段标识。外部路径「' + f.dataset + '」「' + secret + '」');
+    await input.press('Enter');
+    await page.getByText('WAITING_FOR_OWNER', { exact: true }).waitFor({ timeout: 50_000 }).catch(cause => {
+      throw new Error(JSON.stringify({ errors: model.errors, turns: model.turns, results: model.results.slice(-1) }).slice(0, 1150), { cause });
+    });
+    const result = key => JSON.stringify(model.results.find(block => block.tool_use_id === 'semantic-' + key));
+    for (const key of ['private', 'report', 'outside']) assert.match(result(key), /SEMANTIC_SOURCE_DENIED/u);
+    for (const key of ['doc', 'local']) assert.match(result(key), /APPROVED_RULE/u);
+    assert.match(result('dbs'), /db0.sqlite/u);
+    assert.doesNotMatch(result('dbs'), /db1.sqlite/u);
+    assert.match(result('query'), /query_ref/u);
+    assert.match(result('review'), /CHECKED_BY_REVIEWER/u);
+    assert.equal(children.length, 4);
+    assert.ok(children.every(body => body.tools.every(tool => !/submit|withdraw|goal|review_semantic/u.test(tool.name))));
+    assert.ok(requests.every(body => body.tools.every(tool => !/bash|terminal|web_|office_|session|spawn|run_code/u.test(tool.name))));
+    assert.equal(store.getAutoReviewPolicy().enabled, false);
+    [change] = store.listWorkbenchChanges();
+    assert.equal(change.status, 'pending');
+    const response = await page.request.post(new URL('/api/semantic-workbench.field-proposals', url).href,
+      { data: { id: change.id, decision: 'approve' } });
+    assert.equal(response.status(), 200);
+    assert.equal(store.get('field', change.document.id).name, 'sample_value');
+    await button('收起会话').click();
+    await page.locator('.sw-native-sidebar').getByRole('button', { name: '语义工作台', exact: true }).click();
+    await button('展开会话').click();
+    assert.equal(await session(), parent);
+    await input.fill('回查发布');
+    await input.press('Enter');
+    await page.getByText('PUBLICATION_CHECKED', { exact: true }).waitFor();
+    assert.match(result('verify'), /applied/u);
+    for (const request of requests) {
+      assert.equal(/OPERATOR_ONLY|PRIVATE_EVIDENCE|PRIVATE_QUESTION|SECRET_GOLD/u.test(JSON.stringify(request)), false);
+    }
+    assert.deepEqual(model.errors, []);
+  });
+
+test('the owner can replay an archived attempt but DSH cannot reuse it for maintenance', { timeout: 180_000 }, async t => {
+  const { home, start } = await hostFixture(t, { bird: true });
+  const root = join(home, 'semantic-eval');
+  const f = await birdFixture(t, root);
+  const { run, batchId } = await reportFixture(f, join(home, 'semantic-evaluation.json'));
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
+  await ctx.plugin(jsonl, { root: join(home, 'sessions') }).await();
+  const id = 'session-' + crypto.randomUUID();
+  const handle = await ctx.sessionPersistence.create({ id, version: SESSION_FORMAT_VERSION, isSeeded: false,
+    cwd: join(home, 'semantic-eval-replay'), createdAt: Date.now() });
+  const session = Session.create(id);
+  const message = createUserMessage({ content: [{ type: 'text', text: 'REPLAY_PRIVATE_QUESTION' }], source: { kind: 'user' } });
+  await handle.append([
+    session.append('turn/start', { turn: 1 }),
+    session.append('step/start', { turn: 1, step: 1 }),
+    session.append('user/message', message, { surfaceOp: 'append' }),
+    session.append('step/end', { turn: 1, step: 1 }),
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ]);
+  await handle.close();
+  await runBatch(run, async input => {
+    const answer = fixtureAnswer(input);
+    Object.assign(answer.evidence, { session_id: id, dsh_session_archived: true });
+    return answer;
+  }, { limit: 1 });
+  const requests = [];
+  const model = await proposalModel(t, {}, undefined, undefined, body => requests.push(body));
+  const instance = start(0, { DEEPSEEK_API_KEY: 'fixture', DEEPSEEK_BASE_URL: model.baseURL });
+  const url = await instance.ready;
+  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(20_000);
+  await page.request.get(url.href);
+  const rpc = async (method, request) => {
+    const response = await page.request.post(new URL('/api/' + method, url).href, { data: {
+      type: 'client-request', rpcId: crypto.randomUUID(), method, payload: { args: { request } },
+    } });
+    assert.ok(response.ok(), String(response.status()));
+    return (await response.json()).result;
+  };
+  const archived = await rpc('workspace/archiveSession', { sessionId: id });
+  assert.ok(archived.ok, JSON.stringify(archived));
+  await page.goto(url.origin);
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '评测', exact: true }).click();
+  const view = page.getByRole('region', { name: 'BIRD 评测' });
+  await view.getByLabel('评测批次', { exact: true }).selectOption(batchId);
+  await view.getByRole('button', { name: '查看 A 逐题结果' }).click();
+  await view.getByRole('button', { name: '#37', exact: true }).click();
+  await view.getByRole('button', { name: '打开原生会话', exact: true }).click();
+  const replay = page.getByRole('dialog', { name: 'DSH 答题会话' });
+  await replay.getByText('REPLAY_PRIVATE_QUESTION', { exact: true }).waitFor();
+  assert.equal(await replay.locator('[data-composer-input]:visible').count(), 0);
+  const cwd = join(home, 'deepseek-harness', 'default-workspace');
+  const created = await rpc('session/create', { cwd });
+  assert.equal(created.value?.agentPreset, 'semantic', JSON.stringify(created));
+  const sessionId = created.value.sessionId;
+  for (const attempt of [
+    rpc('session/create', { cwd: f.dbRoot, agentPreset: 'semantic' }),
+    rpc('session/create', { cwd, agentPreset: 'standard' }),
+    rpc('session/fork', { sessionId: id }),
+  ]) {
+    const result = await attempt;
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.doesNotMatch(result.error.code, /bad-request|invocation-unavailable/u);
+  }
+  const reference = '@[replay](dsh-session:' + Buffer.from(JSON.stringify(id)).toString('base64url') + ')';
+  for (const block of [
+    { type: 'text', text: reference },
+    { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' },
+  ]) {
+    const result = await rpc('session/prompt', { sessionId, requestId: crypto.randomUUID(), mode: 'queue', content: [block] });
+    assert.ok(result.ok, JSON.stringify(result));
+    const reader = await ctx.sessionPersistence.open(sessionId, 'read');
+    try {
+      await t.waitFor(async () => {
+        const events = (await reader.read()).events;
+        assert.equal(events.filter(e => e.type === 'turn/end' && e.data.reason.kind === 'blocked').length, block.type === 'text' ? 1 : 2);
+      }, { timeout: 8000 });
+    } finally { await reader.close(); }
+  }
+  assert.equal(requests.length, 0);
+});

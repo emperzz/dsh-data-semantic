@@ -60,6 +60,8 @@
 
 ## BIRD 评测
 
+默认环境的创建、进程和停止入口见 [bird.mjs](../scripts/bird.mjs) 和 [bird-host.mjs](../scripts/bird-host.mjs)。装配见 [BIRD 预设](../scripts/bird.patch.yml)，身份与来源检查见 [环境路径](../packages/semantic-plugin/src/evaluation-environment.ts) 和 [Agent 权限](../packages/semantic-plugin/src/evaluation-access.ts)。对应[实例测试](../tests/bird-environment.test.mjs)和[锁版 DSH 浏览器验收](../tests/bird-environment.browser.mjs)。
+
 复现页面操作看[评测指南](bird-evaluation.md)。先区分问题出现在[工作台调度与展示](../openspec/specs/bird-web-evaluation/spec.md)，还是[数据、答题和判分](../openspec/specs/bird-offline-evaluation/spec.md)。工作台界面入口为 [evaluation.tsx](../packages/semantic-fullpage/src/evaluation.tsx)，跨层类型在 [evaluation-api.ts](../packages/semantic-plugin/src/evaluation-api.ts)。从 `results` 选择来源后，单批和整轮分别读取 `overview`、`round-overview`，在 [evaluation-strategies.ts](../packages/semantic-fullpage/src/evaluation-strategies.ts) 汇总并对照。单执行报告、逐题证据和独立重评分别查 `report`、`question`、`result-regrade`。
 
 | 问题 | 实现入口 | 相邻测试 |

@@ -3,6 +3,7 @@ import { access, link, mkdir, readFile, realpath, symlink, unlink, writeFile } f
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { assertFormalPath, checkBirdHome } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const host = '127.0.0.1';
@@ -24,7 +25,7 @@ async function initializeManifest(path, contents) {
   }
 }
 
-async function prepareProfile(home) {
+async function prepareProfile(home, evaluation) {
   const dir = join(home, 'profiles', profile);
   const bundleDir = await realpath(join(root, 'node_modules', plugin));
   const bundleLink = join(dir, 'node_modules', plugin);
@@ -47,14 +48,15 @@ async function prepareProfile(home) {
     dsh: { profile: { bundles } },
   });
   const configured = JSON.parse(await readFile(manifest, 'utf8')).dsh?.profile?.bundles;
-  if (!Array.isArray(configured) || bundles.some((bundle) => !configured.includes(bundle))) {
+  if (!Array.isArray(configured) || bundles.some((bundle) => !configured.includes(bundle)) ||
+      (evaluation && JSON.stringify(configured) !== JSON.stringify(bundles))) {
     throw new Error(`Required bundles are missing from ${manifest}`);
   }
 }
 
-try {
+export async function runWorkbench(evaluation = false) {
   const { values } = parseArgs({ options: {
-    port: { type: 'string', default: '3080' },
+    port: { type: 'string', default: evaluation ? '0' : '3080' },
     'dump-config': { type: 'boolean' },
     version: { type: 'boolean' },
   } });
@@ -63,11 +65,17 @@ try {
     throw new Error('--port must be an integer from 0 to 65535');
   }
 
-  const home = resolve(root, process.env.SEMANTIC_DSH_HOME || '.dsh');
+  const home = evaluation ? process.cwd() : resolve(root, process.env.SEMANTIC_DSH_HOME || '.dsh');
+  const catalog = evaluation ? join(home, 'knowledge') : resolve(root, process.env.SEMANTIC_CATALOG_ROOT || join(home, 'knowledge'));
+  if (evaluation) checkBirdHome(home);
+  else {
+    assertFormalPath(home);
+    assertFormalPath(catalog);
+  }
   process.env.DSH_HOME = home;
-  process.env.SEMANTIC_CATALOG_ROOT = resolve(root, process.env.SEMANTIC_CATALOG_ROOT || join(home, 'knowledge'));
+  process.env.SEMANTIC_CATALOG_ROOT = catalog;
   process.env.DSH_TELEMETRY_DISABLED = '1';
-  process.chdir(root);
+  process.chdir(evaluation ? home : root);
 
   let args = ['--version'];
   if (!values.version) {
@@ -81,8 +89,8 @@ try {
         }
       }
     }
-    await prepareProfile(home);
-    args = ['--profile', profile, '--patch', join(root, 'scripts', 'dev.patch.yml')];
+    await prepareProfile(home, evaluation);
+    args = ['--profile', profile, '--patch', join(root, 'scripts', evaluation ? 'bird.patch.yml' : 'dev.patch.yml')];
     if (values['dump-config']) {
       args.push('--dump-config');
     } else {
@@ -94,7 +102,9 @@ try {
   process.argv = [process.execPath, cli, ...args];
   const { runCli } = await import(pathToFileURL(cli).href);
   await runCli();
-} catch (error) {
+}
+
+if (import.meta.main) runWorkbench().catch((error) => {
   console.error(`[semantic-workbench] ${error.message}`);
   process.exitCode = 1;
-}
+});

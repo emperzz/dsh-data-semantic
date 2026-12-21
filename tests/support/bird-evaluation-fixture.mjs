@@ -21,6 +21,7 @@ export async function createTestExecution(f) {
 
 // Seed a current-format managed pair for read-only host tests without invoking a model.
 export async function reportFixture(f, config, label = '合成题集') {
+  await mkdir(f.directory, { recursive: true });
   const run = join(f.directory, 'batches', 'exec-' + randomUUID());
   const control = new EvaluationControl(f.directory);
   let pair;
@@ -38,10 +39,11 @@ export async function reportFixture(f, config, label = '合成题集') {
   return pair;
 }
 
-export async function birdFixture(t) {
-  const directory = await mkdtemp(join(await realpath(tmpdir()), 'bird-web-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const dbRoot = join(directory, 'source');
+export async function birdFixture(t, runRoot) {
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'bird-web-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const directory = runRoot ?? base;
+  const dbRoot = join(base, 'source');
   for (let index = 0; index < 11; index++) {
     const db = 'db' + index;
     await mkdir(join(dbRoot, db), { recursive: true });
@@ -50,12 +52,12 @@ export async function birdFixture(t) {
     sqlite.close();
   }
   const ids = [37, 1];
-  const dataset = join(directory, 'dev.json');
+  const dataset = join(base, 'dev.json');
   await writeFile(dataset, JSON.stringify(ids.map((question_id) => ({
     question_id, db_id: 'db0', question: 'Compare <script>fixture</script> for ' + question_id,
     SQL: 'SELECT value FROM sample', evidence: 'private evidence', difficulty: question_id === 37 ? 'simple' : 'moderate',
   }))));
-  await mkdir(join(directory, 'batches'));
+  await mkdir(join(directory, 'batches'), { recursive: true });
   return { directory, dbRoot, dataset, ids, sharedRunRoot: directory, run: join(directory, 'batches', 'batch-' + randomUUID()),
     model: { protocol: 'dsh', provider: 'fixture-provider', name: 'fixture' },
     image: { tag: 'fixture-image', id: 'sha256:' + 'a'.repeat(64) } };

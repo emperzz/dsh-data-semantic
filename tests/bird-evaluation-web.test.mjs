@@ -15,9 +15,11 @@ async function registered(t) {
   let jobs;
   t.after(() => jobs?.close());
   const options = await birdFixture(t);
-  const config = join(options.directory, 'register.json');
+  const home = options.directory;
+  options.sharedRunRoot = options.directory = join(home, 'semantic-eval');
+  const config = join(home, 'register.json');
   const { batchId, executionId, run } = await reportFixture(options, config);
-  jobs = new EvaluationJobs(config, options.directory);
+  jobs = new EvaluationJobs(config, home);
   await jobs.ready;
   const reader = new EvaluationReader(config, jobs);
   const scope = 'batchId=' + batchId + '&executionId=' + executionId;

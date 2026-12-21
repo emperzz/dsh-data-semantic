@@ -8,6 +8,7 @@ import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts'
 import { birdDatabases } from '../../semantic-eval/src/snapshot.ts';
 import type { EvaluationSettings } from './evaluation-api.ts';
 import { evaluationLocalPath, parseManagedEvaluationConfig, readEvaluationConfig } from './evaluation-config.ts';
+import { overlapsWorkspace } from './evaluation-environment.ts';
 import type { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { checkEvaluationStore, EvaluationError, openEvaluationRoot } from './evaluation-control.ts';
 
@@ -87,6 +88,9 @@ export class BirdEvaluationSettings {
         finally { database.close(); }
       }
     } catch { throw new SettingsError(422, '候选数据库目录必须包含可读取的 11 个 BIRD Dev 库，并覆盖题集中的目标库。'); }
+    if (overlapsWorkspace(this.home, datasetFile) || overlapsWorkspace(this.home, discovery.db_root)) {
+      throw new SettingsError(422, '请将题集和候选库放在维护工作区之外，工作区仅放获准业务文档。');
+    }
     expectRevision(this.registry().revision, draft.revision);
     try { openEvaluationRoot(config.runRoot); }
     catch { throw new SettingsError(503, '评测运行目录不可用，请检查宿主路径和写入权限后重试。'); }

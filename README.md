@@ -57,13 +57,13 @@ npm run dev
 | DSH 配置、会话和工作区 | `.dsh/` | 启动前设置 `SEMANTIC_DSH_HOME` |
 | 知识文档与变更记录 | `<home>/knowledge/` | `SEMANTIC_CATALOG_ROOT` |
 | 工作台技能和 SQLite 数据源配置 | `<home>/semantic-skills/`、`<home>/semantic-sqlite-source.json` | 跟随实例目录 |
-| BIRD 登记文件、运行目录 | `<home>/semantic-evaluation.json`、`<home>/semantic-eval/` | `SEMANTIC_EVAL_CONFIG` 指定登记文件的绝对路径，[运行目录单独配置](docs/bird-evaluation.md#运行目录与备份) |
 
-**试用或验收时**，在新 PowerShell 终端执行以下命令。前两行清除当前终端继承的路径设置，确保新实例使用自己的知识目录和评测配置。
+正式工作台忽略旧评测登记文件和 `SEMANTIC_EVAL_CONFIG`，不激活 BIRD 后台。评测请[单独启动 BIRD Dev](#bird-评测)。
+
+**试用或验收正式工作台时**，在新 PowerShell 终端执行以下命令，确保新实例使用自己的知识目录。
 
 ```powershell
 $env:SEMANTIC_CATALOG_ROOT = $null
-$env:SEMANTIC_EVAL_CONFIG = $null
 $env:SEMANTIC_DSH_HOME = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
 npm run dev -- --port 0
 ```
@@ -148,6 +148,19 @@ npm run test:browser
 
 ## BIRD 评测
 
+完成[安装与构建](#本地开发)后，在仓库根目录启动独立工作台。先准备好本机的 BIRD Dev 题集和 11 个数据库。
+
+```sh
+npm run bird -- create
+npm run bird -- start
+```
+
+首次启动也可只运行 `npm run bird`，会自动创建环境并选择空闲端口。需要指定端口时运行 `npm run bird -- start --port 3090`。打开终端输出的完整 `dsh web:` 地址，核对顶部的「BIRD Dev 评测」，在这个实例内单独配置模型并[登记题集和候选库](docs/bird-evaluation.md#先跑一道题)。启动本身不发起新答题。
+
+按 Ctrl+C 或在另一终端运行 `npm run bird -- stop`。再次运行 `npm run bird` 即可重开同一环境。不要在已有进程运行时更换目录或手工覆盖配置。停止宿主前先暂停正在答题的作业。
+
+每个检出目录的 BIRD Dev 默认环境固定在 `.semantic-evaluations/bird-dev/`。上表中的实例内容全部独立存放于此，登记文件为 `semantic-evaluation.json`，运行目录为 `semantic-eval/`。启动器不沿用正式路径覆盖、模型密钥、会话或自动审批。详见[维护与资料边界](docs/bird-evaluation.md#在评测环境维护知识)和[运行目录与备份](docs/bird-evaluation.md#运行目录与备份)。
+
 <a name="用受限-dsh-headless-答一道题"></a>
 
 ### 从工作台运行和重评 BIRD 批次
@@ -201,4 +214,4 @@ npm run dev -- --dump-config
 npx --no-install dsh --profile semantic-workbench-fullpage --patch ./scripts/dev.patch.yml
 ```
 
-手工装配同版本 DSH 时，在 profile 的 `dsh.profile.bundles` 中依次列出 `@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app` 和 `dsh-semantic-fullpage`。将 `semantic-workbench` 的 `config.catalogRoot` 设为绝对路径，评测登记文件可通过 `config.evaluationConfigFile` 指定。若已将配置写入 profile 的 `cordis.patch.yml`，可直接运行 `dsh --profile semantic-workbench-fullpage`。
+手工装配同版本 DSH 时，在 profile 的 `dsh.profile.bundles` 中依次列出 `@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app` 和 `dsh-semantic-fullpage`。将 `semantic-workbench` 的 `config.catalogRoot` 设为绝对路径。若已将配置写入 profile 的 `cordis.patch.yml`，可直接运行 `dsh --profile semantic-workbench-fullpage`。这个入口仅用于正式工作台。

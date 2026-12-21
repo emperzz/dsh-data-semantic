@@ -10,6 +10,7 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "dev": "node scripts/dev.mjs",
+    "bird": "node scripts/bird.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/run-tests.mjs fast",
     "test:fast": "node scripts/run-tests.mjs fast",

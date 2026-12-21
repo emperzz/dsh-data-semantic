@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { batchSnapshotDirectory, readBatch, readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
+import { batchSnapshotDirectory, planDigest, readBatch, readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../packages/semantic-eval/src/container.ts';
 import { isMainThread } from 'node:worker_threads';
 import { managedEvaluationConfig } from '../packages/semantic-plugin/src/evaluation-config.ts';
@@ -22,7 +22,7 @@ import { KnowledgeStore } from 'dsh-semantic-core';
 import { seedDocument } from './support/seed-document.mjs';
 import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
 
-async function fixture(t, synthetic = false, prepareModel = model => model) {
+async function fixture(t, synthetic = false, prepareModel = model => model, observeAnswer) {
   let jobs;
   t.after(() => jobs?.close());
   const source = await birdFixture(t);
@@ -30,7 +30,7 @@ async function fixture(t, synthetic = false, prepareModel = model => model) {
   dataset[1].db_id = 'db1';
   await writeFile(source.dataset, JSON.stringify(dataset));
   const file = join(source.directory, 'config.json');
-  const runRoot = join(source.directory, 'managed');
+  const runRoot = join(source.directory, 'semantic-eval');
   const config = { version: 1, runRoot, legacyBatches: [],
     datasets: [{ id: 'dev', label: 'BIRD Dev', datasetFile: source.dataset, dbRoot: source.dbRoot }],
     models: [{ ...source.model, id: 'fixture', label: 'Fixture' }] };
@@ -42,7 +42,9 @@ async function fixture(t, synthetic = false, prepareModel = model => model) {
       if (await exists('model-unavailable')) throw new Error('Synthetic model unavailable');
       return { model: prepareModel(model) };
     },
-    async answer({ paths, question }, _model, _identity, signal) {
+    async answer(input, _model, _identity, signal) {
+      const { paths, question } = input;
+      observeAnswer?.(input);
       assert.equal(isMainThread, true);
       if (await exists('model-unavailable')) assert.fail('An offline operation requested the model');
       const id = Number(question.match(/\d+$/u)[0]);
@@ -67,10 +69,10 @@ async function fixture(t, synthetic = false, prepareModel = model => model) {
       } };
     },
   };
-  const restart = async () => {
+  const restart = async (catalogRoot = join(source.directory, 'knowledge')) => {
     await jobs?.close();
     jobs = new EvaluationJobs(file, source.directory, {
-      dshModels,
+      dshModels, catalogRoot,
       ...(synthetic && { worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url) }),
     });
     await jobs.ready;
@@ -418,6 +420,49 @@ test('P0 a warm catalog rechecks plan availability without losing an earlier com
   await rename(latest.path + '.held', latest.path);
   assert.equal((await catalog()).find(row => !row.unavailable).resultId, latest.id);
   assert.equal((await read()).summary.graded, 2);
+});
+
+test('empty knowledge runs A/B/C over eleven candidates and the same batch later accepts only published D', async t => {
+  const inputs = [];
+  const f = await fixture(t, true, undefined, input => inputs.push(input));
+  const store = new KnowledgeStore(join(f.directory, 'knowledge'));
+  const { id: batchId } = await frozen(f, [37]);
+  const original = f.jobs.batchPath(batchId);
+  const before = planDigest(readPlan(original));
+  await runStrategy(f.jobs, batchId);
+  await runStrategy(f.jobs, batchId, await nativeTicket(f, batchId));
+  const c = await f.jobs.previewMaterial(batchId, original, 'C');
+  await runStrategy(f.jobs, batchId, { strategy: 'C', previewId: c.previewId });
+  assert.equal((await f.jobs.previewMaterial(batchId, original, 'D')).usable, false);
+  seedDocument(store.catalogRoot, 'field', { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' });
+  const d = await f.jobs.previewMaterial(batchId, original, 'D');
+  await runStrategy(f.jobs, batchId, { strategy: 'D', previewId: d.previewId });
+  assert.equal(planDigest(readPlan(original)), before);
+  assert.deepEqual(inputs.map(({ paths, descriptions, questionEvidence, semantic }) =>
+    [paths.length, !!descriptions, questionEvidence, !!semantic]), [
+    [11, false, undefined, false], [11, true, undefined, false],
+    [11, true, 'private evidence', false], [11, false, undefined, true],
+  ]);
+  const summary = await executionApi(f).get({ view: 'overview', batchId });
+  assert.equal(batchStrategies(summary, 'current', { left: 'A', right: 'D' }).comparison.counts.both, 1);
+});
+
+test('a missing or foreign D binding cannot use a populated catalog in batch or round previews', async t => {
+  const f = await fixture(t, true);
+  const { id: batchId } = await frozen(f);
+  await nativeTicket(f, batchId);
+  const other = join(f.directory, 'other');
+  for (const root of [join(f.directory, 'knowledge'), other]) {
+    new KnowledgeStore(root);
+    seedDocument(root, 'field', { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' });
+  }
+  for (const binding of [null, other]) {
+    const jobs = await f.restart(binding);
+    await assert.rejects(jobs.previewMaterial(batchId, jobs.batchPath(batchId), 'D'), { code: 'semantic_source' });
+    const preview = await jobs.previewPlan({ roundId: batchId, strategies: ['A', 'B', 'C', 'D'] });
+    assert.deepEqual(preview.rows.map(row => row.action), ['create', 'create', 'create', 'blocked']);
+    assert.ok(!preview.materials.some(item => item.counts));
+  }
 });
 
 test('D preflight binds the instance catalog, rejects stale or crossed tickets and restarts with the frozen knowledge', async t => {
@@ -1519,8 +1564,10 @@ test('a missing execution plan_digest rejects a populated store before enabling 
 
 test('unsupported evaluation stores are refused before recovery or WAL changes', async t => {
   const { evaluationSchema } = await import('../packages/semantic-plugin/src/evaluation-schema.ts');
-  const { directory } = await birdFixture(t);
-  const file = join(directory, 'config.json');
+  const { directory: home } = await birdFixture(t);
+  const directory = join(home, 'semantic-eval');
+  await mkdir(join(directory, 'batches'), { recursive: true });
+  const file = join(home, 'config.json');
   const db = join(directory, 'control.sqlite');
   await writeFile(file, JSON.stringify({ version: 1, runRoot: directory }));
   for (const schema of [
@@ -1537,7 +1584,7 @@ test('unsupported evaluation stores are refused before recovery or WAL changes',
     old.close();
     const before = await readFile(db);
     const files = await readdir(directory);
-    const jobs = new EvaluationJobs(file, directory);
+    const jobs = new EvaluationJobs(file, home);
     await assert.rejects(jobs.ready, { code: 'unsupported_store' });
     const res = new EvaluationReader(file, jobs).fetch(new Request('http://localhost/?view=batches'));
     assert.equal(res.status, 422);
