@@ -87,7 +87,10 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   assert.ok(children.length, JSON.stringify(model.results).slice(-1000));
   assert.doesNotMatch(JSON.stringify(children), /BUILD_PRIVATE_REASONING|建设阶段结束|先确定交付范围|OUTSIDE_CONTENT|你是 Semantic|当前语义实例/u);
   const first = children[0];
-  assert.match(JSON.stringify(first.messages), /已发布订单字段.*什么证据能推翻这条结论/u);
+  assert.match(JSON.stringify(first.system), /原有正确用法是否受损.*关联的未改定义/u);
+  const handoff = JSON.stringify(first.messages);
+  assert.match(handoff, /已发布订单字段.*什么证据能推翻这条结论.*对照原问题与原有正确用法/u);
+  assert.equal(handoff.match(/## 核对剩余范围和结果/gu)?.length, 1);
   assert.deepEqual(first.tools.map(tool => tool.name).sort(), [
     'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema', 'glob', 'grep',
     'list_knowledge_history', 'list_pending_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite',
@@ -178,7 +181,8 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const identity = JSON.stringify(first.system);
   for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答和只读任务不写入',
     'create_goal', '简单单项维护不主动建目标', '自动续轮不继承', '全库', '按需加载',
-    '从启用目录加载「语义知识复核」', '范围外不预检、不提交', '提交前用真实结构和必要查询核实', '复用同范围仍有效的证据',
+    '从启用目录加载「语义知识复核」', '整体新建或整体纠错交付前按构建技能调用一次 review_semantic_build',
+    '范围外不预检、不提交', '提交前用真实结构和必要查询核实', '复用同范围仍有效的证据',
     '值匹配不能证明实体同一或加工血缘', '无库可依据适用的文档、业务规则或用户确认']) {
     assert.ok(identity.includes(term), term);
   }
@@ -202,7 +206,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   await button('展开会话').click();
   assert.equal(await session(), semantic);
   await send('review', 1);
-  assert.match(JSON.stringify(model.results.at(-1)?.content), /什么证据能推翻这条结论/u);
+  assert.match(JSON.stringify(model.results.at(-1)?.content), /什么证据能推翻这条结论.*对照原问题与原有正确用法/u);
   assert.deepEqual(names(requests.at(-1)), names(first));
   await send('load', 2);
   assert.deepEqual(names(requests.at(-2)), names(first));

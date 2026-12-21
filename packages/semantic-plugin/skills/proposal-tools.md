@@ -23,8 +23,8 @@ description: 处理开放变更、预检、提交、部分失败与按变更 ID 
    - 引用无效、会话不可查、权限或快照变化时保留未知。在获准范围内按需重新查证，沿用原请求重试先查受理状态。不要拼接回执、改作手写、把新结果当历史事实，或为不依赖查询的证据额外执行 SQL。
    - 单项创建时将返回的 candidate 原样放回同名键，沿用其中的 id。提交前对照成功候选与依据，核准目标、绑定、去重键、筛选值和原值。纠错保留证据，实质修改后重新预检。新资产含新字段时按 semantic-asset-maintenance 用 asset、fields、metrics 整包预检和提交，不拆包。其他单项用 submit_field_proposal、submit_metric_proposal、submit_domain_proposal。
    - 多项独立提交用 submit_proposal_batch，给 batch_key，每项含 key、预检主体及理由和证据。按 key 核对部分成功，同会话仅对可重试故障沿用原批键和全部原始条目重试。修改输入须用新批键，仅提交仍需处理的项。
-3. 核对提交。按单项 id 或批次各成功项 changeId 对照 verification.id。自动应用且 verified=true 表示程序已按本会话、目标、决定和批准快照核实落盘，approved 给出可用的主体和成员 ID。复用已核实候选，无需重复查变更或重读全部对象。
+3. 核对提交。按单项 id 或批次各成功项 changeId 对照 verification.id。自动应用且 verified=true 表示程序已按本会话、目标、决定和批准快照核实落盘，approved 给出可用的主体和成员 ID。复用已核实候选，无需重复查变更或重读全部对象。预检检查契约，发布验证检查落盘一致，业务结论与实际用法另按依据核实。
 4. 续轮、超时、未决、缺少核实或出现异常时，用 get_knowledge_change 传 view=verify 和 ids（1–50 个不同变更 ID），按顺序核对 id、目标、dsh_session_id、理由和 evidence。pending 待审，applying 待结算，均未发布。applied 按 review.automatic 区分自动与人工。拒绝、撤回、替代和诊断照实报告。
 5. too_large、detail_required、编辑批准、恢复或需要理解完整内容时，用 id 查单条详情，按需用 get_knowledge 读对象，核对 apply.after、fields_after、metrics_after。different 保留原审批状态，按 later 核实后续变更，无依据时说明原因未知。verified=false 不直接引用。
 
-收尾用受理 ID 对照提交内核实或回查的 ID，漏查先补。逐项报告状态，分清未查、缺失和读取失败，不盲目重提。只读对象不算查过变更，受理、审批开关或待审列表为空都不能证明发布。自动审批由所有者控制，不直接改文件或代为审批。
+收尾用受理 ID 对照提交内核实或回查的 ID，漏查先补。逐项报告状态，分清未查、缺失和读取失败，不盲目重提。汇总按变更 ID 去重并以最新状态计数，按对象类型和 ID 另计涉及对象，区分创建和后续更新。不能核全时只报已核实部分。只读对象不算查过变更，受理、审批开关或待审列表为空都不能证明发布。自动审批由所有者控制，不直接改文件或代为审批。

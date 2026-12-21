@@ -12,10 +12,10 @@ import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
-test('profiling skill queries distinguish full counts, key counterexamples and a limited distribution', async (t) => {
+test('profiling skill queries distinguish counts, key violations, truncated groups and conditional counterexamples', async (t) => {
   const skill = fs.readFileSync(new URL('../packages/semantic-plugin/skills/source-profiling.md', import.meta.url), 'utf8');
-  const [counts, distribution] = Array.from(skill.matchAll(/^```sql\s+([\s\S]*?)^```/gmu), match => match[1]);
-  assert.ok(counts && distribution);
+  const [counts, distribution, condition] = Array.from(skill.matchAll(/^```sql\s+([\s\S]*?)^```/gmu), match => match[1]);
+  assert.ok(counts && distribution && condition);
   const { home } = await hostFixture(t);
   const path = join(home, 'readings.sqlite');
   const seed = (sql) => {
@@ -38,6 +38,9 @@ test('profiling skill queries distinguish full counts, key counterexamples and a
   });
   seed("INSERT INTO daily_readings VALUES (NULL,'Wed',''),('007','Tue','off')");
   assert.deepEqual((await query(counts)).rows, [[5, 1, 2, 0, 3, 1, 3, 1]]);
+  // Equal totals for Monday and 'on' hide a violation and an unknown on Monday.
+  seed("INSERT INTO daily_readings VALUES ('008','Mon','off'),('009','Tue','on')");
+  assert.deepEqual((await query(condition)).rows, [[3, 1, 1]]);
 });
 
 test('exact by binding can pass catalog validation despite conflicting shipment semantics', async (t) => {
