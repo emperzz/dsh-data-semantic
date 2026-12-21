@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, symlink, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { KnowledgeStore, SQLiteSources, sqliteDiscoveryId } from 'dsh-semantic-core';
@@ -8,7 +9,7 @@ import { birdEnvironment, createBirdHome, stopBird } from '../scripts/bird.mjs';
 import { assertFormalPath, checkBirdHome, marker } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 import { birdSourceScope } from '../packages/semantic-plugin/src/evaluation-access.ts';
 import { birdFixture } from './support/bird-evaluation-fixture.mjs';
-import { hostFixture } from './support/dev-host.mjs';
+import { hostFixture, launcherFixture } from './support/dev-host.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
 async function login(url) {
@@ -80,6 +81,30 @@ test('reopening rejects a foreign identity, unmarked directories and linked stat
   assert.throws(() => createBirdHome(home), /链接/u);
 });
 
+test('BIRD rejects a shared DSH home-level configuration before loading the host', async t => {
+  const { home } = await hostFixture(t, { bird: true });
+  const patch = join(dirname(home), 'cordis.patch.yml');
+  await writeFile(patch, '[]');
+  await link(patch, join(home, 'cordis.patch.yml'));
+  assert.throws(() => createBirdHome(home), /链接/u);
+});
+
+test('formal startup refuses a profile junction into BIRD before writing the manifest', async t => {
+  const { root, formal, home, cli } = await launcherFixture(t);
+  cli.createBirdHome();
+  await mkdir(formal);
+  const profiles = join(home, 'profiles');
+  await mkdir(profiles);
+  await symlink(profiles, join(formal, 'profiles'), 'junction');
+  const result = spawnSync(process.execPath, ['scripts/dev.mjs', '--dump-config'], {
+    cwd: root, env: { ...process.env, SEMANTIC_DSH_HOME: formal, SEMANTIC_CATALOG_ROOT: join(formal, 'knowledge') },
+    encoding: 'utf8',
+  });
+  assert.equal(existsSync(join(profiles, 'semantic-workbench-fullpage')), false);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /评测/u);
+});
+
 test('SQLite authorization follows the candidate layout on discovery, direct IDs and source changes', async t => {
   const { home } = await hostFixture(t, { bird: true });
   const f = await birdFixture(t);
@@ -108,4 +133,23 @@ test('SQLite authorization follows the candidate layout on discovery, direct IDs
   await writeFile(registry, JSON.stringify({ version: 1, runRoot: f.directory }));
   await assert.rejects(sqlite.query(id, 'select value from sample'));
   assert.equal((await sqlite.list()).databases.length, 0);
+});
+
+test('a newly added SQLite backup cannot silently expand the registered eleven maintenance candidates', async t => {
+  const { home } = await hostFixture(t, { bird: true });
+  const f = await birdFixture(t);
+  await writeFile(join(home, 'semantic-evaluation.json'), JSON.stringify({ version: 1, datasets: [
+    { id: 'dev', label: 'BIRD Dev', datasetFile: f.dataset, dbRoot: f.dbRoot },
+  ] }));
+  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, birdSourceScope(home));
+  const source = sqlite.configure({ kind: 'directory', path: f.dbRoot });
+  assert.equal((await sqlite.list()).databases.length, 11);
+  const backup = join(f.dbRoot, 'backup', 'backup.sqlite');
+  await mkdir(dirname(backup));
+  await writeFile(backup, await readFile(join(f.dbRoot, 'db0', 'db0.sqlite')));
+  await assert.rejects(sqlite.query(sqliteDiscoveryId(source, 'backup/backup.sqlite'), 'SELECT value FROM sample'), { status: 422 });
+  assert.equal((await sqlite.list()).databases.length, 0);
+  assert.throws(() => sqlite.configure({ kind: 'file', path: backup }), { status: 422 });
+  await unlink(backup);
+  assert.equal((await sqlite.list()).databases.length, 11);
 });

@@ -3,7 +3,7 @@ import { access, link, mkdir, readFile, realpath, symlink, unlink, writeFile } f
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { assertFormalPath, checkBirdHome, runtime } from '../packages/semantic-plugin/src/evaluation-environment.ts';
+import { checkBirdHome, checkFormalPaths, runtime } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const host = '127.0.0.1';
@@ -68,10 +68,7 @@ export async function runWorkbench(evaluation = false) {
   const home = evaluation ? process.cwd() : resolve(root, process.env.SEMANTIC_DSH_HOME || '.dsh');
   const catalog = evaluation ? join(home, 'knowledge') : resolve(root, process.env.SEMANTIC_CATALOG_ROOT || join(home, 'knowledge'));
   if (evaluation) checkBirdHome(home);
-  else {
-    assertFormalPath(home);
-    assertFormalPath(catalog);
-  }
+  else checkFormalPaths(home, catalog);
   process.env.DSH_HOME = home;
   process.env.SEMANTIC_CATALOG_ROOT = catalog;
   process.env.DSH_TELEMETRY_DISABLED = '1';

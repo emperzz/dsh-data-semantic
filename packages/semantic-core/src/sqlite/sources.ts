@@ -70,7 +70,7 @@ function checkPath(path: string, kind: SQLiteSource['kind'], configured = true):
   throw new SQLiteSourceError(422, '数据源路径不可用，或与所选文件类型不符。');
 }
 
-function isSQLiteFile(path: string): boolean {
+export function isSQLiteFile(path: string): boolean {
   const fd = openSync(path, 'r');
   try {
     const header = Buffer.alloc(signature.length);

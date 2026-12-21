@@ -1,12 +1,14 @@
-import { realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-agent-preset-registry';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
 import { SQLiteSourceError, type SQLiteSource } from 'dsh-semantic-core';
+import { isSQLiteFile } from '../../semantic-core/src/sqlite/sources.ts';
+import { isRecord } from '../../semantic-eval/src/bird.ts';
 import { birdId } from '../../semantic-eval/src/run.ts';
-import { managedEvaluationConfig } from './evaluation-config.ts';
+import { parseManagedEvaluationConfig, readEvaluationConfig } from './evaluation-config.ts';
 import { checkLocalPath, workspace } from './evaluation-environment.ts';
 
 const readers = new Set([
@@ -52,24 +54,40 @@ export function restrictEvaluationAgents(ctx: Context, home: string) {
     agent && allowed(agent)?.has(name) ? undefined : 'BIRD Dev 不允许此工具或来源。');
 }
 
+// Probe only direct BIRD candidates, never a recursive scan on each query.
+// Use the physical filename for the same case-sensitive match as discovery.
+function maintenanceCandidates(root: string) {
+  checkLocalPath(root);
+  const candidates = new Set<string>();
+  for (const dir of readdirSync(root, { withFileTypes: true })) {
+    if (!dir.isDirectory()) continue;
+    const file = join(root, dir.name, dir.name + '.sqlite');
+    const info = lstatSync(file, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.nlink !== 1) continue;
+    const actual = realpathSync.native(file);
+    const path = relative(root, actual);
+    if (!relative(file, actual) && birdId(path.split(sep).join('/')) && isSQLiteFile(actual)) candidates.add(path);
+  }
+  return candidates;
+}
+
 // Both authorization and snapshot rechecks use the current registration.
-// A directory grant covers the BIRD database layout only, never every SQLite
-// file found recursively under the operator's source.
 export function birdSourceScope(home: string) {
   return (source: SQLiteSource) => {
-    const denied = new SQLiteSourceError(422, '请先登记 BIRD Dev，再选择其候选库根目录或其中一个候选库文件。');
+    const denied = new SQLiteSourceError(422, '请核对 BIRD Dev 当前登记的 11 个候选库，再选择其根目录或其中一个候选库文件。');
     try {
-      const { datasets } = managedEvaluationConfig(join(home, 'semantic-evaluation.json'), home);
-      const [dataset] = datasets.values();
-      if (datasets.size !== 1 || !dataset) throw denied;
-      const candidate = (file: string) => {
-        const path = relative(dataset.dbRoot, file);
-        if (isAbsolute(path) || path.startsWith('..' + sep) || !birdId(path.split(sep).join('/'))) return false;
-        checkLocalPath(file);
-        return true;
-      };
-      if (source.kind === 'directory' ? relative(dataset.dbRoot, source.path) : !candidate(source.path)) throw denied;
-      return candidate;
+      const raw = readEvaluationConfig(join(home, 'semantic-evaluation.json'));
+      const { datasets } = parseManagedEvaluationConfig(raw, home);
+      // Retained registrations support old batches, not maintenance grants.
+      const selected = isRecord(raw.webSettings) && raw.webSettings.datasetId;
+      const dataset = typeof selected === 'string' ? datasets.get(selected)
+        : raw.webSettings === undefined && datasets.size === 1 ? datasets.values().next().value : undefined;
+      if (!dataset) throw denied;
+      const candidates = maintenanceCandidates(dataset.dbRoot);
+      if (candidates.size !== 11) throw denied;
+      const allowed = (file: string) => candidates.has(relative(dataset.dbRoot, file));
+      if (source.kind === 'directory' ? relative(dataset.dbRoot, source.path) : !allowed(source.path)) throw denied;
+      return allowed;
     } catch { throw denied; }
   };
 }

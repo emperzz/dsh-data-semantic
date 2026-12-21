@@ -28,10 +28,12 @@ import { isAssetEdit } from '../packages/semantic-core/src/changes/asset-update.
 test('only the owner can add BIRD settings while preserving an existing registry', async (t) => {
   const { connection, shared, mount, root, home } = await setup(t, true);
   const fixture = await birdFixture(t);
+  const previous = await birdFixture(t);
+  const retained = { id: 'retained', label: 'Earlier registration', datasetFile: previous.dataset, dbRoot: previous.dbRoot };
   const file = join(home, 'semantic-evaluation.json');
   const registry = { version: 1, runRoot: join(home, 'semantic-eval'),
     legacyBatches: [],
-    datasets: [{ id: 'bird-dev-web', label: 'Existing', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
+    datasets: [retained, { id: 'bird-dev-web', label: 'Existing', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
     models: [{ id: 'registered', label: 'Registered', ...fixture.model }],
   };
   await writeFile(file, JSON.stringify(registry));
@@ -90,8 +92,14 @@ test('only the owner can add BIRD settings while preserving an existing registry
   assert.deepEqual(updated.legacyBatches, registry.legacyBatches);
   assert.deepEqual(updated.models, registry.models);
   assert.equal(updated.webSettings.modelId, 'registered');
-  assert.equal(updated.datasets[0].id, 'bird-dev-web');
-  assert.equal(updated.datasets.length, 1);
+  assert.equal(updated.webSettings.datasetId, 'bird-dev-web');
+  assert.deepEqual(updated.datasets, registry.datasets);
+  const configure = dbRoot => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.sqlite', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ operation: 'configure', source: { kind: 'file', path: join(dbRoot, 'db0', 'db0.sqlite') } }),
+  }), connection.browserPeer);
+  assert.equal((await configure(previous.dbRoot)).status, 422);
+  assert.equal((await configure(fixture.dbRoot)).status, 200);
   assert.equal((await (await request()).json()).modelId, model.id);
   const sampling = await shared.fetch(new Request(
     'http://127.0.0.1/api/semantic-workbench.evaluation?view=sampling&datasetId=bird-dev-web&modelId=registered'), connection.browserPeer);

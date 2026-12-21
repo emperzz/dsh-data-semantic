@@ -24,7 +24,7 @@ import { proposalBatchTool } from './proposal-batch-tool.ts';
 import { defaultSkillIds, ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
 import { managedSkillsPath } from './skill-api.ts';
 import { environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
-import { assertFormalPath, checkBirdHome } from './evaluation-environment.ts';
+import { checkBirdHome, checkFormalPaths } from './evaluation-environment.ts';
 import { registerBirdControl, registerEnvironmentList } from './evaluation-launcher.ts';
 import { birdSourceScope, restrictEvaluationAgents } from './evaluation-access.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
@@ -624,10 +624,7 @@ export function apply(ctx: Context, config: Config): void {
   if (bird) {
     checkBirdHome(home);
     if (join(home, 'knowledge') !== config.catalogRoot) throw new Error('BIRD Dev 知识目录与实例不匹配。');
-  } else {
-    assertFormalPath(home);
-    assertFormalPath(config.catalogRoot);
-  }
+  } else checkFormalPaths(home, config.catalogRoot);
   const schemaDir = fileURLToPath(new URL('./schema/', import.meta.url));
   const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
   const sqliteWorker = new URL('./sqlite-worker.js', import.meta.url);

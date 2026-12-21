@@ -226,6 +226,11 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     assert.equal(original.dsh_session_id, session.slice('session:'.length));
     assert.deepEqual(store.get('asset', asset.id), asset);
     await collapse.click();
+    // The expanding catalog crosses the container breakpoint. The tab can
+    // jump from the top row to the left rail between pointer down and up.
+    await page.locator('.sw-content').evaluate(async content => {
+      await Promise.all(content.getAnimations().map(animation => animation.finished));
+    });
     await tab('变更').click();
     await changeAction(reviews, asset.id, '待审').click();
     await detail.getByText('Original evidence', { exact: true }).waitFor();
@@ -832,8 +837,8 @@ test('the default project launch opens the full-page catalog and keeps the nativ
     const navigation = page.getByRole('navigation', { name: '语义工作台导航' });
     const workbench = page.locator('.sw-native-sidebar').getByRole('button', { name: '语义工作台', exact: true });
     await workbench.waitFor({ timeout: 4000 });
-    assert.deepEqual(await navigation.getByRole('button').allTextContents(), ['资产', '字段', '指标', '领域知识', '变更', '技能', '数据源']);
     await page.getByText('正式环境', { exact: true }).waitFor();
+    assert.deepEqual(await navigation.getByRole('button').allTextContents(), ['资产', '字段', '指标', '领域知识', '变更', '技能', '数据源', '评测']);
     await navigation.getByRole('button', { name: '资产', exact: true }).and(navigation.locator('[aria-current="page"]')).waitFor();
     await directory.getByRole('status').filter({ hasText: '正在读取资产' }).waitFor();
     const response = page.waitForResponse((response) => response.url().endsWith('/api/semantic-workbench.assets'));
