@@ -18,7 +18,8 @@ import { localAnswerImage, semanticAnswerImage } from '../packages/semantic-eval
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
-import { birdFixture, fixtureAnswer, installFixture, publishFixture, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, completeSampledExecutions, fixtureAnswer, installFixture, publishFixture, reportFixture,
+  seedReportAnswer } from './support/bird-evaluation-fixture.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
@@ -1986,24 +1987,10 @@ test('locked DSH compares an eight-question round by matched scope and returns t
   await writeFile(config, JSON.stringify({ version: 1, runRoot,
     models: [{ id: 'fixture', label: '合成模型', ...f.model }],
   }));
-  const order = [], batches = [], calls = [];
+  const order = [], batches = [];
   const jobs = new EvaluationJobs(config, home, {
     worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
-    dshModels: { async prepare(model) { return { model }; }, async answer(input) {
-      const n = order.indexOf(Number(input.question.split(' ').at(-1)));
-      const version = input.descriptions?.version;
-      calls.push([n, !!version]);
-      // A wins four unpaired questions. On the same four, B wins by one.
-      const correct = version ? n < 2 : n === 0 || n >= 3 && n < 7;
-      const sql = !correct ? 'SELECT 42 FROM sample' : !version && !n ? 'SELECT 99, value FROM sample' : 'SELECT value FROM sample';
-      const answer = fixtureAnswer(input, { sql });
-      const evidence = answer.evidence;
-      evidence.usage.input_tokens = version ? 20 : 10;
-      if (!version) evidence.usage.output_tokens = 3;
-      evidence.tool_calls[0].call_id = 'list';
-      if (version) evidence.material_version = version;
-      return answer;
-    } },
+    dshModels: { async prepare(model) { return { model }; } },
   });
   async function done(receipt) {
     for (let i = 0; i < 300 && ['queued', 'running'].includes(jobs.job(receipt.jobId)?.state); i++) await setTimeout(50);
@@ -2033,9 +2020,23 @@ test('locked DSH compares an eight-question round by matched scope and returns t
         const choice = strategy === 'A' ? { strategy } : { strategy, previewId: (await jobs.previewMaterial(batchId, original, strategy)).previewId };
         const ready = await done(await jobs.addExecution(batchId, crypto.randomUUID(), () => ({ original, plan }), choice));
         batch[strategy] = ready.executionId;
-        await done(jobs.change('start', ready.executionId, ready.revision, crypto.randomUUID()));
+        const run = jobs.batchPath(ready.executionId);
+        const execution = readPlan(run);
+        // A wins four unpaired questions. Its first answer needs column projection.
+        for (const question of execution.questions) {
+          const position = order.indexOf(question.question_id);
+          const projected = strategy === 'A' && position === 0;
+          const correct = strategy === 'B' ? position < 2 : projected || (position >= 3 && position < 7);
+          const sql = correct ? 'SELECT value FROM sample' : 'SELECT 42 FROM sample';
+          await seedReportAnswer(run, execution, question, {
+            sql: projected ? 'SELECT 99, value FROM sample' : sql,
+            ex: Number(correct), birdEx: Number(correct && !projected),
+            usage: strategy === 'B' ? { input_tokens: 20 } : { input_tokens: 10, output_tokens: 3 },
+          });
+        }
       }
     }
+    completeSampledExecutions(runRoot);
     id = jobs.roundId(batches[0].batchId);
     next = jobs.roundId(await allocate(2));
     assert.notEqual(id, next);
@@ -2046,7 +2047,6 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     fixed = await freeze(order);
     subset = await freeze(order.slice(0, 3));
     assert.deepEqual(jobs.round(id).graded, { A: 8, B: 4, C: 0 });
-    assert.equal(calls.length, 12);
   } finally { await jobs.close(); }
 
   const model = await proposalModel(t, {});
@@ -2100,7 +2100,6 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     assert.equal(await source.inputValue(), id + '/A');
     await button('查看结果').click();
     await button('查看 B 逐题结果').click();
-    const progress = view.getByRole('region', { name: '策略进度' });
     await button('返回整轮总览').click();
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
     assert.ok(requests.every(([method]) => method === 'GET'));

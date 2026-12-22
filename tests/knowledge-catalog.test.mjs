@@ -1,6 +1,7 @@
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -426,27 +427,26 @@ test("unknown update keys are rejected in pending, approved and rejected records
   });
 });
 
-test("catalog command accepts an explicit path and reports independent errors with exit 1", (t) => {
+test("catalog command accepts an explicit path and reports independent errors with exit 1", async (t) => {
   const { root, put } = catalog(t);
   const cli = fileURLToPath(new URL("../scripts/validate-catalog.mjs", import.meta.url));
-  const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
-  let result = run(root);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /0 documents/);
+  const run = promisify(execFile);
+  const empty = await run(process.execPath, [cli, root]);
+  assert.match(empty.stdout, /0 documents/);
   seedLinkedCatalog(put);
-  result = spawnSync(process.execPath, [cli, basename(root)], { cwd: dirname(root), encoding: "utf8" });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /8 documents/);
+  const linked = await run(process.execPath, [cli, basename(root)], { cwd: dirname(root) });
+  assert.match(linked.stdout, /8 documents/);
   const invalid = put("fields", "id: [1, 2\n", "broken.yaml");
   put("changes", change(12, { document: { type: "domain", id: id(2) }, proposal: { id: "different" } }));
-  result = run(root);
-  assert.equal(result.status, 1);
-  assert.ok(result.stderr.includes(invalid));
-  assert.match(result.stderr, /CATALOG_YAML[\s\S]*PROPOSAL_IDENTITY_FIELD|PROPOSAL_IDENTITY_FIELD[\s\S]*CATALOG_YAML/);
-  result = run(join(root, "missing"));
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /CATALOG_INPUT/);
-  result = run();
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /<catalog-root>/);
+  await Promise.all([
+    assert.rejects(run(process.execPath, [cli, root]), error => {
+      assert.equal(error.code, 1);
+      assert.ok(error.stderr.includes(invalid));
+      assert.match(error.stderr, /CATALOG_YAML/);
+      assert.match(error.stderr, /PROPOSAL_IDENTITY_FIELD/);
+      return true;
+    }),
+    assert.rejects(run(process.execPath, [cli, join(root, "missing")]), { code: 1, stderr: /CATALOG_INPUT/ }),
+    assert.rejects(run(process.execPath, [cli]), { code: 1, stderr: /<catalog-root>/ }),
+  ]);
 });

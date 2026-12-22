@@ -1,68 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, rename, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { pathToFileURL } from 'node:url';
 import { SQLiteSources } from 'dsh-semantic-core';
 import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
-import { createSQLite } from './support/sqlite-fixture.mjs';
-
-async function fixture(t) {
-  const home = await mkdtemp(join(await realpath(tmpdir()), 'semantic-sqlite-'));
-  t.after(() => rm(home, { force: true, recursive: true }));
-  const root = join(home, 'sources');
-  const path = join(root, 'sales # 中文.sqlite');
-  const configuration = join(home, 'instance', 'sqlite-source.json');
-  await mkdir(root);
-  createSQLite(path);
-  return { home, root, path, configuration, sources: new SQLiteSources(configuration) };
-}
-
-test('only small stable predictions can carry validated rows into scoring on the same snapshot', async t => {
-  const { path, configuration, home } = await fixture(t);
-  const trace = join(home, 'prediction-executions');
-  const worker = join(home, 'trace-worker.mjs');
-  const realWorker = new URL('../packages/semantic-core/src/sqlite/worker.ts', import.meta.url);
-  await writeFile(worker, `
-    import { appendFileSync } from 'node:fs';
-    import ${JSON.stringify(realWorker.href)};
-    const send = process.send.bind(process);
-    process.send = (message, ...args) => {
-      if (message.stage === 'prediction') appendFileSync(${JSON.stringify(trace)}, 'P');
-      return send(message, ...args);
-    };
-  `);
-  const sources = new SQLiteSources(configuration, pathToFileURL(worker));
-  const db = new DatabaseSync(path);
-  db.exec('CREATE VIEW clock_value AS SELECT current_timestamp AS value');
-  db.close();
-  sources.configure({ kind: 'file', path });
-  const { databases: [{ id }] } = await sources.list();
-  const sql = 'SELECT count(*) FROM "Store Types"';
-  let validated;
-  assert.deepEqual(await sources.compare(id, sql, 'SELECT 1 WHERE 0', { onValidated: receipt => { validated = receipt; } }), { equal: false });
-  assert.ok(validated);
-  assert.equal(JSON.stringify(validated), '{}');
-  const grade = (prediction, reference) => sources.compare(id, prediction, reference, { validated, projectColumns: true });
-  assert.deepEqual(await grade(sql, 'SELECT 1'), { equal: true, birdEqual: true });
-  assert.equal(await readFile(trace, 'utf8'), 'P', 'only validation executed the prediction');
-  assert.deepEqual(await grade('SELECT 2', 'SELECT 1'), { equal: false, birdEqual: false });
-  const changed = new DatabaseSync(path);
-  changed.exec(`INSERT INTO "Store Types" VALUES ('WA', 2)`);
-  changed.close();
-  assert.deepEqual(await grade(sql, 'SELECT 2'), { equal: true, birdEqual: true });
-  assert.equal(await readFile(trace, 'utf8'), 'PPP', 'different SQL and a changed snapshot each executed the prediction again');
-  for (const prediction of ['SELECT value FROM clock_value', 'SELECT random()', "SELECT datetime('now')",
-    'WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<257) SELECT 1 FROM n',
-    "WITH RECURSIVE s(i,x) AS (VALUES(0,'a') UNION ALL SELECT i+1,x||x FROM s WHERE i<17) SELECT x FROM s WHERE i=17"]) {
-    const result = await sources.compare(id, prediction, 'SELECT 1 WHERE 0', {
-      onValidated: () => assert.fail('unexpected reusable result for ' + prediction),
-    });
-    assert.deepEqual(result, { equal: false });
-  }
-});
+import { createSQLite, sqliteFixture as fixture } from './support/sqlite-fixture.mjs';
 
 test('cancelled discovery does not mask a completed scan or let stale scans cross configurations', async (t) => {
   const { root, path, sources } = await fixture(t);
@@ -236,7 +179,7 @@ test('rejects side effects and batches without altering any source or creating s
   const entries = (await readdir(home)).sort();
   sources.configure({ kind: 'file', path });
   const id = (await sources.list()).databases[0].id;
-  for (const sql of [
+  const forbidden = [
     'INSERT INTO "Source Name" VALUES (\'oops\')', 'WITH x AS (SELECT 1) UPDATE "Source Name" SET "Label" = \'oops\' RETURNING *',
     'DELETE FROM "Source Name"', 'DROP TABLE "Source Name"', 'CREATE TEMP TABLE x(y)', 'BEGIN', 'ANALYZE', 'REINDEX',
     'PRAGMA query_only=OFF', 'PRAGMA main.user_version=3', `ATTACH ${literal(outside)} AS ext`, `ATTACH ${literal(output)} AS ext`,
@@ -244,8 +187,11 @@ test('rejects side effects and batches without altering any source or creating s
     'SELECT * FROM pragma_journal_mode', 'SELECT * FROM temp.sqlite_schema', 'SELECT COUNT(*) FROM temp.sqlite_schema',
     'SELECT 1; SELECT 2', 'SELECT 1; -- line\r\n SELECT 2', 'SELECT 1; /* ok */ SELECT 2', 'SELECT 1\0; DELETE FROM "Source Name"',
     'SELECT 1;\u00a0SELECT 2', '/* only comment */',
-  ]) {
-    await assert.rejects(sources.query(id, sql), /只读|单条|无效/u, sql);
+  ];
+  // Each rejected statement runs in its own read process, up to the source's four-read limit.
+  for (let i = 0; i < forbidden.length; i += 4) {
+    await Promise.all(forbidden.slice(i, i + 4).map(sql =>
+      assert.rejects(sources.query(id, sql), /只读|单条|无效/u, sql)));
   }
   await assert.rejects(sources.query(id, 'SELECT * FROM sqlite_dbpage'), /只读|no such table/u);
   assert.deepEqual((await sources.query(id, `SELECT '; SELECT 2' AS "Value"; -- comment`)).rows, [['; SELECT 2']]);
@@ -281,38 +227,4 @@ test('reads clean WAL-mode snapshots without sidecars and rejects an active WAL 
   await writeFile(path + '-journal', 'incomplete');
   await assert.rejects(sources.metadata(id), /快照.*日志/u);
   assert.equal(await readFile(path + '-journal', 'utf8'), 'incomplete');
-});
-
-test('interrupts a long-running read in its subprocess and can run another query', async (t) => {
-  const { path, sources } = await fixture(t);
-  sources.configure({ kind: 'file', path });
-  const id = (await sources.list()).databases[0].id;
-  const controller = new AbortController();
-  const start = Date.now();
-  const unbounded = 'WITH RECURSIVE x(n) AS (VALUES(1) UNION ALL SELECT n FROM x) SELECT count(*) FROM x';
-  const pending = sources.query(id, unbounded, { signal: controller.signal });
-  setTimeout(() => controller.abort(), 400);
-  await assert.rejects(pending, { name: 'AbortError' });
-  assert.ok(Date.now() - start < 5000);
-  await assert.rejects(sources.query(id, unbounded), /超时/u);
-  assert.deepEqual((await sources.query(id, 'SELECT 1')).rows, [[1]]);
-});
-
-test('rejects a database that changes identity between source resolution and the read process', async (t) => {
-  const { home, path, configuration, sources } = await fixture(t);
-  sources.configure({ kind: 'file', path });
-  const id = (await sources.list()).databases[0].id;
-  const replacement = join(home, 'replacement.db');
-  createSQLite(replacement, 'Replacement');
-  const realWorker = new URL('../packages/semantic-core/src/sqlite/worker.ts', import.meta.url);
-  const delayedWorker = pathToFileURL(join(home, 'delayed.mjs'));
-  await writeFile(delayedWorker, `
-    import { renameSync } from 'node:fs';
-    import ${JSON.stringify(realWorker.href)};
-    renameSync(${JSON.stringify(path)}, ${JSON.stringify(path + '.old')});
-    renameSync(${JSON.stringify(replacement)}, ${JSON.stringify(path)});
-  `);
-  const delayedRead = new SQLiteSources(configuration, delayedWorker);
-  await assert.rejects(delayedRead.query(id, 'SELECT "Label" FROM "Source Name"'), /读取期间发生变化/u);
-  assert.deepEqual((await sources.query(id, 'SELECT "Label" FROM "Source Name"')).rows, [['Replacement']]);
 });

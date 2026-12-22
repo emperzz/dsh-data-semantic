@@ -1,4 +1,8 @@
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { SQLiteSources } from 'dsh-semantic-core';
 
 export function createSQLite(path, brand = 'North') {
   const db = new DatabaseSync(path);
@@ -19,4 +23,15 @@ export function createSQLite(path, brand = 'North') {
   } finally {
     db.close();
   }
+}
+
+export async function sqliteFixture(t) {
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'semantic-sqlite-'));
+  t.after(() => rm(home, { force: true, recursive: true }));
+  const root = join(home, 'sources');
+  const path = join(root, 'sales # 中文.sqlite');
+  const configuration = join(home, 'instance', 'sqlite-source.json');
+  await mkdir(root);
+  createSQLite(path);
+  return { home, root, path, configuration, sources: new SQLiteSources(configuration) };
 }

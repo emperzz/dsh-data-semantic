@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { sqliteDiscoveryId } from 'dsh-semantic-core';
 
 import { createBatch, createExecution, planDigest, readPlan } from '../../packages/semantic-eval/src/batch.ts';
+import { snapshotMount } from '../../packages/semantic-eval/src/single.ts';
 import { EvaluationControl } from '../../packages/semantic-plugin/src/evaluation-control.ts';
 import { datasets, inventory } from '../../packages/semantic-plugin/src/evaluation-datasets.ts';
 
@@ -58,6 +60,40 @@ export async function reportFixture(f, config, label = '合成题集') {
   } finally { control.close(); }
   await writeFile(config, JSON.stringify({ version: 1, runRoot: f.directory, legacyBatches: [] }));
   return pair;
+}
+
+// Read-only round reports need the published files, including the scored
+// attempt that makes a removed result distinguishable from a pending question.
+export async function seedReportAnswer(run, plan, question, { sql, ex, birdEx, usage }) {
+  const { question_id, db_id } = question;
+  const directory = join(run, 'questions', String(question_id));
+  const attempt = join(directory, 'attempts', '1');
+  const { database_id, path } = plan.snapshot.find(db => db.db_id === db_id);
+  const id = sqliteDiscoveryId({ kind: 'directory', path: snapshotMount }, path);
+  const { submission, evidence } = fixtureAnswer({ paths: [{ path, id }] }, { sql, database: path });
+  Object.assign(evidence.usage, usage);
+  await mkdir(attempt);
+  await mkdir(join(directory, 'score'));
+  await writeFile(join(attempt, 'start.json'), JSON.stringify({ kind: 'answer', at: plan.created_at }));
+  await writeFile(join(attempt, 'end.json'), JSON.stringify({ stage: 'score', status: 'scored', at: plan.created_at }));
+  await writeFile(join(directory, 'answer.json'), JSON.stringify({
+    question_id, format_version: 1, attempt: 1, submission, scoring_submission: { database_id, sql }, evidence,
+  }));
+  await writeFile(join(directory, 'score', 'results.json'), JSON.stringify([{
+    question_id, target_db_id: db_id, selected_db_id: db_id, scorer_version: plan.scorer.version,
+    status: ex ? 'correct' : 'result_mismatch', ex, bird_ex: birdEx,
+  }]));
+}
+
+// Call only after seeding every question of each prepared sample execution.
+export function completeSampledExecutions(runRoot) {
+  const db = new DatabaseSync(join(runRoot, 'control.sqlite'));
+  try {
+    db.exec(`BEGIN;
+      UPDATE batches SET state = 'completed' WHERE id IN (SELECT execution_id FROM execution_links);
+      INSERT INTO sample_grades SELECT execution_id, question_id FROM sample_questions JOIN execution_links USING(batch_id);
+      COMMIT`);
+  } finally { db.close(); }
 }
 
 export async function birdFixture(t, runRoot) {

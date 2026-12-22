@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -591,8 +592,10 @@ test("joint creation reports damaged and conflicting member files instead of rec
   check("STORAGE_DUPLICATE_ID");
 });
 
-function interrupt(root, submission, stage) {
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+const run = promisify(execFile);
+
+async function interrupt(root, submission, stage) {
+  await assert.rejects(run(process.execPath, ["--input-type=module", "-e", `
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
     import { basename, dirname } from "node:path";
@@ -616,8 +619,7 @@ function interrupt(root, submission, stage) {
     if (typeof submission === "string") store.reviewAssetImport(submission, "approve", { by: "original-owner" });
     else if (submission.candidate) store.reviewAssetImport(submission.id, "approve", { ...submission, by: "original-owner" });
     else store.submitAssistantAssetImport(submission);
-  `, root, JSON.stringify(submission), stage], { cwd, encoding: "utf8" });
-  assert.equal(result.status, 42, result.stderr);
+  `, root, JSON.stringify(submission), stage], { cwd }), { code: 42 });
   rmdirSync(join(root, ".write-lock"));
 }
 
@@ -689,11 +691,11 @@ test("verification explicitly falls back to detail for oversized evidence", asyn
   assert.equal((await tool.execute({ id }, ctx)).change.evidence[0].detail, detail);
 });
 
-test("resumes a partially published automatic import after disabling the global policy", (t) => {
+test("resumes a partially published automatic import after disabling the global policy", async (t) => {
   const { root, store, metric, request } = setup(t);
   const actor = { ...review, owner: true };
   const policy = store.saveAutoReviewPolicy({ enabled: true }, null, actor);
-  interrupt(root, request([metric]), "2");
+  await interrupt(root, request([metric]), "2");
   const [original] = store.listWorkbenchChanges();
   assert.equal(original.status, "applying");
   const detail = store.getKnowledgeChange(original.id);
@@ -711,8 +713,9 @@ test("resumes a partially published automatic import after disabling the global 
   assert.equal(validateCatalog(root).ok, true);
 });
 
-test("recovers only edited members at intent, field, metric and asset publication boundaries", async (t) => {
-  for (const stage of ["1", "2", "3", "audit"]) await t.test(stage, (t) => {
+test("recovers only edited members at intent, field, metric and asset publication boundaries", { concurrency: 2 }, async (t) => {
+  const stages = ["1", "2", "3", "audit"];
+  await Promise.all(stages.map(stage => t.test(stage, async (t) => {
     const { root, store, metric, request } = setup(t);
     const record = store.submitAssetImport(request([metric]));
     const drafts = store.listPendingChanges({ kind: "field" });
@@ -723,7 +726,7 @@ test("recovers only edited members at intent, field, metric and asset publicatio
     candidate.fields[0].description = "Reviewed definition";
     const preview = store.previewAssetImport(record.id, candidate);
     assert.deepEqual(preview.diagnostics, []);
-    interrupt(root, { id: record.id, candidate, confirmation: preview.confirmation }, stage);
+    await interrupt(root, { id: record.id, candidate, confirmation: preview.confirmation }, stage);
     const restarted = new KnowledgeStore(root);
     const pending = restarted.getAssetImport(record.id);
     assert.equal(pending.record.review.outcome, "approved_with_edits");
@@ -783,14 +786,15 @@ test("recovers only edited members at intent, field, metric and asset publicatio
     assert.equal(restarted.get("field", another.id), undefined);
     if (stage !== "1") assert.equal(readFileSync(fieldPath, "utf8"), "# recorded bytes\n" + edited);
     assert.equal(validateCatalog(root).ok, true);
-  });
+  })));
 });
 
-test("recovers at each publication boundary and keeps the original decision and published bytes", async (t) => {
-  for (const stage of ["1", "2", "3", "4", "audit"]) await t.test(stage, (t) => {
+test("recovers at each publication boundary and keeps the original decision and published bytes", { concurrency: 2 }, async (t) => {
+  const stages = ["1", "2", "3", "4", "audit"];
+  await Promise.all(stages.map(stage => t.test(stage, async (t) => {
     const { root, store, metric, request } = setup(t);
     const record = store.submitAssetImport(request([metric]));
-    interrupt(root, record.id, stage);
+    await interrupt(root, record.id, stage);
     const restarted = new KnowledgeStore(root);
     const preview = restarted.getAssetImport(record.id);
     assert.equal(preview.record.status, "applying");
@@ -809,13 +813,13 @@ test("recovers at each publication boundary and keeps the original decision and 
     published.forEach(({ path }, i) => assert.deepEqual(readFileSync(path), bytes[i]));
     assert.deepEqual(restarted.getAssetImport(record.id).members.map(({ status }) => status), Array(4).fill("applied"));
     assert.equal(restarted.list("change").length, 1);
-  });
+  })));
 });
 
-test("diverged published content is reported and never overwritten by recovery", (t) => {
+test("diverged published content is reported and never overwritten by recovery", async (t) => {
   const { root, store, request } = setup(t);
   const record = store.submitAssetImport(request());
-  interrupt(root, record.id, "2");
+  await interrupt(root, record.id, "2");
   const path = join(root, "fields", fresh.id + ".yaml");
   const bytes = stringify({ ...fresh, name: "external_edit" });
   writeFileSync(path, bytes);
@@ -827,7 +831,7 @@ test("diverged published content is reported and never overwritten by recovery",
   assert.equal(store.getAssetImport(record.id).record.review.by, "original-owner");
 });
 
-test("validates several metrics in the same projection and publishes parents ahead of their dependents", (t) => {
+test("validates several metrics in the same projection and publishes parents ahead of their dependents", async (t) => {
   const { root, store, metric, request } = setup(t);
   const derived = parse(readFileSync(new URL("../packages/semantic-core/schema/examples/metric/valid/derived-order-count.yaml", import.meta.url), "utf8"));
   const input = request([derived, metric]);
@@ -835,7 +839,7 @@ test("validates several metrics in the same projection and publishes parents ahe
   const record = store.submitAssetImport(input);
   assert.deepEqual(store.getAssetImport(record.id).members.filter(({ type }) => type === "metric").map(({ id }) => id),
     [metric.id, derived.id]);
-  interrupt(root, record.id, "4");
+  await interrupt(root, record.id, "4");
   assert.deepEqual(store.get("metric", metric.id), metric);
   assert.equal(store.get("metric", derived.id), undefined);
   store.reviewAssetImport(record.id, "approve", review);
@@ -843,7 +847,7 @@ test("validates several metrics in the same projection and publishes parents ahe
   assert.equal(validateCatalog(root).ok, true);
 });
 
-test("uses current dependency definitions before starting and the approved definitions when resuming", (t) => {
+test("uses current dependency definitions before starting and the approved definitions when resuming", async (t) => {
   const { root, store, request } = setup(t);
   const record = store.submitAssetImport(request());
   const dependency = join(root, "fields", existing.id + ".yaml");
@@ -851,7 +855,7 @@ test("uses current dependency definitions before starting and the approved defin
   assert.throws(() => store.reviewAssetImport(record.id, "approve", review), diagnostic("ASSET_IMPORT_DEPENDENCY_UNAVAILABLE"));
   assert.equal(store.getAssetImport(record.id).dependencies[0].current, undefined);
   writeFileSync(dependency, stringify(existing));
-  interrupt(root, record.id, "2");
+  await interrupt(root, record.id, "2");
   writeFileSync(dependency, stringify({ ...existing, name: "modified_during_recovery" }));
   assert.throws(() => store.reviewAssetImport(record.id, "approve", review), diagnostic("ASSET_IMPORT_RECOVERY_CONFLICT"));
   assert.equal(store.get("field", another.id), undefined);
@@ -859,7 +863,7 @@ test("uses current dependency definitions before starting and the approved defin
   assert.equal(store.reviewAssetImport(record.id, "approve", review).status, "applied");
 });
 
-test("binds confirmation and recovery to the transitive definitions of reused metrics", (t) => {
+test("binds confirmation and recovery to the transitive definitions of reused metrics", async (t) => {
   const { root, store, metric, request } = setup(t);
   metric.calculation.expression.operands[0].field_id = existing.id;
   const derived = parse(readFileSync(new URL("../packages/semantic-core/schema/examples/metric/valid/derived-order-count.yaml", import.meta.url), "utf8"));
@@ -886,7 +890,7 @@ test("binds confirmation and recovery to the transitive definitions of reused me
   assert.deepEqual(parent.definition, revised);
   assert.throws(() => store.reviewAssetImport(record.id, "approve", review), diagnostic("ASSET_IMPORT_DEPENDENCY_CHANGED"));
   writeFileSync(metricFile, stringify(metric));
-  interrupt(root, record.id, "2");
+  await interrupt(root, record.id, "2");
   writeFileSync(metricFile, stringify(revised));
   assert.throws(() => store.reviewAssetImport(record.id, "approve", review), diagnostic("ASSET_IMPORT_RECOVERY_CONFLICT"));
   assert.equal(store.get("asset", record.document.id), undefined);

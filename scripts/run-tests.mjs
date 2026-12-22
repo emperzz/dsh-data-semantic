@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { globSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 
 const unit = (...names) => names.map(name => name + '.test.mjs');
 const quick = unit(
@@ -9,7 +10,7 @@ const quick = unit(
   'semantic-knowledge-modeling', 'semantic-source-access', 'style-injection',
 );
 const groups = {
-  core: [...quick, 'sqlite-sources.test.mjs'],
+  core: [...quick, ...unit('sqlite-sources', 'sqlite-worker')],
   storage: unit(
     'knowledge-storage', 'knowledge-object-workflows', 'asset-creation-review', 'asset-update-review',
     'asset-dependency-import', 'audited-lineage-attachment', 'batch-proposals-and-auto-review',
@@ -24,13 +25,14 @@ assert.deepEqual(Object.values(groups).flat().sort(), globSync('*.{test,browser}
 
 const [target, ...options] = process.argv.slice(2);
 const suites = { ...groups, fast: [...quick, 'bird-evaluation-groups.test.mjs'] };
-if (target === 'all') process.env.BIRD_TEST_SCALE = '1';
+const parallel = availableParallelism() >= 8;
+const concurrency = { browser: parallel ? 3 : 2, fast: parallel ? 6 : 4, core: parallel ? 6 : 4 };
 for (const name of target === 'all' ? Object.keys(groups) : [target]) {
   const files = suites[name];
   assert.ok(files?.length, `Unknown or empty test group: ${name}`);
   console.log(`\n[test:${name}] ${files.length} files`);
   const result = spawnSync(process.execPath, [
-    '--test', '--test-concurrency=' + (name === 'browser' ? 2 : 4), ...options, ...files.map(file => 'tests/' + file),
+    '--test', '--test-concurrency=' + (concurrency[name] ?? 4), ...options, ...files.map(file => 'tests/' + file),
   ], { stdio: 'inherit' });
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);

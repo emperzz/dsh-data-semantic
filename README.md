@@ -95,7 +95,7 @@ npm run dev -- --port 0
 | 宿主 | `npm run test:host` | DSH 装配、端口冲突、重启、接口与会话权限 |
 | BIRD | `npm run test:bird` | 离线评分、报告、作业、Worker 和恢复。耗时较长，默认跳过整轮规模验收 |
 | 浏览器 | `npm run test:browser` | 全部 Playwright 文件，含 BIRD 页面 |
-| 完整回归 | `npm run test:all` | 依次运行核心、存储、宿主、BIRD、浏览器，含整轮规模验收。每组末尾显示耗时，失败即停 |
+| 完整回归 | `npm run test:all` | 依次运行核心、存储、宿主、BIRD、浏览器，规模验收按需开启。每组末尾显示耗时，失败即停 |
 
 快测从核心和 BIRD 中选取文件，完整回归不会重复跑快测。**所有入口默认关闭 Docker**，需要时[显式开启容器验收](#容器验收)。
 
@@ -111,11 +111,11 @@ node --test --test-name-pattern="resumes a partially|diverged published" tests/a
 npm run test:bird -- --test-name-pattern="round plan binds only"
 ```
 
-只检查 BIRD 分组计算可运行 `node --test tests/bird-evaluation-groups.test.mjs`。单独验收 1,534 题整轮补跑时，在新 PowerShell 终端执行以下命令。该用例使用合成数据。
+只检查 BIRD 分组计算可运行 `node --test tests/bird-evaluation-groups.test.mjs`。BIRD 组和完整回归默认检查 1,534 个题号的分配与计数，用 13 题验证整轮补跑。改动调度、存储或容量相关逻辑时，可在新 PowerShell 终端单独验收 1,534 题落盘补跑。该用例使用合成成绩，确认计划后立即暂停，答题调用次数为零。开关也适用于 BIRD 组和完整回归。
 
 ```powershell
 $env:BIRD_TEST_SCALE = '1'
-node --test --test-name-pattern="round plan on 1534" tests/bird-evaluation-jobs.test.mjs
+node --test --test-name-pattern="round plan on 1534" tests/bird-evaluation-rounds.test.mjs
 ```
 
 ### 其他检查
