@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { publishText, snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
+import { publishText, snapshotIdentity, sqliteDiscoveryId, type ValidatedPrediction } from 'dsh-semantic-core';
 import { completeCandidates, datasetInput, datasetKind, kaggleTotal, readDataset } from './dataset.ts';
 import { isRecord, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
@@ -581,6 +581,7 @@ export async function runBatch(run: string, answerer: Answerer,
       try {
         verifyStable();
         let prediction = answer;
+        let validated: ValidatedPrediction | undefined;
         if (!prediction) {
           const receipts = dirname(predictionReceipt(directory, question.question_id));
           if (!existsSync(receipts)) mkdirSync(receipts);
@@ -589,7 +590,8 @@ export async function runBatch(run: string, answerer: Answerer,
             dataset: plan.source.dataset, source: plan.source.databases, score: directory, batch: run,
             ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
           }, answerer, plan.snapshot, plan.prompt.version, material,
-          usesTextMaterials(plan.execution.strategy) ? question.evidence : undefined, plan.source.kind === 'kaggledbqa');
+          usesTextMaterials(plan.execution.strategy) ? question.evidence : undefined, plan.source.kind === 'kaggledbqa',
+          saved => { validated = saved; });
           verifyAttempt();
           verifyReceipts?.();
           if (!('scoring_submission' in captured)) {
@@ -617,7 +619,7 @@ export async function runBatch(run: string, answerer: Answerer,
           verifyScore = files.guardDirectory?.(staged);
           verifyPrediction();
           verifyStable();
-        });
+        }, validated);
         verifyScore?.();
         verifyPrediction();
         const graded = readScore(staged, question.question_id, files);

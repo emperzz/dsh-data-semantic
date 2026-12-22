@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import {
-  publishText, SQLiteSources, largeComparisonLimits, sqliteComparisonLimits, sqliteDiscoveryPath, sqliteLimits, type SQLiteComparisonStage, type SQLiteSource,
+  publishText, SQLiteSources, largeComparisonLimits, sqliteComparisonLimits, sqliteDiscoveryPath, sqliteLimits, type SQLiteComparisonStage, type SQLiteSource, type ValidatedPrediction,
 } from 'dsh-semantic-core';
 import { isRecord, parseJson, parsePredictions, readText, scoringQuestions, submission, type ScoringQuestion } from './bird.ts';
 
@@ -58,12 +58,13 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export async function validateAnswerSql(root: string, databaseId: string, sql: string, largeResults = false) {
+export async function validateAnswerSql(root: string, databaseId: string, sql: string, largeResults = false,
+    onValidated?: (prediction: ValidatedPrediction) => void) {
   try {
     const result = await withSQLite(async (sources) => {
       sources.configure({ kind: 'directory', path: root });
       // The comparison worker steps through the prediction completely within the scoring budget.
-      return await sources.compare(databaseId, sql, 'SELECT 1 WHERE 0', { largeResults });
+      return await sources.compare(databaseId, sql, 'SELECT 1 WHERE 0', { largeResults, onValidated });
     });
     if ('equal' in result) return { status: 'verified' } as const;
     return { status: result.stage === 'prediction' ? result.kind : 'infrastructure_error', message: result.message } as const;
@@ -76,7 +77,7 @@ function infrastructureError(message: string): Outcome {
   return { status: 'infrastructure_error', ex: null, stage: 'infrastructure', message };
 }
 
-async function executeRun(input: RunInput, predictions: Record<string, unknown>) {
+async function executeRun(input: RunInput, predictions: Record<string, unknown>, validated?: ValidatedPrediction) {
   const discovered = new Map(input.databases.map((database) => [database.database_id, database]));
   const byBirdId = new Map(input.databases.filter(({ db_id }) => db_id !== null).map((database) => [database.db_id, database]));
   return await withSQLite(async (sources) => {
@@ -107,7 +108,7 @@ async function executeRun(input: RunInput, predictions: Record<string, unknown>)
       else if (sourceError !== undefined) outcome = infrastructureError(sourceError);
       else {
         try {
-          const result = await sources.compare(selected.database_id, answer.sql, question.SQL, { projectColumns: true, largeResults: !!question.origin });
+          const result = await sources.compare(selected.database_id, answer.sql, question.SQL, { projectColumns: true, largeResults: !!question.origin, validated });
           if (result.birdEqual !== undefined) birdEx = result.birdEqual ? 1 : 0;
           if ('equal' in result) {
             outcome = result.equal ? { status: 'correct', ex: 1 } : { status: 'result_mismatch', ex: 0 };
@@ -138,7 +139,7 @@ export function writeJson(file: string, data: unknown): void {
 export class ScoreDirectoryChanged extends Error {}
 
 export async function scoreRun(directory: string, input: RunInput, predictionText: string, regradedFrom?: string,
-  verifyInputs?: () => void) {
+  verifyInputs?: () => void, validated?: ValidatedPrediction) {
   const predictions = parsePredictions(predictionText, input.questions);
   const run = resolve(directory);
   mkdirSync(run);
@@ -148,7 +149,7 @@ export async function scoreRun(directory: string, input: RunInput, predictionTex
   writeJson(join(run, 'run.json'), { format_version: 1, scorer: scorerFor(!!input.questions[0]?.origin),
     ...input, created_at: new Date().toISOString(),
     ...(regradedFrom && { regraded_from: regradedFrom }) });
-  const results = await executeRun(input, predictions);
+  const results = await executeRun(input, predictions, input.questions.length === 1 ? validated : undefined);
   function verifyDirectory() {
     const current = lstatSync(run, { throwIfNoEntry: false });
     if (!current?.isDirectory() || current.dev !== created.dev || current.ino !== created.ino ||

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
-import { largeComparisonLimits, sqliteComparisonLimits, SQLiteSourceError, type SQLiteComparison, type SQLiteComparisonStage } from './types.ts';
+import { largeComparisonLimits, sqliteComparisonLimits, SQLiteSourceError, type SmallPrediction, type SQLiteRead, type SQLiteComparison, type SQLiteComparisonStage } from './types.ts';
 
 class ResultLimit extends Error {}
 
@@ -82,7 +82,7 @@ function equalSets(left: Set<string>, right: Set<string>) {
 }
 
 export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql: string) => StatementSync,
-    queries: { prediction: string; reference: string; projectColumns?: boolean; largeResults?: boolean },
+    queries: Extract<SQLiteRead, { kind: 'compare' }>,
     reportStage: (stage: SQLiteComparisonStage, birdEqual?: boolean) => void): SQLiteComparison {
   const limits = queries.largeResults ? largeComparisonLimits : sqliteComparisonLimits;
   const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
@@ -91,9 +91,17 @@ export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql
   const widths = { prediction: 0, reference: 0 };
   let unmatched = 0;
   let extra = false;
+  let smallPrediction: SmallPrediction | undefined;
 
   for (const stage of ['prediction', 'reference'] as const) {
+    if (stage === 'prediction' && queries.validated) {
+      widths.prediction = queries.validated.width;
+      for (const key of queries.validated.keys) prediction.set(key, false);
+      unmatched = prediction.size;
+      continue;
+    }
     reportStage(stage);
+    const start = performance.now();
     try {
       let bytes = 0;
       let rows = 0;
@@ -120,6 +128,9 @@ export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql
           }
         }
       }
+      if (stage === 'prediction' && queries.captureSmall && rows <= 256 && bytes <= 64 * 1024) {
+        smallPrediction = { keys: [...prediction.keys()], width: widths.prediction, elapsedMs: Math.ceil(performance.now() - start) };
+      }
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const { errcode } = error as Error & { errcode?: number };
@@ -138,7 +149,7 @@ export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql
     }
   }
   const birdEqual = !extra && unmatched === 0;
-  if (!reference) return { equal: birdEqual };
+  if (!reference) return { equal: birdEqual, ...(smallPrediction && { smallPrediction }) };
   reportStage('infrastructure', birdEqual);
   const equal = widths.prediction >= widths.reference && (birdEqual ||
     matchesProjection(prediction.keys(), reference, widths.prediction, widths.reference));

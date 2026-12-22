@@ -8,12 +8,18 @@ import { snapshotIdentity } from './snapshot.ts';
 import {
   sqliteLimits, sqliteComparisonLimits, largeComparisonLimits, SQLiteSourceError, type SQLiteComparison, type SQLiteComparisonStage,
   type SQLiteDatabase, type SQLiteDiscovery, type SQLiteMetadata, type SQLiteRead, type SQLiteResult, type SQLiteSource,
-  type SQLiteWorkerMessage, type SQLiteWorkerRequest, type SQLiteWorkerResult,
+  type SQLiteWorkerMessage, type SQLiteWorkerRequest, type SQLiteWorkerResult, type SmallPrediction,
 } from './types.ts';
 
 const signature = Buffer.from('SQLite format 3\0');
 const requestTimeoutMs = 10_000;
 const concurrentReads = 4;
+// A serialized answer cannot supply a receipt. Only this module can issue one after a successful read.
+const verified = Symbol('verified SQLite prediction');
+export type ValidatedPrediction = { [verified]: {
+  path: string; snapshot: string; sql: string; largeResults: boolean; timeoutMs: number; rows: SmallPrediction;
+} };
+type PredictionHandoff = { onValidated?: (prediction: ValidatedPrediction) => void; validated?: ValidatedPrediction };
 
 function checkedSource(value: unknown): SQLiteSource {
   if (!value || typeof value !== 'object' || !('kind' in value) || !('path' in value) || Object.keys(value).length !== 2 ||
@@ -265,23 +271,32 @@ export class SQLiteSources {
   }
 
   async compare(id: string, prediction: string, reference: string,
-      { largeResults, timeoutMs = (largeResults ? largeComparisonLimits : sqliteComparisonLimits).timeoutMs, projectColumns }: {
+      { largeResults, timeoutMs = (largeResults ? largeComparisonLimits : sqliteComparisonLimits).timeoutMs, projectColumns, ...handoff }: {
         timeoutMs?: number; projectColumns?: boolean; largeResults?: boolean;
-      } = {}): Promise<SQLiteComparison> {
+      } & PredictionHandoff = {}): Promise<SQLiteComparison> {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
       throw new RangeError('SQLite 比较的超时设置无效。');
     }
-    return await this.read(id, { kind: 'compare', prediction, reference, projectColumns, largeResults }, undefined, timeoutMs) as SQLiteComparison;
+    return await this.read(id, { kind: 'compare', prediction, reference, projectColumns, largeResults }, undefined, timeoutMs, undefined, handoff) as SQLiteComparison;
   }
 
   private async read(id: string, read: SQLiteRead, signal?: AbortSignal,
-      timeoutMs = requestTimeoutMs, onSnapshot?: (id: string) => void): Promise<SQLiteMetadata | SQLiteResult | SQLiteComparison> {
+      timeoutMs = requestTimeoutMs, onSnapshot?: (id: string) => void, handoff?: PredictionHandoff): Promise<SQLiteMetadata | SQLiteResult | SQLiteComparison> {
     signal?.throwIfAborted();
     const path = this.resolveDatabase(id);
     if (this.activeReads >= concurrentReads) throw new SQLiteSourceError(429, 'SQLite 读取繁忙，请稍后重试。');
     const request: SQLiteWorkerRequest = { path, snapshot: snapshotIdentity(path), read };
+    if (read.kind === 'compare') {
+      read.captureSmall = !!handoff?.onValidated;
+      const saved = handoff?.validated?.[verified];
+      if (saved && saved.path === path && saved.snapshot === request.snapshot && saved.sql === read.prediction &&
+          saved.largeResults === !!read.largeResults && saved.timeoutMs === timeoutMs && saved.rows.elapsedMs < timeoutMs) {
+        read.validated = saved.rows;
+        timeoutMs -= saved.rows.elapsedMs;
+      }
+    }
     onSnapshot?.(snapshotId(request.snapshot));
-    const worker = fork(this.worker, [], { execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    const worker = fork(this.worker, [], { execArgv: [], windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
     this.activeReads++;
     return new Promise((resolve, reject) => {
       const failed = new SQLiteSourceError(500, 'SQLite 读取进程未能完成。');
@@ -320,7 +335,16 @@ export class SQLiteSources {
           }
         } else if (failure || code !== 0 || !response) reject(failure ?? failed);
         else if ('error' in response) reject(new SQLiteSourceError(response.error.status, response.error.message));
-        else resolve(response.data);
+        else {
+          const data = response.data;
+          if (read.kind === 'compare' && 'smallPrediction' in data && data.smallPrediction) {
+            const receipt = { [verified]: { path, snapshot: request.snapshot, sql: read.prediction,
+              largeResults: !!read.largeResults, timeoutMs, rows: data.smallPrediction } };
+            delete data.smallPrediction;
+            try { handoff?.onValidated?.(receipt); } catch (error) { reject(error); return; }
+          }
+          resolve(data);
+        }
       });
       worker.send(request, (error) => { if (error) stop(failed); });
     });

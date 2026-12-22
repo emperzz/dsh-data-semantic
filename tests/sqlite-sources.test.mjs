@@ -20,6 +20,50 @@ async function fixture(t) {
   return { home, root, path, configuration, sources: new SQLiteSources(configuration) };
 }
 
+test('only small stable predictions can carry validated rows into scoring on the same snapshot', async t => {
+  const { path, configuration, home } = await fixture(t);
+  const trace = join(home, 'prediction-executions');
+  const worker = join(home, 'trace-worker.mjs');
+  const realWorker = new URL('../packages/semantic-core/src/sqlite/worker.ts', import.meta.url);
+  await writeFile(worker, `
+    import { appendFileSync } from 'node:fs';
+    import ${JSON.stringify(realWorker.href)};
+    const send = process.send.bind(process);
+    process.send = (message, ...args) => {
+      if (message.stage === 'prediction') appendFileSync(${JSON.stringify(trace)}, 'P');
+      return send(message, ...args);
+    };
+  `);
+  const sources = new SQLiteSources(configuration, pathToFileURL(worker));
+  const db = new DatabaseSync(path);
+  db.exec('CREATE VIEW clock_value AS SELECT current_timestamp AS value');
+  db.close();
+  sources.configure({ kind: 'file', path });
+  const { databases: [{ id }] } = await sources.list();
+  const sql = 'SELECT count(*) FROM "Store Types"';
+  let validated;
+  assert.deepEqual(await sources.compare(id, sql, 'SELECT 1 WHERE 0', { onValidated: receipt => { validated = receipt; } }), { equal: false });
+  assert.ok(validated);
+  assert.equal(JSON.stringify(validated), '{}');
+  const grade = (prediction, reference) => sources.compare(id, prediction, reference, { validated, projectColumns: true });
+  assert.deepEqual(await grade(sql, 'SELECT 1'), { equal: true, birdEqual: true });
+  assert.equal(await readFile(trace, 'utf8'), 'P', 'only validation executed the prediction');
+  assert.deepEqual(await grade('SELECT 2', 'SELECT 1'), { equal: false, birdEqual: false });
+  const changed = new DatabaseSync(path);
+  changed.exec(`INSERT INTO "Store Types" VALUES ('WA', 2)`);
+  changed.close();
+  assert.deepEqual(await grade(sql, 'SELECT 2'), { equal: true, birdEqual: true });
+  assert.equal(await readFile(trace, 'utf8'), 'PPP', 'different SQL and a changed snapshot each executed the prediction again');
+  for (const prediction of ['SELECT value FROM clock_value', 'SELECT random()', "SELECT datetime('now')",
+    'WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<257) SELECT 1 FROM n',
+    "WITH RECURSIVE s(i,x) AS (VALUES(0,'a') UNION ALL SELECT i+1,x||x FROM s WHERE i<17) SELECT x FROM s WHERE i=17"]) {
+    const result = await sources.compare(id, prediction, 'SELECT 1 WHERE 0', {
+      onValidated: () => assert.fail('unexpected reusable result for ' + prediction),
+    });
+    assert.deepEqual(result, { equal: false });
+  }
+});
+
 test('cancelled discovery does not mask a completed scan or let stale scans cross configurations', async (t) => {
   const { root, path, sources } = await fixture(t);
   sources.configure({ kind: 'directory', path: root });

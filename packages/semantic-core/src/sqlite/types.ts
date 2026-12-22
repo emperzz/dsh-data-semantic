@@ -38,7 +38,8 @@ export const sqliteComparisonLimits = { timeoutMs: 30_000, maxRows: 1_000_000, r
 export const largeComparisonLimits = { timeoutMs: 90_000, maxRows: 2_500_000, resultBytes: 96 * 1024 * 1024 };
 
 export type SQLiteComparisonStage = 'prediction' | 'reference' | 'infrastructure';
-export type SQLiteComparison = { equal: boolean; birdEqual?: boolean } | {
+export type SmallPrediction = { keys: string[]; width: number; elapsedMs: number };
+export type SQLiteComparison = { equal: boolean; birdEqual?: boolean; smallPrediction?: SmallPrediction } | {
   kind: 'sql_error' | 'timeout' | 'resource_limit'; stage: SQLiteComparisonStage; message: string; birdEqual?: boolean;
 };
 
@@ -52,7 +53,8 @@ export class SQLiteSourceError extends Error {
 }
 
 export type SQLiteRead = { kind: 'metadata'; table?: string } | { kind: 'query'; sql: string; maxRows: number } |
-  { kind: 'compare'; prediction: string; reference: string; projectColumns?: boolean; largeResults?: boolean };
+  { kind: 'compare'; prediction: string; reference: string; projectColumns?: boolean; largeResults?: boolean;
+    captureSmall?: boolean; validated?: SmallPrediction };
 export type SQLiteWorkerRequest = { path: string; snapshot: string; read: SQLiteRead };
 export type SQLiteWorkerResult = { data: SQLiteMetadata | SQLiteResult | SQLiteComparison } |
   { error: { status: number; message: string } };

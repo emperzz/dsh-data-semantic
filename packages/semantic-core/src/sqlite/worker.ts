@@ -76,7 +76,11 @@ function resultValue(value: SQLOutputValue): SQLiteValue {
   return value;
 }
 
-function authorizeQueries(db: DatabaseSync, relations: ListedRelation[]): void {
+// Unknown functions (including date/time functions with implicit 'now') still run normally.
+const stableFunctions = new Set(['typeof', 'hex', 'count', 'sum', 'total', 'avg', 'min', 'max', 'round', 'abs',
+  'coalesce', 'nullif', 'ifnull', 'length', 'lower', 'upper', 'like', 'glob', 'substr', 'substring', 'trim']);
+
+function authorizeQueries(db: DatabaseSync, relations: ListedRelation[], onFunction?: (name: string) => void): void {
   const readable = new Set(['sqlite_master', 'sqlite_schema', ...relations.filter(ordinaryRelation).map(({ name }) => name)]);
   const otherRelations = new Set(relations.filter(({ name }) => !readable.has(name)).map(({ name }) => name.toLowerCase()));
   for (const { name } of db.prepare('PRAGMA module_list').all()) otherRelations.add(String(name).toLowerCase());
@@ -93,7 +97,10 @@ function authorizeQueries(db: DatabaseSync, relations: ListedRelation[]): void {
         return constants.SQLITE_OK;
       }
     }
-    if (action === constants.SQLITE_FUNCTION && second !== null && functions.has(second.toLowerCase())) return constants.SQLITE_OK;
+    if (action === constants.SQLITE_FUNCTION && second !== null && functions.has(second.toLowerCase())) {
+      onFunction?.(second.toLowerCase());
+      return constants.SQLITE_OK;
+    }
     return constants.SQLITE_DENY;
   });
 }
@@ -154,7 +161,9 @@ function run({ path, snapshot, read }: SQLiteWorkerRequest): SQLiteWorkerResult 
         data = readMetadata(db, selected);
       } else {
         const encoding = read.kind === 'compare' ? String(db.prepare('PRAGMA encoding').get()?.encoding) : '';
-        authorizeQueries(db, relations);
+        authorizeQueries(db, relations, read.kind === 'compare' && read.captureSmall ? name => {
+          if (!stableFunctions.has(name)) read.captureSmall = false;
+        } : undefined);
         data = read.kind === 'query' ? readQuery(prepareQuery(db, read.sql), read.maxRows) :
           compareQueries(db, encoding, (sql) => prepareQuery(db, sql), read, (stage, birdEqual) => process.send?.({ stage, birdEqual }));
       }
