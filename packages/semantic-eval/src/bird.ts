@@ -50,6 +50,7 @@ export function parseDataset(text: string): { prompts: { question: string }[]; q
     if (!isRecord(value) || typeof value.question !== 'string' || !value.question.trim()) {
       throw new Error(`BIRD 题目第 ${index + 1} 项的 question 无效。`);
     }
+    value.evidence ??= '';
     return { question: value.question };
   });
   return { prompts, questions: scoringQuestions(data) };

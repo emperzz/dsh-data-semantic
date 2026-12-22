@@ -433,7 +433,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
             onClick={() => {
               if (needsMaterial(id)) previewMaterial(batch, id);
               else { setMaterial(undefined); setConfirm(id); }
-            }}>{inspecting === id ? (usesSemantic(id) ? '正在核验本地知识…' : '正在核验原生说明…') : '策略 ' + id + ' · ' + strategies[id].action}</Button>)}
+            }}>{inspecting === id ? (usesSemantic(id) ? '正在核验本地知识…' : '正在核验原生说明…') : '策略 ' + id + ' · ' + strategies[id].name}</Button>)}
         </div>}
       {!hasExecutions && batch?.controlState && <p className="sw-eval-control-state" role="status">
         {batch.conditions?.strategy && <>策略 {batch.conditions.strategy} · </>}

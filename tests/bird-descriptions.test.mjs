@@ -161,7 +161,20 @@ test('B can page by table or column and distinguishes unavailable, empty, unknow
   assert.equal(ask({}).status, 'read_error');
 });
 
-test('only C can send the frozen current hint, even after a restart and live dataset edits', async t => {
+test('missing hints freeze as empty strings without accepting invalid text', async t => {
+  const f = await birdFixture(t);
+  const rows = JSON.parse(await readFile(f.dataset, 'utf8'));
+  delete rows[0].evidence;
+  rows[1].evidence = 42;
+  await writeFile(f.dataset, JSON.stringify(rows));
+  await assert.rejects(createBatch(f), /评分字段/);
+  rows[1].evidence = null;
+  await writeFile(f.dataset, JSON.stringify(rows));
+  await createBatch(f);
+  assert.deepEqual(readPlan(f.run).questions.map(row => row.evidence), ['', '']);
+});
+
+test('only B can send the frozen current hint, even after a restart and live dataset edits', async t => {
   const f = await birdFixture(t);
   const { directory, dbRoot, run: original, model, image } = f;
   const rows = JSON.parse(await readFile(f.dataset, 'utf8'));
@@ -174,27 +187,25 @@ test('only C can send the frozen current hint, even after a restart and live dat
   const { preview } = await inspectDescriptions(dbRoot, parent.snapshot);
   await publishDescriptions(directory, dbRoot, parent.snapshot, preview.version);
   await writeFile(f.dataset, '[]');
-  const plans = {};
-  for (const strategy of ['A', 'B', 'C']) {
+  for (const strategy of ['A', 'B']) {
     const run = join(directory, 'batches', strategy);
     await createExecution({ run, original, model, image, sourceDigest: planDigest(parent), batchId: basename(original),
       strategy, materialVersion: strategy === 'A' ? undefined : preview.version });
-    plans[strategy] = readPlan(run);
+    const plan = readPlan(run);
     const inputs = [];
     const answer = async input => { inputs.push(input); return fixtureAnswer(input); };
     await runBatch(run, answer, { limit: 1 });
     await runBatch(run, answer);
     assert.deepEqual(inputs.map(i => i.question), rows.map(r => r.question));
-    assert.deepEqual(inputs.map(i => i.questionEvidence), strategy === 'C' ? [rows[0].evidence, ' \t '] : [undefined, undefined]);
+    assert.deepEqual(inputs.map(i => i.questionEvidence), strategy === 'B' ? [rows[0].evidence, ' \t '] : [undefined, undefined]);
     for (const input of inputs) {
       assert.equal(input.descriptions?.version, strategy === 'A' ? undefined : preview.version);
       assert.doesNotMatch(JSON.stringify(input), /SELECT value FROM sample|simple|moderate/);
     }
-    if (strategy === 'C') {
-      assert.equal(plans.C.prompt.text, plans.B.prompt.text);
-      assert.notEqual(plans.C.prompt.version, plans.B.prompt.version);
+    if (strategy === 'B') {
+      assert.equal(plan.prompt.version, 'bird-sqlite-v5-native-evidence-v1');
       assert.doesNotMatch(JSON.stringify(inputs[1]), /green/);
-      await writeFile(join(run, 'batch.json'), JSON.stringify({ ...plans.C, prompt: plans.B.prompt }));
+      await writeFile(join(run, 'batch.json'), JSON.stringify({ ...plan, prompt: { ...plan.prompt, version: 'bird-sqlite-v5-native-v1' } }));
       await assert.rejects(runBatch(run, answer), { code: 'runtime_mismatch' });
     }
   }

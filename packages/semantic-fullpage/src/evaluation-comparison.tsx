@@ -206,7 +206,9 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
       </> : <p>尚无共同有效判分，请核对下方不可比原因。</p>}
       <small>各自有效题正确率（仅供核对覆盖）　<span>{baseline} {left.overall.denominator ? rate(left.overall) : '—'} · {candidate} {right.overall.denominator ? rate(right.overall) : '—'}</span></small>
     </section> : !!total && <p>范围内 {total} 题暂无可读摘要，无法配对。</p>}
-    {selection.dimension === 'evidence' && <small>按题集是否提供非空 evidence 分组。仅 C 随题接收提示，和资料查阅情况分开统计。</small>}
+    {paired > 0 && (baseline === 'B' || candidate === 'B') &&
+      <small>B 可查阅原生说明，并接收本题的非空提示。策略间的差异无法单独归因于说明或提示。</small>}
+    {selection.dimension === 'evidence' && <small>按题集是否提供非空 evidence 分组。仅 B 随题接收提示，原生说明查阅另行统计。</small>}
     {accessSide(selection.dimension) && <small>按资料实际送达情况分组。题目和运行条件可能不同，组间差异不能说明查阅带来的收益。</small>}
     {(selection.dimension === 'left' || selection.dimension === 'right') &&
       <small>分组依据是该策略的当前正式判定和运行状态，切换原版 EX 只改变同题比较。</small>}

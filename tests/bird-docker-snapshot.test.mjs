@@ -12,7 +12,7 @@ import { answerInContainer, identifyAnswerContainer, localAnswerImage, retireAns
 import { captureAnswer } from '../packages/semantic-eval/src/single.ts';
 import { DshModelBindingError } from '../packages/semantic-eval/src/dsh-model.ts';
 import { inspectDescriptions, publishDescriptions } from '../packages/semantic-eval/src/descriptions.ts';
-import { nativePromptVersion } from '../packages/semantic-eval/src/model-gateway.ts';
+import { strategyPrompt } from '../packages/semantic-eval/src/model-gateway.ts';
 import { birdDatabases, fingerprintSnapshot, snapshotVersion } from '../packages/semantic-eval/src/snapshot.ts';
 import { birdFixture } from './support/bird-evaluation-fixture.mjs';
 
@@ -151,7 +151,7 @@ test('Docker accepts one complete copy per BIRD snapshot version', {
     const target = await identifyAnswerContainer(image.id);
     t.after(() => retireAnswerContainer(target));
     const result = await captureAnswer('Read the sample description.', grading, { dataset, source: dbRoot, score: run },
-      input => answerInContainer(input, model, stream, target, new AbortController().signal), manifest, nativePromptVersion, binding);
+      input => answerInContainer(input, model, stream, target, new AbortController().signal), manifest, strategyPrompt('B').version, binding, '');
     assert.equal(result.code, 'model_unavailable');
     const [call] = result.evidence.tool_calls;
     assert.equal(JSON.parse(call.description).status, 'ok');

@@ -69,7 +69,8 @@ export async function birdFixture(t, runRoot) {
     const db = 'db' + index;
     await mkdir(join(dbRoot, db), { recursive: true });
     const sqlite = new DatabaseSync(join(dbRoot, db, db + '.sqlite'));
-    sqlite.exec('CREATE TABLE sample(value); INSERT INTO sample VALUES (' + index + ')');
+    // Give the three-strategy fixture its own snapshot, separate from earlier Docker test volumes.
+    sqlite.exec('PRAGMA user_version = 3; CREATE TABLE sample(value); INSERT INTO sample VALUES (' + index + ')');
     sqlite.close();
   }
   const ids = [37, 1];

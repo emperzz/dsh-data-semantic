@@ -201,13 +201,13 @@ docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v1 -f packages/semantic
 
 <a name="运行-bird-批次并查看-dashboard"></a>
 
-使用 D 时，另外构建独立的 Semantic 答题镜像。已有上述标签的基础镜像时可直接复用，避免覆盖历史执行绑定的镜像。下面这一步不需要实例知识或网络。
+使用 C 时，另外构建独立的 Semantic 答题镜像。已有上述标签的基础镜像时可直接复用，避免覆盖历史执行绑定的镜像。下面这一步不需要实例知识或网络。
 
 ```sh
 docker build --network=none --pull=false -t dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v1 -f packages/semantic-eval/headless/Dockerfile.semantic .
 ```
 
-在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/bird-evaluation.md#先跑一道题)，再[对照策略 A、B、C](docs/bird-evaluation.md#在已有批次对照原生说明)、[用 D 查本地 Semantic 知识](docs/bird-evaluation.md#使用本地-semantic-知识)或[安排整轮策略](docs/bird-evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。
+在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/bird-evaluation.md#先跑一道题)，再[用 B 对照额外文本资料](docs/bird-evaluation.md#在已有批次对照额外文本资料)、[用 C 查本地 Semantic 知识](docs/bird-evaluation.md#使用本地-semantic-知识)或[安排整轮策略](docs/bird-evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。
 
 ### 在工作台浏览 BIRD 批次
 
@@ -215,7 +215,7 @@ docker build --network=none --pull=false -t dsh-semantic-eval-bird:0.2.2-rc.5-se
 
 ### 离线重评与备份
 
-已有预测可以[离线评分或重评](docs/bird-evaluation.md#离线重评)，无需调用模型。运行 `node packages/semantic-eval/src/cli.ts --help` 查看离线命令。升级前请[备份登记文件和整个运行目录](docs/bird-evaluation.md#运行目录与备份)。
+已有预测可以[离线评分或重评](docs/bird-evaluation.md#离线重评)，无需调用模型。运行 `node packages/semantic-eval/src/cli.ts --help` 查看离线命令。本次策略调整不兼容旧评测运行目录。升级前请[备份登记文件和整个运行目录](docs/bird-evaluation.md#运行目录与备份)。
 
 ### 容器验收
 
@@ -228,7 +228,7 @@ node --test --test-name-pattern="recovery cleans only the container" tests/bird-
 node --test tests/bird-docker-snapshot.test.mjs tests/bird-evaluation.browser.mjs
 ```
 
-需要截图时，将相应变量设为独立输出目录。`SEMANTIC_SUMMARY_EVIDENCE_DIR` 用于同题结论，`SEMANTIC_PLAN_EVIDENCE_DIR` 用于执行计划，`SEMANTIC_GROUP_EVIDENCE_DIR` 用于分组，`SEMANTIC_C_EVIDENCE_DIR` 用于题目提示对照。
+需要截图时，将相应变量设为独立输出目录。`SEMANTIC_SUMMARY_EVIDENCE_DIR` 用于同题结论，`SEMANTIC_PLAN_EVIDENCE_DIR` 用于执行计划，`SEMANTIC_GROUP_EVIDENCE_DIR` 用于分组，`SEMANTIC_B_EVIDENCE_DIR` 用于题目提示对照。
 
 ## 直接用 DSH 启动
 

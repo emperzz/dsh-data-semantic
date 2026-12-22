@@ -47,7 +47,9 @@ test('native DSH relay binds the route and accepts only the BIRD prompt, questio
   assert.match(prompt, /Return only the columns and metrics requested by the question/u);
   assert.match(prompt, /When it succeeds, immediately call submit_answer/u);
   assert.deepEqual(checkDshModelRequest(valid, route, 'session-1', question, true).tools.map(({ name }) => name), tools);
-  const b = answerContract('bird-sqlite-v5-native-v1');
+  const { strategyPrompt, answerMessage } = await import('../packages/semantic-eval/src/model-gateway.ts');
+  assert.equal(answerContract('bird-sqlite-v5-native-v1'), undefined);
+  const b = answerContract(strategyPrompt('B').version);
   assert.equal(b.prompt.startsWith(prompt + '\n'), true);
   assert.deepEqual(b.toolNames, [...tools, 'read_database_description'].sort());
   const withDocs = { ...valid, messages: [{ role: 'system', content: text(b.prompt) }, valid.messages[1]],
@@ -55,20 +57,19 @@ test('native DSH relay binds the route and accepts only the BIRD prompt, questio
   assert.doesNotThrow(() => checkDshModelRequest(withDocs, route, 'session-1', question, true, b));
   assert.throws(() => checkDshModelRequest(withDocs, route, 'session-1', question, true));
   assert.throws(() => checkDshModelRequest({ ...withDocs, tools: valid.tools }, route, 'session-1', question, true, b));
-  const { strategyPrompt, answerMessage } = await import('../packages/semantic-eval/src/model-gateway.ts');
   const c = answerContract(strategyPrompt('C').version);
   const hint = 'Use the label\nfrom column x.';
   const expected = 'Question:\n' + question + '\n\nEvidence:\n' + hint;
-  assert.equal(answerMessage(c, question, hint), expected);
-  assert.equal(answerMessage(c, question, ' \t\n'), question);
-  assert.equal(answerMessage(c, question, ''), question);
-  assert.equal(answerMessage(c, question), undefined);
-  for (const restricted of [answerContract(), b]) assert.equal(answerMessage(restricted, question, hint), undefined);
+  assert.equal(answerMessage(b, question, hint), expected);
+  assert.equal(answerMessage(b, question, ' \t\n'), question);
+  assert.equal(answerMessage(b, question, ''), question);
+  assert.equal(answerMessage(b, question), undefined);
+  for (const restricted of [answerContract(), c]) assert.equal(answerMessage(restricted, question, hint), undefined);
   const withHint = { ...withDocs, messages: [withDocs.messages[0], { role: 'user', content: text(expected) }] };
-  assert.doesNotThrow(() => checkDshModelRequest(withHint, route, 'session-1', expected, true, c));
+  assert.doesNotThrow(() => checkDshModelRequest(withHint, route, 'session-1', expected, true, b));
   assert.throws(() => checkDshModelRequest(withHint, route, 'session-1', question, true, b));
-  assert.throws(() => checkDshModelRequest(withHint, route, 'session-1', expected + 'other', false, c));
-  assert.throws(() => checkDshModelRequest({ ...withHint, tools: valid.tools }, route, 'session-1', expected, true, c));
+  assert.throws(() => checkDshModelRequest(withHint, route, 'session-1', expected + 'other', false, b));
+  assert.throws(() => checkDshModelRequest({ ...withHint, tools: valid.tools }, route, 'session-1', expected, true, b));
   const doc = { name: 'read_database_description', status: 'completed', call_id: 'docs' };
   assert.equal(submittedAnswer([doc, { name: 'submit_answer', status: 'completed', call_id: 's',
     arguments: { query_ref: queryReference('key', 'docs') } }], 'key'), null);

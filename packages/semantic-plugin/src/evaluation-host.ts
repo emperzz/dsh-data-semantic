@@ -6,7 +6,7 @@ import { batchSnapshotDirectory, checkedMaterial, datasetDigest, executionIssue,
   recoverableScore, workDigest, type BatchFiles } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
 import { canonicalModel, matchesModelReference, strategyPrompt } from '../../semantic-eval/src/model-gateway.ts';
-import { isStrategy, needsDescriptions, needsMaterial, strategyIds, usesQuestionEvidence, usesSemantic } from '../../semantic-eval/src/strategies.ts';
+import { isStrategy, needsMaterial, strategyIds, usesSemantic, usesTextMaterials } from '../../semantic-eval/src/strategies.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
 import { descriptionTrace, semanticTrace, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
@@ -290,7 +290,7 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
   return {
     batchId: entry.link?.batch_id ?? entry.id, executionId: entry.id, question: {
       ...row, text: redact(question.question) ?? '', referenceSql: redact(question.SQL, true) ?? '',
-      ...(plan.execution && usesQuestionEvidence(plan.execution.strategy) &&
+      ...(plan.execution && usesTextMaterials(plan.execution.strategy) &&
         { questionEvidence: row.hasEvidence ? redact(question.evidence) : '' }),
       targetDiscoveryId: allowedId(target?.database_id),
     },
@@ -1023,7 +1023,7 @@ export class EvaluationReader {
       if ((action === 'preview-descriptions' || action === 'preview-semantic') && fields('action', 'batchId', 'strategy') &&
           typeof batchId === 'string' && managedBatchPattern.test(batchId)) {
         const { strategy } = body;
-        if (!isStrategy(strategy) || !(action === 'preview-semantic' ? usesSemantic(strategy) : needsDescriptions(strategy))) throw new EvaluationError('invalid_request', 400);
+        if (!isStrategy(strategy) || !(action === 'preview-semantic' ? usesSemantic(strategy) : usesTextMaterials(strategy))) throw new EvaluationError('invalid_request', 400);
         const parent = this.managedEntries().find(entry => entry.id === batchId);
         if (!parent) throw new EvaluationError('not_found', 404);
         return response(await this.backend().previewMaterial(batchId, parent.path, strategy));

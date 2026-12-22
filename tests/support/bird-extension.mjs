@@ -40,17 +40,17 @@ async function settle({ jobId }) {
 
 try {
   await jobs.ready;
-  assert.deepEqual((await get({ view: 'overview', batchId })).availableStrategies, ['B', 'C', 'D']);
-  const preview = await post({ action: 'preview-descriptions', strategy: 'C', requestId: undefined }, 200);
-  const command = { action: 'add-execution', strategy: 'C', previewId: preview.previewId, requestId: randomUUID() };
+  assert.deepEqual((await get({ view: 'overview', batchId })).availableStrategies, ['B', 'C']);
+  const preview = await post({ action: 'preview-descriptions', strategy: 'B', requestId: undefined }, 200);
+  const command = { action: 'add-execution', strategy: 'B', previewId: preview.previewId, requestId: randomUUID() };
   const ready = await settle(await post(command));
   const right = ready.executionId;
   assert.equal((await post(command)).executionId, right);
-  await post({ ...command, strategy: 'B' }, 409);
+  await post({ ...command, strategy: 'C' }, 409);
   await post({ ...command, requestId: randomUUID() }, 409);
   assert.equal(calls.length, 0);
   const parent = readPlan(jobs.batchPath(batchId)), plan = readPlan(jobs.batchPath(right));
-  assert.equal(plan.execution.strategy, 'C');
+  assert.equal(plan.execution.strategy, 'B');
   assert.equal(plan.execution.material_version, preview.version);
   assert.deepEqual(plan.questions, parent.questions);
   assert.deepEqual(plan.snapshot, parent.snapshot);
@@ -65,22 +65,22 @@ try {
   jobs = new EvaluationJobs(file, dirname(file), options);
   await jobs.ready;
   reader = new EvaluationReader(file, jobs);
-  assert.deepEqual(jobs.round(resultId).graded, { A: 2, B: 0, C: 2, D: 0 });
+  assert.deepEqual(jobs.round(resultId).graded, { A: 2, B: 2, C: 0 });
   const scope = await get({ view: 'overview', batchId });
-  assert.deepEqual(scope.availableStrategies, ['B', 'D']);
-  const pair = { left: 'A', right: 'C' };
+  assert.deepEqual(scope.availableStrategies, ['C']);
+  const pair = { left: 'A', right: 'B' };
   const batch = batchStrategies(scope, 'current', pair);
-  assert.equal(batch.C.batch.executionId, right);
+  assert.equal(batch.B.batch.executionId, right);
   assert.equal(batch.comparison.net, 1);
   assert.equal(batch.comparison.counts.rightOnly, 1);
   assert.equal(batch.comparison.leftBatch.executionId, left);
   const whole = roundStrategies(await get({ view: 'round-overview', resultId }), 'current', pair);
-  assert.equal(whole.C.summary.endToEnd.numerator, 2);
+  assert.equal(whole.B.summary.endToEnd.numerator, 2);
   assert.equal(whole.A.summary.endToEnd.numerator, 1);
   assert.equal(whole.comparison.paired, 2);
   assert.equal(whole.comparison.net, 1);
   assert.equal(groupAnalysis(whole, 'target').find(g => g.label === 'db0').comparison.net, 1);
-  for (const report of [whole.C, await get({ view: 'result-regrade', resultId, strategy: 'C' })]) {
+  for (const report of [whole.B, await get({ view: 'result-regrade', resultId, strategy: 'B' })]) {
     assert.equal(report.rows.length, 2);
     assert.ok(report.rows.every(row => row.executionId === right));
   }

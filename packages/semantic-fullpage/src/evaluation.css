@@ -118,7 +118,7 @@
 .sw-eval-pairs summary { overflow-wrap: anywhere; }
 .sw-eval-executions small { min-width: 0; }
 .sw-eval-round-batch { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; border-top: 1px solid var(--sw-border); padding-top: 12px; }
-.sw-eval-round-columns { display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, minmax(0, 1.45fr)) minmax(0, 1fr); gap: 12px; }
+.sw-eval-round-columns { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, minmax(0, 1.45fr)) minmax(0, 1fr); gap: 12px; }
 .sw-eval-round-columns > div { display: flex; flex-direction: column; align-items: start; gap: 6px; overflow-wrap: anywhere; }
 .sw-eval-round-columns button { margin-top: auto; }
 .sw-eval-round-batch > details { min-width: 0; overflow-wrap: anywhere; }

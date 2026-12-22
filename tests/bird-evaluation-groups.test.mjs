@@ -88,25 +88,25 @@ test('B and C have independent access groups while A has no description tool', (
   assert.equal(Object.hasOwn(dimensions({ left: 'A', right: 'C' }), 'leftAccess'), false);
   const pair = { left: 'B', right: 'C' };
   assert.equal(dimensions(pair).leftAccess, 'B 原生说明查阅');
-  assert.equal(dimensions(pair).access, 'C 原生说明查阅');
+  assert.equal(dimensions(pair).access, 'C 知识查阅');
   const sample = batch('one', [0, 1], { B: [1, 0], C: [0, 1] });
-  for (const { report } of sample.entries) {
-    // B is reversed, so the two strategies read on opposite questions.
-    report.rows[0].descriptionAccess = { attempted: true, read: true };
-    report.rows[1].descriptionAccess = { attempted: true, called: false };
-  }
+  const [b, c] = sample.entries.map(entry => entry.report.rows);
+  b[0].descriptionAccess = { attempted: true, read: true };
+  b[1].descriptionAccess = { attempted: true, called: false };
+  c[0].semanticAccess = { attempted: true, read: true };
+  c[1].semanticAccess = { attempted: true, called: false };
   const scope = analyze([batchSegment(sample.parent, batchStrategies(sample, 'current', pair))], 'current', pair);
-  const readIds = dimension => groupAnalysis(scope, dimension)
-    .find(group => group.label === '已查阅说明').comparison.rows.map(row => row.questionId);
-  assert.deepEqual(readIds('leftAccess'), [1]);
-  assert.deepEqual(readIds('access'), [0]);
+  const readIds = (dimension, label) => groupAnalysis(scope, dimension)
+    .find(group => group.label === label).comparison.rows.map(row => row.questionId);
+  assert.deepEqual(readIds('leftAccess', '已查阅说明'), [1]);
+  assert.deepEqual(readIds('access', '命中知识候选'), [0]);
 });
 
 test('selected sides govern batch, round and evidence groups even when another strategy is complete', () => {
   const first = batch('first', [0, 1, 2], { A: [1, 1, 1], B: [0, 1, 0], C: [1, 0, 1] });
   const last = batch('last', [3], { A: [1], C: [1] });
   const round = { total: 5, assigned: 4, batches: [first, last] };
-  assert.deepEqual(comparisonPairs.map(({ left, right }) => [left, right]), [['A', 'B'], ['A', 'C'], ['B', 'C'], ['A', 'D'], ['B', 'D'], ['C', 'D']]);
+  assert.deepEqual(comparisonPairs.map(({ left, right }) => [left, right]), [['A', 'B'], ['A', 'C'], ['B', 'C']]);
   const pair = comparisonPairs[2];
   assert.equal(batchStrategies(first, 'current', pair).comparison.net, 1);
   const scope = roundStrategies(round, 'current', pair);

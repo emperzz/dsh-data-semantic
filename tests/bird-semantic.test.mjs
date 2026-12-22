@@ -15,7 +15,7 @@ import { seedDocument } from './support/seed-document.mjs';
 const card = { id: '01K00000000000000000000002', title: 'sample', summary: '统计范围', status: 'active',
   body: '按行统计\n\n## 依据\ndev.json, private evidence' };
 
-test('D inspects only published definitions, protects source material and refuses an unsettled catalog', async t => {
+test('C inspects only published definitions, protects source material and refuses an unsettled catalog', async t => {
   const { directory } = await birdFixture(t);
   const catalogRoot = join(directory, 'catalog');
   const store = new KnowledgeStore(catalogRoot);
@@ -46,7 +46,7 @@ test('D inspects only published definitions, protects source material and refuse
   assert.throws(inspect, /semantic_unsettled/);
 });
 
-test('D rejects an instance root replaced by a directory link after startup', async t => {
+test('C rejects an instance root replaced by a directory link after startup', async t => {
   const { directory } = await birdFixture(t);
   const path = join(directory, 'knowledge');
   const current = new KnowledgeStore(path);
@@ -57,7 +57,7 @@ test('D rejects an instance root replaced by a directory link after startup', as
   assert.throws(() => inspectSemantic({ catalogRoot: current.catalogRoot }, []));
 });
 
-test('D binds the same knowledge for different target databases and blocks corrupted material before any new answer', async t => {
+test('C binds the same knowledge for different target databases and blocks corrupted material before any new answer', async t => {
   const f = await birdFixture(t);
   const { directory, run: original, model, image } = f;
   const questions = JSON.parse(await readFile(f.dataset, 'utf8'));
@@ -74,10 +74,10 @@ test('D binds the same knowledge for different target databases and blocks corru
   assert.throws(() => materialBinding('descriptions', directory, plan.snapshot, binding.version));
   const run = join(directory, 'batches', 'semantic-run');
   const execute = materialVersion => createExecution({ run, original, image, model, batchId: basename(original),
-    sourceDigest: planDigest(plan), strategy: 'D', materialVersion });
+    sourceDigest: planDigest(plan), strategy: 'C', materialVersion });
   await assert.rejects(execute(undefined), { code: 'runtime_mismatch' });
   await execute(binding.version);
-  const contract = answerContract(strategyPrompt('D').version);
+  const contract = answerContract(strategyPrompt('C').version);
   assert.equal(answerMessage(contract, 'Q', 'hint'), undefined);
   const seen = [];
   async function answer(input) {
@@ -115,5 +115,5 @@ test('D binds the same knowledge for different target databases and blocks corru
   assert.equal(report.semantic.full, 1);
   assert.deepEqual(report.rows.map(accessLabel), ['命中知识候选', '已读取完整定义', '知识命中未确认送达',
     '调用无有效知识', '查阅未知', '查阅未知', '未调用知识工具']);
-  assert.equal(dimensions({ left: 'B', right: 'D' }).access, 'D 知识查阅');
+  assert.equal(dimensions({ left: 'B', right: 'C' }).access, 'C 知识查阅');
 });

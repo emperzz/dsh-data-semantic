@@ -22,9 +22,13 @@ P0、P1、P2、P3 已归档。现行行为见[工作台规格](../openspec/specs
 | 1 | [同题结论、来源标识与成本](bird-evaluation.md#在工作台浏览-bird-批次) | [提案](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/proposal.md) · [设计](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/design.md) · [增量规格](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/specs/bird-web-evaluation/spec.md) · [验收](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/verification.md) |
 | 2 | [整轮策略预检、确认和恢复](bird-evaluation.md#安排整轮策略) | [提案](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/proposal.md) · [设计](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/design.md) · [工作台规格](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/specs/bird-web-evaluation/spec.md) · [恢复规格](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/specs/bird-offline-evaluation/spec.md) · [验收](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/verification.md) |
 
-### 本地 Semantic 知识策略 D（已归档）
+### 本地 Semantic 知识策略（已归档）
 
 [使用指南](bird-evaluation.md#使用本地-semantic-知识) · [提案](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/proposal.md) · [设计](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/design.md) · [答题与知识快照](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/specs/bird-offline-evaluation/spec.md) · [调度与对照](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/specs/bird-web-evaluation/spec.md) · [验收记录](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/verification.md)
+
+### BIRD 三策略调整（已归档）
+
+[设计](../openspec/changes/archive/2026-12-22-merge-bird-text-strategies/design.md) · [验收记录](../openspec/changes/archive/2026-12-22-merge-bird-text-strategies/verification.md) · [现行策略与对照步骤](bird-evaluation.md#在已有批次对照额外文本资料) · [旧运行目录处理](bird-evaluation.md#运行目录与备份)
 
 ### 另一台机器从哪里开始
 
@@ -32,7 +36,7 @@ P0、P1、P2、P3 已归档。现行行为见[工作台规格](../openspec/specs
 2. 按[本地开发说明](../README.md#本地开发)安装锁定依赖。按 README [构建镜像](../README.md#从工作台运行和重评-bird-批次)和[验收容器](../README.md#容器验收)。实际评测从[题集与模型登记](bird-evaluation.md#先跑一道题)开始。新机器要使用自己的运行目录、登记配置、模型和数据集路径。运行盘、模型凭据和 BIRD 数据集均无需放进 Git。合成夹具用临时目录生成，无需复制原机器的历史运行盘。
 3. 各阶段优先用可控模型复现预期调用与状态，用真实锁版宿主和容器验证端到端边界。真实模型实测单列数据集版本、配置、样本和费用。合成答案只能验证功能。实际验证后勾选任务，归档时更新本表链接和[现行规格](../openspec/specs/bird-web-evaluation/spec.md)。
 
-复验时按 [原生说明对照步骤](bird-evaluation.md#在已有批次对照原生说明)选择 B。
+归档中的策略编号只适用于当时的版本。
 
 <a name="开发顺序"></a>
 

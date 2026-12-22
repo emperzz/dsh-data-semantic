@@ -1,6 +1,6 @@
 import type { SemanticPreview } from '../../semantic-eval/src/semantic.ts';
 import type { EvaluationMaterialPreview, EvaluationEvidence, EvaluationReport, EvaluationRow, ExecutionConditions } from '../../semantic-plugin/src/evaluation-api.ts';
-import { usesQuestionEvidence, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import type { Strategy } from '../../semantic-eval/src/strategies.ts';
 import { accessLabel } from './evaluation-groups.ts';
 
 const conditions = { strategy: '策略', materialVersion: '资料版本', provider: '提供商', model: '模型',
@@ -43,23 +43,21 @@ export function SemanticCoverage({ counts, version }: SemanticPreview) {
     <p>已发布知识 · 资产 {counts.asset} · 字段 {counts.field} · 指标 {counts.metric} · 领域卡 {counts.domain}</p>
     <small>知识版本 <code>{version}</code></small>
     <p>每题只发送原题。模型可按需读取本实例全部已发布定义，不提供原生说明、题目提示或变更记录。请确认这些知识可向所选模型提供。</p>
-    <small>若运行目录使用 A/B/C 控制库，首次确认创建 D 将扩展策略范围并保留已有成绩。旧版宿主无法打开扩展后的控制库。</small>
   </>;
 }
 
 export function MaterialPreview({ value, current }: { value: EvaluationMaterialPreview; current?: ExecutionConditions }) {
   if ('counts' in value) return <>
-    <h4>执行 D · 本地 Semantic 知识</h4>
+    <h4>执行 C · 本地 Semantic 知识</h4>
     <SemanticCoverage {...value} />
     <Conditions a={current} b={value.conditions} preview />
     {value.usable ? <p>确认后冻结本版知识，另行启动才会调用模型。</p> :
-      <p role="alert">当前实例没有可用的已发布知识，无法新增 D。</p>}
+      <p role="alert">当前实例没有可用的已发布知识，无法新增 C。</p>}
   </>;
   const { version, diagnostics, coverage: { databases, tables, columns } } = value;
   return <>
-    <h4>执行 {value.conditions.strategy} · 可选读原生说明</h4>
-    {value.conditions.strategy && usesQuestionEvidence(value.conditions.strategy) &&
-      <p>每题随原题提供该题的 evidence。提示为空时只发送原题。</p>}
+    <h4>执行 B · 额外文本资料</h4>
+    <p>模型可按需查阅原生说明。每题随原题提供该题的 evidence，提示为空时只发送原题。</p>
     <p>有效覆盖 · 库 {databases.join(' / ')} · 表 {tables.join(' / ')} · 列 {columns.join(' / ')}</p>
     <small>资料版本 <code>{version}</code></small>
     {diagnostics.length > 0 && <details><summary>导入诊断（{diagnostics.length}）</summary>

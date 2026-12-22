@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { publishText, snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
 import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
-import { isStrategy, needsMaterial, usesSemantic, usesQuestionEvidence, type Strategy, type StrategyBinding } from './strategies.ts';
+import { isStrategy, needsMaterial, usesSemantic, usesTextMaterials, type Strategy, type StrategyBinding } from './strategies.ts';
 import { materialBinding } from './material.ts';
 import { scoreRun, scorer, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
@@ -14,8 +14,9 @@ import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSn
 
 type Question = ScoringQuestion & { question: string };
 type Image = { tag: string; id: string };
+const batchFormat = 3;
 type BatchInputs = {
-  format_version: 2;
+  format_version: typeof batchFormat;
   snapshot_id: string;
   created_at: string;
   model: DshModelDescriptor;
@@ -134,7 +135,7 @@ export async function createBatch(options: CreateOptions) {
   if (expected?.snapshotId && snapshotVersion(manifest) !== expected.snapshotId) throw new Error('预检源数据已发生变化。');
   const snapshot = await publishSharedSnapshot(root, original, manifest, () => verifySourceInventory(options, binding));
   const plan: Plan = {
-    format_version: 2, snapshot_id: snapshot.id, created_at: new Date().toISOString(), model,
+    format_version: batchFormat, snapshot_id: snapshot.id, created_at: new Date().toISOString(), model,
     source: { dataset, databases: original.db_root }, questions: selected, snapshot: snapshot.manifest, dataset_total: source.total,
     ...(options.sampled && { sampled: true }), kind: 'batch',
   };
@@ -226,7 +227,7 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
 
 export function readPlan(run: string, files = batchFiles): Plan {
   const value = files.json(join(run, 'batch.json'));
-  if (!isRecord(value) || value.format_version !== 2 || typeof value.created_at !== 'string' ||
+  if (!isRecord(value) || value.format_version !== batchFormat || typeof value.created_at !== 'string' ||
       !isRecord(value.model) || !isRecord(value.source) || typeof value.source.dataset !== 'string' || !value.source.dataset ||
       typeof value.source.databases !== 'string' || !value.source.databases ||
       !Array.isArray(value.snapshot) || value.snapshot.length !== 11 || !Array.isArray(value.questions) ||
@@ -582,7 +583,7 @@ export async function runBatch(run: string, answerer: Answerer,
             dataset: plan.source.dataset, source: plan.source.databases, score: directory, batch: run,
             ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
           }, answerer, plan.snapshot, plan.prompt.version, material,
-          usesQuestionEvidence(plan.execution.strategy) ? question.evidence : undefined);
+          usesTextMaterials(plan.execution.strategy) ? question.evidence : undefined);
           verifyAttempt();
           verifyReceipts?.();
           if (!('scoring_submission' in captured)) {

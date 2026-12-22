@@ -367,9 +367,9 @@
 - **WHEN** 现行评分器已对两侧产生原版 BIRD EX，A 为 0 且随后列映射失败使当前 EX 为空，B 两种 EX 均为 1
 - **THEN** 原版口径的两侧各有一道有效题，配对为仅 B 对。当前口径缺少有效判分，不计入可比题，正式覆盖不变
 
-### Requirement: Preview and run native-document B on a fixed batch
+### Requirement: Preview and run text strategy B on a frozen batch or round
 
-工作台 SHALL 在已有批次提供 B 执行预检，展示资料版本、库表列覆盖与诊断，以及拟运行条件，已选择 A 时可对照其条件。所有者 SHALL 可确认有效版本并显式执行。预检、准备及查看资料 MUST 不调用模型。
+工作台 SHALL 在单批和整轮提供 B 执行预检，说明可按需查阅原生说明且随题提供本题非空 evidence，展示资料版本、库表列覆盖与诊断，以及拟运行条件，已选择 A 时可对照其条件。所有者 SHALL 可确认有效版本并显式执行。预检、准备及查看资料 MUST 不调用模型。
 
 #### Scenario: Run only B on a sampled batch
 
@@ -381,6 +381,12 @@
 
 - **WHEN** 所有者选择已完成 A 的批次，预检说明并确认 B，随后启动模型
 - **THEN** B 使用同一题单、数据库映射和快照，此前的 A 仍可查看。批次显示两份独立结果和各自执行条件
+
+#### Scenario: Inspect hint availability without disclosing the list
+
+- **WHEN** 操作者在批次或整轮按题目提示分组或展开一题
+- **THEN** 对照按冻结题目是否有非空 evidence 分组，空白归无提示，缺摘要单列。单侧可读时仍可分组，分母、净变化和用量沿用同题规则
+- **AND** 摘要不携带提示全文。仅授权的 B 单题详情可核对经脱敏的本题提示或无提示状态，未答题不声称已传给模型
 
 ### Requirement: Explain document access and cost in a paired comparison
 
@@ -400,7 +406,7 @@
 
 ### Requirement: Open a BIRD batch at its strategy overview
 
-「查看结果」选中批次 SHALL 默认显示批次、所属轮次（如有）、题数、数据集、模型、评分口径和策略来源。A 基础工具、B 可查原生说明、C 原生说明加题目提示和 D 本地 Semantic 知识 SHALL 并列展示状态、已判分与计划题数、选库准确率、选对库后的 SQL 准确率、端到端 EX、可获得的用量和适用的原生说明或知识查阅统计。每项准确率 SHALL 可查分子分母，成本包含重试并逐项列有效题数。不得把缺失数据、无有效判分或未知来源解释为错误答案、零成本或零准确率。
+「查看结果」选中批次 SHALL 默认显示批次、所属轮次（如有）、题数、数据集、模型、评分口径和策略来源。A 基础工具、B 额外文本资料和 C 本地 Semantic 知识 SHALL 并列展示状态、已判分与计划题数、选库准确率、选对库后的 SQL 准确率、端到端 EX、可获得的用量和适用的原生说明或知识查阅统计。每项准确率 SHALL 可查分子分母，成本包含重试并逐项列有效题数。不得把缺失数据、无有效判分或未知来源解释为错误答案、零成本或零准确率。
 
 #### Scenario: Open an empty or partially executed batch
 
@@ -451,9 +457,9 @@
 
 ### Requirement: Show BIRD strategy results across round batches
 
-「查看结果」与「离线重评」SHALL 共用批次范围选择，默认整轮。「查看结果」SHALL 按轮选择，显示题集、模型、轮次标识、评分口径、范围、分配和可核验冻结题数，直接并列显示 A 基础工具、B 可查原生说明、C 原生说明加题目提示和 D 本地 Semantic 知识的状态、正式覆盖、三项准确率、用量与适用的查阅统计。每个策略的完整成绩 MUST 由同一轮预定题集每题恰一个该策略的正式 EX 组成。未运行、未分配、待答题、待评分、基础设施故障、不可读取和无有效分母必须可辨。不得合并不同策略填空。
+「查看结果」与「离线重评」SHALL 共用批次范围选择，默认整轮。「查看结果」SHALL 按轮选择，显示题集、模型、轮次标识、评分口径、范围、分配和可核验冻结题数，直接并列显示 A 基础工具、B 额外文本资料和 C 本地 Semantic 知识的状态、正式覆盖、三项准确率、用量与适用的查阅统计。每个策略的完整成绩 MUST 由同一轮预定题集每题恰一个该策略的正式 EX 组成。未运行、未分配、待答题、待评分、基础设施故障、不可读取和无有效分母必须可辨。不得合并不同策略填空。
 
-正式成绩 SHALL 以当前 EX 和批次报告规则逐题累计分子分母，零分母明示不可用。用量逐项列含重试的可用题数与合计，缺失不计零。B 和 C 的实际查阅分别须有匹配版本、确认送达的有效说明，同题只计一次，标明分母与未覆盖范围。整轮独立重评 SHALL 按单一策略取每批相应执行最近成功发布的重评，每题至多一次，进度以整轮题数为分母，准确率按实际重评结果计算。读报告 MUST 沿用所有者保护，不启动模型、不判分或改写成绩。
+正式成绩 SHALL 以当前 EX 和批次报告规则逐题累计分子分母，零分母明示不可用。用量逐项列含重试的可用题数与合计，缺失不计零。B 的说明查阅须有匹配版本、确认送达的有效说明，同题只计一次，标明分母与未覆盖范围。整轮独立重评 SHALL 按单一策略取每批相应执行最近成功发布的重评，每题至多一次，进度以整轮题数为分母，准确率按实际重评结果计算。读报告 MUST 沿用所有者保护，不启动模型、不判分或改写成绩。
 
 #### Scenario: Publish the same scores as one batch and as multiple batches
 
@@ -526,14 +532,14 @@
 
 #### Scenario: Refuse incompatible evaluation storage without migration
 
-- **WHEN** 登记包含外部旧批次、存有批次记录却没有控制库，或控制库只支持 A/B、含多余的 graded 列、缺少策略非空约束或父批次外键，或存在无绑定执行
+- **WHEN** 登记包含外部旧批次、存有批次记录却没有控制库，或控制库使用旧策略定义（包括原 A/B/C 与 A/B/C/D）、含多余的 graded 列、缺少策略非空约束或父批次外键，或存在无绑定执行
 - **THEN** 宿主明确拒绝启用，不升级、清空、改写旧记录或启动作业。现用登记可省略 `legacyBatches` 或保留空数组。
 
 #### Scenario: Check required control and sampling structures before any write
 
 - **WHEN** 已有运行盘缺少控制或抽样必需表、字段（包括 `execution_links.plan_digest`）、主键或单写者唯一约束、外键数据不一致，或定义与现行结构不符
 - **THEN** 在更改日志模式、建表、开启消费或恢复作业之前以只读方式拒绝，返回不支持该运行盘的诊断，控制库字节与目录清单保持原样
-- **AND** 合法空目录或空白数据库可初始化，现行 A/B/C 和 A/B/C/D 控制库可以重开并保留设置、轮次、批次、执行及判分，不依赖逐题结果文件可用或联网
+- **AND** 合法空目录或空白数据库可初始化，现行 A/B/C 控制库可以重开并保留设置、轮次、批次、执行及判分，不依赖逐题结果文件可用或联网
 
 #### Scenario: Refuse requests outside the operator boundary
 
@@ -557,18 +563,18 @@
 
 ### Requirement: Manage one execution per strategy within the selected batch
 
-工作台 SHALL 在固定与抽样批次提供一致的策略选择。A、B、C、D 都须显式选择。单批可逐个准备和启动，已选轮次也可在单独预检后显式确认计划，授权宿主逐项准备并启动。每个批次每个策略最多新建一份成功发布的执行，MUST 复用冻结输入，不分配新题。控制、报告、重评、详情与回放 SHALL 校验所属关系和权限。
+工作台 SHALL 在固定与抽样批次提供一致的策略选择。A、B、C 都须显式选择。单批可逐个准备和启动，已选轮次也可在单独预检后显式确认计划，授权宿主逐项准备并启动。每个批次每个策略最多新建一份成功发布的执行，MUST 复用冻结输入，不分配新题。控制、报告、重评、详情与回放 SHALL 校验所属关系和权限。
 
 #### Scenario: Add an execution to a fixed or sampled batch
 
-- **WHEN** 在单批入口对零执行批次选择 A、B、C 或 D，确认准备，随后显式启动
+- **WHEN** 在单批入口对零执行批次选择 A、B 或 C，确认准备，随后显式启动
 - **THEN** 只有所选策略产生执行和答题请求，重放准备请求返回同一回执，重复新建同策略不会产生第二份执行
 - **AND** 可再选择其他策略，暂停、失败重试、补评分和离线重评沿用各自执行
 
 #### Scenario: Replay only an identical preparation request
 
 - **WHEN** 同一请求 ID 在当前宿主或重启后再次准备执行
-- **THEN** A、B、C、D 都按动作、批次、明确策略和预检 ID 核对回执，A 的预检 ID 为空。全部一致才返回原作业
+- **THEN** A、B、C 都按动作、批次、明确策略和预检 ID 核对回执，A 的预检 ID 为空。全部一致才返回原作业
 - **AND** 更换策略或凭单、沿用未绑定策略的旧请求 ID 均返回冲突，不新增执行，不影响原批次和执行回查
 
 #### Scenario: Keep controls and evidence associated with the active selection
@@ -629,7 +635,7 @@
 
 ### Requirement: Analyze matched BIRD results by group
 
-整轮与批次 SHALL 在同题差异中按目标库、难度、题目有无 evidence、指定策略的当前正式失败原因或支持原生说明的策略的查阅状态分组。每个维度 MUST 覆盖所选范围一次。只在同一冻结批次按题号配对后累计，组内明示口径、方向、可比与总数、改善、退化、不可比、双方可比正确数及净变化。净变化以可比数为分母。用量 SHALL 逐项仅取同口径双方都对且两侧完整的样本，显示有效数、合计和观察侧减基准侧的差值。
+整轮与批次 SHALL 在同题差异中按目标库、难度、题目有无 evidence、指定策略的当前正式失败原因、B 的说明查阅或 C 的知识查阅状态分组。每个维度 MUST 覆盖所选范围一次。只在同一冻结批次按题号配对后累计，组内明示口径、方向、可比与总数、改善、退化、不可比、双方可比正确数及净变化。净变化以可比数为分母。用量 SHALL 逐项仅取同口径双方都对且两侧完整的样本，显示有效数、合计和观察侧减基准侧的差值。
 
 #### Scenario: Compare unequal batches and coverage
 
@@ -648,7 +654,7 @@
 - **WHEN** 查看任一侧的失败原因或 B 查阅情况，且存在重试、空结果、未送达、版本不匹配、未尝试和未创建执行
 - **THEN** 正式原因标明策略和当前口径。确认收到有效说明按题计一次，另列未调用、调用无有效结果、有效结果未确认送达、未知、尚未运行、无覆盖和不可核实。没有送达确认不推断传输失败
 - **AND** 已保存预测的答题尝试号断档或类型不符时，不能把剩余记录当完整成本。保留能核实的有效送达，缺失轨迹不能判为未调用
-- **AND** 说明分组仅描述观察结果，不推断收益或因果。改变配对口径不改写诊断证据
+- **AND** 提示和查阅分组仅描述观察结果，不把整体策略差异单独归因于提示或说明。改变配对口径不改写诊断证据
 
 ### Requirement: Navigate from grouped BIRD comparisons to authorized evidence
 
@@ -668,7 +674,7 @@
 
 ### Requirement: Drive BIRD selection and reporting from built-in strategies
 
-工作台 SHALL 以同一组内置策略确定可选项、顺序、预检要求、执行身份、正式进度、统计与下钻。比较方向 MUST 由明确的策略对确定。内置 A、B、C、D，按声明顺序以较早一侧为基准。未知策略和不符合策略要求的凭单 MUST 拒绝。
+工作台 SHALL 以同一组内置策略确定可选项、顺序、预检要求、执行身份、正式进度、统计与下钻。比较方向 MUST 由明确的策略对确定。仅内置 A、B、C，按声明顺序以较早一侧为基准。未知策略和不符合策略要求的凭单 MUST 拒绝。
 
 #### Scenario: Add C to a current store with existing results
 
@@ -678,7 +684,7 @@
 #### Scenario: Bind a description preview to its intended strategy
 
 - **WHEN** 请求原生说明预检、确认执行或准备已受理的执行
-- **THEN** 预检只允许明确指定 B 或 C，请求缺少策略时拒绝。凭单、确认和准备的策略须一致，旧凭单缺少策略时要求重新预检，不发布执行或请求答题
+- **THEN** 原生说明预检只允许明确指定 B，知识预检只允许 C，缺少策略或指定 D 时拒绝。凭单、确认和准备的策略须一致，旧凭单缺少策略时要求重新预检，不发布执行或请求答题
 
 ### Requirement: Keep refreshed BIRD reports consistent with verified evidence
 
@@ -713,7 +719,7 @@
 
 ### Requirement: Keep BIRD group coverage available without readable summaries
 
-进入整轮或冻结批次 SHALL 可直接选择分组，即使没有执行或没有可读摘要。原生说明查阅 SHALL 按具备能力的每个对照侧分别提供，相关预检失败信息不得误指另一策略。
+进入整轮或冻结批次 SHALL 可直接选择分组，即使没有执行或没有可读摘要。说明或知识查阅 SHALL 按具备能力的每个对照侧分别提供，相关预检失败信息不得误指另一策略。
 
 #### Scenario: Enter an empty or wholly unreadable scope
 
@@ -721,10 +727,10 @@
 - **THEN** 保留未运行或来源故障提示和可核实的冻结题号。按实际范围列出缺口，不虚构题目、分数、判分分母、净变化或成本。选择分组不发起额外请求或操作
 - **AND** 抽样批次的分配凭据失效时，零执行总览也不得提供冻结题号或策略创建入口。准备中的批次按未冻结列示
 
-#### Scenario: Distinguish two description-capable sides
+#### Scenario: Distinguish description and knowledge reads
 
-- **WHEN** 隔离夹具中对照双方均可查阅说明且同一题查阅状态不同
-- **THEN** 能按任一侧的实际查阅情况独立分组。B 和 C 可同时核对，原有 B 查阅入口继续可用
+- **WHEN** 对照 B 与 C 且同一题查阅状态不同
+- **THEN** 能按任一侧的实际查阅情况独立分组。B 计说明查阅，C 计知识查阅
 
 ### Requirement: Lead BIRD overviews with the matched conclusion
 
@@ -771,7 +777,7 @@
 
 ### Requirement: Preview explicit BIRD strategies on frozen round batches
 
-所有者 SHALL 可在所选抽样轮次或全量固定范围，预检一个或多个内置策略。预检 MUST 不分配题目、不新建批次、执行或调用答题模型。页面 SHALL 标明轮次、模型、策略、批次、已有成绩、待答和待评分数、跳过与阻塞原因，以及适用的原生说明版本与库表列覆盖或 Semantic 版本与各类文档数。预检不得接收路径、凭据或替代模型。
+所有者 SHALL 可在所选抽样轮次或全量固定范围，预检一个或多个内置策略。预检 MUST 不分配题目、不新建批次、执行或调用答题模型。页面 SHALL 标明轮次、模型、策略、批次、已有成绩、待答和待评分数、跳过与阻塞原因，以及适用的 B 原生说明版本、库表列覆盖和本题提示规则或 C 的 Semantic 版本与各类文档数。预检不得接收路径、凭据或替代模型。
 
 #### Scenario: Fill only the remaining five B batches
 
@@ -827,25 +833,9 @@
 - **WHEN** 固定批计划使用原生 DSH 模型或未承诺在派发时核验配置的适配器
 - **THEN** 原生首个调用只准备一次，后续工具轮各自核验。其他适配器继续在 worker 侧检查。抽样轮次保留专门的配置漂移诊断
 
-### Requirement: Run and inspect C on a frozen batch or round
-
-工作台 SHALL 在单批、整轮允许独立预检和显式运行 C。原生说明按 B 的规则预检、版本绑定与查阅计量，策略凭单不可互换。已有 A、B 可继续使用，C 可独立暂停、续跑、回放和离线重评。
-
-#### Scenario: Add C to an existing selection
-
-- **WHEN** 在有效 A/B 批次或所属轮次添加 C，或仅在新批次运行 C
-- **THEN** 不分配新题、不重复创建执行，不重答其他策略。可单独查看 C 的正式成绩、成本和说明查阅
-- **AND** B 的预检不得准备 C，反之亦然。资料失效时不得回退或请求模型
-
-#### Scenario: Inspect hint availability without disclosing the list
-
-- **WHEN** 操作者在批次或整轮按题目提示分组或展开一题
-- **THEN** 对照按冻结题目是否有非空 evidence 分组，空白归无提示，缺摘要单列。单侧可读时仍可分组，分母、净变化和用量沿用同题规则
-- **AND** 摘要不携带提示全文。仅授权的 C 单题详情可核对经脱敏的本题提示或无提示状态，未答题不声称已传给模型
-
 ### Requirement: Select a matched comparison in the workbench
 
-单批和整轮 SHALL 默认 B 相对 A，可切换 C 相对 A、C 相对 B。所选方向 MUST 统一约束统计、成本、分组、缺口、分类、详情与回放。宿主 SHALL 对每个执行核验所属冻结批次。页面只从同一批次的受检摘要按内置方向配对，不能选择同侧、反向或跨来源组合。
+单批和整轮 SHALL 默认 B 相对 A，仅可切换 C 相对 A、C 相对 B。比较反映策略整体差异，MUST NOT 分别归因于说明或提示。所选方向 MUST 统一约束统计、成本、分组、缺口、分类、详情与回放。宿主 SHALL 对每个执行核验所属冻结批次。页面只从同一批次的受检摘要按内置方向配对，不能选择同侧、反向或跨来源组合。
 
 #### Scenario: Change the two sides
 
@@ -864,24 +854,23 @@
 - **THEN** 页面使用 `overview` 与 `round-overview` 的逐题摘要计算成绩和对照，保留 `results`、`executions`、`report`、`question` 与独立的 `result-regrade` 查询
 - **AND** 已移除的 `view=result` 和 `view=compare` 返回 400。失效的执行不能参与对照，其他可核验侧仍可查看
 
-### Requirement: Schedule and compare Semantic strategy D
+### Requirement: Schedule and compare Semantic strategy C
 
-BIRD Dev 评测工作台 SHALL 提供单批和整轮 D 预检、确认、暂停、继续、重评和与 A、B、C 的同题对照。资料凭单、模型、镜像和策略 MUST 一致，沿用单策略唯一性、显式确认、回执与题间恢复边界。
+BIRD Dev 评测工作台 SHALL 提供单批和整轮 C 预检、确认、暂停、继续、重评和与 A、B 的同题对照。资料凭单、模型、镜像和策略 MUST 一致，沿用单策略唯一性、显式确认、回执与题间恢复边界。
 
-#### Scenario: Preview and confirm D
+#### Scenario: Preview and confirm C
 
-- **WHEN** 所有者从冻结批次或整轮选择 D
-- **THEN** 展示本实例已发布知识的版本、各类数量、可见范围和阻塞原因。不得接受用户提交的目录或与 B、C 互换凭单，预检不会调用模型。单批确认时再次核实原批次的候选库快照，快照缺失或不一致时不得受理或扩展控制库
-- **AND** 合法 A/B/C 控制库只在首次确认新增 D 的同一事务中扩展策略约束并完整保留已有数据，失败回滚。更旧或结构损坏的库仍只读拒绝
+- **WHEN** 所有者从冻结批次或整轮选择 C
+- **THEN** 展示本实例已发布知识的版本、各类数量、可见范围和阻塞原因。不得接受用户提交的目录或与 B 互换凭单，预检不会调用模型。单批确认时再次核实原批次的候选库快照，快照缺失或不一致时不得受理
 
 #### Scenario: Compare Semantic reads
 
-- **WHEN** 查看 D 汇总、同题对照、分组或逐题尝试
-- **THEN** 独立显示 D 的成绩、成本、知识版本与查阅统计。可区分已送达的检索命中与完整定义、无有效结果、未确认送达、未调用和轨迹未知
+- **WHEN** 查看 C 汇总、同题对照、分组或逐题尝试
+- **THEN** 独立显示 C 的成绩、成本、知识版本与查阅统计。可区分已送达的检索命中与完整定义、无有效结果、未确认送达、未调用和轨迹未知
 - **AND** 原生说明查阅与知识查阅按对应策略分别展示，按题去重，查阅不代表 SQL 一定采纳了知识。回执缺失、类型或对象与请求不一致时标记未知
 
-#### Scenario: 原始数据基线和追加 D
+#### Scenario: 原始数据基线和追加 C
 
-- **WHEN** 本环境知识为空或 D 绑定缺失、错绑、不可核实
-- **THEN** A、B、C 仍能在完整 11 库上按各自资料契约运行，不读取知识。单批及整轮新增 D 均受阻，MUST NOT 回退至其他目录
-- **AND** 本环境发布知识后可以向同一冻结批次追加 D，确认时核验版本，已有 D 的恢复、重评与同题比较使用原冻结资料
+- **WHEN** 本环境知识为空或 C 绑定缺失、错绑、不可核实
+- **THEN** A、B 仍能在完整 11 库上按各自资料契约运行，不读取知识。单批及整轮新增 C 均受阻，MUST NOT 回退至其他目录
+- **AND** 本环境发布知识后可以向同一冻结批次追加 C，确认时核验版本，已有 C 的恢复、重评与同题比较使用原冻结资料

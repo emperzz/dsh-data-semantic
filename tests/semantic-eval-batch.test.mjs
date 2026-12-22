@@ -166,7 +166,9 @@ test('a self-contained snapshot or run with no execution binding cannot be read 
   await writeFile(parent, JSON.stringify(unbound));
   assert.throws(() => readBatch(f.run));
   await writeFile(parent, frozen);
-  for (const plan of [unbound, { ...unbound, format_version: 1, execution }]) {
+  for (const plan of [unbound, { ...unbound, format_version: 1, execution },
+    ...['B', 'C'].map(strategy => ({ ...unbound, format_version: 2, execution: { ...execution, strategy,
+      material_version: unbound.snapshot_id } }))]) {
     const text = JSON.stringify(plan);
     await writeFile(file, text);
     assert.throws(() => readBatch(f.run));
