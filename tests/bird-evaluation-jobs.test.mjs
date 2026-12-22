@@ -20,6 +20,8 @@ import { EvaluationRounds, roundScope } from '../packages/semantic-plugin/src/ev
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { seedDocument } from './support/seed-document.mjs';
+import { installKaggle } from './support/kaggle-fixture.mjs';
+import { kaggleDatabases } from '../packages/semantic-eval/src/dataset.ts';
 import { birdFixture, fixtureAnswer, installFixture, publishFixture } from './support/bird-evaluation-fixture.mjs';
 
 async function fixture(t, synthetic = false, prepareModel = model => model, observeAnswer) {
@@ -430,6 +432,93 @@ test('P0 a warm catalog rechecks plan availability without losing an earlier com
   await rename(latest.path + '.held', latest.path);
   assert.equal((await catalog()).find(row => !row.unavailable).resultId, latest.id);
   assert.equal((await read()).summary.graded, 2);
+});
+
+test('KaggleDBQA preserves the full round, compares C with A and B and regrades without the sources', async t => {
+  let jobs;
+  t.after(() => jobs?.close());
+  const { directory, model } = await birdFixture(t);
+  const home = join(directory, 'kaggledbqa');
+  const catalogRoot = join(home, 'knowledge');
+  new KnowledgeStore(catalogRoot);
+  const source = await installKaggle(home);
+  const pair = { datasetId: 'kaggledbqa', modelId: 'fixture' };
+  const file = join(home, 'config.json');
+  await writeFile(file, JSON.stringify({ version: 1, models: [{ ...model, id: pair.modelId, label: 'Fixture' }] }));
+  const inputs = [];
+  const start = () => new EvaluationJobs(file, home, {
+    catalogRoot, worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
+    dshModels: {
+      prepare: async model => ({ model }),
+      async answer(input) {
+        inputs.push(input);
+        const index = Number(input.question.match(/^Read sample (\d+)-/u)[1]);
+        const db = kaggleDatabases[input.semantic || input.descriptions ? index : (index + 1) % 8];
+        return fixtureAnswer(input, { database: db + '/' + db + '.sqlite',
+          sql: input.descriptions ? 'SELECT value + 1 FROM sample' : 'SELECT value FROM sample' });
+      },
+    },
+  });
+  jobs = start();
+  await jobs.ready;
+  const fixed = await jobs.preview({ ...pair, questionIds: [24, 0] });
+  assert.deepEqual([fixed.planned, fixed.candidateDatabases], [2, 8]);
+  const frozen = jobs.create(fixed.previewId, randomUUID());
+  assert.equal((await settled(jobs, frozen.jobId)).state, 'completed');
+  const plan = readPlan(jobs.batchPath(frozen.batchId));
+  assert.deepEqual(plan.questions.map(q => [q.question_id, q.origin.split]), [[24, 'fewshot'], [0, 'test']]);
+  assert.equal(plan.dataset_total, 272);
+  assert.equal((await jobs.previewMaterial(frozen.batchId, jobs.batchPath(frozen.batchId), 'C')).usable, false);
+  seedDocument(catalogRoot, 'field', { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' });
+  jobs.setBatchSize(pair, 1);
+  const preview = await jobs.samplePreview(pair);
+  assert.equal(preview.available, 272);
+  const { batchId, jobId } = await jobs.sampleConfirm(preview.previewId, randomUUID());
+  assert.equal((await settled(jobs, jobId)).state, 'completed');
+  const roundId = jobs.roundId(batchId);
+  const schedule = await jobs.previewPlan({ roundId, strategies: ['A', 'B', 'C'] });
+  assert.deepEqual(schedule.rows.map(r => r.action), ['create', 'create', 'create']);
+  await jobs.confirmPlan(planCommand(schedule));
+  const [{ items }] = jobs.plans(roundId);
+  for (const item of items) {
+    const job = await settled(jobs, item.jobId);
+    assert.equal(job.state, 'completed', JSON.stringify(job));
+  }
+  assert.deepEqual(inputs.map(({ paths, descriptions, questionEvidence, semantic }) =>
+    [paths.length, !!descriptions, questionEvidence, !!semantic]), [
+    [8, false, undefined, false], [8, true, '', false], [8, false, undefined, true],
+  ]);
+  assert.equal(new Set(inputs.map(input => input.question)).size, 1);
+  await jobs.close();
+  jobs = start();
+  await jobs.ready;
+  const next = await jobs.samplePreview(pair);
+  assert.equal(next.available, 271);
+  assert.equal(next.startsRound, false);
+  const { get, post } = executionApi({ file, jobs });
+  const one = await get({ view: 'overview', batchId });
+  const round = await get({ view: 'round-overview', resultId: roundId });
+  for (const left of ['A', 'B']) {
+    const pair = { left, right: 'C' };
+    const summary = batchStrategies(one, 'current', pair);
+    assert.equal(summary[left].report.rows[0].reason.status, left === 'A' ? 'wrong_database' : 'result_mismatch');
+    assert.equal(summary.comparison.counts.rightOnly, 1);
+    assert.equal(roundStrategies(round, 'current', pair).comparison.net, 1);
+    assert.ok(summary.C.report.rows[0].origin.split);
+  }
+  jobs.setBatchSize(pair, 272);
+  const tail = await jobs.sampleConfirm((await jobs.samplePreview(pair)).previewId, randomUUID());
+  assert.equal((await settled(jobs, tail.jobId)).state, 'completed');
+  const ids = [batchId, tail.batchId].flatMap(id => readPlan(jobs.batchPath(id)).questions.map(q => q.question_id));
+  assert.deepEqual(ids.sort((a, b) => a - b), Array.from({ length: 272 }, (_, i) => i));
+  assert.equal(jobs.round(roundId).assigned, 272);
+  await rename(source.directory, source.directory + '.offline');
+  const replay = await post({ action: 'regrade', batchId, executionId: items[2].executionId });
+  assert.equal((await settled(jobs, replay.jobId)).state, 'completed');
+  const run = JSON.parse(await readFile(join(home, 'semantic-eval', 'regrades', replay.jobId, 'run.json')));
+  assert.deepEqual(run.scorer, readPlan(jobs.batchPath(items[2].executionId)).scorer);
+  assert.equal(run.scorer.limits.maxRows, 2_500_000);
+  assert.equal(inputs.length, 3);
 });
 
 test('empty knowledge runs A/B over eleven candidates and the same batch later accepts only published C', async t => {

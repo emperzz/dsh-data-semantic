@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { createBatch, createExecution, planDigest, readPlan } from '../../packages/semantic-eval/src/batch.ts';
 import { EvaluationControl } from '../../packages/semantic-plugin/src/evaluation-control.ts';
-import { birdDirectory, datasets, inventory } from '../../packages/semantic-plugin/src/evaluation-datasets.ts';
+import { datasets, inventory } from '../../packages/semantic-plugin/src/evaluation-datasets.ts';
 
 // Model a completed publication for tests that intentionally change the synthetic sources.
 export async function publishFixture(dbRoot) {
@@ -18,7 +18,7 @@ export async function publishFixture(dbRoot) {
 }
 
 export async function installFixture(home, f) {
-  const directory = birdDirectory(home);
+  const directory = join(dirname(home), 'datasets', 'bird-dev');
   const dataset = join(directory, 'dev.json');
   const dbRoot = join(directory, 'databases');
   await mkdir(directory, { recursive: true });

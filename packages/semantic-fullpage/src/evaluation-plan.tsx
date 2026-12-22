@@ -205,7 +205,7 @@ export function RoundPlanner({ round, data, disabled, onSelect, onRefresh, onAcc
           {id} · {strategies[id].name}</label>)}
         <Button size="sm" variant="outline" disabled={locked || !selection.length} onClick={() => submit()}>预检执行计划</Button>
       </div>
-      {selection.some(usesTextMaterials) && <small>B 可按需查阅原生说明，随题提供本题的非空 evidence。无提示时只发送原题。</small>}
+      {selection.some(usesTextMaterials) && <small>B 可按需查阅原生说明，仅 BIRD Dev 随题提供非空 evidence。KaggleDBQA 只发送原题。</small>}
       {preview && !stale && <>
         <Preview preview={preview} ids={ids} onChange={setIds} />
         {targets.length ? <>

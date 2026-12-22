@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, normalize, parse, relative, sep } 
 import { publishText } from '../fs/atomic-write.ts';
 import { snapshotIdentity } from './snapshot.ts';
 import {
-  sqliteLimits, sqliteComparisonLimits, SQLiteSourceError, type SQLiteComparison, type SQLiteComparisonStage,
+  sqliteLimits, sqliteComparisonLimits, largeComparisonLimits, SQLiteSourceError, type SQLiteComparison, type SQLiteComparisonStage,
   type SQLiteDatabase, type SQLiteDiscovery, type SQLiteMetadata, type SQLiteRead, type SQLiteResult, type SQLiteSource,
   type SQLiteWorkerMessage, type SQLiteWorkerRequest, type SQLiteWorkerResult,
 } from './types.ts';
@@ -265,11 +265,13 @@ export class SQLiteSources {
   }
 
   async compare(id: string, prediction: string, reference: string,
-      { timeoutMs = sqliteComparisonLimits.timeoutMs, projectColumns }: { timeoutMs?: number; projectColumns?: boolean } = {}): Promise<SQLiteComparison> {
+      { largeResults, timeoutMs = (largeResults ? largeComparisonLimits : sqliteComparisonLimits).timeoutMs, projectColumns }: {
+        timeoutMs?: number; projectColumns?: boolean; largeResults?: boolean;
+      } = {}): Promise<SQLiteComparison> {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
       throw new RangeError('SQLite 比较的超时设置无效。');
     }
-    return await this.read(id, { kind: 'compare', prediction, reference, projectColumns }, undefined, timeoutMs) as SQLiteComparison;
+    return await this.read(id, { kind: 'compare', prediction, reference, projectColumns, largeResults }, undefined, timeoutMs) as SQLiteComparison;
   }
 
   private async read(id: string, read: SQLiteRead, signal?: AbortSignal,

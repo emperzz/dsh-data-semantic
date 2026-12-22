@@ -16,7 +16,7 @@ export type AnswerOutcome = { evidence: Record<string, unknown> } & (
 export type Answerer = (input: AnswerInput) => Promise<AnswerOutcome>;
 
 export async function captureAnswer(question: string, grading: Discovery, privatePaths: AnswerInput['privatePaths'], answer: Answerer,
-  snapshotFiles: readonly SnapshotFile[], version = promptVersion, material?: DescriptionBinding | { semantic: DescriptionBinding }, questionEvidence?: string) {
+  snapshotFiles: readonly SnapshotFile[], version = promptVersion, material?: DescriptionBinding | { semantic: DescriptionBinding }, questionEvidence?: string, largeResults = false) {
   const mapping = grading.databases.map(({ path, database_id }) => ({ path, scoring_database_id: database_id,
     answer_database_id: sqliteDiscoveryId({ kind: 'directory', path: snapshotMount }, path) }));
   const started_at = new Date().toISOString();
@@ -38,7 +38,7 @@ export async function captureAnswer(question: string, grading: Discovery, privat
     const validation = !selected ? { status: 'unknown_database', message: '提交的数据库 ID 不在本次答题目录中。' } :
       !observedSuccessfulQuery(evidence.tool_calls, database_id, sql) ?
         { status: 'not_executed', message: '当前会话没有成功试查相同数据库上的原样 SQL。' } :
-        await validateAnswerSql(grading.db_root, selected.scoring_database_id, sql);
+        await validateAnswerSql(grading.db_root, selected.scoring_database_id, sql, largeResults);
     evidence = { ...evidence, sql_validation: validation };
     if (validation.status === 'infrastructure_error') {
       return { ...record(), text: outcome.text, evidence, status: 'host_error' as const, code: 'sql_validation_failed' };
@@ -56,6 +56,6 @@ export type PublishedAnswer = Extract<CapturedAnswer, { scoring_submission: Subm
 export function scoreAnswer(score: string, grading: Discovery, question: ScoringQuestion, prediction: Submission | null,
   verifyInputs?: () => void) {
   const { question_id, db_id, SQL, evidence, difficulty } = question;
-  return scoreRun(score, { ...grading, questions: [{ question_id, db_id, SQL, evidence, difficulty }] },
+  return scoreRun(score, { ...grading, questions: [{ question_id, db_id, SQL, evidence, difficulty, origin: question.origin }] },
     JSON.stringify({ [question_id]: prediction }, null, 2) + '\n', undefined, verifyInputs);
 }

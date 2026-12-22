@@ -141,7 +141,7 @@ export function serveEvaluationWorker({
       const current = config();
       const dataset = current.datasets.get(input.datasetId);
       const model = current.models.get(input.modelId);
-      if (model && input.datasetId === 'dev' && !dataset) throw new EvaluationError('invalid_source');
+      if (model && ['dev', 'kaggledbqa'].includes(input.datasetId) && !dataset) throw new EvaluationError('invalid_source');
       if (!dataset || !model) throw new EvaluationError('unknown_option', 404);
       const descriptor = await resolveModel(model);
       const locations = { dataset: dataset.datasetFile, dbRoot: dataset.dbRoot };

@@ -38,7 +38,7 @@ test('owner enters one BIRD host concurrently, reconnects after formal shutdown 
     assert.equal((await fetch(datasets)).status, 401);
     const items = await (await request(undefined, undefined, datasets)).json();
     assert.deepEqual(items.map(item => [item.id, item.state]),
-      [['bird-dev', 'missing'], ['kaggledbqa', 'missing'], ['entsql', 'missing']]);
+      [['bird-dev', 'missing'], ['kaggledbqa', 'missing']]);
     const download = { action: 'download', id: 'bird-dev' };
     assert.equal((await request(download, 'https://example.org', datasets)).status, 403);
     for (const extras of [{ id: '../bird' }, { path: home }, { url: 'https://example.org' }, { id: 'constructor' }]) {

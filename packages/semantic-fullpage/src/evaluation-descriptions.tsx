@@ -36,7 +36,7 @@ export function Conditions({ a, b, preview }: { a?: ExecutionConditions; b?: Exe
 const issues = { missing_file: '缺少说明文件', unknown_table: '未知表', ambiguous_table: '表名歧义',
   duplicate_table: '重复表文件', invalid_csv: 'CSV 格式异常，已排除', encoding: '按 Windows-1252 解码',
   unknown_column: '未知列', ambiguous_column: '列名歧义', duplicate_column: '重复列', missing_column: '缺少列记录',
-  empty: '空说明', replacement_character: '源文件含替换字符' };
+  unverified_enum: '值域未核实，已排除', empty: '空说明', replacement_character: '源文件含替换字符' };
 
 export function SemanticCoverage({ counts, version }: SemanticPreview) {
   return <>
@@ -57,7 +57,7 @@ export function MaterialPreview({ value, current }: { value: EvaluationMaterialP
   const { version, diagnostics, coverage: { databases, tables, columns } } = value;
   return <>
     <h4>执行 B · 额外文本资料</h4>
-    <p>模型可按需查阅原生说明。每题随原题提供该题的 evidence，提示为空时只发送原题。</p>
+    <p>模型可按需查阅原生说明。仅 BIRD Dev 随题提供非空 evidence。KaggleDBQA 只发送原题。</p>
     <p>有效覆盖 · 库 {databases.join(' / ')} · 表 {tables.join(' / ')} · 列 {columns.join(' / ')}</p>
     <small>资料版本 <code>{version}</code></small>
     {diagnostics.length > 0 && <details><summary>导入诊断（{diagnostics.length}）</summary>

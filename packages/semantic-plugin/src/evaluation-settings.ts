@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { publishText } from 'dsh-semantic-core';
-import { isRecord, loadDataset } from '../../semantic-eval/src/bird.ts';
+import { readDataset } from '../../semantic-eval/src/dataset.ts';
+import { isRecord } from '../../semantic-eval/src/bird.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
-import { birdDatabases } from '../../semantic-eval/src/snapshot.ts';
+import { candidateDatabases } from '../../semantic-eval/src/snapshot.ts';
 import type { EvaluationSettings } from './evaluation-api.ts';
 import { parseManagedEvaluationConfig, readEvaluationConfig } from './evaluation-config.ts';
-import { managedBird } from './evaluation-datasets.ts';
+import { managedDataset } from './evaluation-datasets.ts';
 import { checkDatabase } from './dataset-install.ts';
 import type { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { checkEvaluationStore, EvaluationError, openEvaluationRoot } from './evaluation-control.ts';
@@ -51,12 +52,12 @@ export class BirdEvaluationSettings {
 
   private async form({ raw, config, revision }: ReturnType<BirdEvaluationSettings['registry']>): Promise<EvaluationSettings> {
     const saved = isRecord(raw.webSettings) ? raw.webSettings : undefined;
-    const bird = managedBird(this.home);
+    const source = managedDataset(this.home);
     const models = await this.dshModels.options();
     const registration = typeof saved?.modelId === 'string' ? config.models.get(saved.modelId) : undefined;
     const selected = registration && models.find(({ descriptor }) => matchesModelReference(descriptor, registration.descriptor));
     return {
-      revision, available: bird && { questions: bird.questions, databases: bird.databases.length },
+      revision, available: source && { questions: source.questions, databases: source.databases.length },
       modelId: selected?.id ?? '',
       models: models.map(({ id, label }) => ({ id, label })),
     };
@@ -71,14 +72,15 @@ export class BirdEvaluationSettings {
     try { await this.dshModels.prepare(model.descriptor); }
     catch { throw new SettingsError(422, '所选 DSH 模型不可用，请检查 DSH 模型设置。'); }
 
-    const dataset = config.datasets.get('dev');
-    if (!dataset) throw new SettingsError(422, 'BIRD Dev 未就绪，请先在正式工作台的「评测」中下载。');
+    const dataset = config.datasets.values().next().value;
+    if (!dataset) throw new SettingsError(422, '数据集未就绪，请先在正式工作台的「评测」中下载。');
     let questions, discovery;
     try {
-      ({ questions } = loadDataset(dataset.datasetFile));
-      discovery = await birdDatabases(dataset.dbRoot, [...new Set(questions.map(({ db_id }) => db_id))]);
+      const input = readDataset(dataset.datasetFile);
+      questions = input.questions;
+      discovery = await candidateDatabases(dataset.dbRoot, [...new Set(questions.map(({ db_id }) => db_id))], input.kind);
       for (const { path } of discovery.databases) checkDatabase(join(dataset.dbRoot, path));
-    } catch { throw new SettingsError(422, '受管题集或候选库不可用，请在正式工作台核对 BIRD Dev。'); }
+    } catch { throw new SettingsError(422, '受管题集或候选库不可用，请在正式工作台核对数据集。'); }
     expectRevision(this.registry().revision, draft.revision);
     try { openEvaluationRoot(config.runRoot); }
     catch { throw new SettingsError(503, '评测运行目录不可用，请检查宿主路径和写入权限后重试。'); }

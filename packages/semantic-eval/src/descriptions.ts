@@ -1,19 +1,21 @@
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { checkPath, digest, materialBinding, materialManifest, MaterialSourceChanged, publishMaterial } from './material.ts';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse } from 'csv-parse/sync';
 import { sqliteDiscoveryId } from 'dsh-semantic-core';
 import { hasDescription, loadDescriptions } from '../headless/descriptions.ts';
 import { withSQLite } from './run.ts';
 import { snapshotMount } from './single.ts';
-import { birdDatabases, fingerprintSnapshot, snapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
+import { isRecord, parseJson } from './bird.ts';
+import { type DatasetKind } from './dataset.ts';
+import { candidateDatabases, fingerprintSnapshot, snapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
 
 const fields = ['original_column_name', 'column_name', 'column_description', 'data_format', 'value_description'] as const;
 export type DescriptionRecord = Record<typeof fields[number], string> & { column: string; source: string; record: number };
-type Table = { name: string; columns: string[]; records: DescriptionRecord[] };
-export type DescriptionMaterial = { databases: { id: string; tables: Table[] }[] };
+export type Table = { name: string; columns: string[]; records: DescriptionRecord[] };
+export type DescriptionMaterial = { databases: { id: string; overview?: string; tables: Table[] }[] };
 type Issue = 'missing_file' | 'unknown_table' | 'ambiguous_table' | 'duplicate_table' | 'invalid_csv' | 'encoding' |
-  'unknown_column' | 'ambiguous_column' | 'duplicate_column' | 'missing_column' | 'empty' | 'replacement_character';
+  'unknown_column' | 'ambiguous_column' | 'duplicate_column' | 'missing_column' | 'empty' | 'replacement_character' | 'unverified_enum';
 type Diagnostic = { code: Issue; source: string; record?: number; column?: string };
 type Coverage = Record<'databases' | 'tables' | 'columns', [covered: number, total: number]>;
 export type DescriptionPreview = { version: string; coverage: Coverage; diagnostics: Diagnostic[] };
@@ -116,21 +118,77 @@ export function frozenCoverage(root: string, snapshot: SnapshotFingerprint, vers
   }
 }
 
-export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFingerprint) {
-  const original = await birdDatabases(dbRoot, []);
+const kaggleSource = 'KaggleDBQA_tables.json';
+
+export function kaggleDocumentation(dbRoot: string) {
+  const file = join(dirname(dbRoot), kaggleSource);
+  checkPath(file, 'file');
+  const bytes = readFileSync(file);
+  checkPath(file, 'file');
+  const data = parseJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  if (!Array.isArray(data)) throw new Error('KaggleDBQA 说明无效。');
+  return { fingerprint: { source: kaggleSource, sha256: digest(bytes) },
+    bind(db: string, tables: Table[], diagnostics: Diagnostic[] = []) {
+      const entries = data.filter(value => isRecord(value) && value.db_id === db);
+      const invalid = new Error('KaggleDBQA 原表、原列和说明对应关系无效。');
+      if (entries.length !== 1) throw invalid;
+      const { table_names_original: names, column_names_original: columns, column_descriptions: descriptions,
+        db_overview: overview, value_enums: enums } = entries[0];
+      if (!Array.isArray(names) || new Set(names).size !== names.length || !Array.isArray(columns) ||
+          !Array.isArray(descriptions) || columns.length !== descriptions.length || typeof overview !== 'string') throw invalid;
+      const source = kaggleSource + '#' + db;
+      for (const [i, pair] of columns.entries()) {
+        if (!Array.isArray(pair) || pair.length !== 2) throw invalid;
+        const [index, column] = pair;
+        if (index === -1 && column === '*') continue;
+        if (!Number.isInteger(index) || typeof names[index] !== 'string' ||
+            typeof column !== 'string' || typeof descriptions[i] !== 'string') throw invalid;
+        const table = tables.find(t => t.name === names[index]);
+        if (!table) continue; // Maintenance may request just one physical table.
+        if (!table.columns.includes(column) || table.records.some(r => r.column === column)) throw invalid;
+        const record = i + 1;
+        let value_description = '';
+        if (isRecord(enums) && Object.hasOwn(enums, column)) {
+          // ab6325c9 reuses a state code dictionary for 17 different Pesticide fields.
+          // Only these physical fields have a matching definition and observed codes.
+          const verified = (db === 'Pesticide' && table.name === 'sampledata15' && column === 'state') ||
+            (db === 'GeoNuclearData' && table.name === 'nuclear_power_plants' && column === 'ReactorType');
+          const values = enums[column];
+          if (verified && columns.filter(pair => pair[1] === column).length === 1 &&
+              isRecord(values) && Object.values(values).every(v => typeof v === 'string')) {
+            value_description = JSON.stringify(values);
+          } else diagnostics.push({ code: 'unverified_enum', source, column: table.name + '.' + column, record });
+        }
+        table.records.push({ source, record, column, original_column_name: column, column_name: '',
+          column_description: descriptions[i], data_format: '', value_description });
+      }
+      if (tables.some(t => t.columns.length !== t.records.length)) throw invalid;
+      return { ...(overview.trim() && { overview }), tables };
+    } };
+}
+
+export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFingerprint, kind: DatasetKind = 'bird-dev') {
+  const original = await candidateDatabases(dbRoot, [], kind);
   const checked = await fingerprintSnapshot(original);
   const snapshotId = snapshotVersion(checked.manifest);
   if (snapshotVersion(snapshot) !== snapshotId) throw new Error('原生说明的候选库与批次快照不一致。');
   const sources: { source: string; sha256: string }[] = [];
   const material: DescriptionMaterial = { databases: [] };
   const diagnostics: Diagnostic[] = [];
+  const kaggle = kind === 'kaggledbqa' && kaggleDocumentation(original.db_root);
+  if (kaggle) sources.push(kaggle.fingerprint);
   await withSQLite(async sqlite => {
     sqlite.configure({ kind: 'directory', path: original.db_root });
     for (const { db_id, path, database_id } of original.databases) {
       const { relations } = await sqlite.metadata(database_id);
       const tables: Table[] = relations.filter(r => r.kind === 'table').map(({ name, columns }) =>
         ({ name, columns: columns.map(c => c.name), records: [] }));
-      material.databases.push({ id: sqliteDiscoveryId({ kind: 'directory', path: snapshotMount }, path), tables });
+      const id = sqliteDiscoveryId({ kind: 'directory', path: snapshotMount }, path);
+      if (kaggle) {
+        material.databases.push({ id, ...kaggle.bind(db_id!, tables, diagnostics) });
+        continue;
+      }
+      material.databases.push({ id, tables });
       const files = new Map<string, { source: string; bytes: Buffer }[]>();
       const names = tables.map(t => t.name);
       for (const { table, bytes, fingerprint } of sourceFiles(original.db_root, db_id!)) {
@@ -155,12 +213,13 @@ export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFing
     }
   });
   function verifySource() {
-    const current = original.databases.flatMap(db => sourceFiles(original.db_root, db.db_id!).map(file => file.fingerprint));
+    const current = kaggle ? [kaggleDocumentation(original.db_root).fingerprint] :
+      original.databases.flatMap(db => sourceFiles(original.db_root, db.db_id!).map(file => file.fingerprint));
     if (JSON.stringify(current) !== JSON.stringify(sources)) throw new Error('原生说明已变化，请重新预检。');
     checked.verifyStable();
   }
   verifySource();
-  const { manifest, version } = materialManifest('descriptions', snapshotId, material, sources);
+  const { manifest, version } = materialManifest('descriptions', snapshot, material, sources);
   const preview: DescriptionPreview = { version, coverage: descriptionCoverage(material), diagnostics };
   return { preview, material, manifest, verifySource };
 }
@@ -169,8 +228,9 @@ export function descriptionBinding(root: string, snapshot: SnapshotFingerprint, 
   return materialBinding('descriptions', root, snapshot, version);
 }
 
-export async function publishDescriptions(root: string, dbRoot: string, snapshot: SnapshotFingerprint, version: string) {
-  const { preview, manifest, material, verifySource } = await inspectDescriptions(dbRoot, snapshot)
+export async function publishDescriptions(root: string, dbRoot: string, snapshot: SnapshotFingerprint, version: string,
+  kind: DatasetKind = 'bird-dev') {
+  const { preview, manifest, material, verifySource } = await inspectDescriptions(dbRoot, snapshot, kind)
     .catch(error => { throw new MaterialSourceChanged(error); });
   if (version !== preview.version) throw new MaterialSourceChanged();
   if (!preview.coverage.columns[0]) throw new Error('无有效原生说明。');

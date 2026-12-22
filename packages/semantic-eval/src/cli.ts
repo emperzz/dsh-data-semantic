@@ -1,7 +1,9 @@
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isBatch, regradeBatch } from './batch.ts';
-import { loadDataset, readText } from './bird.ts';
+import { readDataset } from './dataset.ts';
+import { readText } from './bird.ts';
+import { candidateDatabases } from './snapshot.ts';
 import { discoverDatabases, regradeRun, scoreRun, showResult, writeJson } from './run.ts';
 
 const options = {
@@ -28,16 +30,17 @@ async function main(command: string | undefined, args: string[]) {
   let result;
   switch (command) {
     case 'prepare':
-      writeJson(required('out'), loadDataset(required('dataset')).prompts);
+      writeJson(required('out'), readDataset(required('dataset')).prompts);
       return;
     case 'databases':
       result = await discoverDatabases(required('db-root'));
       break;
     case 'score': {
       const run = required('run');
-      const { questions } = loadDataset(required('dataset'));
+      const { questions, kind } = readDataset(required('dataset'));
       const predictions = readText(required('predictions'));
-      const discovery = await discoverDatabases(required('db-root'));
+      const discovery = kind === 'kaggledbqa'
+        ? await candidateDatabases(required('db-root'), [], kind) : await discoverDatabases(required('db-root'));
       result = await scoreRun(run, { ...discovery, questions }, predictions);
       break;
     }

@@ -49,7 +49,7 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
   const [list, setList] = useState<EvaluationEnvironment[]>();
   const [readError, setReadError] = useState('');
   const [error, setError] = useState('');
-  const [pending, setPending] = useState<'enter' | 'stop'>();
+  const [pending, setPending] = useState<{ id: string; action: 'enter' | 'stop' }>();
   const [refresh, reload] = useState(0);
   const [resources, setResources] = useState<DatasetStatus[]>([]);
   const [resourceError, setResourceError] = useState('');
@@ -95,7 +95,7 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
     tab.document.body.setAttribute('role', 'status');
     tab.document.body.textContent = '正在连接 ' + label + ' 评测环境…';
     setError('');
-    setPending('enter');
+    setPending({ id, action: 'enter' });
     try {
       const { port, ticket } = await evaluationRequest<EvaluationEntry>({}, undefined, { action: 'enter', id }, environmentsPath);
       if (!Number.isInteger(port) || port < 1 || port > 65535 || !birdNonce.test(ticket)) {
@@ -112,7 +112,7 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
   async function stop({ id, revision, label }: EvaluationEnvironment) {
     if (!window.confirm('停止 ' + label + '？所有评测标签页将断开，已保存的知识、会话和批次会保留。')) return;
     setError('');
-    setPending('stop');
+    setPending({ id, action: 'stop' });
     try {
       await evaluationRequest({}, undefined, { action: 'stop', id, revision }, environmentsPath);
     } catch (cause) { setError(message(cause)); }
@@ -128,7 +128,8 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
     {resourceError && <p role="alert" className="sw-error">{resourceError}</p>}
     {!list && !readError && <p role="status">正在读取评测环境…</p>}
     {list?.map(item => {
-      const state = pending === 'stop' ? 'stopping' : pending && item.state !== 'running' ? 'starting' : item.state;
+      const action = pending?.id === item.id && pending.action;
+      const state = action === 'stop' ? 'stopping' : action && item.state !== 'running' ? 'starting' : item.state;
       const running = state === 'running';
       const resource = resources.find(entry => entry.id === item.id);
       return <article className="sw-index sw-eval-environment" key={item.id} aria-label={item.label}>
@@ -143,7 +144,7 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
               onClick={() => void stop(item)}>停止</Button>}
             <Button type="button" size="sm" variant="primary" disabled={!!pending || state === 'starting' || state === 'stopping'}
               onClick={event => void enter(item, event.currentTarget)}>
-              {pending === 'enter' ? '正在进入…' : running ? '再次进入' : state === 'failed' ? '重试进入' : '进入'}
+              {action === 'enter' ? '正在进入…' : running ? '再次进入' : state === 'failed' ? '重试进入' : '进入'}
             </Button>
           </div>
         </header>
@@ -151,11 +152,6 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
         {item.message && !error && <p className="sw-error" role="alert">{item.message}</p>}
       </article>;
     })}
-    {resources.filter(item => item.id !== 'bird-dev').map(item =>
-      <article className="sw-index sw-eval-environment" key={item.id} aria-label={item.label}>
-        <DatasetDetails item={item} onChange={refreshList} />
-        <small>仅提供数据下载</small>
-      </article>)}
     {(readError || error) && <p className="sw-error" role="alert">{readError || error}</p>}
   </section>;
 }

@@ -7,14 +7,10 @@ import { pipeline } from 'node:stream/promises';
 import { publishText } from 'dsh-semantic-core';
 import type { DatasetId, DatasetProgress, DatasetStatus } from './evaluation-api.ts';
 import { checkLocalPath } from './evaluation-environment.ts';
-import { checkDatasetRoot, datasetInventory, datasets, ent, entCommit, kaggle, kaggleCommit } from './evaluation-datasets.ts';
+import { checkDatasetRoot, datasetInventory, datasets, kaggle, kaggleCommit } from './evaluation-datasets.ts';
 import { assembleDataset, DatasetError, digest } from './dataset-install.ts';
 
 type Resource = { name: string; url: string; size: number; sha256?: string };
-
-function hf(path: string, size: number, sha256: string): Resource {
-  return { name: path.split('/').at(-1)!, url: ent + '/resolve/' + entCommit + '/' + path, size, sha256 };
-}
 
 export const resources: Record<DatasetId, Resource[]> = {
   'bird-dev': [{ name: 'dev.zip', url: 'https://bird-bench.oss-cn-beijing.aliyuncs.com/dev.zip', size: 346207293 }],
@@ -24,15 +20,6 @@ export const resources: Record<DatasetId, Resource[]> = {
     { name: 'databases.zip', size: 91795834,
       sha256: '242900cf8e4b92e56c2a44c79749fa71cedb41d0233a694c8baa2f83c73edd36',
       url: 'https://drive.usercontent.google.com/download?id=1YM3ZK-yyUflnUKWNuduVZxGdwEnQr77c&export=download&confirm=t' },
-  ],
-  entsql: [
-    hf('releases/2026-12-13/en.jsonl', 26995581, 'bf02334ce64e2b3c8fc8ce4802fea7ec326978552e728ba5754a859b56c4ed1a'),
-    hf('releases/2026-12-13/zh.jsonl', 20880590, '674edaa1103708b4d5c161ec65f777ca3913c4cef9bcd1593614f82e8344f5d4'),
-    hf('DB/Union.zip', 133316, '096136f2aefdf3db12a793f2e7817d3df43003b572827396bad4b7eac7055f67'),
-    hf('DB/HR.zip', 1759543, '22e153f188ad45ef0aead0b1213eaf7e0f1a9a4900505e05e6126b9370861dd1'),
-    hf('DB/Management.zip', 8917454, '809a2d0454caf1de30f9b6da982eca3ad1b0390d2d6ec6b4b79a1db768bb9f80'),
-    hf('DB/Finance.zip', 703551313, '9550801c412788cc7c31d27be68aa7f8b6414a792f214533dbae48ea64f8433b'),
-    hf('DB/Treasury.zip', 7956954759, '66c10498fbb5819eb978f73c7470ffc02f8ad67f6f80947fd42c499c477cae73'),
   ],
 };
 
@@ -48,8 +35,7 @@ async function remote(file: Resource, start: number, signal: AbortSignal) {
   const origin = url.hostname;
   for (let redirects = 0; redirects <= 5; redirects++) {
     if (url.protocol !== 'https:' || url.username || url.password || url.port ||
-        (url.hostname !== origin && !(origin === 'huggingface.co' && url.hostname.endsWith('.hf.co')) &&
-          !(origin === 'drive.usercontent.google.com' && url.hostname.endsWith('.googleusercontent.com')))) break;
+        (url.hostname !== origin && !(origin === 'drive.usercontent.google.com' && url.hostname.endsWith('.googleusercontent.com')))) break;
     const headers = new Headers({ 'accept-encoding': 'identity' });
     if (start) headers.set('range', 'bytes=' + start + '-');
     const response = await fetch(url, { signal, headers, redirect: 'manual' }).catch(error => {

@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
 import { birdFixture, installFixture, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { installKaggle } from './support/kaggle-fixture.mjs';
 import { launcherFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
@@ -15,7 +16,7 @@ const button = (page, name) => page.getByRole('button', { name, exact: true }).l
 const session = async page => (await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId)).jsonValue();
 const evaluation = page => button(page.getByRole('navigation', { name: '语义工作台导航' }), '评测').click();
 
-test('the formal workbench opens, reuses and restarts the native BIRD tab without replacing the owner session',
+test('the formal workbench opens BIRD and KaggleDBQA independently without replacing the owner session',
   { timeout: 300_000 }, async t => {
     const { home, start, cli, formal: formalHome } = await launcherFixture(t);
     const requests = [];
@@ -43,14 +44,12 @@ test('the formal workbench opens, reuses and restarts the native BIRD tab withou
       await button(page.locator('.sw-native-sidebar'), '语义工作台').click();
       await evaluation(page);
       const list = page.getByRole('region', { name: '评测环境' });
-      await list.getByText('已停止').waitFor();
       const bird = list.getByRole('article', { name: 'BIRD Dev' });
+      await bird.getByText('已停止').waitFor();
       await bird.getByText('未下载').waitFor();
-      for (const name of ['KaggleDBQA', 'EntSQL']) {
-        const item = list.getByRole('article', { name });
-        await item.getByRole('button', { name: /下载/u }).waitFor();
-        assert.equal(await item.getByRole('button').count(), 1);
-      }
+      const kaggle = list.getByRole('article', { name: 'KaggleDBQA' });
+      await kaggle.getByRole('button', { name: /下载/u }).waitFor();
+      assert.equal(await list.getByRole('article').count(), 2);
       // Exercise the real download endpoint without contacting an external server.
       const cache = join(cli.launcher.datasets, '.bird-dev.partial');
       await mkdir(cache, { recursive: true });
@@ -65,7 +64,7 @@ test('the formal workbench opens, reuses and restarts the native BIRD tab withou
       await button(list, '刷新').click();
       await capture(page, 'formal');
       await page.evaluate(() => { window.savedOpen = window.open; window.open = () => null; });
-      await button(list, '进入').click();
+      await button(bird, '进入').click();
       await list.getByText(/浏览器拦截/u).waitFor();
       await page.evaluate(() => { window.open = window.savedOpen; });
       assert.ok(!existsSync(home));
@@ -87,9 +86,9 @@ test('the formal workbench opens, reuses and restarts the native BIRD tab withou
       seedDocument(store.catalogRoot, 'field', field);
       seedDocument(store.catalogRoot, 'asset', { id: 'db0.sample', database: 'db0', table_name: 'sample', kind: 'table',
         columns: [{ name: 'value', data_type: 'int', field_id: field.id }], source_system: 'sqlite' });
-      const open = async (action, firstVisit) => {
+      const openWorkbench = async (item, action, firstVisit, title) => {
         const next = context.waitForEvent('page');
-        await button(list, action).click();
+        await button(item, action).click();
         const tab = await next;
         await tab.waitForURL(url => url.hostname === '127.0.0.1' && url.pathname === '/' && !url.search, { timeout: 90_000 });
         assert.notEqual(new URL(tab.url()).origin, formal.origin);
@@ -102,8 +101,12 @@ test('the formal workbench opens, reuses and restarts the native BIRD tab withou
           await button(setup, 'Add API Key').click();
           await button(tab, 'Configure later').click();
         });
-        await tab.getByText('BIRD Dev 评测', { exact: true }).waitFor();
+        await tab.getByText(title, { exact: true }).first().waitFor();
         await button(tab.locator('.sw-native-sidebar'), '语义工作台').click();
+        return tab;
+      };
+      const open = async (action, firstVisit) => {
+        const tab = await openWorkbench(bird, action, firstVisit, 'BIRD Dev 评测');
         await button(tab, '资产').click();
         await button(tab, 'db0.sample').waitFor();
         await evaluation(tab);
@@ -140,7 +143,7 @@ test('the formal workbench opens, reuses and restarts the native BIRD tab withou
         await again.close();
         await page.bringToFront();
         page.once('dialog', dialog => dialog.accept());
-        await button(list, '停止').click();
+        await button(bird, '停止').click();
         await list.getByRole('alert').filter({ hasText: /先暂停答题/u }).waitFor();
         assert.equal(control.job(job.id).state, 'queued');
         const pause = await context.request.post(firstOrigin + '/api/semantic-workbench.evaluation', {
@@ -158,12 +161,45 @@ test('the formal workbench opens, reuses and restarts the native BIRD tab withou
       assert.match(await input.innerText(), /正式会话未发送的草稿/u);
       await button(page, '收起会话').click();
       page.once('dialog', dialog => dialog.accept());
-      await button(list, '停止').click();
-      await list.getByText('已停止').waitFor();
+      await button(bird, '停止').click();
+      await bird.getByText('已停止').waitFor();
       const reopened = await open('进入', false);
       assert.ok((await readdir(join(home, 'sessions'), { recursive: true })).some(file => file.includes(birdSession)));
       await reopened.close();
       assert.equal(await session(page), original);
+      const kaggleHome = cli.createBirdHome(join(home, '..', 'kaggledbqa'));
+      const { dbRoot, dataset } = await installKaggle(kaggleHome);
+      const kg = await reportFixture({ dbRoot, dataset, directory: join(kaggleHome, 'semantic-eval'),
+        model: f.model, image: f.image, ids: [24, 0] }, join(kaggleHome, 'semantic-evaluation.json'), 'KaggleDBQA');
+      await button(list, '刷新').click();
+      await kaggle.getByText('已就绪').waitFor();
+      const tab = await openWorkbench(kaggle, '进入', true, 'KaggleDBQA 评测');
+      await button(tab, '数据源').click();
+      const range = tab.getByLabel('KaggleDBQA 维护范围');
+      await range.selectOption('Pesticide');
+      await button(tab, '保存数据源').click();
+      await tab.getByText('已保存数据源。').waitFor();
+      await evaluation(tab);
+      const view = tab.getByRole('region', { name: 'KaggleDBQA 评测' });
+      await button(view, '评测设置').click();
+      await view.getByText(/受管 KaggleDBQA 已就绪 · 272 题 · 8 个候选库/u).waitFor();
+      await capture(tab, 'kaggle');
+      await button(view, '返回评测').click();
+      await view.getByLabel('评测批次', { exact: true }).selectOption(kg.batchId);
+      await button(view, '查看 A 逐题结果').click();
+      await view.getByLabel('原始划分', { exact: true }).selectOption('fewshot');
+      const table = view.getByRole('table', { name: '逐题结果' });
+      assert.deepEqual(await table.getByRole('rowheader').allTextContents(), ['▸ #24']);
+      await button(table, '#24').click();
+      await table.getByText('examples/TheHistoryofBaseball.json · 第 25 条 · fewshot').waitFor();
+      await capture(tab, 'kaggle-report');
+      await tab.close();
+      await page.bringToFront();
+      await bird.getByText('运行中').waitFor();
+      page.once('dialog', dialog => dialog.accept());
+      await button(kaggle, '停止').click();
+      await kaggle.getByText('已停止').waitFor();
+      await bird.getByText('运行中').waitFor();
       assert.equal(requests.length, 0);
     } catch (error) {
       for (const [index, tab] of context.pages().entries()) await capture(tab, 'error-' + index);

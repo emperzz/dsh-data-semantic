@@ -454,7 +454,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
       </div>
     </section>}
     {isStrategy(confirm) && !needsMaterial(confirm) && availableStrategies.includes(confirm) && batch && !executionIssue && <div className="sw-eval-confirm">
-      <p>策略 {confirm} 使用{strategies[confirm].name}，复用本批 {batch.planned} 道题和 11 个候选库快照。创建后需单独启动。</p>
+      <p>策略 {confirm} 使用{strategies[confirm].name}，复用本批 {batch.planned} 道题和全部候选库快照。创建后需单独启动。</p>
       <div className="sw-eval-actions">
         <Button size="sm" disabled={locked} onClick={() => submit({ action: 'add-execution', strategy: confirm, batchId: batch.batchId })}>确认创建 {confirm}</Button>
         <Button size="sm" variant="outline" onClick={() => setConfirm(undefined)}>取消</Button>

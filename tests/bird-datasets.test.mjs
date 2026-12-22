@@ -10,7 +10,9 @@ import { setTimeout } from 'node:timers/promises';
 import { crc32 } from 'node:zlib';
 import { DatasetDownloads, download, resources } from '../packages/semantic-plugin/src/dataset-download.ts';
 import { extract } from '../packages/semantic-plugin/src/dataset-install.ts';
-import { datasets, entDatabases } from '../packages/semantic-plugin/src/evaluation-datasets.ts';
+import { kaggleFiles } from './support/kaggle-fixture.mjs';
+import { kaggleDatabases } from '../packages/semantic-eval/src/dataset.ts';
+import { datasets, kaggleCommit } from '../packages/semantic-plugin/src/evaluation-datasets.ts';
 import { checkFormalPaths } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 
 async function temporary(t) {
@@ -19,25 +21,27 @@ async function temporary(t) {
   return root;
 }
 
-// Stored members with raw UTF-8 names, as used by the EntSQL archives.
+// Stored members with raw UTF-8 names.
 function zip(names, bytes, mode = 0) {
   const files = [], index = [];
   let offset = 0;
-  for (const name of names.map(name => Buffer.from(name))) {
+  for (const raw of names) {
+    const name = Buffer.from(raw);
+    const data = typeof bytes === 'function' ? Buffer.from(bytes(raw)) : bytes;
     const header = Buffer.alloc(30);
     header.writeUInt32LE(0x04034b50);
-    header.writeUInt32LE(crc32(bytes), 14);
-    header.writeUInt32LE(bytes.length, 18);
-    header.writeUInt32LE(bytes.length, 22);
+    header.writeUInt32LE(crc32(data), 14);
+    header.writeUInt32LE(data.length, 18);
+    header.writeUInt32LE(data.length, 22);
     header.writeUInt16LE(name.length, 26);
     const record = Buffer.alloc(46);
     record.writeUInt32LE(0x02014b50);
     header.copy(record, 6, 4);
     record.writeUInt16LE(mode, 40);
     record.writeUInt32LE(offset, 42);
-    files.push(header, name, bytes);
+    files.push(header, name, data);
     index.push(record, name);
-    offset += header.length + name.length + bytes.length;
+    offset += header.length + name.length + data.length;
   }
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50);
@@ -86,21 +90,20 @@ async function settled(service, id) {
   assert.fail('Download did not settle');
 }
 
-test('one writer resumes a short response, publishes verified bilingual data and detects changed files', async t => {
+test('one writer resumes a short response, publishes verified KaggleDBQA data and detects changed files', async t => {
   const root = await temporary(t);
   const file = join(root, 'empty.db');
   const db = new DatabaseSync(file);
   db.exec('CREATE TABLE example(id)');
   db.close();
   const sqlite = await readFile(file);
-  const questions = Buffer.from(Array.from({ length: 1066 }, (_, i) => JSON.stringify({
-    id: 'ID' + i, question: 'query', long_doc: 'doc', domain: 'Union',
-  })).join('\n'));
-  const fixture = new Map([['en.jsonl', questions], ['zh.jsonl', questions]]);
-  for (const [domain, names] of Object.entries(entDatabases)) {
-    fixture.set(domain + '.zip', zip(names.map(name => domain + '/' + name + '.db'), sqlite));
-  }
-  const id = 'entsql';
+  const files = kaggleFiles();
+  const prefix = 'KaggleDBQA-' + kaggleCommit + '/';
+  const fixture = new Map([
+    ['KaggleDBQA.zip', zip([...files.keys()].map(path => prefix + path), path => files.get(path.slice(prefix.length)))],
+    ['databases.zip', zip(kaggleDatabases.map(name => 'databases/' + name + '/' + name + '.sqlite'), sqlite)],
+  ]);
+  const id = 'kaggledbqa';
   const original = resources[id];
   const space = datasets[id].space;
   t.after(() => { resources[id] = original; datasets[id].space = space; });
@@ -111,7 +114,7 @@ test('one writer resumes a short response, publishes verified bilingual data and
   const calls = [];
   const gate = Promise.withResolvers();
   t.mock.method(globalThis, 'fetch', async (url, { headers }) => {
-    const name = url.pathname.split('/').pop();
+    const name = original.find(part => part.url === url.href).name;
     const data = fixture.get(name);
     calls.push(name);
     if (calls.length === 2) { await gate.promise; return new Response(data.subarray(0, 17)); }
@@ -136,14 +139,14 @@ test('one writer resumes a short response, publishes verified bilingual data and
   const result = await settled(first, id);
   assert.equal(result.state, 'ready', JSON.stringify(result));
   first.start(id);
-  assert.deepEqual(calls, ['en.jsonl', 'zh.jsonl', 'zh.jsonl', ...[...fixture.keys()].slice(2)]);
-  const database = join(root, id, 'databases', 'Union', '工会.db');
+  assert.deepEqual(calls, ['KaggleDBQA.zip', 'databases.zip', 'databases.zip']);
+  const database = join(root, id, 'databases', 'Pesticide', 'Pesticide.sqlite');
   assert.deepEqual(await readFile(database), sqlite);
   await truncate(database, 0);
   assert.equal(first.status(id).state, 'failed');
   first.start(id);
   assert.equal((await settled(second, id)).state, 'ready');
-  assert.ok((await readdir(root)).some(name => name.startsWith('entsql.previous-')));
+  assert.ok((await readdir(root)).some(name => name.startsWith('kaggledbqa.previous-')));
   assert.deepEqual(await readFile(database), sqlite);
 });
 

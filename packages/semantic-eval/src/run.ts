@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import {
-  publishText, SQLiteSources, sqliteComparisonLimits, sqliteDiscoveryPath, sqliteLimits, type SQLiteComparisonStage, type SQLiteSource,
+  publishText, SQLiteSources, largeComparisonLimits, sqliteComparisonLimits, sqliteDiscoveryPath, sqliteLimits, type SQLiteComparisonStage, type SQLiteSource,
 } from 'dsh-semantic-core';
 import { isRecord, parseJson, parsePredictions, readText, scoringQuestions, submission, type ScoringQuestion } from './bird.ts';
 
@@ -12,6 +12,9 @@ export const scorer = {
   sqlite_version: process.versions.sqlite,
   limits: { sqlLength: sqliteLimits.sqlLength, ...sqliteComparisonLimits },
 };
+export function scorerFor(largeResults: boolean) {
+  return largeResults ? { ...scorer, limits: { ...scorer.limits, ...largeComparisonLimits } } : scorer;
+}
 export type ScoringVersion = typeof scorer.version;
 
 type Database = { database_id: string; path: string; db_id: string | null };
@@ -55,12 +58,12 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export async function validateAnswerSql(root: string, databaseId: string, sql: string) {
+export async function validateAnswerSql(root: string, databaseId: string, sql: string, largeResults = false) {
   try {
     const result = await withSQLite(async (sources) => {
       sources.configure({ kind: 'directory', path: root });
       // The comparison worker steps through the prediction completely within the scoring budget.
-      return await sources.compare(databaseId, sql, 'SELECT 1 WHERE 0');
+      return await sources.compare(databaseId, sql, 'SELECT 1 WHERE 0', { largeResults });
     });
     if ('equal' in result) return { status: 'verified' } as const;
     return { status: result.stage === 'prediction' ? result.kind : 'infrastructure_error', message: result.message } as const;
@@ -99,12 +102,12 @@ async function executeRun(input: RunInput, predictions: Record<string, unknown>)
       else if (!answer) outcome = { status: 'invalid_submission', ex: 0 };
       else if ('abstain' in answer) outcome = { status: 'abstained', ex: 0 };
       else if (selected && selected.db_id !== db_id) outcome = { status: 'wrong_database', ex: 0 };
-      else if (!target) outcome = infrastructureError(`未发现题目的 BIRD 目标库（${db_id}）。`);
+      else if (!target) outcome = infrastructureError(`未发现题目的目标库（${db_id}）。`);
       else if (!selected) outcome = { status: 'unknown_database', ex: 0 };
       else if (sourceError !== undefined) outcome = infrastructureError(sourceError);
       else {
         try {
-          const result = await sources.compare(selected.database_id, answer.sql, question.SQL, { projectColumns: true });
+          const result = await sources.compare(selected.database_id, answer.sql, question.SQL, { projectColumns: true, largeResults: !!question.origin });
           if (result.birdEqual !== undefined) birdEx = result.birdEqual ? 1 : 0;
           if ('equal' in result) {
             outcome = result.equal ? { status: 'correct', ex: 1 } : { status: 'result_mismatch', ex: 0 };
@@ -142,7 +145,7 @@ export async function scoreRun(directory: string, input: RunInput, predictionTex
   const created = lstatSync(run);
   const originalPath = realpathSync.native(run);
   publishText(join(run, 'predictions.json'), predictionText, 'create');
-  writeJson(join(run, 'run.json'), { format_version: 1, scorer,
+  writeJson(join(run, 'run.json'), { format_version: 1, scorer: scorerFor(!!input.questions[0]?.origin),
     ...input, created_at: new Date().toISOString(),
     ...(regradedFrom && { regraded_from: regradedFrom }) });
   const results = await executeRun(input, predictions);

@@ -4,14 +4,13 @@ import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-host-webserver';
 import type {} from '@deepseek-ai/dsh-client-connection';
-import { birdControlPath, birdNonce, datasetsPath, environmentsPath, type EvaluationEnvironment } from './evaluation-api.ts';
+import { birdControlPath, birdNonce, datasetsPath, environmentsPath, isDatasetId, type EvaluationEnvironment } from './evaluation-api.ts';
 import { datasets } from './evaluation-datasets.ts';
 import { DatasetDownloads } from './dataset-download.ts';
 import { runtime } from './evaluation-environment.ts';
 
 const headers = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers });
-const bird = { id: 'bird-dev', label: 'BIRD Dev' } as const;
 
 function localListener(ctx: Context) {
   const url = new URL(ctx.webServer.getOrigin());
@@ -21,7 +20,7 @@ function localListener(ctx: Context) {
 
 function diagnostic(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'BIRD_LAUNCH'
-    ? error.message : '请检查 BIRD Dev 目录、环境标记和访问权限，再刷新重试。';
+    ? error.message : '请检查评测目录、环境标记和访问权限，再刷新重试。';
 }
 
 // Exact connection routes already require a DSH owner. Also require the actual
@@ -44,10 +43,10 @@ export function registerEnvironmentList(ctx: Context) {
         if (new URL(request.url).search) return invalid();
         if (request.method === 'GET') {
           if (path === datasetsPath) return json(Object.values(datasets).map(({ id }) => downloads.status(id)));
-          let environment: EvaluationEnvironment;
-          try { environment = { ...bird, ...await launcher.status() }; }
-          catch (error) { environment = { ...bird, state: 'failed', message: diagnostic(error) }; }
-          return json([environment]);
+          return json(await Promise.all(Object.values(datasets).map(async ({ id, label }): Promise<EvaluationEnvironment> => {
+            try { return { id, label, ...await launcher.status(id) }; }
+            catch (error) { return { id, label, state: 'failed', message: diagnostic(error) }; }
+          })));
         }
         if (request.headers.get('origin') !== origin || request.headers.get('content-type') !== 'application/json') return invalid();
         const body = await request.json().catch(() => null);
@@ -59,12 +58,12 @@ export function registerEnvironmentList(ctx: Context) {
             return json(downloads.status(dataset.id), 202);
           } catch { return json({ message: '无法准备数据集，请检查受管目录和写入权限。' }, 409); }
         }
-        if (body?.id !== bird.id) return invalid();
+        if (!isDatasetId(body?.id)) return invalid();
         try {
-          if (body.action === 'enter' && Object.keys(body).length === 2) return json(await launcher.enter());
+          if (body.action === 'enter' && Object.keys(body).length === 2) return json(await launcher.enter(body.id));
           if (body.action === 'stop' && Object.keys(body).length === 3 &&
               typeof body.revision === 'string' && birdNonce.test(body.revision)) {
-            await launcher.stop(body.revision);
+            await launcher.stop(body.id, body.revision);
             return json({ stopped: true });
           }
           return invalid();

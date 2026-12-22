@@ -26,7 +26,7 @@ export async function previewMaterial(strategy: Strategy, plan: Plan, config: Co
       throw new EvaluationError('semantic_source');
     }
   }
-  const { preview } = await inspectDescriptions(databaseRoot(config, plan), plan.snapshot)
+  const { preview } = await inspectDescriptions(databaseRoot(config, plan), plan.snapshot, plan.source.kind)
     .catch(() => { throw new EvaluationError('material_source'); });
   return { ...preview, usable: preview.coverage.columns[0] > 0 };
 }
@@ -34,7 +34,7 @@ export async function previewMaterial(strategy: Strategy, plan: Plan, config: Co
 export async function freezeMaterial(strategy: Strategy, plan: Plan, config: Config, semantic: () => SemanticSource, version: string) {
   try {
     if (usesSemantic(strategy)) publishSemantic(config.runRoot, semantic(), plan.snapshot, version);
-    else await publishDescriptions(config.runRoot, databaseRoot(config, plan), plan.snapshot, version);
+    else await publishDescriptions(config.runRoot, databaseRoot(config, plan), plan.snapshot, version, plan.source.kind);
   } catch (error) {
     if (error instanceof MaterialSourceChanged) throw new EvaluationError('material_stale', 409);
     if (error instanceof EvaluationError) throw error;

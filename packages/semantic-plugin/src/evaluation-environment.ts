@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import type { EvaluationEntry } from './evaluation-api.ts';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { isDatasetId, type DatasetId, type EvaluationEntry } from './evaluation-api.ts';
 
 export const marker = '.semantic-environment.json';
 export const workspace = join('deepseek-harness', 'default-workspace');
@@ -17,9 +17,9 @@ const catalogPaths = ['.auto-review.json', '.proposal-batches', 'changes', 'asse
 export const runtime = globalThis as typeof globalThis & {
   semanticLauncher?: {
     datasets: string;
-    status(): Promise<{ state: 'stopped' | 'starting' | 'running' | 'stopping'; revision?: string }>;
-    enter(): Promise<EvaluationEntry>;
-    stop(revision: string): Promise<void>;
+    status(dataset: DatasetId): Promise<{ state: 'stopped' | 'starting' | 'running' | 'stopping'; revision?: string }>;
+    enter(dataset: DatasetId): Promise<EvaluationEntry>;
+    stop(dataset: DatasetId, revision: string): Promise<void>;
   };
   semanticBird?: { id: string; port?: number };
 };
@@ -65,14 +65,17 @@ export function checkBirdHome(home: string) {
   checkLocalPath(home);
   checkLocalPath(join(home, marker));
   if (!lstatSync(join(home, marker), { throwIfNoEntry: false })?.isFile()) {
-    throw new Error('缺少 BIRD Dev 环境标记，不能复用未登记的目录。');
+    throw new Error('缺少评测环境标记，不能复用未登记的目录。');
   }
   const identity = JSON.parse(readFileSync(join(home, marker), 'utf8'));
-  if (identity.dataset !== 'bird-dev' || identity.home !== home) throw new Error('BIRD Dev 实例目录与登记身份不符。');
+  if (!isDatasetId(identity.dataset) || identity.dataset !== basename(home) || identity.home !== home) {
+    throw new Error('评测实例目录与登记身份不符。');
+  }
   for (const name of [
     ...instancePaths, 'knowledge', ...catalogPaths.map(name => join('knowledge', name)),
     'semantic-evaluation.json', 'semantic-eval', 'semantic-eval-replay', '.host.sqlite', '.running',
     'semantic-eval/control.sqlite', 'semantic-eval/.consumer.sqlite', 'semantic-eval/batches', 'semantic-eval/snapshots',
     'semantic-eval/semantic', 'semantic-eval/descriptions', 'semantic-eval/regrades',
   ]) checkLocalPath(join(home, name));
+  return identity.dataset as DatasetId;
 }

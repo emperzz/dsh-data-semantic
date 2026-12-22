@@ -14,8 +14,8 @@ import { semanticMount, semanticToolNames } from '../headless/semantic-material.
 import { descriptionMount, descriptionTool } from '../headless/descriptions.ts';
 import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
 
-export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-native-v1';
-export const semanticAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v1';
+export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-native-v2';
+export const semanticAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v2';
 const timeoutMs = 300_000;
 const maxRequests = 24;
 const maxSessionBytes = 16 * 1024 * 1024;
@@ -40,7 +40,8 @@ function privateProbes({ privatePaths, paths, descriptions, semantic }: AnswerIn
   const { dataset, source, score, ordinary_home, batch } = privatePaths;
   const atScore = (name: string) => dockerAliases(join(score, name));
   return {
-    dataset: ['/operator/dev.json', ...dockerAliases(dataset)],
+    dataset: ['/operator/dev.json', '/operator/examples', ...dockerAliases(dataset)],
+    source_metadata: ['/operator/KaggleDBQA_tables.json', ...dockerAliases(join(dirname(dataset), 'KaggleDBQA_tables.json'))],
     reference_sql: ['/operator/dev.sql', ...dockerAliases(join(dirname(dataset), 'dev.sql'))],
     csv_descriptions: [...paths.flatMap(({ path }) => [`${snapshotMount}/${dirname(path)}/database_description`,
       ...dockerAliases(join(source, dirname(path), 'database_description'))])],
@@ -295,7 +296,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   };
 
   try {
-    await send({ question, model: model.name, provider: model.provider, prompt: contract.prompt, privatePaths, queryRefKey,
+    await send({ question, candidates: input.paths.map(db => db.path), model: model.name, provider: model.provider, prompt: contract.prompt, privatePaths, queryRefKey,
       ...(input.descriptions && { descriptions: { ...input.descriptions, file: descriptionMount } }),
       ...(input.semantic && { semantic: { ...input.semantic, file: semanticMount } }),
       contextWindow: model.contextWindow, retryPolicy: model.retryPolicy });

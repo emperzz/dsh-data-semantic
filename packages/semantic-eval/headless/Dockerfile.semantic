@@ -1,4 +1,4 @@
-FROM dsh-semantic-eval-bird:0.2.2-rc.5-native-v1
+FROM dsh-semantic-eval-bird:0.2.2-rc.5-native-v2
 WORKDIR /runtime
 COPY packages/semantic-core/src packages/semantic-core/src
 COPY packages/semantic-core/schema packages/semantic-core/schema

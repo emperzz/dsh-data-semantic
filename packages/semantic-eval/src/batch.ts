@@ -3,13 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSy
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { publishText, snapshotIdentity, sqliteDiscoveryId } from 'dsh-semantic-core';
-import { isRecord, parseDataset, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
+import { completeCandidates, datasetInput, datasetKind, kaggleTotal, readDataset } from './dataset.ts';
+import { isRecord, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
 import { isStrategy, needsMaterial, usesSemantic, usesTextMaterials, type Strategy, type StrategyBinding } from './strategies.ts';
 import { materialBinding } from './material.ts';
-import { scoreRun, scorer, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
+import { scoreRun, scorer, scorerFor, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
-import { birdDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion,
+import { candidateDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion,
   validSnapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
 
 type Question = ScoringQuestion & { question: string };
@@ -20,7 +21,7 @@ type BatchInputs = {
   snapshot_id: string;
   created_at: string;
   model: DshModelDescriptor;
-  source: { dataset: string; databases: string };
+  source: { dataset: string; databases: string; kind?: 'kaggledbqa' };
   snapshot: SnapshotFingerprint;
   questions: Question[];
   dataset_total: number;
@@ -60,8 +61,7 @@ export function datasetDigest(text: string) {
 
 async function inspectSource(options: SourceOptions) {
   const dataset = realpathSync.native(options.dataset);
-  const text = readText(dataset);
-  const { questions, prompts } = parseDataset(text);
+  const { questions, prompts, text, kind } = readDataset(dataset);
   const byId = new Map(questions.map((question, index) => [question.question_id, { ...question, ...prompts[index] }]));
   const ids = options.ids ?? [...byId.keys()];
   if (!ids.length || new Set(ids).size !== ids.length || !ids.every((id) => Number.isSafeInteger(id) && id >= 0)) {
@@ -72,8 +72,8 @@ async function inspectSource(options: SourceOptions) {
     if (!question) throw new Error(`题集中没有有效的题号 ${id}。`);
     return question;
   });
-  const original = await birdDatabases(options.dbRoot, selected.map(({ db_id }) => db_id));
-  return { dataset, digest: datasetDigest(text), total: questions.length, selected, original };
+  const original = await candidateDatabases(options.dbRoot, selected.map(({ db_id }) => db_id), kind);
+  return { dataset, kind, digest: datasetDigest(text), total: questions.length, selected, original };
 }
 
 function sourceBinding(source: Awaited<ReturnType<typeof inspectSource>>): BatchSource {
@@ -102,15 +102,15 @@ export async function inspectRoundSource(options: Omit<SourceOptions, 'ids'>) {
 
 export function verifyBatchSource(options: Pick<SourceOptions, 'dataset' | 'dbRoot'>, binding: BatchSource) {
   if (realpathSync.native(options.dataset) !== binding.dataset || realpathSync.native(options.dbRoot) !== binding.dbRoot ||
-      datasetDigest(readText(binding.dataset)) !== binding.digest ||
+      datasetDigest(datasetInput(binding.dataset).text) !== binding.digest ||
       binding.files.some(({ path, identity }) => snapshotIdentity(join(binding.dbRoot, path)) !== identity)) {
     throw new Error('题集或候选库已发生变化。请重新预检。');
   }
 }
 
 export async function verifySourceInventory(options: Pick<SourceOptions, 'dataset' | 'dbRoot'>, binding: BatchSource) {
-  const current = await birdDatabases(options.dbRoot, []);
-  if (current.databases.some(({ path }, index) => path !== binding.files[index]?.path)) {
+  const current = await candidateDatabases(options.dbRoot, [], datasetKind(options.dataset));
+  if (current.databases.length !== binding.files.length || current.databases.some(({ path }, index) => path !== binding.files[index]?.path)) {
     throw new Error('候选库清单已发生变化。请重新预检。');
   }
   verifyBatchSource(options, binding);
@@ -136,7 +136,7 @@ export async function createBatch(options: CreateOptions) {
   const snapshot = await publishSharedSnapshot(root, original, manifest, () => verifySourceInventory(options, binding));
   const plan: Plan = {
     format_version: batchFormat, snapshot_id: snapshot.id, created_at: new Date().toISOString(), model,
-    source: { dataset, databases: original.db_root }, questions: selected, snapshot: snapshot.manifest, dataset_total: source.total,
+    source: { dataset, databases: original.db_root, ...(source.kind === 'kaggledbqa' && { kind: source.kind }) }, questions: selected, snapshot: snapshot.manifest, dataset_total: source.total,
     ...(options.sampled && { sampled: true }), kind: 'batch',
   };
   const staging = mkdtempSync(join(parent, '.prepare-'));
@@ -182,7 +182,7 @@ export function executionIssue(plan: Plan) {
   if (!strategyBinding(strategy, material_version)) return '策略或绑定资料无效。';
   const expected = strategyPrompt(strategy);
   if (plan.prompt.version !== expected.version || plan.prompt.text !== expected.text) return '无法核实策略 ' + strategy + ' 的答题指令。';
-  if (JSON.stringify(plan.scorer) !== JSON.stringify(scorer)) return '评分契约缺失或版本不受支持。';
+  if (JSON.stringify(plan.scorer) !== JSON.stringify(scorerFor(plan.source.kind === 'kaggledbqa'))) return '评分契约缺失或版本不受支持。';
 }
 
 export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, strategy, materialVersion }: {
@@ -204,7 +204,7 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
   const { kind: _kind, ...inputs } = source;
   const plan: RunPlan = {
     ...inputs, created_at: new Date().toISOString(), model: canonicalModel(model), image,
-    prompt: strategyPrompt(strategy), scorer,
+    prompt: strategyPrompt(strategy), scorer: scorerFor(source.source.kind === 'kaggledbqa'),
     execution: { batch_id: batchId, id: basename(run), original_run: original, source_digest: sourceDigest,
       ...binding },
   };
@@ -230,7 +230,7 @@ export function readPlan(run: string, files = batchFiles): Plan {
   if (!isRecord(value) || value.format_version !== batchFormat || typeof value.created_at !== 'string' ||
       !isRecord(value.model) || !isRecord(value.source) || typeof value.source.dataset !== 'string' || !value.source.dataset ||
       typeof value.source.databases !== 'string' || !value.source.databases ||
-      !Array.isArray(value.snapshot) || value.snapshot.length !== 11 || !Array.isArray(value.questions) ||
+      !Array.isArray(value.snapshot) || (value.source.kind !== undefined && value.source.kind !== 'kaggledbqa') || !Array.isArray(value.questions) ||
       !value.questions.length || !value.questions.every((q: unknown) => isRecord(q) && typeof q.question === 'string')) {
     throw new Error('批次计划无效或版本不受支持。');
   }
@@ -253,7 +253,13 @@ export function readPlan(run: string, files = batchFiles): Plan {
       throw new Error('仅支持冻结批次及其独立策略执行。');
     }
   }
-  scoringQuestions(value.questions);
+  const questions = scoringQuestions(value.questions);
+  const kaggle = value.source.kind === 'kaggledbqa';
+  if (!completeCandidates(value.snapshot.map(row => row.db_id), value.source.kind ?? 'bird-dev') ||
+      questions.some(q => Boolean(q.origin) !== kaggle) ||
+      (kaggle && (value.dataset_total !== kaggleTotal || questions.some(q => q.question_id >= kaggleTotal)))) {
+    throw new Error('批次题源或候选库与数据集不符。');
+  }
   if (typeof value.dataset_total !== 'number' || !Number.isSafeInteger(value.dataset_total) ||
       value.dataset_total < value.questions.length) throw new Error('批次题集规模无效。');
   return value as unknown as Plan;
@@ -583,7 +589,7 @@ export async function runBatch(run: string, answerer: Answerer,
             dataset: plan.source.dataset, source: plan.source.databases, score: directory, batch: run,
             ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
           }, answerer, plan.snapshot, plan.prompt.version, material,
-          usesTextMaterials(plan.execution.strategy) ? question.evidence : undefined);
+          usesTextMaterials(plan.execution.strategy) ? question.evidence : undefined, plan.source.kind === 'kaggledbqa');
           verifyAttempt();
           verifyReceipts?.();
           if (!('scoring_submission' in captured)) {
@@ -668,7 +674,7 @@ export async function regradeBatch(from: string, directory: string,
     const answer = readAnswer(itemDirectory(run, question.question_id), question.question_id, files);
     if (!answer) continue;
     const { question_id, db_id, SQL, evidence, difficulty } = question;
-    questions.push({ question_id, db_id, SQL, evidence, difficulty });
+    questions.push({ question_id, db_id, SQL, evidence, difficulty, origin: question.origin });
     predictions[question_id] = answer.scoring_submission;
   }
   if (questionIds && (questions.length !== questionIds.length ||

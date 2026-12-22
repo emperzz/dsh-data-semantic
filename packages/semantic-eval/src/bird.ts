@@ -6,6 +6,7 @@ export type ScoringQuestion = {
   SQL: string;
   evidence: string;
   difficulty: string;
+  origin?: { file: string; record: number; split: 'test' | 'fewshot' };
 };
 
 export type Submission = { abstain: true } | { database_id: string; sql: string };
@@ -35,7 +36,14 @@ export function scoringQuestions(data: unknown): ScoringQuestion[] {
     const { question_id, db_id, SQL, evidence, difficulty } = value;
     if (seen.has(question_id)) throw new Error(`BIRD question_id 重复（${question_id}）。`);
     seen.add(question_id);
-    return { question_id, db_id, SQL, evidence, difficulty };
+    const origin = value.origin;
+    if (origin === undefined) return { question_id, db_id, SQL, evidence, difficulty };
+    if (!isRecord(origin) || Object.keys(origin).length !== 3 || typeof origin.file !== 'string' ||
+        origin.file !== 'examples/' + db_id + '.json' || !Number.isSafeInteger(origin.record) ||
+        typeof origin.record !== 'number' || origin.record < 1 || (origin.split !== 'test' && origin.split !== 'fewshot') ||
+        evidence !== '') throw new Error('题目来源无效。');
+    return { question_id, db_id, SQL, evidence, difficulty,
+      origin: { file: origin.file, record: origin.record, split: origin.split } };
   });
 }
 
@@ -51,6 +59,7 @@ export function parseDataset(text: string): { prompts: { question: string }[]; q
       throw new Error(`BIRD 题目第 ${index + 1} 项的 question 无效。`);
     }
     value.evidence ??= '';
+    delete value.origin; // BIRD input cannot opt into another dataset's scoring profile.
     return { question: value.question };
   });
   return { prompts, questions: scoringQuestions(data) };

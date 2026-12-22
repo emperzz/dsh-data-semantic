@@ -1,14 +1,20 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { completeCandidates } from './dataset.ts';
 import { isCanonicalPath, snapshotVersion, validSnapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
 
 export type MaterialKind = 'descriptions' | 'semantic';
 const parsers = { descriptions: 'bird-native-csv-v1', semantic: 'bird-semantic-v1' };
 
 export const digest = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
-export function materialManifest(kind: MaterialKind, snapshotId: string, material: unknown, sources?: unknown) {
-  const manifest = { parser: parsers[kind], snapshotId, sources, sha256: digest(JSON.stringify(material)) };
+function materialParser(kind: MaterialKind, snapshot: SnapshotFingerprint) {
+  return kind === 'descriptions' && completeCandidates(snapshot.map(row => row.db_id), 'kaggledbqa')
+    ? 'kaggledbqa-json-v1' : parsers[kind];
+}
+
+export function materialManifest(kind: MaterialKind, snapshot: SnapshotFingerprint, material: unknown, sources?: unknown) {
+  const manifest = { parser: materialParser(kind, snapshot), snapshotId: snapshotVersion(snapshot), sources, sha256: digest(JSON.stringify(material)) };
   return { manifest, version: digest(JSON.stringify(manifest)) };
 }
 
@@ -25,7 +31,7 @@ function verifyFiles(kind: MaterialKind, dir: string, version: string, snapshot:
   const raw = readFileSync(manifestFile);
   if (digest(raw) !== version) throw new Error('评测资料清单与版本不符。');
   const manifest = JSON.parse(raw.toString('utf8'));
-  if (manifest.parser !== parsers[kind] || manifest.snapshotId !== snapshotVersion(snapshot) ||
+  if (manifest.parser !== materialParser(kind, snapshot) || manifest.snapshotId !== snapshotVersion(snapshot) ||
       digest(readFileSync(file)) !== manifest.sha256) throw new Error('评测资料内容或数据库版本不符。');
   return { version, file, sha256: manifest.sha256 as string };
 }

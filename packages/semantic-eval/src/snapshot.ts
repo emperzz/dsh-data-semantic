@@ -6,14 +6,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { snapshotIdentity } from 'dsh-semantic-core';
 import { isRecord, parseJson, readText } from './bird.ts';
+import { completeCandidates, type DatasetKind } from './dataset.ts';
 import { discoverDatabases, type Discovery } from './run.ts';
 
-export async function birdDatabases(root: string, targets: string[]): Promise<Discovery> {
+export async function candidateDatabases(root: string, targets: string[], kind: DatasetKind = 'bird-dev'): Promise<Discovery> {
   const original = await discoverDatabases(root);
   const databases = original.databases.filter(({ db_id }) => db_id !== null);
-  if (original.discovery_warning || databases.length !== 11 ||
+  if (original.discovery_warning || !completeCandidates(databases.map(db => db.db_id), kind) ||
       !targets.every((id) => databases.some(({ db_id }) => db_id === id))) {
-    throw new Error('需要可完整发现的 11 个 BIRD Dev 候选库，其中应包含所选题的目标库。');
+    throw new Error('需要完整的候选库，其中应包含所选题的目标库。');
   }
   return { ...original, databases };
 }

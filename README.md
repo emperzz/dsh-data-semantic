@@ -4,7 +4,7 @@ DSH 语义工作台把表结构、字段含义、指标口径和业务规则放�
 
 项目处于开发阶段，以 DeepSeek Harness（DSH）插件运行。**无需配置模型即可建档、查看历史和只读查询 SQLite。** 需要助手问答或提交提案时，再在 DSH 中配置模型。
 
-[本地启动](#本地开发) · [上手示例](#保存第一张领域卡) · [使用指南](docs/workbench.md) · [BIRD 评测](#bird-评测) · [开发与 Agent 索引](docs/development.md) · [验证命令](#验证)
+[本地启动](#本地开发) · [上手示例](#保存第一张领域卡) · [使用指南](docs/workbench.md) · [SQL 评测](#bird-评测) · [开发与 Agent 索引](docs/development.md) · [验证命令](#验证)
 
 ## 本地开发
 
@@ -46,7 +46,7 @@ npm run dev
 | 给表建档并统一字段和指标口径 | 从[手工建档](docs/workbench.md#手工建档)开始，先定义字段或指标，再绑定到资产列。 |
 | 让助手查证、补充知识 | [新建 Semantic 会话](docs/workbench.md#让助手提案)，先确认已有定义和证据，再提出要改的内容。 |
 | 审批提案或处理冲突 | 在[变更](docs/workbench.md#审阅与恢复)核对差异、证据和发布状态，按原记录继续中断的操作。 |
-| 比较模型生成 SQL 的效果 | [运行 BIRD Dev 批次](docs/bird-evaluation.md#先跑一道题)，或直接[给已有 SQL 评分](docs/bird-evaluation.md#给已有-sql-评分)。 |
+| 比较模型生成 SQL 的效果 | [运行 BIRD Dev 或 KaggleDBQA 批次](docs/bird-evaluation.md#先跑一道题)，或直接[给已有 SQL 评分](docs/bird-evaluation.md#给已有-sql-评分)。 |
 
 ## 实例与数据
 
@@ -58,7 +58,7 @@ npm run dev
 | 知识文档与变更记录 | `<home>/knowledge/` | `SEMANTIC_CATALOG_ROOT` |
 | 工作台技能和 SQLite 数据源配置 | `<home>/semantic-skills/`、`<home>/semantic-sqlite-source.json` | 跟随实例目录 |
 
-正式工作台忽略旧评测登记文件和 `SEMANTIC_EVAL_CONFIG`，不激活 BIRD 后台。可从「评测」[进入独立的 BIRD Dev](#bird-评测)。
+正式工作台忽略旧评测登记文件和 `SEMANTIC_EVAL_CONFIG`，不激活评测后台。可从「评测」[进入独立的评测环境](#bird-评测)。
 
 **试用或验收正式工作台时**，在新 PowerShell 终端执行以下命令，确保新实例使用自己的知识目录。
 
@@ -146,12 +146,14 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-## BIRD 评测
+<a name="bird-评测"></a>
+
+## BIRD Dev 与 KaggleDBQA 评测
 
 完成[安装与构建](#本地开发)后，只需启动一次 `npm run dev`。使用终端给出的本机地址登录。在已有的正式工作台中可以直接从第 1 步开始。
 
-1. 打开「语义工作台 → 评测」。首次使用时点 BIRD Dev 的「下载」，等到「已就绪」。已经就绪可以直接进入。浏览和刷新列表不会下载或启动评测进程。
-2. 点「进入」，浏览器会在新标签页打开独立的 DSH 工作台。首次进入会创建环境并选择空闲端口。按提示完成 DSH 首次访问，核对顶部的「BIRD Dev 评测」。未配置模型时，若再次出现「开始使用」，仍可选择「稍后配置」。如果浏览器拦截了弹窗，允许本机页面打开新标签后再试。
+1. 打开「语义工作台 → 评测」。选择 BIRD Dev 或 [KaggleDBQA](docs/bird-evaluation.md#kaggledbqa-的题目与评分)。首次使用时点对应数据集的「下载」，等到「已就绪」。已经就绪可以直接进入。浏览和刷新列表不会下载或启动评测进程。
+2. 点「进入」，浏览器会在新标签页打开独立的 DSH 工作台。首次进入会创建环境并选择空闲端口。按提示完成 DSH 首次访问，核对顶部的数据集名称。未配置模型时，若再次出现「开始使用」，仍可选择「稍后配置」。如果浏览器拦截了弹窗，允许本机页面打开新标签后再试。
 3. 在新页[选择维护范围](docs/bird-evaluation.md#在评测环境维护知识)，或点「评测」查看批次、运行评测。首次答题前在该实例单独配置并[选择评测模型](docs/bird-evaluation.md#先跑一道题)。进入和重开本身不调用模型。
 4. 切回正式页可继续原会话。点「再次进入」复用运行中的环境。**关闭标签页或退出正式宿主后，独立的评测进程和作业仍会运行。** 重启正式工作台后可重新进入。
 5. 需要关闭评测进程时，先暂停答题并等待当前题和后台作业收尾，再在正式页点「停止」并确认。下次进入仍可使用原知识、设置、会话和批次。
@@ -165,18 +167,17 @@ npm run test:browser
 | 数据集 | 版本与内容 | 下载量 / 建议可用空间 | 来源与许可 |
 | --- | --- | --- | --- |
 | BIRD Dev | 2024-06-27，1,534 题、11 库及原生说明 | 346 MB / 2.4 GB | [BIRD-SQL](https://bird-bench.github.io/) 的 Dev Set，CC BY-SA 4.0 |
-| KaggleDBQA | `ab6325c9`，8 库、题集及划分、表说明 | 92 MB / 600 MB | [作者仓库](https://github.com/Chia-Hsuan-Lee/KaggleDBQA/tree/ab6325c9b5749f2f3509a1f64299bfa30396e6b0)和 [Google Drive](https://drive.google.com/drive/folders/1g-Y9Up2_mtQijqUXBNcTWmsFIvsFnV7f)，[CC BY-SA 4.0](https://github.com/Chia-Hsuan-Lee/KaggleDBQA/blob/main/LICENSE.md)，另见[各库来源与许可](https://github.com/Chia-Hsuan-Lee/KaggleDBQA/blob/main/DATASETS.md) |
-| EntSQL | 2026-12-13，1,066 对中英题和长文档、5 个领域共 15 库 | 8.72 GB / 61 GB | [XuWave 的公开版本](https://huggingface.co/datasets/XuWave/Rethinking_Enterprise_Text_to_SQL/tree/3953e3e7e2e9c109221aeaa78b96245d567ec2ec)，CC BY 4.0。参考 SQL 和评分结果未公开 |
+| KaggleDBQA | `ab6325c9`，272 题、8 库及原生说明 | 92 MB / 600 MB | [作者仓库](https://github.com/Chia-Hsuan-Lee/KaggleDBQA/tree/ab6325c9b5749f2f3509a1f64299bfa30396e6b0)和 [Google Drive](https://drive.google.com/drive/folders/1g-Y9Up2_mtQijqUXBNcTWmsFIvsFnV7f)，[CC BY-SA 4.0](https://github.com/Chia-Hsuan-Lee/KaggleDBQA/blob/main/LICENSE.md)，另见[各库来源与许可](https://github.com/Chia-Hsuan-Lee/KaggleDBQA/blob/main/DATASETS.md) |
 
-KaggleDBQA 的题集和数据库分站提供。若 `databases.zip` 下载失败，请检查宿主能否解析并访问 `drive.usercontent.google.com`。EntSQL 还需访问 Hugging Face 跳转的文件服务。重试会检查本机已有文件。
+KaggleDBQA 的题集和数据库分站提供。若 `databases.zip` 下载失败，请检查宿主能否解析并访问 `drive.usercontent.google.com`。重试会检查本机已有文件。
 
-三套数据固定存放于当前检出的 `.semantic-evaluations/datasets/`，子目录依次为 `bird-dev/`、`kaggledbqa/`、`entsql/`，每套的 SQLite 均在各自的 `databases/` 中。后两套只提供下载。题目、答案及原始文档均不应放入模型工作区。请勿在运行时修改受管文件。下载中间文件位于同级隐藏的 `.<数据集 ID>.partial/`。修复成功后异常旧目录保留为 `<数据集 ID>.previous-<随机 ID>`。空间估算不含旧目录、答题快照和 Docker 卷。
+两套数据固定存放于当前检出的 `.semantic-evaluations/datasets/`，子目录依次为 `bird-dev/`、`kaggledbqa/`，每套的 SQLite 均在各自的 `databases/` 中。题目、答案及原始文档均不应放入模型工作区。请勿在运行时修改受管文件。下载中间文件位于同级隐藏的 `.<数据集 ID>.partial/`。修复成功后异常旧目录保留为 `<数据集 ID>.previous-<随机 ID>`。空间估算不含旧目录、答题快照和 Docker 卷。
 
 升级旧实例时请先停止旧宿主，安装依赖并重新构建。工作台忽略原先登记的题集和候选库路径，不自动迁移历史知识、会话或批次。受管资源就绪后重新选择维护范围。
 
 ### 命令行管理同一环境
 
-也可以独立使用命令行。只运行 `npm run bird` 会按需创建并自动选端口。需要分开创建与启动时运行以下命令。
+命令行默认使用 BIRD Dev。管理 KaggleDBQA 时，在同一命令后加 `--dataset kaggledbqa`，例如 `npm run bird -- start --dataset kaggledbqa` 和 `npm run bird -- stop --dataset kaggledbqa`。只运行 `npm run bird` 会按需创建并自动选端口。需要分开创建与启动时运行以下命令。
 
 ```sh
 npm run bird -- create
@@ -187,16 +188,20 @@ npm run bird -- start
 
 运行 `npm run bird -- stop` 可停止从 Web 或命令行启动的实例，作业未结束时会提示先暂停或等待。命令行前台运行时也可以在作业结束后按 Ctrl+C。
 
-每个检出目录的 BIRD Dev 默认环境固定在 `.semantic-evaluations/bird-dev/`。上表中的实例内容全部独立存放于此，登记文件为 `semantic-evaluation.json`，运行目录为 `semantic-eval/`。启动器不沿用正式路径覆盖、模型密钥、会话或自动审批。详见[维护与资料边界](docs/bird-evaluation.md#在评测环境维护知识)和[运行目录与备份](docs/bird-evaluation.md#运行目录与备份)。
+每个检出目录的两套默认环境分别位于 `.semantic-evaluations/bird-dev/` 和 `.semantic-evaluations/kaggledbqa/`。各自独立存放实例内容，登记文件为 `semantic-evaluation.json`，运行目录为 `semantic-eval/`。启动器不沿用正式路径覆盖、模型密钥、会话或自动审批。详见[维护与资料边界](docs/bird-evaluation.md#在评测环境维护知识)和[运行目录与备份](docs/bird-evaluation.md#运行目录与备份)。
 
 <a name="用受限-dsh-headless-答一道题"></a>
 
-### 从工作台运行和重评 BIRD 批次
+<a name="从工作台运行和重评-bird-批次"></a>
+
+### 从工作台运行和重评批次
+
+两套数据集共用下列 v2 镜像。已有 v1 镜像可保留供原执行恢复。升级后重新构建工作台和镜像，再重启相关宿主。
 
 仅在需要让模型答题或验证容器时准备镜像。Docker CLI 和 Linux 引擎均需 26.0 或更高版本，以支持[命名卷子路径](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)。Windows 可用 Docker Desktop 的 Linux 容器模式。
 
 ```sh
-docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v1 -f packages/semantic-eval/headless/Dockerfile .
+docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v2 -f packages/semantic-eval/headless/Dockerfile .
 ```
 
 <a name="运行-bird-批次并查看-dashboard"></a>
@@ -204,12 +209,14 @@ docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v1 -f packages/semantic
 使用 C 时，另外构建独立的 Semantic 答题镜像。已有上述标签的基础镜像时可直接复用，避免覆盖历史执行绑定的镜像。下面这一步不需要实例知识或网络。
 
 ```sh
-docker build --network=none --pull=false -t dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v1 -f packages/semantic-eval/headless/Dockerfile.semantic .
+docker build --network=none --pull=false -t dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v2 -f packages/semantic-eval/headless/Dockerfile.semantic .
 ```
 
 在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/bird-evaluation.md#先跑一道题)，再[用 B 对照额外文本资料](docs/bird-evaluation.md#在已有批次对照额外文本资料)、[用 C 查本地 Semantic 知识](docs/bird-evaluation.md#使用本地-semantic-知识)或[安排整轮策略](docs/bird-evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。
 
-### 在工作台浏览 BIRD 批次
+<a name="在工作台浏览-bird-批次"></a>
+
+### 在工作台浏览评测批次
 
 从「评测 → 查看结果」进入[整轮或单批结果](docs/bird-evaluation.md#在工作台浏览-bird-批次)，按[分组与逐题证据](docs/bird-evaluation.md#从同题差异定位改善和退化)定位改善与退化。也可用命令行[查询单题或重评批次](docs/bird-evaluation.md#查询单题或重评批次)。
 

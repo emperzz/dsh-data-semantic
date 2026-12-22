@@ -6,9 +6,9 @@ import { acquireHost } from './bird.mjs';
 import { runWorkbench } from './dev.mjs';
 
 const home = process.cwd();
-checkBirdHome(home);
+const dataset = checkBirdHome(home);
 const lock = acquireHost(home, 1000);
-if (!lock) throw new Error('BIRD Dev 评测环境已启动，请使用原地址或先停止实例。');
+if (!lock) throw new Error('评测环境已启动，请使用原地址或先停止实例。');
 process.once('exit', () => lock.close());
 const id = randomUUID();
 function publish(port) {
@@ -18,9 +18,9 @@ function publish(port) {
 }
 runtime.semanticBird = { id };
 publish(0);
-console.log('BIRD Dev 评测环境', home);
+console.log(dataset, '评测环境', home);
 await runWorkbench(true);
 // runCli resolves after the locked DSH startup audit. A listener without
 // the evaluation plugin must never be offered as a working environment.
-if (!runtime.semanticBird.port) throw new Error('BIRD Dev 工作台未加载，无法进入。');
+if (!runtime.semanticBird.port) throw new Error('工作台未加载，无法进入。');
 publish(runtime.semanticBird.port);

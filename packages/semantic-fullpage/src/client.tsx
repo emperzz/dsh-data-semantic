@@ -21,7 +21,7 @@ import type { HostObservable, InjectFace, PropsRenderSlots, PropsRuntime, PropsS
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { readSelection, writeSelection } from '../../semantic-plugin/src/browser-state.ts';
-import { environmentPath } from '../../semantic-plugin/src/evaluation-api.ts';
+import { datasetLabels, environmentPath, isDatasetId, type DatasetId } from '../../semantic-plugin/src/evaluation-api.ts';
 import { injectStyle } from '../../semantic-plugin/src/style.ts';
 import { injectWorkbenchStyles, injectWorkbenchTokens } from '../../semantic-plugin/src/workbench-styles.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
@@ -159,8 +159,8 @@ function WorkbenchFrame({ environment, renderSlot, usePanelInfo, useStore, actio
         {narrow && <Button ref={navTrigger} type="button" size="sm" variant="outline" aria-expanded={drawerOpen}
           aria-controls="sw-sidebar" onClick={toggleSidebar}>导航</Button>}
         <h1>语义工作台</h1>
-        <span className="sw-environment" data-bird={mode === 'bird-dev' || undefined}>
-          {mode === 'bird-dev' ? 'BIRD Dev 评测' : mode === 'formal' ? '正式环境' : '环境未确认'}
+        <span className="sw-environment" data-bird={isDatasetId(mode) || undefined}>
+          {isDatasetId(mode) ? datasetLabels[mode] + ' 评测' : mode === 'formal' ? '正式环境' : '环境未确认'}
         </span>
         {workbenchVisible && <Button type="button" size="sm" variant="outline" disabled={creating === 'pending'}
           title="默认使用 Semantic，已在原生选择器暂存的模式优先" onClick={() => openBusiness(true)}>新建 Semantic</Button>}
@@ -300,12 +300,12 @@ export function apply(ctx: Context): void {
     const unavailable: WorkbenchControls['askAboutObject'] = async () => 'unavailable';
     let askAboutObject = unavailable;
     const creation = createSnapshotStore<'idle' | 'pending' | 'failed'>('idle');
-    const environment = createSnapshotStore<'formal' | 'bird-dev' | 'unknown'>('unknown');
+    const environment = createSnapshotStore<'formal' | DatasetId | 'unknown'>('unknown');
     void fetch(new URL(environmentPath, document.baseURI), { cache: 'no-store' })
       .then(async response => {
         if (!response.ok) return;
         const { environment: mode } = await response.json();
-        if (mode === 'bird-dev' || mode === 'formal') environment.set(mode);
+        if (isDatasetId(mode) || mode === 'formal') environment.set(mode);
       }).catch(() => {});
     const unavailableSession = () => creation.set('failed');
     let openBusiness: FrameControls['openBusiness'] = unavailableSession;

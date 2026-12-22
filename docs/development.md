@@ -70,6 +70,7 @@
 
 | 问题 | 实现入口 | 相邻测试 |
 | --- | --- | --- |
+| KaggleDBQA 题号、原始划分、维护说明与授权 | [题集](../packages/semantic-eval/src/dataset.ts)、[原生说明](../packages/semantic-eval/src/descriptions.ts)、[维护边界](../packages/semantic-plugin/src/evaluation-access.ts) | [数据与授权](../tests/bird-kaggledbqa.test.mjs)、[容器](../tests/bird-docker-snapshot.test.mjs) |
 | 保存设置、冻结题单、整轮计划或重启恢复 | [设置](../packages/semantic-plugin/src/evaluation-settings.ts)、[作业](../packages/semantic-plugin/src/evaluation-jobs.ts)、[控制库](../packages/semantic-plugin/src/evaluation-control.ts)、[计划](../packages/semantic-plugin/src/evaluation-plan.ts)、[执行 Worker](../packages/semantic-plugin/src/evaluation-worker-runtime.ts) | [作业](../tests/bird-evaluation-jobs.test.mjs)、[工作台](../tests/bird-evaluation.browser.mjs) |
 | 策略、题目提示、说明查阅或模型请求 | [策略定义](../packages/semantic-eval/src/strategies.ts)、[原生说明](../packages/semantic-eval/src/descriptions.ts)、[本地知识](../packages/semantic-eval/src/semantic.ts)、[模型请求](../packages/semantic-eval/src/model-gateway.ts)、[容器入口](../packages/semantic-eval/headless/runner.mjs) | [说明资料](../tests/bird-descriptions.test.mjs)、[知识资料](../tests/bird-semantic.test.mjs)、[受限答题](../tests/semantic-eval-headless.test.mjs) |
 | 库版本、挂载或 Docker 预检 | [宿主快照](../packages/semantic-eval/src/snapshot.ts)、[卷发布](../packages/semantic-eval/src/docker-snapshot.ts)、[镜像与容器](../packages/semantic-eval/src/container.ts) | [快照复用](../tests/bird-docker-snapshot.test.mjs) |

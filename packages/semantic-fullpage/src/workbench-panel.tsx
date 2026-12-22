@@ -6,6 +6,7 @@ import type { ChangeSelection, KnowledgeObjectKind } from '../../semantic-plugin
 import type { AskAboutObject } from './assistant-object-context.ts';
 import { AssistantObjectActions } from './ask-assistant.tsx';
 import { AssetDirectory } from './asset-directory.tsx';
+import { datasetLabels, isDatasetId, type DatasetId } from '../../semantic-plugin/src/evaluation-api.ts';
 import { EvaluationPane } from './evaluation.tsx';
 import { EvaluationEnvironments } from './evaluation-environments.tsx';
 import { EvaluationReplay, replaySlot, type OpenEvaluationReplay } from './evaluation-replay.tsx';
@@ -20,7 +21,7 @@ type Tab = keyof typeof tabs;
 export const workbenchPanelId = 'semantic-workbench' as MainPanelId;
 
 export type WorkbenchControls = {
-  environment: HostObservable<'formal' | 'bird-dev' | 'unknown'>;
+  environment: HostObservable<'formal' | DatasetId | 'unknown'>;
   startProposal: () => void;
   openConversation: () => void;
   openSourceSession: (id: string) => boolean;
@@ -80,12 +81,12 @@ export function WorkbenchPanel({ environment, startProposal, openConversation, o
             onOpenConversation={startProposal} onOpenAsset={openAsset} />
         </div>)}
       {visited.has('skills') && <div className="sw-pane" hidden={tab !== 'skills'}><ManagedSkillsPane /></div>}
-      {visited.has('sqlite') && <div className="sw-pane" hidden={tab !== 'sqlite'}><SQLiteSourcesPane bird={mode === 'bird-dev'} /></div>}
+      {visited.has('sqlite') && <div className="sw-pane" hidden={tab !== 'sqlite'}><SQLiteSourcesPane dataset={isDatasetId(mode) ? datasetLabels[mode] : undefined} /></div>}
       {mode === 'formal' && tab === 'evaluation' && <div className="sw-pane">
         <EvaluationEnvironments active={active} />
       </div>}
-      {mode === 'bird-dev' && (visited.has('evaluation') || tab === 'evaluation') && <div className="sw-pane" hidden={tab !== 'evaluation'}>
-        <EvaluationPane active={active && tab === 'evaluation'} renderReplay={(id, onClose) =>
+      {isDatasetId(mode) && (visited.has('evaluation') || tab === 'evaluation') && <div className="sw-pane" hidden={tab !== 'evaluation'}>
+        <EvaluationPane dataset={mode} active={active && tab === 'evaluation'} renderReplay={(id, onClose) =>
           <EvaluationReplay key={id} id={id} openReplay={openEvaluationReplay} onClose={onClose}
             SessionProvider={SessionProvider} renderSlot={renderSlot} />} />
       </div>}

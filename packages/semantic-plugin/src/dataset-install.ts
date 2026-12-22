@@ -1,17 +1,17 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, statSync } from 'node:fs';
-import { copyFile, mkdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 import { openPromise } from 'yauzl';
 import { loadDataset, parseJson, readText } from '../../semantic-eval/src/bird.ts';
-import { birdDatabases } from '../../semantic-eval/src/snapshot.ts';
+import { kaggleDatabases, kaggleExamples, kaggleTest, readDataset } from '../../semantic-eval/src/dataset.ts';
+import { candidateDatabases } from '../../semantic-eval/src/snapshot.ts';
 import type { DatasetId } from './evaluation-api.ts';
-import { datasets, entDatabases, inventory, kaggleCommit, kaggleDatabases } from './evaluation-datasets.ts';
+import { datasets, inventory, kaggleCommit } from './evaluation-datasets.ts';
 
 export class DatasetError extends Error {}
 
@@ -94,69 +94,32 @@ async function bird(archive: string, out: string) {
   const { questions } = loadDataset(join(out, 'dev.json'));
   requireValid(questions.length === 1534);
   const root = join(out, 'databases');
-  const { databases } = await birdDatabases(root, [...new Set(questions.map(q => q.db_id))]);
+  const { databases } = await candidateDatabases(root, [...new Set(questions.map(q => q.db_id))]);
   for (const db of databases) checkDatabase(join(root, db.path));
   return questions.length;
 }
 
 async function kaggleData(cache: string, out: string) {
   const metadata = ['DATASETS.md', 'LICENSE.md', 'KaggleDBQA_tables.json'];
-  const examples = kaggleDatabases.flatMap(db => ['', '_test', '_fewshot'].map(suffix => 'examples/' + db + suffix + '.json'));
   const prefix = 'KaggleDBQA-' + kaggleCommit + '/';
-  const paths = new Set([...metadata, ...examples]);
+  const paths = new Set([...metadata, ...kaggleExamples]);
   requireValid(await extract(join(cache, 'KaggleDBQA.zip'), out, 16_000_000, name => {
     const path = name.slice(prefix.length);
     if (name.startsWith(prefix) && paths.has(path)) return path;
   }) === paths.size);
   const tables = parseJson(readText(join(out, 'KaggleDBQA_tables.json')));
   requireValid(Array.isArray(tables) && tables.length === 8 && kaggleDatabases.every(db => tables.some(t => t.db_id === db)));
-  let questions = 0;
-  for (const path of examples) {
-    const rows = parseJson(readText(join(out, path)));
-    requireValid(Array.isArray(rows) && rows.length && rows.every(row => row.db_id === basename(path, '.json').split('_')[0] &&
-      typeof row.question === 'string' && typeof row.query === 'string'));
-    if (path.endsWith('_test.json')) questions += rows.length;
-  }
+  readDataset(join(out, 'examples'));
   const databases = kaggleDatabases.map(db => 'databases/' + db + '/' + db + '.sqlite');
-  requireValid(questions === 185);
   requireValid(await extract(join(cache, 'databases.zip'), out, 400_000_000,
     name => databases.includes(name) ? name : undefined) === databases.length);
   for (const path of databases) checkDatabase(join(out, path));
-  return questions;
-}
-
-async function entData(cache: string, out: string) {
-  const ids = new Map<string, string>();
-  for (const lang of ['en', 'zh']) {
-    const path = join(out, lang + '.jsonl');
-    await copyFile(join(cache, lang + '.jsonl'), path);
-    const rows = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
-    const seen = new Set<string>();
-    for await (const line of rows) {
-      const { id, domain, question, long_doc } = JSON.parse(line);
-      requireValid(typeof id === 'string' && id && !seen.has(id) && Object.hasOwn(entDatabases, domain) && question && long_doc);
-      if (lang === 'en') ids.set(id, domain);
-      else requireValid(ids.get(id) === domain);
-      seen.add(id);
-    }
-    requireValid(seen.size === 1066);
-  }
-  for (const [domain, names] of Object.entries(entDatabases)) {
-    const directory = join(out, 'databases', domain);
-    const count = await extract(join(cache, domain + '.zip'), directory, domain === 'Treasury' ? 47_000_000_000 :
-      domain === 'Finance' ? 4_800_000_000 : 50_000_000, name => {
-      const file = basename(name);
-      if (file.endsWith('.db') && names.includes(file.slice(0, -3))) return file;
-    });
-    requireValid(count === names.length);
-    for (const db of names) checkDatabase(join(directory, db + '.db'));
-  }
-  return ids.size;
+  return kaggleTest; // Installed manifests count the official test split.
 }
 
 export async function assembleDataset(id: DatasetId, cache: string, out: string) {
   const questions = id === 'bird-dev' ? await bird(join(cache, 'dev.zip'), out)
-    : id === 'kaggledbqa' ? await kaggleData(cache, out) : await entData(cache, out);
+    : await kaggleData(cache, out);
   const record = { id, version: datasets[id].version, questions, files: inventory(out) };
   await writeFile(join(out, '.ready.json'), JSON.stringify(record), { flag: 'wx', mode: 0o600 });
 }

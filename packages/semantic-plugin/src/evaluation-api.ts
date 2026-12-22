@@ -9,7 +9,11 @@ export const evaluationPath = 'api/semantic-workbench.evaluation';
 export const environmentPath = 'api/semantic-workbench.environment';
 export const environmentsPath = 'api/semantic-workbench.evaluation-environments';
 export const datasetsPath = 'api/semantic-workbench.evaluation-datasets';
-export type DatasetId = 'bird-dev' | 'kaggledbqa' | 'entsql';
+export const datasetLabels = { 'bird-dev': 'BIRD Dev', kaggledbqa: 'KaggleDBQA' } as const;
+export type DatasetId = keyof typeof datasetLabels;
+export function isDatasetId(id: unknown): id is DatasetId {
+  return typeof id === 'string' && Object.hasOwn(datasetLabels, id);
+}
 export type DatasetProgress = {
   state: 'missing' | 'downloading' | 'checking' | 'extracting' | 'ready' | 'failed';
   received?: number; file?: string; message?: string;
@@ -21,7 +25,7 @@ export type DatasetStatus = DatasetProgress & {
 export const birdControlPath = '/semantic-bird';
 export const birdNonce = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 export type EvaluationEnvironment = {
-  id: 'bird-dev'; label: string;
+  id: DatasetId; label: string;
   state: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed';
   revision?: string; message?: string;
 };

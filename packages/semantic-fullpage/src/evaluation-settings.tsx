@@ -8,7 +8,8 @@ const request = (signal?: AbortSignal, body?: Draft) =>
   evaluationRequest<EvaluationSettings>({}, signal, body, evaluationSettingsPath);
 const errorMessage = (error: unknown) => error instanceof EvaluationError ? error.message : '评测设置请求失败，请重试。';
 
-export function EvaluationSettingsPane({ onAccessLost, onSaved, onRun }: {
+export function EvaluationSettingsPane({ dataset, onAccessLost, onSaved, onRun }: {
+  dataset: string;
   onAccessLost: (message: string) => void; onSaved: () => void; onRun: () => void;
 }) {
   const [settings, setSettings] = useState<EvaluationSettings>();
@@ -66,8 +67,8 @@ export function EvaluationSettingsPane({ onAccessLost, onSaved, onRun }: {
     {error && <p className="sw-error" role="alert">{error}</p>}
     {settings && <form className="sw-eval-settings-form" onSubmit={(event) => void save(event)}>
       {settings.available
-        ? <p>受管 BIRD Dev 已就绪 · {settings.available.questions.toLocaleString('en-US')} 题 · {settings.available.databases} 个候选库</p>
-        : <p role="status">请在正式工作台的「评测」中下载 BIRD Dev，完成后重新载入设置。</p>}
+        ? <p>受管 {dataset} 已就绪 · {settings.available.questions.toLocaleString('en-US')} 题 · {settings.available.databases} 个候选库</p>
+        : <p role="status">请在正式工作台的「评测」中下载 {dataset}，完成后重新载入设置。</p>}
       <label className="sw-field">评测模型
         <select aria-label="评测模型" required disabled={locked} value={selected?.id ?? ''}
           onChange={(event) => edit(event.target.value)}>

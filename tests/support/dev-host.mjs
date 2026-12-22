@@ -45,6 +45,7 @@ export async function launcherFixture(t) {
   t.after(async () => {
     await Promise.allSettled(instances.map(instance => instance.stop()));
     await cli.stopBird();
+    await cli.stopBird(join(root, '.semantic-evaluations/kaggledbqa'));
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   return { root, formal, home, cli, start(environment) {

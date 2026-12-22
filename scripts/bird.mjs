@@ -2,26 +2,31 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { birdControlPath, birdNonce } from '../packages/semantic-plugin/src/evaluation-api.ts';
+import { birdControlPath, birdNonce, datasetLabels, isDatasetId } from '../packages/semantic-plugin/src/evaluation-api.ts';
 import { checkBirdHome, checkLocalPath, marker, workspace } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 
 const root = realpathSync.native(join(import.meta.dirname, '..'));
 const parent = join(root, '.semantic-evaluations');
-export const birdHome = join(parent, 'bird-dev');
+function datasetHome(dataset) {
+  if (!isDatasetId(dataset)) throw new Error('不支持的评测数据集。');
+  return join(parent, dataset);
+}
+export const birdHome = datasetHome('bird-dev');
 
 export function createBirdHome(home = birdHome) {
-  if (home === birdHome) {
+  if (!isDatasetId(basename(home))) throw new Error('评测实例目录与登记身份不符。');
+  if (dirname(home) === parent) {
     checkLocalPath(parent);
     mkdirSync(parent, { recursive: true, mode: 0o700 });
   }
   // An existing unmarked directory is never adopted, even when empty.
   try {
     mkdirSync(home, { mode: 0o700 });
-    writeFileSync(join(home, marker), JSON.stringify({ dataset: 'bird-dev', home }), { flag: 'wx' });
+    writeFileSync(join(home, marker), JSON.stringify({ dataset: basename(home), home }), { flag: 'wx' });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
@@ -40,8 +45,8 @@ export function birdEnvironment(home) {
   return { ...env, HOME: home, USERPROFILE: home, DSH_HOME: home, TEMP: temp, TMP: temp, TMPDIR: temp };
 }
 
-export function startBird(port = '0', stdio = 'inherit', detached = false) {
-  const home = createBirdHome();
+export function startBird(port = '0', stdio = 'inherit', detached = false, dataset = 'bird-dev') {
+  const home = createBirdHome(datasetHome(dataset));
   return spawn(process.execPath, [join(import.meta.dirname, 'bird-host.mjs'), '--port', String(port)], {
     cwd: home, env: birdEnvironment(home), stdio, detached, windowsHide: true,
   });
@@ -68,7 +73,7 @@ function failure(message) {
 const unverified = () => failure('无法确认评测进程身份，请刷新重试。若旧版实例仍在运行，请先从原终端退出。');
 
 function current(home) {
-  if (home === birdHome) checkLocalPath(parent);
+  if (dirname(home) === parent) checkLocalPath(parent);
   checkLocalPath(home);
   if (!existsSync(home)) return;
   checkBirdHome(home);
@@ -128,15 +133,12 @@ export async function stopBird(home = birdHome, revision) {
   throw failure('等待评测实例停止超时，请刷新状态后重试。');
 }
 
-let startup;
-let stopping;
-
-async function ensureRunning() {
-  const found = current(birdHome);
+async function ensureRunning(dataset, home) {
+  const found = current(home);
   if (found?.port) return found;
   let exited = false;
   if (!found) {
-    const child = startBird('0', 'ignore', true);
+    const child = startBird('0', 'ignore', true, dataset);
     child.once('error', () => { exited = true; });
     child.once('exit', () => { exited = true; });
     child.unref();
@@ -144,51 +146,57 @@ async function ensureRunning() {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     await delay(150);
-    const instance = current(birdHome);
+    const instance = current(home);
     if (instance?.port) return instance;
-    if (!instance && (exited || found)) throw failure('BIRD Dev 启动失败，请检查构建、实例配置和目录权限后重试。');
+    if (!instance && (exited || found)) throw failure(datasetLabels[dataset] + ' 启动失败，请检查构建、实例配置和目录权限后重试。');
   }
-  throw failure('BIRD Dev 启动超时，请刷新状态。若仍不可用，请从命令行检查实例。');
+  throw failure(datasetLabels[dataset] + ' 启动超时，请刷新状态。若仍不可用，请从命令行检查实例。');
 }
 
+const instances = Object.fromEntries(Object.keys(datasetLabels).map(id => [id, { home: datasetHome(id) }]));
 export const launcher = {
   datasets: join(parent, 'datasets'),
-  async status() {
+  async status(dataset) {
+    const { home, startup, stopping } = instances[dataset];
     if (stopping) return { state: 'stopping' };
     if (startup) return { state: 'starting' };
-    const instance = current(birdHome);
+    const instance = current(home);
     if (!instance) return { state: 'stopped' };
     if (!instance.port) return { state: 'starting' };
-    await contact(birdHome, instance);
+    await contact(home, instance);
     return { state: 'running', revision: instance.id };
   },
-  async enter() {
-    if (stopping) throw failure('评测环境正在停止，请稍后重试。');
-    startup ??= ensureRunning().finally(() => { startup = undefined; });
-    return contact(birdHome, await startup, 'enter');
+  async enter(dataset) {
+    const state = instances[dataset];
+    const { home } = state;
+    if (state.stopping) throw failure('评测环境正在停止，请稍后重试。');
+    state.startup ??= ensureRunning(dataset, home).finally(() => { state.startup = undefined; });
+    return contact(home, await state.startup, 'enter');
   },
-  async stop(revision) {
-    if (startup) throw failure('评测环境正在启动，请刷新后重试。');
-    stopping ??= stopBird(birdHome, revision).finally(() => { stopping = undefined; });
-    return stopping;
+  async stop(dataset, revision) {
+    const state = instances[dataset];
+    if (state.startup) throw failure('评测环境正在启动，请刷新后重试。');
+    state.stopping ??= stopBird(state.home, revision).finally(() => { state.stopping = undefined; });
+    return state.stopping;
   },
 };
 
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: 'string' } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: 'string' }, dataset: { type: 'string', default: 'bird-dev' } } });
   const [command = 'start'] = positionals;
   if (positionals.length > 1 || !['start', 'create', 'stop'].includes(command)) {
-    throw new Error('用法 npm run bird -- create|start|stop [--port 0]');
+    throw new Error('用法 npm run bird -- create|start|stop [--dataset bird-dev|kaggledbqa] [--port 0]');
   }
-  if (command === 'stop') await stopBird();
-  else if (command === 'create') console.log('BIRD Dev', createBirdHome());
+  const home = datasetHome(values.dataset);
+  if (command === 'stop') await stopBird(home);
+  else if (command === 'create') console.log(datasetLabels[values.dataset], createBirdHome(home));
   else {
-    const child = startBird(values.port);
+    const child = startBird(values.port, 'inherit', false, values.dataset);
     child.on('exit', code => { process.exitCode = code ?? 1; });
   }
 }
 
 if (import.meta.main) main().catch(error => {
-  console.error('[BIRD Dev]', error.message);
+  console.error('[评测环境]', error.message);
   process.exitCode = 1;
 });

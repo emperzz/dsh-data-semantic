@@ -1,12 +1,13 @@
 import { realpathSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-agent-preset-registry';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
-import { SQLiteSourceError, type SQLiteSource } from 'dsh-semantic-core';
+import { SQLiteSourceError, type SQLiteSource, type SQLiteMetadata, type SQLiteSources } from 'dsh-semantic-core';
 import { isSQLiteFile } from '../../semantic-core/src/sqlite/sources.ts';
-import { managedBird } from './evaluation-datasets.ts';
+import { kaggleDocumentation } from '../../semantic-eval/src/descriptions.ts';
+import { managedDataset } from './evaluation-datasets.ts';
 import { workspace } from './evaluation-environment.ts';
 
 const readers = new Set([
@@ -38,7 +39,7 @@ export function restrictEvaluationAgents(ctx: Context, home: string) {
   // A fork can carry arbitrary parent events, including the archived SQL
   // transcript. Reject it before an Agent (and manual compaction) is usable.
   ctx.on('agent/created', async ({ agent }) => {
-    if (!allowed(agent)) throw new Error('BIRD Dev 仅允许专用工作区中的独立语义会话。');
+    if (!allowed(agent)) throw new Error('评测环境仅允许专用工作区中的独立语义会话。');
   });
 
   const safeInput = (messages: UserMessage[]) => messages.every(message =>
@@ -49,20 +50,34 @@ export function restrictEvaluationAgents(ctx: Context, home: string) {
     return decision.kind === 'enter' && !safeInput(decision.messages) ? { kind: 'reject' } : decision;
   }, { prepend: true });
   ctx.tools.guard(({ agent, name }) =>
-    agent && allowed(agent)?.has(name) ? undefined : 'BIRD Dev 不允许此工具或来源。');
+    agent && allowed(agent)?.has(name) ? undefined : '评测环境不允许此工具或来源。');
+}
+
+// Resolve through the current scope after reading the schema, including single-file grants.
+export function maintenanceDocumentation(home: string, sources: SQLiteSources) {
+  return async (id: string, metadata: SQLiteMetadata, signal: AbortSignal) => {
+    const discovery = await sources.list(signal);
+    const entry = discovery.databases.find(db => db.id === id);
+    const source = managedDataset(home);
+    if (!entry || source?.id !== 'kaggledbqa') throw new SQLiteSourceError(422, '维护资料授权已失效。');
+    sources.currentSnapshotId(id);
+    const tables = metadata.relations.filter(r => r.kind === 'table').map(({ name, columns }) =>
+      ({ name, columns: columns.map(c => c.name), records: [] }));
+    return kaggleDocumentation(source.dbRoot).bind(basename(entry.path, '.sqlite'), tables);
+  };
 }
 
 // Re-check the published inventory on every authorization, including direct IDs.
 export function birdSourceScope(home: string) {
   return (source: SQLiteSource) => {
-    const denied = new SQLiteSourceError(422, '请先在正式工作台下载 BIRD Dev，再选择受管候选库。');
+    const denied = new SQLiteSourceError(422, '请先在正式工作台下载数据集，再选择受管候选库。');
     try {
-      const bird = managedBird(home);
-      if (!bird) throw denied;
-      const paths = new Set(bird.databases.map(name => join(name, name + '.sqlite')));
-      for (const path of paths) if (!isSQLiteFile(join(bird.dbRoot, path))) throw denied;
-      const allowed = (file: string) => paths.has(relative(bird.dbRoot, file));
-      if (source.kind === 'directory' ? relative(bird.dbRoot, source.path) : !allowed(source.path)) throw denied;
+      const dataset = managedDataset(home);
+      if (!dataset) throw denied;
+      const paths = new Set(dataset.databases.map(name => join(name, name + '.sqlite')));
+      for (const path of paths) if (!isSQLiteFile(join(dataset.dbRoot, path))) throw denied;
+      const allowed = (file: string) => paths.has(relative(dataset.dbRoot, file));
+      if (source.kind === 'directory' ? relative(dataset.dbRoot, source.path) : !allowed(source.path)) throw denied;
       return allowed;
     } catch { throw denied; }
   };

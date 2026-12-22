@@ -47,7 +47,10 @@ export function readDescription(binding: DescriptionBinding, scope: DescriptionS
     if (!selected || (column !== undefined && !selected.columns.includes(column))) return result('not_found');
     const records: DescriptionRecord[] = [];
     let index = 0, bytes = 0;
-    const page = (next: number | null) => result(records.some(hasDescription) ? 'ok' : 'empty', records, next);
+    const page = (next: number | null) => ({
+      ...result(records.some(hasDescription) ? 'ok' : 'empty', records, next),
+      ...(database.overview && cursor === 0 && { overview: database.overview }),
+    });
     for (const row of selected.records) {
       if (column !== undefined && column !== row.column) continue;
       for (const part of fragments(row)) {

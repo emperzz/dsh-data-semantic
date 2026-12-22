@@ -108,6 +108,7 @@ export function projectReport(items: Item[], databases: Databases, materialVersi
       ...(access && !semantic && { descriptionAccess: access[i] }),
       ...(access && semantic && { semanticAccess: access[i] }),
       questionId: item.question.question_id, targetDb: item.question.db_id, difficulty: item.question.difficulty,
+      ...(item.question.origin && { origin: item.question.origin }),
       hasEvidence: Boolean(item.question.evidence?.trim()),
       predictedDb: predictedDatabase(item, databases), state: item.state,
       verdict: item.result?.ex === 1 ? 'correct' as const : item.result?.ex === 0 ? 'incorrect' as const : null,
@@ -159,7 +160,8 @@ function returnedPage(value: unknown, version: string) {
     const page: unknown = JSON.parse(value);
     const fields = ['source', 'column', 'original_column_name', 'column_name', 'column_description', 'data_format', 'value_description'];
     if (!isRecord(page) || page.version !== version || typeof page.status !== 'string' ||
-        Object.keys(page).some(key => !['version', 'status', 'records', 'truncated', 'next_cursor'].includes(key)) ||
+        Object.keys(page).some(key => !['version', 'status', 'records', 'truncated', 'next_cursor', 'overview'].includes(key)) ||
+        (page.overview !== undefined && typeof page.overview !== 'string') ||
         !['ok', 'empty', 'not_found', 'invalid', 'unavailable', 'read_error'].includes(page.status) ||
         (page.truncated === true ? !Number.isSafeInteger(page.next_cursor) : page.truncated !== false || page.next_cursor !== null) ||
         !Array.isArray(page.records) || page.records.length > 8 ||

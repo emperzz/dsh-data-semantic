@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
-import { sqliteComparisonLimits, SQLiteSourceError, type SQLiteComparison, type SQLiteComparisonStage } from './types.ts';
+import { largeComparisonLimits, sqliteComparisonLimits, SQLiteSourceError, type SQLiteComparison, type SQLiteComparisonStage } from './types.ts';
 
 class ResultLimit extends Error {}
 
@@ -82,8 +82,9 @@ function equalSets(left: Set<string>, right: Set<string>) {
 }
 
 export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql: string) => StatementSync,
-    queries: { prediction: string; reference: string; projectColumns?: boolean },
+    queries: { prediction: string; reference: string; projectColumns?: boolean; largeResults?: boolean },
     reportStage: (stage: SQLiteComparisonStage, birdEqual?: boolean) => void): SQLiteComparison {
+  const limits = queries.largeResults ? largeComparisonLimits : sqliteComparisonLimits;
   const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM: true });
   const prediction = new Map<string, boolean>();
   const reference = queries.projectColumns ? new Set<string>() : undefined;
@@ -99,10 +100,10 @@ export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql
       const statement = losslessStatement(db, prepare(queries[stage]));
       widths[stage] = statement.columns().length;
       for (const row of statement.iterate() as unknown as Iterable<SQLOutputValue[]>) {
-        if (++rows > sqliteComparisonLimits.maxRows) throw new ResultLimit('SQLite 结果超过评分行数上限。');
+        if (++rows > limits.maxRows) throw new ResultLimit('SQLite 结果超过评分行数上限。');
         const key = rowKey(row, decoder);
         bytes += Buffer.byteLength(key) + 1;
-        if (bytes > sqliteComparisonLimits.resultBytes) throw new ResultLimit('SQLite 结果超过评分体积上限。');
+        if (bytes > limits.resultBytes) throw new ResultLimit('SQLite 结果超过评分体积上限。');
         const seen = prediction.get(key);
         if (stage === 'prediction') {
           if (seen === undefined) {

@@ -41,7 +41,7 @@ async function blocked(path, flags, codes) {
   }
 }
 
-async function probe(privatePaths, descriptions, semantic) {
+async function probe(privatePaths, descriptions, semantic, candidates) {
   const uid = process.getuid();
   const gid = process.getgid();
   const loopbackOnly = Object.keys(networkInterfaces()).every((name) => name === 'lo');
@@ -54,7 +54,10 @@ async function probe(privatePaths, descriptions, semantic) {
   const sqlite = new SQLiteSources(`${home}/probe-source.json`);
   sqlite.configure({ kind: 'directory', path: root });
   const { databases, warning } = await sqlite.list();
-  if (warning || databases.length !== 11 || (await readdir(root)).length !== databases.length) throw new Error('catalog');
+  if (warning || !Array.isArray(candidates) || !candidates.length || databases.length !== candidates.length ||
+      !databases.every(db => candidates.includes(db.path)) || (await readdir(root)).length !== databases.length) {
+    throw new Error('catalog');
+  }
   for (const { path } of databases) {
     const [directory, filename] = path.split('/');
     const files = await readdir(`${root}/${directory}`);
@@ -94,7 +97,7 @@ async function probe(privatePaths, descriptions, semantic) {
 const incoming = createInterface({ input: process.stdin, crlfDelay: Infinity })[Symbol.asyncIterator]();
 
 async function start(config) {
-  const semanticTools = await probe(config.privatePaths, config.descriptions, config.semantic);
+  const semanticTools = await probe(config.privatePaths, config.descriptions, config.semantic, config.candidates);
   let busy = false;
   const relay = createServer(async (request, response) => {
     if (request.method !== 'POST' || request.url !== '/dsh' || busy) {

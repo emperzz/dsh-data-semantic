@@ -1,11 +1,11 @@
-# This overlay is applied only by the isolated BIRD Dev host.
+# This overlay is applied only by the isolated evaluation host.
 - id: workspace-controller
   config:
     documentsDirectory: !!js "process.env.DSH_HOME"
 - id: semantic-workbench
   config:
     catalogRoot: !!js "process.env.SEMANTIC_CATALOG_ROOT"
-    environment: bird-dev
+    environment: !!js "process.env.SEMANTIC_EVAL_DATASET"
 - id: agent-preset-registry
   config:
     default: semantic

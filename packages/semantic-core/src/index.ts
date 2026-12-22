@@ -42,7 +42,7 @@ export type {
 export { SQLiteSources, sqliteDiscoveryId, sqliteDiscoveryPath } from './sqlite/sources.ts';
 export { snapshotIdentity } from './sqlite/snapshot.ts';
 export { publishText } from './fs/atomic-write.ts';
-export { sqliteLimits, sqliteComparisonLimits, SQLiteSourceError } from './sqlite/types.ts';
+export { sqliteLimits, sqliteComparisonLimits, largeComparisonLimits, SQLiteSourceError } from './sqlite/types.ts';
 export type {
   SQLiteSource, SQLiteDiscovery, SQLiteMetadata, SQLiteRelation, SQLiteResult, SQLiteValue, SQLiteComparisonStage,
 } from './sqlite/types.ts';

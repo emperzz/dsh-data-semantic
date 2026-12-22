@@ -1,4 +1,5 @@
 .sw-evaluation { min-width: 0; }
+.sw-eval-dataset-note { display: block; margin-bottom: 12px; color: var(--sw-muted); font-size: var(--sw-text-sm); }
 .sw-evaluation .sw-index { padding: 16px; min-width: 0; }
 .sw-evaluation :is(h3, h4, h5, p) { margin: 0; }
 .sw-evaluation :is(p, small, code) { overflow-wrap: anywhere; }

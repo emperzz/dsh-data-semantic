@@ -23,10 +23,10 @@ import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discove
 import { proposalBatchTool } from './proposal-batch-tool.ts';
 import { defaultSkillIds, ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
 import { managedSkillsPath } from './skill-api.ts';
-import { environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
+import { isDatasetId, type DatasetId, environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
 import { checkBirdHome, checkFormalPaths } from './evaluation-environment.ts';
 import { registerBirdControl, registerEnvironmentList } from './evaluation-launcher.ts';
-import { birdSourceScope, restrictEvaluationAgents } from './evaluation-access.ts';
+import { maintenanceDocumentation, birdSourceScope, restrictEvaluationAgents } from './evaluation-access.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
 import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { EvaluationJobs } from './evaluation-jobs.ts';
@@ -50,7 +50,7 @@ export const inject = ['connection', 'tools'];
 
 export interface Config {
   catalogRoot: string;
-  environment?: 'bird-dev';
+  environment?: DatasetId;
 }
 
 const owner = 'dsh-owner';
@@ -619,18 +619,19 @@ export function apply(ctx: Context, config: Config): void {
   if (typeof config?.catalogRoot !== 'string' || !isAbsolute(config.catalogRoot)) {
     throw new Error('semantic-workbench requires an absolute catalogRoot');
   }
-  const bird = config.environment === 'bird-dev';
+  const bird = isDatasetId(config.environment);
   const home = bird ? realpathSync.native(resolveDshHome()) : resolveDshHome();
   if (bird) {
-    checkBirdHome(home);
-    if (join(home, 'knowledge') !== config.catalogRoot) throw new Error('BIRD Dev 知识目录与实例不匹配。');
+    if (checkBirdHome(home) !== config.environment || join(home, 'knowledge') !== config.catalogRoot) {
+      throw new Error('数据集或知识目录与评测实例不匹配。');
+    }
   } else checkFormalPaths(home, config.catalogRoot);
   const schemaDir = fileURLToPath(new URL('./schema/', import.meta.url));
   const store = new KnowledgeStore(config.catalogRoot, { bundle: loadSchemaBundle(schemaDir) });
   const sqliteWorker = new URL('./sqlite-worker.js', import.meta.url);
   ctx.connection.fetch.register({
     path: '/' + environmentPath, methods: ['GET'], requestBody: 'buffered',
-    fetch: async () => json({ environment: bird ? 'bird-dev' : 'formal' }),
+    fetch: async () => json({ environment: bird ? config.environment : 'formal' }),
   });
   if (bird) {
     restrictEvaluationAgents(ctx, home);
@@ -642,7 +643,8 @@ export function apply(ctx: Context, config: Config): void {
     fetch: (request) => sqliteRequest(request, sqlite, bird ? home : undefined),
   });
   ctx.provide('semanticInstance', { bird, summary: instanceSummary(store.catalogRoot, store, sqlite) });
-  const sqliteDefinitions = sqliteTools(sqlite, { tableFilter: true, workbench: true });
+  const sqliteDefinitions = sqliteTools(sqlite, { tableFilter: true, workbench: true,
+    documentation: config.environment === 'kaggledbqa' ? maintenanceDocumentation(home, sqlite) : undefined });
   for (const tool of sqliteDefinitions) ctx.tools.register(tool);
   const queries: QueryEvidenceHost = {
     sources: sqlite, sessions: () => ctx.get('sessionQuery'),

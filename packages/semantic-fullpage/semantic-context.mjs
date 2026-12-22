@@ -40,7 +40,7 @@ export function apply(ctx) {
     const references = sentReferences(decision.messages, summaries.get(agent), turn);
     const label = [...references.ids, references.note].filter(Boolean).join('，') || '无';
     const boundary = ctx.semanticInstance.bird
-      ? 'BIRD Dev 评测环境。仅使用当前工作区业务文档、已授权 SQLite 和本环境知识。外部文件、附件、其他会话、题集和答题记录不可用。'
+      ? '独立评测环境。仅使用当前工作区业务文档、已授权 SQLite 和本环境知识。外部文件、附件、其他会话、题集和答题记录不可用。'
       : '';
     const text = boundary + '当前语义实例。' + ctx.semanticInstance.summary() +
       '本轮显式引用（请核实）=' + label;

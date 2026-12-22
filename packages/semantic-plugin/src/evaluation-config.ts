@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize, parse, relative } from 'node:path';
 import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
 import { EvaluationError } from './evaluation-control.ts';
-import { managedBird } from './evaluation-datasets.ts';
+import { managedDataset } from './evaluation-datasets.ts';
 import { dshModel, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 
 export type Dataset = { id: string; label: string; datasetFile: string; dbRoot: string };
@@ -49,8 +49,11 @@ export function parseManagedEvaluationConfig(raw: ReturnType<typeof readEvaluati
     throw new Error('评测运行目录必须属于本环境。');
   }
   const datasets = new Map<string, Dataset>();
-  const bird = managedBird(base);
-  if (bird) datasets.set('dev', { id: 'dev', label: 'BIRD Dev', datasetFile: bird.datasetFile, dbRoot: bird.dbRoot });
+  const source = managedDataset(base);
+  if (source) {
+    const id = source.id === 'bird-dev' ? 'dev' : source.id;
+    datasets.set(id, { id, label: source.label, datasetFile: source.datasetFile, dbRoot: source.dbRoot });
+  }
   const models = options(raw.models, (entry, id, label): EvaluationModel => {
     if (entry.protocol !== 'dsh' || typeof entry.provider !== 'string' || typeof entry.name !== 'string' ||
         Object.keys(entry).length !== 5) {

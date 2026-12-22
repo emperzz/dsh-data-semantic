@@ -6,7 +6,7 @@ import { inspectCatalog } from '../../semantic-core/src/catalog/validate-catalog
 import { isHiddenFile, isYamlFileName } from '../../semantic-core/src/fs/file-names.ts';
 import { loadSemantic, type SemanticMaterial } from '../headless/semantic-material.ts';
 import { checkPath, materialBinding, materialManifest, MaterialSourceChanged, publishMaterial } from './material.ts';
-import { snapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
+import type { SnapshotFingerprint } from './snapshot.ts';
 
 export type SemanticSource = { catalogRoot: string; bundle?: SchemaBundle };
 export type SemanticPreview = { version: string; counts: ReturnType<typeof counts> };
@@ -37,7 +37,7 @@ function inventory(root: string) {
 }
 
 // Inspect the original text, since JSON escaping a newline can hide word boundaries.
-const privateMarker = /dev\.(?:json|sql)\b|\.csv\b|query_ref|question_id|\bevidence\b|##\s*依据|参考\s*SQL|gold_sql/iu;
+const privateMarker = /KaggleDBQA_tables\.json|examples[\\/][\w-]+\.json|dev\.(?:json|sql)\b|\.csv\b|query_ref|question_id|\bevidence\b|##\s*依据|参考\s*SQL|gold_sql/iu;
 function containsSourceMarker(value: unknown): boolean {
   if (typeof value === 'string') return privateMarker.test(value);
   return value !== null && typeof value === 'object' &&
@@ -78,7 +78,7 @@ export function inspectSemantic({ catalogRoot: root, bundle }: SemanticSource, s
     if (inventory(root) !== before) throw new MaterialSourceChanged();
   }
   verifySource();
-  const { manifest, version } = materialManifest('semantic', snapshotVersion(snapshot), material);
+  const { manifest, version } = materialManifest('semantic', snapshot, material);
   return { preview: { version, counts: counts(material) }, manifest, material, verifySource };
 }
 

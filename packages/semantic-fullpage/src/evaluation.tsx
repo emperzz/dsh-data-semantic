@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
-import { type EvaluationAllocations, type EvaluationBatch, type EvaluationBatches, type EvaluationComparison, type EvaluationOverview, type EvaluationExecutions, type EvaluationEvidence, type EvaluationQuestion,
+import { datasetLabels, type DatasetId, type EvaluationAllocations, type EvaluationBatch, type EvaluationBatches, type EvaluationComparison, type EvaluationOverview, type EvaluationExecutions, type EvaluationEvidence, type EvaluationQuestion,
   type EvaluationReport, type EvaluationResult, type EvaluationResultRegrade, type EvaluationResultReport, type EvaluationResults, type EvaluationRoundOverview,
   type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
 import { activeJob, EvaluationControls, EvaluationError, evaluationRequest as request, pollWhileVisible,
@@ -139,6 +139,7 @@ function useQuestion(batchId: string | undefined, id: number | undefined, execut
 
 const filters = {
   target: { label: '目标库', value: (row: EvaluationRow) => row.targetDb, text: (row: EvaluationRow) => row.targetDb },
+  split: { label: '原始划分', value: (row: EvaluationRow) => row.origin?.split ?? '', text: (row: EvaluationRow) => row.origin?.split ?? '' },
   difficulty: { label: '难度', value: (row: EvaluationRow) => row.difficulty, text: (row: EvaluationRow) => row.difficulty },
   verdict: { label: '判定', value: (row: EvaluationRow) => row.verdict ?? 'ungraded',
     text: (row: EvaluationRow) => verdicts[row.verdict ?? 'ungraded'] },
@@ -147,7 +148,7 @@ const filters = {
 };
 type Filter = keyof typeof filters;
 const filterKeys = Object.keys(filters) as Filter[];
-const emptyFilters = { target: '', difficulty: '', verdict: '', reason: '' };
+const emptyFilters = { target: '', split: '', difficulty: '', verdict: '', reason: '' };
 type ReportNavigation = {
   pair: ComparisonPair; drill: Drill; criteria: typeof emptyFilters; pairFilter: string; group: GroupSelection;
   basis: EvaluationComparison['basis']; expanded?: number;
@@ -163,7 +164,8 @@ function matchesFilters(row: EvaluationRow, criteria: typeof emptyFilters) {
 
 type ReplayAction = (sessionId: string) => void;
 
-export function EvaluationPane({ active, renderReplay }: {
+export function EvaluationPane({ dataset, active, renderReplay }: {
+  dataset: DatasetId;
   active: boolean; renderReplay: (sessionId: string, onClose: () => void) => ReactNode;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -501,14 +503,18 @@ export function EvaluationPane({ active, renderReplay }: {
   const roundQuery = screen === 'regrade' ? regradeReport : roundReport;
   const selectedRound = screen === 'regrade' ? round : scope;
 
-  return <section className="sw-page sw-evaluation" aria-label="BIRD 评测">
+  const title = dataset === 'bird-dev' ? 'BIRD 评测' : datasetLabels[dataset] + ' 评测';
+  return <section className="sw-page sw-evaluation" aria-label={title}>
     <header className="sw-page-title sw-eval-action-bar">
-      <h2>BIRD 评测</h2>
+      <h2>{title}</h2>
       <Button size="sm" type="button" variant="outline" onClick={() => setSettingsOpen((open) => !open)}>
         {settingsOpen ? '返回评测' : '评测设置'}
       </Button>
     </header>
-    {settingsOpen && active && <EvaluationSettingsPane onAccessLost={access.deny} onSaved={() => {
+    {dataset === 'kaggledbqa' && <small className="sw-eval-dataset-note">
+      test 和 fewshot 均独立答题，无示例和逐题提示。模型自主选库，按本项目 SQLite EX 判分，结果与官方分数不可直接比较。
+    </small>}
+    {settingsOpen && active && <EvaluationSettingsPane dataset={datasetLabels[dataset]} onAccessLost={access.deny} onSaved={() => {
       setSettingsRevision((value) => value + 1);
       refresh();
     }} onRun={() => { changeScreen('model'); setSettingsOpen(false); }} />}
@@ -593,7 +599,7 @@ export function EvaluationPane({ active, renderReplay }: {
     {!batches && !listError && <p className="sw-loading" role="status">正在读取评测批次…</p>}
     {listError && <p className="sw-error" role="alert">{(report || overview || whole) && '上次数据已过时。'}{listError}</p>}
     {batches && !batches.configured && <div className="sw-index sw-eval-empty">
-      <h3>尚未配置评测</h3><p>打开「评测设置」核对受管 BIRD Dev 并选择模型。</p>
+      <h3>尚未配置评测</h3><p>打开「评测设置」核对受管 {datasetLabels[dataset]} 并选择模型。</p>
     </div>}
     {batches?.configured && !batches.batches.length && <div className="sw-index sw-eval-empty">
       <h3>暂无评测批次</h3><p>选择「运行模型」创建批次。</p>
@@ -660,6 +666,7 @@ function Report({ report, onBatch, criteria, onFilter, expanded, onExpand, detai
       <header><h3>逐题记录</h3><p role="status">{visible.length} / {rows.length} 题</p></header>
       <div className="sw-eval-filters">
         {filterKeys.map((key) => {
+          if (key === (rows[0]?.origin ? 'difficulty' : 'split')) return null;
           const filter = filters[key];
           const values = new Map(rows.flatMap((row) => filter.value(row) ? [[filter.value(row), filter.text(row)] as const] : []));
           if (criteria[key] && !values.has(criteria[key])) values.set(criteria[key], '当前筛选（无匹配）');
@@ -674,7 +681,7 @@ function Report({ report, onBatch, criteria, onFilter, expanded, onExpand, detai
       </div>
       {!visible.length ? <p className="sw-loading">没有符合筛选条件的题目。</p> :
         <table className="sw-eval-table" aria-label="逐题结果">
-          <thead><tr><th scope="col">题号</th><th scope="col">数据库</th><th scope="col">难度</th><th scope="col">判定</th><th scope="col">预测</th></tr></thead>
+          <thead><tr><th scope="col">题号</th><th scope="col">数据库</th><th scope="col">{rows[0]?.origin ? '原始划分' : '难度'}</th><th scope="col">判定</th><th scope="col">预测</th></tr></thead>
           <tbody>{visible.map((row) => {
             const open = expanded === row.questionId;
             const detailId = 'sw-eval-question-' + row.questionId;
@@ -690,7 +697,7 @@ function Report({ report, onBatch, criteria, onFilter, expanded, onExpand, detai
                   </button>
                 </small>}</th>
                 <td><code>{row.targetDb}</code>{row.predictedDb && <small>预测 {row.predictedDb}</small>}</td>
-                <td>{row.difficulty}</td>
+                <td>{row.origin?.split ?? row.difficulty}</td>
                 <td data-outcome={row.verdict ?? row.state}><span>{row.reason.label}</span>
                   <small>EX {row.ex ?? '—'}{row.ex !== row.birdEx && <> · 原版 BIRD EX {row.birdEx ?? '—'}</>}</small></td>
                 <td>{row.predictionSaved ? '已保存' : '未保存'}<AccessLabel row={row} /></td>
@@ -730,6 +737,7 @@ function Question({ detail, basis, onReplay }: {
   const { question, answer, result, attempts } = detail;
   return <>
     <h4>题目 #{question.questionId}</h4>
+    {question.origin && <small>{question.origin.file} · 第 {question.origin.record} 条 · {question.origin.split}</small>}
     <p>{question.text}</p>
     {question.questionEvidence !== undefined && <section className="sw-eval-access">
       <h5>题目提示（evidence）</h5>

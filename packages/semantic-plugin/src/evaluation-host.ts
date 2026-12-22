@@ -290,7 +290,7 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
   return {
     batchId: entry.link?.batch_id ?? entry.id, executionId: entry.id, question: {
       ...row, text: redact(question.question) ?? '', referenceSql: redact(question.SQL, true) ?? '',
-      ...(plan.execution && usesTextMaterials(plan.execution.strategy) &&
+      ...(!question.origin && plan.execution && usesTextMaterials(plan.execution.strategy) &&
         { questionEvidence: row.hasEvidence ? redact(question.evidence) : '' }),
       targetDiscoveryId: allowedId(target?.database_id),
     },
