@@ -8,7 +8,7 @@ export function comparisonScore(row: Report['rows'][number], basis: ComparisonBa
   return row.scorerVersion && (value === 0 || value === 1) ? value : null;
 }
 
-type Rows = Pick<Report, 'rows' | 'descriptions'>;
+type Rows = Pick<Report, 'rows'>;
 export function reportTotals(report: Rows, basis: ComparisonBasis) {
   function cost(key: keyof Report['rows'][number]['cost']) {
     const values = report.rows.flatMap(row => row.cost[key] ?? []);
@@ -16,8 +16,8 @@ export function reportTotals(report: Rows, basis: ComparisonBasis) {
     return { count: values.length, total, average: total === null ? null : total / values.length };
   }
   const valid = report.rows.flatMap(row => comparisonScore(row, basis) ?? []);
-  return { descriptions: report.descriptions, overall: { numerator: valid.filter(Boolean).length, denominator: valid.length },
-    cost: { input: cost('input'), output: cost('output'), durationMs: cost('durationMs'), tools: cost('tools') } };
+  return { overall: { numerator: valid.filter(Boolean).length, denominator: valid.length },
+    cost: { input: cost('input'), output: cost('output'), durationMs: cost('durationMs') } };
 }
 
 function matchQuestions(left: Report, right: Report, basis: ComparisonBasis) {
@@ -73,7 +73,7 @@ export function summarizePairs(rows: ReturnType<typeof matchQuestions>, left: Ro
     return { count, left: count ? left : null, right: count ? right : null };
   }
   const pairedCost = { input: pairedTotals('input'), output: pairedTotals('output'),
-    durationMs: pairedTotals('durationMs'), tools: pairedTotals('tools') };
+    durationMs: pairedTotals('durationMs') };
   return { basis, rows, counts, paired, pairedCost, net, tokens,
     left: { ...reportTotals(left, basis), correct: counts.both + counts.leftOnly },
     right: { ...reportTotals(right, basis), correct: counts.both + counts.rightOnly } };

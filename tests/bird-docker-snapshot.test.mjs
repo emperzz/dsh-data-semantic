@@ -10,7 +10,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runSnapshotCheck } from '../packages/semantic-eval/src/docker-snapshot.ts';
 import { answerInContainer, identifyAnswerContainer, localAnswerImage, retireAnswerContainer, semanticAnswerImage } from '../packages/semantic-eval/src/container.ts';
 import { captureAnswer } from '../packages/semantic-eval/src/single.ts';
-import { DshModelBindingError } from '../packages/semantic-eval/src/dsh-model.ts';
 import { inspectDescriptions, publishDescriptions } from '../packages/semantic-eval/src/descriptions.ts';
 import { strategyPrompt } from '../packages/semantic-eval/src/model-gateway.ts';
 import { candidateDatabases, fingerprintSnapshot, snapshotVersion } from '../packages/semantic-eval/src/snapshot.ts';
@@ -137,31 +136,6 @@ test('Docker accepts one complete copy per BIRD snapshot version', {
     assert.equal(captured.evidence.snapshot_volume.reused, true);
     assert.equal(captured.text, 'done');
   });
-  await t.test('a successful document lookup stays undelivered if the next DSH route fails before sending', async t => {
-    const source = join(dbRoot, 'db0', 'database_description');
-    await mkdir(source);
-    await writeFile(join(source, 'sample.csv'),
-      'original_column_name,column_name,column_description,data_format,value_description\nvalue,,color,,');
-    const { preview, material } = await inspectDescriptions(dbRoot, manifest);
-    const binding = await publishDescriptions(directory, dbRoot, manifest, preview.version);
-    const args = JSON.stringify({ database_id: material.databases[0].id, table: 'sample' });
-    async function* stream({ messages }) {
-      if (messages.some(m => m.role === 'tool')) throw new DshModelBindingError('model_unavailable');
-      const call = { id: 'read-1', name: 'read_database_description' };
-      yield { type: 'block-start', index: 0, blockType: 'tool-call' };
-      yield { type: 'tool-call-delta', index: 0, ...call, argumentsDelta: args };
-      yield { type: 'block-end', index: 0, block: { type: 'tool-call', ...call, arguments: args } };
-      yield { type: 'finish', reason: { kind: 'tool-calls' } };
-    }
-    const target = await identifyAnswerContainer(image.id);
-    t.after(() => retireAnswerContainer(target));
-    const result = await captureAnswer('Read the sample description.', grading, { dataset, source: dbRoot, score: run },
-      input => answerInContainer(input, model, stream, target, new AbortController().signal), manifest, strategyPrompt('B').version, binding, '');
-    assert.equal(result.code, 'model_unavailable');
-    const [call] = result.evidence.tool_calls;
-    assert.equal(JSON.parse(call.description).status, 'ok');
-    assert.equal(call.delivered, false);
-  });
   await docker('volume', 'rm', first.value.name);
   // A volume removed between preparation and answer create can be recreated empty by Docker.
   const placeholder = await docker('create', '--mount',
@@ -205,13 +179,16 @@ test('KaggleDBQA runs isolated A/B/C sessions with eight candidates, no demonstr
       sessions.add(sessionId);
       const latest = () => JSON.parse(messages.at(-1).content[0].text);
       const extra = strategy !== 'A';
-      const queryStep = extra ? 2 : 1;
+      const queryStep = strategy === 'B' ? 3 : extra ? 2 : 1;
       let name, args;
       if (step === 0) { name = 'list_sqlite_databases'; args = {}; }
       else {
         const db = JSON.parse(messages[3].content[0].text).databases.find(d => d.path.startsWith('TheHistoryofBaseball/'));
         if (step === 1 && strategy === 'B') {
-          name = 'read_database_description'; args = { database_id: db.id, table: 'sample' };
+          name = 'read'; args = { file_path: '/runtime/package.json' };
+        } else if (step === 2 && strategy === 'B') {
+          assert.doesNotMatch(messages.at(-1).content[0].text, /"dependencies"/);
+          name = 'read'; args = { file_path: '/state/work/documents/index.md' };
         } else if (step === 1 && strategy === 'C') {
           name = 'search_knowledge'; args = { kind: 'field', query: 'sample_value' };
         } else if (step === queryStep) {
@@ -237,10 +214,10 @@ test('KaggleDBQA runs isolated A/B/C sessions with eight candidates, no demonstr
       const [first, listed, consulted] = observations;
       assert.equal(first.messages[1].content[0].text, question);
       assert.doesNotMatch(JSON.stringify(first), /TheHistoryofBaseball|fewshot|SELECT value|question_id|examples\//u);
-      assert.equal(first.names.includes('read_database_description'), strategy === 'B');
+      assert.equal(first.names.includes('read'), strategy === 'B');
       assert.equal(first.names.includes('get_knowledge'), strategy === 'C');
       assert.equal(JSON.parse(listed.messages.at(-1).content[0].text).databases.length, 8);
-      if (strategy === 'B') assert.match(consulted.messages.at(-1).content[0].text, /Overview TheHistoryofBaseball/u);
+      if (strategy === 'B') assert.match(observations[3].messages.at(-1).content[0].text, /Overview TheHistoryofBaseball/u);
       if (strategy === 'C') assert.match(consulted.messages.at(-1).content[0].text, /sample_value/u);
     } finally { await retireAnswerContainer(identity); }
   }

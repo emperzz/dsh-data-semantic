@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,8 +9,9 @@ import { readDataset, kaggleDatabases } from '../packages/semantic-eval/src/data
 import { inspectRoundSource, verifyBatchSource } from '../packages/semantic-eval/src/batch.ts';
 import { kaggleDocumentation } from '../packages/semantic-eval/src/descriptions.ts';
 import { managedDataset } from '../packages/semantic-plugin/src/evaluation-datasets.ts';
-import { birdSourceScope, maintenanceDocumentation } from '../packages/semantic-plugin/src/evaluation-access.ts';
-import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
+import { birdSourceScope } from '../packages/semantic-plugin/src/evaluation-access.ts';
+import { documentsAuthorized } from '../packages/semantic-plugin/src/maintenance-documents.ts';
+import { sqliteRequest, sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
 import { installKaggle } from './support/kaggle-fixture.mjs';
 
 async function kaggleFixture(t) {
@@ -73,23 +74,40 @@ test('KaggleDBQA filters descriptions by physical table and never lends a state 
 
 test('KaggleDBQA maintenance obtains only the granted schema and filtered documentation and loses access on replacement', async t => {
   const { home, dbRoot } = await kaggleFixture(t);
-  const sqlite = new SQLiteSources(join(home, 'source.json'), undefined, birdSourceScope(home));
-  const tools = sqliteTools(sqlite, { tableFilter: true, workbench: true, documentation: maintenanceDocumentation(home, sqlite) });
+  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, birdSourceScope(home));
+  const tools = sqliteTools(sqlite, { workbench: true });
   const schema = tools.find(tool => tool.name === 'get_sqlite_schema');
   const read = id => schema.execute({ database_id: id, table: 'sample' },
     { signal: new AbortController().signal, agent: { session: { id: 'maintenance' } } });
   assert.deepEqual((await sqlite.list()).databases, []);
-  sqlite.configure({ kind: 'directory', path: dbRoot });
+  const configure = async candidate => assert.equal((await sqliteRequest(new Request('http://localhost/', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'configure', candidate })
+  }), sqlite, home)).status, 200);
+  const index = () => readFile(join(home, 'deepseek-harness/default-workspace/database-documents/index.md'), 'utf8');
+  await configure('*');
   const all = (await sqlite.list()).databases;
   assert.equal(all.length, 8);
   const id = all.find(db => db.path.startsWith('Pesticide/')).id;
-  assert.equal((await read(id)).documentation.overview, 'Overview Pesticide');
-  sqlite.configure({ kind: 'file', path: join(dbRoot, 'GeoNuclearData', 'GeoNuclearData.sqlite') });
+  assert.equal((await read(id)).documentation, undefined);
+  assert.match(await index(), /Overview Pesticide/u);
+  await configure('GeoNuclearData');
   await assert.rejects(read(id));
   const [only] = (await sqlite.list()).databases;
   const data = await read(only.id);
-  assert.equal(data.documentation.overview, 'Overview GeoNuclearData');
+  assert.equal(data.documentation, undefined);
+  assert.equal(documentsAuthorized(home), true);
+  assert.match(await index(), /Overview GeoNuclearData/u);
+  assert.doesNotMatch(await index(), /Pesticide|Read sample|SELECT|EXCLUDED_ALIAS|fewshot|query_toks/u);
+  const docs = join(home, 'deepseek-harness/default-workspace/database-documents');
+  const held = join(home, 'tmp', 'saved-documents');
+  await rename(docs, held);
+  await symlink(held, docs, 'junction');
+  assert.equal(documentsAuthorized(home), false);
+  await unlink(docs);
+  await rename(held, docs);
+  assert.equal(documentsAuthorized(home), true);
   assert.doesNotMatch(JSON.stringify(data), /Pesticide|Read sample|SELECT|EXCLUDED_ALIAS|fewshot|query_toks/u);
   await rename(join(dbRoot, kaggleDatabases[0]), join(dbRoot, 'foreign'));
   await assert.rejects(read(only.id));
+  assert.equal(documentsAuthorized(home), false);
 });

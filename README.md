@@ -196,20 +196,20 @@ npm run bird -- start
 
 ### 从工作台运行和重评批次
 
-两套数据集共用下列 v2 镜像。已有 v1 镜像可保留供原执行恢复。升级后重新构建工作台和镜像，再重启相关宿主。
+两套数据集共用下列 v3 镜像。
 
 仅在需要让模型答题或验证容器时准备镜像。Docker CLI 和 Linux 引擎均需 26.0 或更高版本，以支持[命名卷子路径](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)。Windows 可用 Docker Desktop 的 Linux 容器模式。
 
 ```sh
-docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v2 -f packages/semantic-eval/headless/Dockerfile .
+docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v3 -f packages/semantic-eval/headless/Dockerfile .
 ```
 
 <a name="运行-bird-批次并查看-dashboard"></a>
 
-使用 C 时，另外构建独立的 Semantic 答题镜像。已有上述标签的基础镜像时可直接复用，避免覆盖历史执行绑定的镜像。下面这一步不需要实例知识或网络。
+使用 C 时，另外构建独立的 Semantic 答题镜像。复用上一步的基础镜像。下面这一步不需要实例知识或网络。
 
 ```sh
-docker build --network=none --pull=false -t dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v2 -f packages/semantic-eval/headless/Dockerfile.semantic .
+docker build --network=none --pull=false -t dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v3 -f packages/semantic-eval/headless/Dockerfile.semantic .
 ```
 
 在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/bird-evaluation.md#先跑一道题)，再[用 B 对照额外文本资料](docs/bird-evaluation.md#在已有批次对照额外文本资料)、[用 C 查本地 Semantic 知识](docs/bird-evaluation.md#使用本地-semantic-知识)或[安排整轮策略](docs/bird-evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。

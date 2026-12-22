@@ -20,7 +20,7 @@ function batch(batchId, ids, scores) {
       report.rows.forEach(row => {
         const id = row.questionId;
         row.cost = { input: strategy === 'A' ? 0 : 10, output: strategy === 'A' ? 5 : undefined,
-          tools: id % 2 ? 0 : 3, durationMs: strategy === 'B' && !id ? 0 : 25 };
+          durationMs: strategy === 'B' && !id ? 0 : 25 };
       });
       if (strategy === 'B') report.rows.reverse();
       return { batch: { batchId, executionId: batchId + strategy, conditions: { strategy } }, report };
@@ -38,7 +38,6 @@ test('incremental tokens use all matched outcomes, require full coverage and a p
   assert.equal(compare('bird').tokens.perGain, 17.5);
   assert.equal(compare().left.cost.input.total, 50_000);
   assert.equal(compare().right.cost.output.average, 2);
-  assert.equal(compare().left.cost.tools.count, 6);
   // Missing output on a mutually incorrect question must suppress the ratio.
   b[0].cost.output = undefined;
   assert.deepEqual(compare().tokens, { complete: 4, difference: null, perGain: null });
@@ -83,24 +82,6 @@ function checkPartition(scope) {
     }
   }
 }
-
-test('B and C have independent access groups while A has no description tool', () => {
-  assert.equal(Object.hasOwn(dimensions({ left: 'A', right: 'C' }), 'leftAccess'), false);
-  const pair = { left: 'B', right: 'C' };
-  assert.equal(dimensions(pair).leftAccess, 'B 原生说明查阅');
-  assert.equal(dimensions(pair).access, 'C 知识查阅');
-  const sample = batch('one', [0, 1], { B: [1, 0], C: [0, 1] });
-  const [b, c] = sample.entries.map(entry => entry.report.rows);
-  b[0].descriptionAccess = { attempted: true, read: true };
-  b[1].descriptionAccess = { attempted: true, called: false };
-  c[0].semanticAccess = { attempted: true, read: true };
-  c[1].semanticAccess = { attempted: true, called: false };
-  const scope = analyze([batchSegment(sample.parent, batchStrategies(sample, 'current', pair))], 'current', pair);
-  const readIds = (dimension, label) => groupAnalysis(scope, dimension)
-    .find(group => group.label === label).comparison.rows.map(row => row.questionId);
-  assert.deepEqual(readIds('leftAccess', '已查阅说明'), [1]);
-  assert.deepEqual(readIds('access', '命中知识候选'), [0]);
-});
 
 test('selected sides govern batch, round and evidence groups even when another strategy is complete', () => {
   const first = batch('first', [0, 1, 2], { A: [1, 1, 1], B: [0, 1, 0], C: [1, 0, 1] });
@@ -176,7 +157,7 @@ test('all grouping dimensions reconcile 3+4+1 and preserve selected EX, evidence
     assert.deepEqual(even.pairedCost.durationMs, basis === 'bird' ? absent : { count: 1, left: 25, right: 0 });
     const currentSuccess = groupAnalysis(data, 'left').find(g => g.label === '正确');
     assert.equal(currentSuccess.comparison.counts.rightOnly, basis === 'bird' ? 1 : 0);
-    assert.equal(groupAnalysis(data, 'access').find(g => g.label === '无覆盖').comparison.counts.unpaired, 4);
+    assert.equal(groupAnalysis(data, 'right').find(g => g.label === '无覆盖').comparison.counts.unpaired, 4);
     for (const b of batches) checkPartition(analyze([batchSegment(b.parent, batchStrategies(b, basis))], basis));
   }
 });
@@ -209,10 +190,10 @@ test('report gaps and unreadable sources stay separate from zero coverage, witho
   assert.deepEqual(Object.fromEntries(missing.reasons), {
     '冻结题单不可用': 2, '尚未冻结': 1, 'A 未创建执行、B 未创建执行': 1, '未分配': 3,
   });
-  const access = groupAnalysis(data, 'access');
+  const access = groupAnalysis(data, 'right');
   assert.equal(access.find(g => g.label === '来源不可核实').comparison.counts.unpaired, 3);
   assert.equal(access.find(g => g.label === '无覆盖').comparison.counts.unpaired, 6);
-  assert.equal(access.find(g => g.label === '查阅未知').comparison.counts.unpaired, 1);
+  assert.equal(access.find(g => g.label === '正确').comparison.counts.unpaired, 1);
   const alone = byDb.find(g => g.label === 'db1');
   assert.equal(alone.comparison.left.overall.denominator, 2);
   assert.equal(alone.comparison.right.overall.denominator, 1);

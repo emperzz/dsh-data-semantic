@@ -8,7 +8,7 @@ import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
 import { canonicalModel, matchesModelReference, strategyPrompt } from '../../semantic-eval/src/model-gateway.ts';
 import { isStrategy, needsMaterial, strategyIds, usesSemantic, usesTextMaterials } from '../../semantic-eval/src/strategies.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
-import { descriptionTrace, semanticTrace, projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
+import { projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { EvaluationAllocations, EvaluationOverview, EvaluationExecutions, ExecutionConditions, EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
   EvaluationResult, EvaluationResultRegrade, EvaluationResults, EvaluationRoundOverview, EvaluationRoundOption } from './evaluation-api.ts';
@@ -261,8 +261,6 @@ function textProjection(paths: string[], records: unknown[]) {
 
 function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion {
   const { question, answer, result, attempts } = item;
-  const version = plan.execution?.material_version;
-  const semantic = !!plan.execution && usesSemantic(plan.execution.strategy);
   const redact = textProjection([entry.path, plan.source.dataset, plan.source.databases],
     [answer, ...attempts.map(({ end }) => end)]);
   const allowedId = (value: unknown) => typeof value === 'string' && discoveryId.test(value) ? value : undefined;
@@ -278,13 +276,12 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
       ['resource_limit', '预测 SQL 验证超过资源上限。'],
     ]).get(validation) : undefined;
     const sessionId = value?.session_id;
-    return { usage, diagnostic, ...(version && (semantic ? { semantic: semanticTrace(value, version, redact) }
-      : { descriptions: descriptionTrace(value, version, redact) })),
+    return { usage, diagnostic,
       ...(value?.dsh_session_archived === true && typeof sessionId === 'string' &&
       sessionId.startsWith('session-') && uuidPattern.test(sessionId.slice(8)) && { sessionId }) };
   }
 
-  const [row] = projectReport([item], plan.snapshot, version, semantic).rows;
+  const [row] = projectReport([item], plan.snapshot).rows;
   const predicted = answer?.submission;
   const target = plan.snapshot.find(({ db_id }) => db_id === question.db_id);
   return {
@@ -420,7 +417,7 @@ function reportSide({ location, batch, canRegrade }: ReportSide, parent: Plan, g
   catch { batch.message = messages.material_mismatch; }
   Object.assign(batch, { availability: 'available', createdAt: plan.created_at, planned: plan.questions.length });
   if (canRegrade && items.some(({ answer }) => answer)) (batch.actions ??= []).push('regrade');
-  return projectReport(items, plan.snapshot, plan.execution.material_version, usesSemantic(plan.execution.strategy));
+  return projectReport(items, plan.snapshot);
 }
 
 function datasetLabel(parent: Entry) {

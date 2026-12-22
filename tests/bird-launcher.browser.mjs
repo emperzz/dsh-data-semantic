@@ -123,6 +123,7 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       await button(first, '新建 Semantic').click();
       await button(first, 'Semantic').waitFor();
       const birdSession = await session(first);
+      await first.getByText(/请维护当前已授权数据库的 Semantic 知识/u).first().waitFor();
       assert.notEqual(birdSession, original);
       await first.close();
       await page.bringToFront();

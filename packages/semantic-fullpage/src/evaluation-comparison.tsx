@@ -1,10 +1,9 @@
 import { Fragment, type ReactNode } from 'react';
 import { reportTotals, comparisonScore, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview } from '../../semantic-plugin/src/evaluation-api.ts';
-import { AccessLabel, DescriptionSummary, SemanticSummary } from './evaluation-descriptions.tsx';
 import { comparisonPairs, type ComparisonPair, strategies as definitions, strategyIds, type Strategy as StrategyId } from '../../semantic-eval/src/strategies.ts';
 import { type batchStrategies, type Drill } from './evaluation-strategies.ts';
-import { accessSide, dimensions, inPairFilter, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
+import { dimensions, inPairFilter, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { states } from './evaluation-controls.tsx';
 import { batchLabel, shortId, timeLabel } from './evaluation-identity.ts';
 
@@ -29,7 +28,7 @@ export function pairLabels({ left, right }: ComparisonPair) {
 }
 
 const pairKey = (pair: ComparisonPair) => pair.left + '/' + pair.right;
-const metrics = { input: '输入 token', output: '输出 token', durationMs: '耗时（毫秒）', tools: '工具调用' };
+const metrics = { input: '输入 token', output: '输出 token', durationMs: '耗时（毫秒）' };
 const costKeys = Object.keys(metrics) as (keyof typeof metrics)[];
 const ratio = (n: number, d: number) => !d ? '—' : (100 * n / d).toFixed(1) + '%';
 export const rate = ({ numerator, denominator }: { numerator: number; denominator: number }) =>
@@ -77,14 +76,12 @@ function Strategy({ id, entry, planned, open }: {
       <button type="button" className="sw-eval-filter" onClick={open}>查看 {id} 逐题结果</button>
     </>}
     {cost && <Cost cost={cost} />}
-    {report?.semantic && <SemanticSummary stats={report.semantic} />}
-    {report?.descriptions && <DescriptionSummary stats={report.descriptions} />}
     {batch?.conditions && report && <details>
       <summary>执行来源与版本</summary>
       <small>{batch.executionId}</small>
       <p>{batch.conditions.provider} · {batch.conditions.model} · {batch.conditions.promptVersion ?? '指令未知'}</p>
       <p>评分版本 {batch.conditions.scorer ?? '未知'}</p>
-      {batch.conditions.materialVersion && <p>{report.semantic ? '知识版本' : '说明版本'} {batch.conditions.materialVersion}</p>}
+      {batch.conditions.materialVersion && <p>{id === 'C' ? '知识版本' : '说明版本'} {batch.conditions.materialVersion}</p>}
     </details>}
   </section>;
 }
@@ -208,8 +205,7 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
     </section> : !!total && <p>范围内 {total} 题暂无可读摘要，无法配对。</p>}
     {paired > 0 && (baseline === 'B' || candidate === 'B') &&
       <small>B 可查阅原生说明，并接收本题的非空提示。策略间的差异无法单独归因于说明或提示。</small>}
-    {selection.dimension === 'evidence' && <small>按题集是否提供非空 evidence 分组。仅 B 随题接收提示，原生说明查阅另行统计。</small>}
-    {accessSide(selection.dimension) && <small>按资料实际送达情况分组。题目和运行条件可能不同，组间差异不能说明查阅带来的收益。</small>}
+    {selection.dimension === 'evidence' && <small>按题集是否提供非空 evidence 分组。仅 B 随题接收提示。</small>}
     {(selection.dimension === 'left' || selection.dimension === 'right') &&
       <small>分组依据是该策略的当前正式判定和运行状态，切换原版 EX 只改变同题比较。</small>}
     {selection.dimension && !selection.key && <GroupTable pair={pair} groups={groups} selection={selection} onSelect={onSelect} />}
@@ -309,7 +305,6 @@ export function Comparison({ report, basis, filter, expanded, onExpand, renderDe
               if (!item) return <td key={key}>—</td>;
               return <td key={key}><PairJudgment item={item} basis={basis} />
                 <small>{item.predictedDb ?? '未选库'} · {item.scorerVersion ?? '版本未知'}</small>
-                <AccessLabel row={item} />
               </td>;
             })}
             <td>{labels[row.outcome]}{row.reason && <small>{unpairedReason(row, report.pair)}</small>}</td>

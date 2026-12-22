@@ -1,18 +1,7 @@
 import { isRecord, submission } from './bird.ts';
 import { queryReference } from '../headless/query-reference.ts';
 type ToolArguments = { database_id?: string; sql?: string; max_rows?: number };
-type ObservedCall = { name: string; call_id: string; status?: string; arguments?: unknown;
-  description?: string; semantic?: string; delivered?: boolean };
-
-export function descriptionScope(args: unknown) {
-  if (!isRecord(args)) return {};
-  const scope: Record<string, string | number> = {};
-  for (const key of ['database_id', 'table', 'column']) {
-    if (typeof args[key] === 'string') scope[key] = args[key].slice(0, 1024);
-  }
-  if (typeof args.cursor === 'number') scope.cursor = args.cursor;
-  return scope;
-}
+type ObservedCall = { name: string; call_id: string; status?: string; arguments?: unknown };
 
 export function submittedAnswer(calls: ObservedCall[], key: string) {
   const accepted = calls.filter(({ name, status }) => name === 'submit_answer' && status === 'completed');

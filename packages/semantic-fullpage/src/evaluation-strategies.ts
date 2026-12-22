@@ -32,8 +32,6 @@ export function roundStrategies(round: EvaluationRoundOverview, basis: Compariso
       selection: { numerator: 0, denominator: 0 }, sql: { numerator: 0, denominator: 0 },
       endToEnd: { numerator: 0, denominator: 0 },
     };
-    const access = { assigned: 0, attempted: 0, incomplete: 0, called: 0, read: 0, unknown: 0 };
-    const knowledge = { ...access, full: 0 };
     const versions = new Set<string>(), materials = new Set<string>();
     let missing = 0, unavailable = 0, preparing = 0;
     for (const batch of batches) {
@@ -54,12 +52,6 @@ export function roundStrategies(round: EvaluationRoundOverview, basis: Compariso
         summary[key].numerator += report.summary[key].numerator;
         summary[key].denominator += report.summary[key].denominator;
       }
-      if (report.semantic) {
-        for (const key of Object.keys(knowledge) as (keyof typeof knowledge)[]) knowledge[key] += report.semantic[key];
-      }
-      if (report.descriptions) {
-        for (const key of Object.keys(access) as (keyof typeof access)[]) access[key] += report.descriptions[key];
-      }
     }
     const awaiting = rows.filter(row => row.state === 'awaiting_score').length;
     const pending = rows.filter(row => row.state === 'pending').length;
@@ -67,9 +59,7 @@ export function roundStrategies(round: EvaluationRoundOverview, basis: Compariso
     const mixedVersions = versions.size > 1 || rows.some(row => row.unknownScorer) ||
       new Set(rows.flatMap(row => row.scorerVersion ?? [])).size > 1;
     return { resultId: round.resultId, strategy: id, rows, summary, mixedVersions, observedAt: round.observedAt,
-      awaiting, pending, missing, unavailable, preparing, materialCount: materials.size,
-      semantic: knowledge.assigned ? knowledge : undefined,
-      descriptions: access.assigned ? access : undefined };
+      awaiting, pending, missing, unavailable, preparing, materialCount: materials.size };
   }
   const totals = mapStrategies(strategy);
   const segments: Segment[] = batches.map(batch => batch.segment);

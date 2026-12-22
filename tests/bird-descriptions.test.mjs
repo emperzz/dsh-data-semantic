@@ -7,8 +7,52 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { createBatch, createExecution, planDigest, readPlan, runBatch, regradeBatch } from '../packages/semantic-eval/src/batch.ts';
 import { inspectDescriptions, publishDescriptions, descriptionBinding } from '../packages/semantic-eval/src/descriptions.ts';
-import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
-import { readDescription } from '../packages/semantic-eval/headless/descriptions.ts';
+import { birdFixture, fixtureAnswer, installFixture } from './support/bird-evaluation-fixture.mjs';
+import { loadDescriptions } from '../packages/semantic-eval/headless/descriptions.ts';
+import { documentFilter } from '../packages/semantic-eval/src/document-filter.ts';
+import { createBirdHome } from '../scripts/bird.mjs';
+import { SQLiteSources } from 'dsh-semantic-core';
+import { sqliteRequest } from '../packages/semantic-plugin/src/sqlite-host.ts';
+import { restoreDocuments } from '../packages/semantic-plugin/src/maintenance-documents.ts';
+
+test('release documents exclude question text, hints and gold SQL while retaining business definitions', async t => {
+  const { dbRoot } = await birdFixture(t);
+  const { clean: filter } = documentFilter(dbRoot, 'bird-dev');
+  assert.equal(filter('Total SAT scores\ncommonsense evidence: Excellence Rate = x/y'), 'Total SAT scores');
+  for (const value of ['Compare <script>fixture</script> for 37', 'private evidence', 'SELECT value FROM sample',
+    'Q: which school? A: first', '参考答案：first']) assert.equal(filter(value), '');
+  assert.equal(filter('Total SAT scores'), 'Total SAT scores');
+  const resultCodes = 'Full Time Result (H: Home Win, D: Draw, A: Away Win)';
+  assert.equal(filter(resultCodes), resultCodes);
+});
+
+test('configuring BIRD publishes a complete authorized document directory and preserves owner files', async t => {
+  const f = await birdFixture(t);
+  await csv(f.dbRoot, 'db0', 'sample', header + '\nvalue,,Business definition,,commonsense evidence: private evidence');
+  const home = createBirdHome(join(f.directory, 'bird-dev'));
+  await installFixture(home, f);
+  const sources = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
+  const configure = candidate => sqliteRequest(new Request('http://localhost/', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'configure', candidate }),
+  }), sources, home);
+  const work = join(home, 'deepseek-harness/default-workspace');
+  const docs = join(work, 'database-documents');
+  sources.configure({ kind: 'file', path: join(f.dbRoot, 'db0/db0.sqlite') });
+  await restoreDocuments(home, sources);
+  const content = await readFile(join(docs, 'db-0/table-0.md'), 'utf8');
+  assert.match(content, /Business definition/);
+  assert.doesNotMatch(content, /private evidence/);
+  assert.equal((await configure('db0')).status, 200);
+  // A host exit between the directory renames leaves the committed source grant intact.
+  await rename(docs, join(home, 'tmp', 'interrupted-previous'));
+  await restoreDocuments(home, sources);
+  assert.equal(await readFile(join(docs, 'db-0/table-0.md'), 'utf8'), content);
+  await writeFile(join(work, 'owner.md'), 'local');
+  await writeFile(join(docs, 'owner.md'), 'local');
+  assert.equal((await configure('db1')).status, 409);
+  assert.equal(await readFile(join(docs, 'db-0/table-0.md'), 'utf8'), content);
+  assert.equal(await readFile(join(work, 'owner.md'), 'utf8'), 'local');
+});
 
 const header = 'original_column_name,column_name,column_description,data_format,value_description';
 async function csv(root, db, table, data) {
@@ -122,45 +166,6 @@ test('description publication survives process exits and detects source drift wh
   assert.deepEqual(await publishDescriptions(directory, dbRoot, snapshot, version), binding);
 });
 
-test('B can page by table or column and distinguishes unavailable, empty, unknown, invalid and failed reads', async t => {
-  const fixture = await birdFixture(t);
-  const { dbRoot, directory, run } = fixture;
-  const db = new DatabaseSync(join(dbRoot, 'db0', 'db0.sqlite'));
-  const names = Array.from({ length: 12 }, (_, i) => 'code' + i);
-  db.exec('CREATE TABLE samples (' + names.join(',') + ')');
-  db.close();
-  await createBatch(fixture);
-  const { snapshot } = readPlan(run);
-  const large = '🦊'.repeat(5000);
-  await csv(dbRoot, 'db0', 'samples', [header, ...names.map((n, i) => n + ',,' + (i === 0 ? large : i === 1 ? '' : 'blue') + ',,')].join('\n'));
-  const { material, preview } = await inspectDescriptions(dbRoot, snapshot);
-  const binding = await publishDescriptions(directory, dbRoot, snapshot, preview.version);
-  const ask = scope => readDescription(binding, { database_id: material.databases[0].id, table: 'samples', ...scope });
-  assert.equal(ask({ database_id: '../../dev.json' }).status, 'invalid');
-  assert.equal(ask({ path: '/operator' }).status, 'invalid');
-  assert.equal(ask({ cursor: -1 }).status, 'invalid');
-  assert.equal(ask({ table: 'sample' }).status, 'unavailable');
-  assert.equal(ask({ column: 'code1' }).status, 'empty');
-  assert.equal(ask({ column: 'other' }).status, 'not_found');
-  for (const column of [undefined, 'code0']) {
-    const records = [];
-    let cursor = 0;
-    do {
-      const page = ask({ column, cursor });
-      assert.equal(page.version, preview.version);
-      assert.ok(Buffer.byteLength(JSON.stringify(page)) < 16384);
-      records.push(...page.records);
-      assert.equal(page.truncated, page.next_cursor !== null);
-      cursor = page.next_cursor;
-    } while (cursor !== null);
-    assert.equal(records.filter(r => r.column === 'code0').map(r => r.column_description).join(''), large);
-    assert.equal(new Set(records.map(r => r.column)).size, column ? 1 : 12);
-  }
-  await chmod(binding.file, 0o600);
-  await writeFile(binding.file, '{}');
-  assert.equal(ask({}).status, 'read_error');
-});
-
 test('missing hints freeze as empty strings without accepting invalid text', async t => {
   const f = await birdFixture(t);
   const rows = JSON.parse(await readFile(f.dataset, 'utf8'));
@@ -203,7 +208,7 @@ test('only B can send the frozen current hint, even after a restart and live dat
       assert.doesNotMatch(JSON.stringify(input), /SELECT value FROM sample|simple|moderate/);
     }
     if (strategy === 'B') {
-      assert.equal(plan.prompt.version, 'bird-sqlite-v5-native-evidence-v1');
+      assert.equal(plan.prompt.version, 'bird-sqlite-v6-native-evidence-v1');
       assert.doesNotMatch(JSON.stringify(inputs[1]), /green/);
       await writeFile(join(run, 'batch.json'), JSON.stringify({ ...plan, prompt: { ...plan.prompt, version: 'bird-sqlite-v5-native-v1' } }));
       await assert.rejects(runBatch(run, answer), { code: 'runtime_mismatch' });
@@ -236,8 +241,7 @@ test('B resumes on its own frozen material, refuses corruption before answering 
   const old = await create('first', 'old');
   const seen = [];
   const answer = async input => {
-    const page = readDescription(input.descriptions, { database_id: input.paths[0].id, table: 'sample' });
-    seen.push(page.records[0].column_description);
+    seen.push(loadDescriptions(input.descriptions).databases[0].tables[0].records[0].column_description);
     return fixtureAnswer(input);
   };
   await runBatch(old.run, answer, { limit: 1 });

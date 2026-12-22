@@ -1,10 +1,6 @@
 import type { readBatch } from './batch.ts';
 import { scorer } from './run.ts';
 import { isRecord } from './bird.ts';
-import { semanticToolNames } from '../headless/semantic-material.ts';
-import { descriptionTool, hasDescription } from '../headless/descriptions.ts';
-import type { DescriptionRecord } from './descriptions.ts';
-import { descriptionScope } from './telemetry.ts';
 
 type Item = ReturnType<typeof readBatch>['items'][number];
 type Databases = ReturnType<typeof readBatch>['plan']['snapshot'];
@@ -92,21 +88,10 @@ function predictedDatabase(item: Item, databases: Databases) {
   return databases.find(({ db_id }) => db_id !== null && db_id === selected)?.db_id ?? undefined;
 }
 
-export function projectReport(items: Item[], databases: Databases, materialVersion?: string | null, semantic = false) {
-  const access = materialVersion ? items.map(item => materialAccess(item, materialVersion, semantic)) : undefined;
-  const stats = access && {
-    assigned: items.length, attempted: access.filter(a => a.attempted).length,
-    incomplete: items.filter(item => item.result?.ex == null).length,
-    called: access.filter(a => a.called).length, read: access.filter(a => a.read).length,
-    unknown: access.filter(a => a.unknown).length,
-  };
+export function projectReport(items: Item[], databases: Databases) {
   return {
     summary: summarizeBatch(items),
-    ...(stats && !semantic && { descriptions: stats }),
-    ...(stats && semantic && { semantic: { ...stats, full: access!.filter(a => a.full).length } }),
-    rows: items.map((item, i) => ({
-      ...(access && !semantic && { descriptionAccess: access[i] }),
-      ...(access && semantic && { semanticAccess: access[i] }),
+    rows: items.map(item => ({
       questionId: item.question.question_id, targetDb: item.question.db_id, difficulty: item.question.difficulty,
       ...(item.question.origin && { origin: item.question.origin }),
       hasEvidence: Boolean(item.question.evidence?.trim()),
@@ -146,151 +131,16 @@ function answerAttempts({ attempts, answer }: Item) {
     // A saved answer owns its attempt even when scoring was interrupted or retried separately.
     return answer?.attempt === number ? answer : end?.stage === 'answer' ? end : undefined;
   });
-  // A gap before publication makes the total unknowable. Keep any confirmed
-  // delivery in answer.json even if the matching attempt start is missing.
+  // A missing attempt makes the total cost unknown.
   if (answer && !records.includes(answer)) records.push(answer);
   if (answers.some((attempt, index) => attempt.number !== index + 1) ||
       (answer && (!Number.isSafeInteger(answer.attempt) || answers.at(-1)?.number !== answer.attempt))) records.push(undefined);
   return records;
 }
 
-function returnedPage(value: unknown, version: string) {
-  if (typeof value !== 'string' || value.length > 16384) return;
-  try {
-    const page: unknown = JSON.parse(value);
-    const fields = ['source', 'column', 'original_column_name', 'column_name', 'column_description', 'data_format', 'value_description'];
-    if (!isRecord(page) || page.version !== version || typeof page.status !== 'string' ||
-        Object.keys(page).some(key => !['version', 'status', 'records', 'truncated', 'next_cursor', 'overview'].includes(key)) ||
-        (page.overview !== undefined && typeof page.overview !== 'string') ||
-        !['ok', 'empty', 'not_found', 'invalid', 'unavailable', 'read_error'].includes(page.status) ||
-        (page.truncated === true ? !Number.isSafeInteger(page.next_cursor) : page.truncated !== false || page.next_cursor !== null) ||
-        !Array.isArray(page.records) || page.records.length > 8 ||
-        !page.records.every(r => isRecord(r) && Number.isSafeInteger(r.record) && fields.every(key => typeof r[key] === 'string') &&
-          Object.keys(r).every(key => fields.includes(key) || ['record', 'part', 'parts'].includes(key) && Number.isSafeInteger(r[key])))) return;
-    const records = page.records as (DescriptionRecord & { part?: number; parts?: number })[];
-    const useful = page.status === 'ok' && records.some(hasDescription);
-    return { text: value, records, status: page.status, truncated: page.truncated === true, useful };
-  } catch { return; }
-}
-
-export function descriptionTrace(evidence: Record<string, unknown> | undefined, version: string,
-  redact: (text: string) => string | undefined = text => text) {
-  const calls = evidence?.tool_calls;
-  const trusted = evidence?.material_version === version && Array.isArray(calls);
-  let unknown = !trusted;
-  const seen = new Set<string>();
-  const reads = (trusted ? calls : []).flatMap(call => {
-    if (!isRecord(call) || typeof call.name !== 'string' || typeof call.call_id !== 'string' || !call.call_id) {
-      unknown = true;
-      return [];
-    }
-    if (call.name !== descriptionTool || seen.has(call.call_id)) return [];
-    seen.add(call.call_id);
-    const page = call.status === 'completed' ? returnedPage(call.description, version) : undefined;
-    if (call.status !== 'error' && (!page || typeof call.delivered !== 'boolean')) unknown = true;
-    const scope = descriptionScope(call.arguments);
-    return [{ id: redact(call.call_id), scope: redact(JSON.stringify(scope)),
-      table: typeof scope.table === 'string' ? redact(scope.table) : undefined,
-      column: typeof scope.column === 'string' ? redact(scope.column) : undefined,
-      records: page?.records.map(row => ({
-        column: redact(row.column), source: redact(row.source), record: row.record, part: row.part, parts: row.parts,
-        name: redact(row.column_name), description: redact(row.column_description), format: redact(row.data_format),
-        values: redact(row.value_description),
-      })),
-      status: page?.status ?? (call.status === 'error' ? 'error' : 'unknown'), text: page && redact(page.text),
-      delivered: call.delivered === true, useful: Boolean(page?.useful && call.delivered === true),
-      unconfirmed: Boolean(page?.useful && call.delivered === false), truncated: page?.truncated }];
-  });
-  return { version, reads, unknown };
-}
-
-function semanticHits(tool: string, args: unknown, text: unknown, version: string) {
-  if (!isRecord(args) || typeof text !== 'string' || text.length > 512 * 1024) return;
-  try {
-    const page: unknown = JSON.parse(text);
-    if (!isRecord(page) || page.version !== version || !isRecord(page.result)) return;
-    const result = page.result;
-    const hits = new Set<string>();
-    function collect(entries: unknown[], kind?: string) {
-      return entries.every(entry => {
-        if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id || typeof entry.name !== 'string' ||
-            (kind && entry.kind !== kind)) return false;
-        hits.add(entry.id);
-        return true;
-      });
-    }
-    if (tool === 'get_knowledge') {
-      const kind = result.kind;
-      if (kind !== args.kind || typeof kind !== 'string' || !['asset', 'field', 'domain', 'metric'].includes(kind)) return;
-      const batch = Array.isArray(result.items);
-      const items = batch ? result.items : [result];
-      const ids = batch ? args.ids : [args.id];
-      if (!Array.isArray(items) || !Array.isArray(ids) || !ids.length || items.length !== ids.length) return;
-      for (const [i, item] of items.entries()) {
-        if (!isRecord(item) || typeof item.id !== 'string' || item.id !== ids[i]) return;
-        if (batch && item.status !== 'ok') {
-          if (!['not_found', 'too_large', 'error'].includes(String(item.status))) return;
-          continue;
-        }
-        const doc = item.document;
-        const label = kind === 'asset' ? 'table_name' : kind === 'domain' ? 'title' : 'name';
-        if (!isRecord(doc) || doc.id !== item.id || typeof doc[label] !== 'string') return;
-        hits.add(item.id);
-      }
-    } else if (tool === 'search_knowledge' && Array.isArray(result.matches)) {
-      if (typeof args.kind !== 'string' || typeof args.query !== 'string' || !collect(result.matches, args.kind)) return;
-    } else if (tool === 'resolve_knowledge_fields' && Array.isArray(result.items)) {
-      if (!Array.isArray(args.queries) || args.queries.length !== result.items.length) return;
-      for (const [i, item] of result.items.entries()) {
-        const query = args.queries[i];
-        if (!isRecord(item) || !isRecord(query) || query.key !== item.key || query.query !== item.query ||
-            !Array.isArray(item.candidates) || !collect(item.candidates, 'field')) return;
-      }
-    } else if (tool === 'match_metric' && Array.isArray(result.identical) && Array.isArray(result.parents)) {
-      if (!isRecord(args.draft) || !collect(result.identical) || !collect(result.parents)) return;
-    } else return;
-    return [...hits];
-  } catch { return; }
-}
-
-export function semanticTrace(evidence: Record<string, unknown> | undefined, version: string,
-  redact: (text: string) => string | undefined = text => text) {
-  const calls = evidence?.tool_calls;
-  const trusted = evidence?.material_version === version && Array.isArray(calls);
-  let unknown = !trusted;
-  const seen = new Set<string>();
-  const reads = (trusted ? calls : []).flatMap(call => {
-    if (!isRecord(call) || typeof call.name !== 'string' || typeof call.call_id !== 'string' || !call.call_id || seen.has(call.call_id)) {
-      unknown = true;
-      return [];
-    }
-    seen.add(call.call_id);
-    if (!semanticToolNames.includes(call.name)) return [];
-    const hits = call.status === 'completed' ? semanticHits(call.name, call.arguments, call.semantic, version) : undefined;
-    if (call.status !== 'error' && (!hits || typeof call.delivered !== 'boolean')) unknown = true;
-    const useful = Boolean(hits?.length && call.delivered === true);
-    return [{ id: redact(call.call_id), tool: call.name, scope: redact(JSON.stringify(call.arguments ?? {})),
-      ids: hits?.map(redact), full: useful && call.name === 'get_knowledge', useful,
-      status: call.status === 'error' ? 'error' : !hits ? 'unknown' : hits.length ? 'hit' : 'empty',
-      delivered: call.delivered === true, unconfirmed: Boolean(hits?.length && call.delivered === false) }];
-  });
-  return { version, reads, unknown };
-}
-
-function materialAccess(item: Item, version: string, semantic: boolean) {
-  const traces = answerAttempts(item).map(record => semantic
-    ? semanticTrace(record?.evidence, version) : descriptionTrace(record?.evidence, version));
-  const attempted = traces.length > 0 || !!item.answer || !!item.result;
-  return { attempted, called: traces.some(t => t.reads.length > 0), read: traces.some(t => t.reads.some(r => r.useful)),
-    ...(semantic && { full: traces.some(t => t.reads.some(r => 'full' in r && r.full)) }),
-    unconfirmed: traces.some(t => t.reads.some(r => r.unconfirmed)),
-    unknown: attempted && (!traces.length || traces.some(t => t.unknown)) };
-}
-
 function answerCost(item: Item) {
   const parts = answerAttempts(item).map(record => {
     const { usage } = projectEvidence(record?.evidence);
-    const calls = record?.evidence?.tool_calls;
     const totals = record?.evidence?.usage;
     const complete = (key: string) => usage.requests === undefined ||
       usage.requests === ((isRecord(totals) ? numberField(totals[key]) : undefined) ?? usage.requestsWithUsage);
@@ -298,15 +148,13 @@ function answerCost(item: Item) {
       input: complete('requests_with_input') ? usage.input : undefined,
       output: complete('requests_with_output') ? usage.output : undefined,
       durationMs: numberField(record?.duration_ms),
-      tools: Array.isArray(calls) && calls.every(c => isRecord(c) && typeof c.call_id === 'string' && c.call_id)
-        ? new Set(calls.map(c => c.call_id)).size : undefined,
     };
   });
   function sum(key: keyof typeof parts[number]) {
     if (!parts.length || parts.some(part => part[key] === undefined)) return;
     return parts.reduce((total, part) => total + part[key]!, 0);
   }
-  return { input: sum('input'), output: sum('output'), durationMs: sum('durationMs'), tools: sum('tools') };
+  return { input: sum('input'), output: sum('output'), durationMs: sum('durationMs') };
 }
 
 export { compareReports, type ComparisonBasis } from './report-comparison.ts';

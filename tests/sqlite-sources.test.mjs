@@ -180,14 +180,15 @@ test('workbench schema lookup returns only the exact table or view and keeps sou
   sources.configure({ kind: 'file', path });
   const { databases: [{ id: database_id }] } = await sources.list();
   const schema = (options) => sqliteTools(sources, options).find(tool => tool.name === 'get_sqlite_schema');
-  const tool = schema({ tableFilter: true });
+  const tool = schema({ workbench: true });
   const context = { agent: { session: { id: 'schema' } }, signal: new AbortController().signal };
   const lookup = (table) => tool.execute({ database_id, table }, context);
   const { relations } = await schema().execute({ database_id }, context);
   assert.deepEqual(await tool.execute({ database_id }, context), { relations });
-  assert.deepEqual(Object.keys(schema().parameters.properties), ['database_id']);
+  assert.deepEqual(Object.keys(schema().parameters.properties), ['database_id', 'table']);
   for (const table of ['Sales Data', 'Sales View']) {
     assert.deepEqual(await lookup(table), { relations: [relations.find(item => item.name === table)] });
+    assert.deepEqual(await schema().execute({ database_id, table }, context), await lookup(table));
   }
   await assert.rejects(lookup('sales data'), /table/u);
   sources.configure({ kind: 'directory', path: root });

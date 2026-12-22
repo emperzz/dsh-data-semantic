@@ -23,8 +23,6 @@ export function apply(ctx: Context, binding: DescriptionBinding) {
   for (const tool of knowledgeDiscoveryTools(store)) {
     if (!Object.hasOwn(semanticTools, tool.name)) continue;
     const description = semanticTools[tool.name as keyof typeof semanticTools];
-    ctx.tools.register({ ...tool, description, output: { ...tool.output,
-      render: (_, result) => [{ type: 'text', text: JSON.stringify({ version: binding.version, result }) }],
-    } });
+    ctx.tools.register({ ...tool, description });
   }
 }

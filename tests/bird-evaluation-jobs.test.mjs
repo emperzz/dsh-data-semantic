@@ -604,7 +604,7 @@ test('C preflight binds the instance catalog, rejects stale or crossed tickets a
   const run = jobs.batchPath(exec.id);
   const plan = readPlan(run);
   assert.equal(plan.execution.material_version, preview.version);
-  assert.equal(plan.prompt.version, 'bird-sqlite-v5-semantic-v1');
+  assert.equal(plan.prompt.version, 'bird-sqlite-v6-semantic-v1');
   const file = join(runRoot, 'semantic', preview.version, 'material.json');
   assert.match(await readFile(file, 'utf8'), /第二版/);
   await update('第三版');
@@ -615,7 +615,7 @@ test('C preflight binds the instance catalog, rejects stale or crossed tickets a
   const detail = await get({ view: 'question', batchId, executionId: exec.id, questionId: 37 });
   assert.equal(detail.question.questionEvidence, undefined);
   assert.equal(detail.answer.descriptions, undefined);
-  assert.equal(detail.answer.semantic.version, preview.version);
+  assert.equal(detail.answer.semantic, undefined);
   assert.equal(detail.question.ex, 1);
   assert.equal(await readFile(join(runRoot, 'entered-37'), 'utf8'), '1');
   assert.match(await readFile(file, 'utf8'), /第二版/);
@@ -827,7 +827,7 @@ test('sampled B runs alone, then A uses the same inputs without sharing grades, 
   assert.equal(pausedBatch.hasActiveExecution, false);
   assert.equal(pausedBatch.executionJobs, active.executionJobs);
   assert.deepEqual(partial.entries.map(({ batch, report }) => [batch.conditions.strategy, batch.controlState,
-    batch.executionId, report.summary.graded, report.descriptions.assigned]), [['B', 'paused', first.executionId, 1, 2]]);
+    batch.executionId, report.summary.graded, report.summary.planned]), [['B', 'paused', first.executionId, 1, 2]]);
   const resumed = await post({ action: 'resume', ...target, expectedRevision: jobs.executions(batchId)[0].revision });
   assert.equal((await settled(jobs, resumed.jobId)).state, 'completed');
   assert.equal((await activity()).executionJobs, pausedBatch.executionJobs + 1);

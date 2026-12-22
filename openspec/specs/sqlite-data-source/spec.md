@@ -76,7 +76,7 @@ The SQLite service SHALL enforce filesystem-safe read-only connections and autho
 
 ### Requirement: 工作台会话按需读取单表结构
 
-工作台注册的 get_sqlite_schema SHALL 接受可选字符串 table，指定时仅返回当前发现 ID 下同名普通表或视图的结构。保留只读、超时、取消、快照与当前来源校验，不改变数据源页面和受限评测工具声明。
+工作台维护会话与 A/B/C 答题会话的 `get_sqlite_schema` SHALL 接受可选字符串 `table`，指定时仅返回当前发现 ID 下同名普通表或视图的结构。读取遵循当前来源授权、只读、超时与取消规则。各场景的业务文档均通过各自获准的文档入口阅读。
 
 #### Scenario: 核对指定普通表或视图
 

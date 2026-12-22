@@ -1,7 +1,5 @@
 import type { SemanticPreview } from '../../semantic-eval/src/semantic.ts';
-import type { EvaluationMaterialPreview, EvaluationEvidence, EvaluationReport, EvaluationRow, ExecutionConditions } from '../../semantic-plugin/src/evaluation-api.ts';
-import type { Strategy } from '../../semantic-eval/src/strategies.ts';
-import { accessLabel } from './evaluation-groups.ts';
+import type { EvaluationMaterialPreview, ExecutionConditions } from '../../semantic-plugin/src/evaluation-api.ts';
 
 const conditions = { strategy: '策略', materialVersion: '资料版本', provider: '提供商', model: '模型',
   maxTokens: '输出上限', contextWindow: '上下文', reasoningEffort: '推理强度', retry: '重试与策略指纹',
@@ -33,7 +31,7 @@ export function Conditions({ a, b, preview }: { a?: ExecutionConditions; b?: Exe
   </details>;
 }
 
-const issues = { missing_file: '缺少说明文件', unknown_table: '未知表', ambiguous_table: '表名歧义',
+const issues = { excluded_text: '已排除疑似评测内容', missing_file: '缺少说明文件', unknown_table: '未知表', ambiguous_table: '表名歧义',
   duplicate_table: '重复表文件', invalid_csv: 'CSV 格式异常，已排除', encoding: '按 Windows-1252 解码',
   unknown_column: '未知列', ambiguous_column: '列名歧义', duplicate_column: '重复列', missing_column: '缺少列记录',
   unverified_enum: '值域未核实，已排除', empty: '空说明', replacement_character: '源文件含替换字符' };
@@ -68,70 +66,4 @@ export function MaterialPreview({ value, current }: { value: EvaluationMaterialP
     {!columns[0] ? <p role="alert">没有有效说明，无法新增 {value.conditions.strategy}。请核对受管数据后重新预检。</p> :
       <p>{columns[0] < columns[1] && '仅部分列有说明。'}确认后冻结本版资料，复用原题单和数据库快照。另行启动才会调用模型。</p>}
   </>;
-}
-
-export function DescriptionSummary({ stats, roundTotal, strategy }: {
-  stats: NonNullable<EvaluationReport['descriptions']>; roundTotal?: number; strategy?: Strategy;
-}) {
-  return <div className="sw-eval-access">
-    <b>实际查阅 {stats.read} / {stats.assigned}（{!stats.attempted ? '尚未尝试' : !stats.read && stats.unknown ?
-      '轨迹不完整' : (100 * stats.read / stats.assigned).toFixed(1) + '%'}）</b>
-    <p>已尝试 {stats.attempted} 题 · 调用过 {stats.called} 题 · 未完成 {stats.incomplete} 题 · 轨迹缺失 {stats.unknown} 题</p>
-    <small>{roundTotal === undefined ? '分母为全部分配题。' :
-      '分母为可读 ' + strategy + ' 报告中的全部分配题。整轮未纳入查阅统计 ' + (roundTotal - stats.assigned) + ' 题。'}
-      模型收到有效说明才计入查阅，同题只计一次。</small>
-  </div>;
-}
-
-export function SemanticSummary({ stats, roundTotal }: {
-  stats: NonNullable<EvaluationReport['semantic']>; roundTotal?: number;
-}) {
-  return <div className="sw-eval-access">
-    <b>命中知识 {stats.read} / {stats.assigned} 题 · 读取完整定义 {stats.full} 题</b>
-    <p>已尝试 {stats.attempted} 题 · 调用过 {stats.called} 题 · 轨迹缺失 {stats.unknown} 题</p>
-    <small>仅计模型确认收到有效结果的题，每题计一次。检索命中不代表已读取完整定义或采纳口径。
-      {roundTotal !== undefined && roundTotal > stats.assigned && '整轮未纳入统计 ' + (roundTotal - stats.assigned) + ' 题。'}</small>
-  </div>;
-}
-
-export function SemanticReads({ trace }: { trace: NonNullable<EvaluationEvidence['semantic']> }) {
-  return <div className="sw-eval-access">
-    <h5>Semantic 知识 · {trace.reads.length} 次调用</h5>
-    <small>知识版本 <code>{trace.version}</code></small>
-    {trace.unknown && <p>轨迹不完整，无法核实全部查阅情况。</p>}
-    {trace.reads.map(read => <details key={read.id}>
-      <summary>{read.tool} · {read.status === 'error' ? '工具失败' : read.status === 'unknown' ? '结果未知' :
-        read.status === 'empty' ? '未命中' : read.tool === 'get_knowledge' ? '完整定义' : '命中候选'}
-        {read.status === 'hit' && (read.delivered ? ' · 已送达' : ' · 未确认送达')}</summary>
-      <small>调用 {read.id} · {read.scope}</small>
-      {!!read.ids?.length && <p>命中对象 {read.ids.join('、')}</p>}
-    </details>)}
-  </div>;
-}
-
-export function AccessLabel({ row }: { row: EvaluationRow }) {
-  return row.descriptionAccess || row.semanticAccess ? <small>{accessLabel(row)}</small> : null;
-}
-
-const statuses: Record<string, string> = { ok: '有效说明', empty: '空说明', unavailable: '无说明', invalid: '参数无效',
-  not_found: '未匹配表或列', read_error: '读取失败', error: '工具失败', unknown: '结果未知' };
-
-export function DescriptionReads({ trace }: { trace: NonNullable<EvaluationEvidence['descriptions']> }) {
-  return <div className="sw-eval-access">
-    <h5>原生说明 · {trace.reads.length} 次调用</h5>
-    <small>版本 <code>{trace.version}</code></small>
-    {trace.unknown && <p>轨迹不完整，无法核实全部查阅情况。</p>}
-    {trace.reads.map((read, i) => <details key={read.id} open={i === trace.reads.length - 1}>
-      <summary>{i + 1} · {read.table}{read.column && '.' + read.column} · {statuses[read.status]}{read.truncated && ' · 有后续页'}
-        {!read.delivered && ' · 未确认模型收到'}</summary>
-      <small>调用 {read.id} · {read.scope}</small>
-      {read.records?.map((row, n) => <div key={n} className="sw-eval-description">
-        <b>{row.column}{row.name && ' · ' + row.name}</b>{row.format && <code>{row.format}</code>}
-        {row.description && <p>{row.description}</p>}
-        {row.values && <p>{row.values}</p>}
-        <small>{row.source} · 记录 {row.record}{row.parts && ' · 片段 ' + row.part + ' / ' + row.parts}</small>
-      </div>)}
-      {read.text && <details><summary>完整返回文本</summary><pre>{read.text}</pre></details>}
-    </details>)}
-  </div>;
 }

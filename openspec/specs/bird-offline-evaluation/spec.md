@@ -86,7 +86,7 @@
 
 ### Requirement: Single-question restricted DSH run
 
-工作台 SHALL 为批次执行中的每个 `question_id` 运行新的 DSH headless 会话，通过 DSH 宿主模型运行时调用模型。会话 MUST 只收到本策略固定版本的答题指令和单条用户消息。A、C 仅获原始题干。B 仅可在该题题干后附上冻结的本题非空 evidence。题号、目标库标识、参考 SQL、难度、其他题目以及 A、C 的 evidence 字段 MUST 留在答题进程之外。完整 BIRD Dev 运行 SHALL 提供全部 11 个候选数据库快照。A 的模型请求 MUST 仅声明 `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` 和 `submit_answer`。B SHALL 在这四个工具基础上仅增加按候选库和表列读取冻结原生说明的受限工具 `read_database_description`。提示词 MUST 说明如何发现库、查看结构、执行最终查询并提交，要求最终 SQL 只输出题目所问字段和指标。执行 SHALL 使用对应策略的现行指令契约。
+工作台 SHALL 为批次执行中的每个 `question_id` 运行新的 DSH headless 会话，通过 DSH 宿主模型运行时调用模型。会话 MUST 只收到本策略固定版本的答题指令和单条用户消息。A、C 仅获原始题干。B 仅可在该题题干后附上冻结的本题非空 evidence。题号、目标库标识、参考 SQL、难度、其他题目以及 A、C 的 evidence 字段 MUST 留在答题进程之外。完整 BIRD Dev 运行 SHALL 提供全部 11 个候选数据库快照。A 的模型请求 MUST 仅声明 `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` 和 `submit_answer`。三种策略的 get_sqlite_schema SHALL 支持正式工具的可选 table 参数，只返回 SQLite 结构。B SHALL 仅增加普通 read，凭固定索引读取绑定的候选库文档，文件读取范围限于该只读目录。提示词 MUST 说明如何发现库、查看结构、执行最终查询并提交，要求最终 SQL 只输出题目所问字段和指标。执行 SHALL 使用对应策略的现行指令契约。
 
 #### Scenario: Answer with open database selection
 
@@ -110,7 +110,7 @@
 #### Scenario: Read optional descriptions without disclosing the target database
 
 - **WHEN** B 依据自主发现的候选库/表/列读取文档，或跳过文档直接查询
-- **THEN** 所有候选库遵循相同读取规则，工具返回有界的原文、来源和版本，提示是否有后续内容
+- **THEN** 所有候选库遵循相同读取规则，普通 read 可以分段读取，文档给出来源，执行绑定资料版本
 - **AND** 空结果、空说明、非法标识和读取故障可区分。文档调用不能作为 `query_ref` 提交，SQL 验证、提交和评分规则不变
 
 ### Requirement: Persist and score the selected question
@@ -243,7 +243,7 @@
 
 ### Requirement: Publish reproducible BIRD native description versions
 
-宿主 SHALL 从已登记候选库的 database_description 表级 CSV 建立只读资料版本，校验数据库映射，按库、表与物理列关联原文并保留来源。版本 MUST 标识源内容、解析规则、实际可见内容及数据库版本。执行 MUST 冻结文档版本，读取证据可按题及尝试核查。
+宿主 SHALL 从已登记候选库的 database_description 表级 CSV 建立只读资料版本，校验数据库映射，按库、表与物理列关联原文并保留来源。版本 MUST 标识源内容、解析规则、实际可见内容及数据库版本。执行 MUST 冻结文档版本，宿主记录绑定版本。
 
 #### Scenario: Prepare valid and partially covered candidate databases
 
@@ -361,7 +361,7 @@ B SHALL 绑定可按需查阅的原生说明和本题 evidence。每次答题 MU
 
 ### Requirement: Use a frozen published Semantic catalog for C
 
-C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve_knowledge_fields` 和 `match_metric`。C SHALL 用独立指令版本要求先查阅已发布定义、按需核对口径和 SQLite 数据，并以与 A 相同的选库、试查、提交和评分规则答题。每次模型请求 MUST 核对指令、工具和原题。C 不接收题目提示、原生说明、变更或写入工具。
+C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve_knowledge_fields` 和 `match_metric`。C SHALL 沿用基础指令并告知可按需查询已发布定义、核对 SQLite 数据，并以与 A 相同的选库、试查、提交和评分规则答题。每次模型请求 MUST 核对指令、工具和原题。C 不接收题目提示、原生说明、变更或写入工具。
 
 #### Scenario: Freeze only settled definitions
 
@@ -373,7 +373,7 @@ C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve
 
 - **WHEN** 启动或继续 C 执行
 - **THEN** 仅向隔离进程提供绑定版本的只读资料，核对摘要。损坏时阻止新答题，不改用实时知识。已保存预测可独立重评
-- **AND** 查询知识的回执无法提交为答案。保留版本、调用和有效结果是否确认送达模型的证据
+- **AND** 查询知识的回执无法提交为答案。执行记录绑定的知识版本
 
 ### Requirement: KaggleDBQA 完整题集与私有评分
 
@@ -399,7 +399,7 @@ C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve
 
 ### Requirement: KaggleDBQA 原生说明与知识边界
 
-系统 SHALL 复用 A 基础 SQLite 工具，B 仅增加按需读取冻结说明的工具，C 仅增加查询本实例已发布知识快照的工具。不得构造逐题 evidence。
+系统 SHALL 复用 A 基础 SQLite 工具，B 仅增加普通 read 以读取冻结文档，C 仅增加查询本实例已发布知识快照的工具。不得构造逐题 evidence。
 
 #### Scenario: 筛选物理说明并绑定快照
 

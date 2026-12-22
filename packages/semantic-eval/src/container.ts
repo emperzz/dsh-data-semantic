@@ -9,13 +9,13 @@ import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session/types';
 import { isRecord } from './bird.ts';
 import { answerContract, answerMessage, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
-import { descriptionScope, observeQueryArguments, submittedAnswer } from './telemetry.ts';
-import { semanticMount, semanticToolNames } from '../headless/semantic-material.ts';
-import { descriptionMount, descriptionTool } from '../headless/descriptions.ts';
+import { observeQueryArguments, submittedAnswer } from './telemetry.ts';
+import { semanticMount } from '../headless/semantic-material.ts';
+import { descriptionMount } from '../headless/descriptions.ts';
 import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
 
-export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-native-v2';
-export const semanticAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v2';
+export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-native-v3';
+export const semanticAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v3';
 const timeoutMs = 300_000;
 const maxRequests = 24;
 const maxSessionBytes = 16 * 1024 * 1024;
@@ -132,7 +132,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   const declaredTools = contract.toolNames;
   const material = input.semantic ?? input.descriptions;
   const mount = input.semantic ? semanticMount : descriptionMount;
-  if (declaredTools.includes(descriptionTool) !== Boolean(input.descriptions) ||
+  if (declaredTools.includes('read') !== Boolean(input.descriptions) ||
       declaredTools.includes('get_knowledge') !== Boolean(input.semantic)) {
     return { status: 'host_error', code: 'material_mismatch', evidence: {} };
   }
@@ -227,15 +227,12 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
 
   async function relayDsh(request: DshModelRequest) {
     let latest: TokenUsage | undefined;
-    let responded = false;
     dshModelFailure = undefined;
     modelError = undefined;
     try {
       await send({ status: 200 });
       let bytes = 0;
       for await (const chunk of stream(request, AbortSignal.any([signal, streamClosed.signal]))) {
-        if (chunk.type.endsWith('-delta') || chunk.type === 'block-end' ||
-            (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted')) responded = true;
         const data = Buffer.from(JSON.stringify(chunk) + '\n');
         bytes += data.byteLength;
         if (bytes > maxResponseBytes) throw new Error('response_limit');
@@ -254,7 +251,6 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
       if (latest) recordUsage({ input: latest.inputTokens, output: latest.outputTokens,
         cacheCreation: latest.cacheWriteTokens, cacheRead: latest.cacheReadTokens });
     }
-    return responded;
   }
 
   const relay = async (body: string) => {
@@ -281,18 +277,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
       return;
     }
     forwarded++;
-    const responded = await relayDsh(nativeRequest);
-    // A locally assembled request can still fail before reaching the model.
-    if (material && responded) {
-      for (const message of nativeRequest.messages) {
-        if (message.role !== 'tool') continue;
-        const call = calls.find(c => c.call_id === message.toolCallId);
-        const returned = call?.semantic ?? call?.description;
-        if (call && returned && message.content.some(block => block.type === 'text' && block.text === returned)) {
-          call.delivered = true;
-        }
-      }
-    }
+    await relayDsh(nativeRequest);
   };
 
   try {
@@ -330,17 +315,11 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
           const args = event.name === 'submit_answer' && submitted && Object.keys(submitted).length === 1
             ? (typeof submitted.query_ref === 'string' && submitted.query_ref.length <= 1024 ? { query_ref: submitted.query_ref } :
               submitted.abstain === true ? { abstain: true } : undefined) : undefined;
-          calls.push({ name: event.name, call_id: event.callId, ...(args && { arguments: args }),
-            ...(semanticToolNames.includes(event.name) && { arguments: submitted, delivered: false }),
-            ...(event.name === descriptionTool && { arguments: descriptionScope(event.input), delivered: false }) });
+          calls.push({ name: event.name, call_id: event.callId, ...(args && { arguments: args }) });
           break;
         case 'tool_result': {
           const call = calls.find(({ call_id }) => call_id === event.callId);
           if (call && (event.status === 'completed' || event.status === 'error')) call.status = event.status;
-          if (call && semanticToolNames.includes(call.name) && typeof event.semantic === 'string' &&
-              Buffer.byteLength(event.semantic) <= 512 * 1024) call.semantic = event.semantic;
-          if (call?.name === descriptionTool && typeof event.description === 'string' &&
-              Buffer.byteLength(event.description) <= 16384) call.description = event.description;
           break;
         }
         case 'final':
@@ -380,7 +359,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     } catch { /* The session is supplementary evidence. A storage failure does not discard the scored answer. */ }
   }
   const observedCalls = calls.map((call) => ({ ...call, arguments: call.arguments ?? argumentsByCall.get(call.call_id) }));
-  evidence.tool_calls = observedCalls;
+  evidence.tool_calls = observedCalls.filter(call => call.name === 'query_sqlite' || call.name === 'submit_answer');
   if (material) evidence.material_version = material.version;
   if (timedOut) return { status: 'host_error', code: 'run_timeout', evidence };
   if (processError === 'ENOENT') return { status: 'host_error', code: 'docker_executable_missing', evidence };

@@ -7,7 +7,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
 import { birdFixture, createTestExecution, fixtureAnswer, reportFixture } from './support/bird-evaluation-fixture.mjs';
-import { accessLabel } from '../packages/semantic-fullpage/src/evaluation-groups.ts';
 
 const { BatchReportReader, EvaluationReader } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
 const url = 'http://localhost/api/semantic-workbench.evaluation?';
@@ -27,81 +26,6 @@ async function registered(t) {
     item: 'view=question&' + scope + '&questionId=37' };
 }
 
-test('A/B counts actual delivery across retries over all four assignments and pairs costs only on double successes', async t => {
-  const { compareReports, projectReport } = await import('../packages/semantic-eval/src/report.ts');
-  const { readBatch } = await import('../packages/semantic-eval/src/batch.ts');
-  const f = await birdFixture(t);
-  f.run = join(f.directory, 'batches', 'exec');
-  await createTestExecution(f);
-  await runBatch(f.run, async input => fixtureAnswer(input), { limit: 1 });
-  const { plan, items: [graded, pending] } = readBatch(f.run);
-  const version = 'e'.repeat(64);
-  const doc = (call_id, text) => ({
-    name: 'read_database_description', call_id, status: 'completed', delivered: true,
-    arguments: { database_id: 'db0', table: 'sample' },
-    description: JSON.stringify({ version, status: text ? 'ok' : 'empty', next_cursor: null, truncated: false,
-      records: [{ source: 'db0/database_description/sample.csv', record: 2, column: 'value', original_column_name: 'value',
-        column_name: '', column_description: text, data_format: '', value_description: '' }] }),
-  });
-  function item(id, ex, calls) {
-    const row = structuredClone(ex === null ? pending : graded);
-    row.question.question_id = id;
-    if (ex !== null) {
-      row.result.ex = ex;
-      row.answer.duration_ms = 30;
-      row.answer.evidence = { model_requests: 1, material_version: version, tool_calls: calls,
-        usage: { input_tokens: 6, output_tokens: 4, requests_with_usage: 1 } };
-    }
-    return row;
-  }
-  const query = { name: 'query_sqlite', call_id: 'q1' };
-  const left = projectReport([item(1, 1, [query]), item(2, 0, [query]), item(3, 1, [query]), item(4, 0, [])], plan.snapshot);
-  const first = item(1, 1, [doc('read', 'green'), doc('read', 'green'), doc('read2', 'green'), query, { ...query, call_id: 'q2' }]);
-  first.answer.attempt = first.attempts[0].number = 2;
-  first.attempts.unshift({ number: 1, start: { kind: 'answer' }, end: { stage: 'answer', status: 'model_error', duration_ms: 12,
-    evidence: { material_version: version, model_requests: 1, usage: { input_tokens: 3, requests_with_usage: 0,
-      requests_with_input: 1 }, tool_calls: [doc('read', '')] } } });
-  const items = [first, item(2, 1, [doc('empty', '')]), item(3, 0, [query]), item(4, null)];
-  const right = () => projectReport(items, plan.snapshot, version);
-  const report = compareReports(left, right(), 'current');
-  assert.deepEqual(right().rows.map(accessLabel), ['已查阅说明', '调用无有效说明', '未调用说明工具', '尚未运行']);
-  assert.deepEqual(report.right.descriptions, { assigned: 4, attempted: 3, incomplete: 1, called: 2, read: 1, unknown: 0 });
-  assert.deepEqual(report.right.overall, { numerator: 2, denominator: 3 });
-  assert.deepEqual(report.counts, { both: 1, leftOnly: 1, rightOnly: 1, neither: 0, unpaired: 1 });
-  assert.deepEqual(report.pairedCost, { input: { left: 6, right: 9, count: 1 }, output: { left: null, right: null, count: 0 },
-    durationMs: { left: 30, right: 42, count: 1 }, tools: { left: 1, right: 5, count: 1 } });
-  delete items[2].answer.evidence.tool_calls;
-  items[1].answer.evidence.tool_calls = [{ ...doc('not-seen', 'green'), delivered: false }];
-  assert.deepEqual(right().rows.map(accessLabel), ['已查阅说明', '有效说明未确认送达', '查阅未知', '尚未运行']);
-  assert.doesNotMatch(JSON.stringify(right()), /green|sample\.csv|tool_calls|column_description/);
-  assert.equal(right().descriptions.unknown, 1);
-  assert.equal(right().descriptions.read, 1);
-  first.answer.evidence.material_version = 'a'.repeat(64);
-  assert.equal(right().descriptions.read, 0);
-  assert.equal(right().descriptions.unknown, 2);
-  assert.equal(accessLabel(right().rows[0]), '查阅未知');
-  items[1].answer.evidence.tool_calls[0].delivered = 'true';
-  assert.equal(accessLabel(right().rows[1]), '查阅未知');
-  assert.equal(right().descriptions.read, 0);
-  first.answer.evidence.material_version = version;
-  delete first.attempts[0].end.evidence;
-  assert.equal(accessLabel(right().rows[0]), '已查阅说明');
-  assert.equal(right().descriptions.read, 1);
-  for (const damage of ['missing-retry', 'missing-answer', 'score-instead-of-answer']) {
-    const broken = structuredClone(first);
-    broken.attempts[0].end.evidence = { material_version: version, model_requests: 1, tool_calls: [],
-      usage: { requests_with_usage: 1, input_tokens: 5 } };
-    if (damage === 'score-instead-of-answer') broken.attempts[1].start.kind = 'score';
-    else broken.attempts.splice(damage === 'missing-retry' ? 0 : 1, 1);
-    const [row] = projectReport([broken], plan.snapshot, version).rows;
-    assert.equal(row.cost.input, undefined, damage);
-    assert.equal(row.descriptionAccess.unknown, true, damage);
-    assert.equal(accessLabel(row), '已查阅说明', damage);
-    broken.answer.evidence.tool_calls = [];
-    assert.equal(accessLabel(projectReport([broken], plan.snapshot, version).rows[0]), '查阅未知');
-  }
-});
-
 test('A/B compares six planned rows by ID with independent coverage, costs, versions and unavailable pairs', async t => {
   const { compareReports, projectReport } = await import('../packages/semantic-eval/src/report.ts');
   const { readBatch } = await import('../packages/semantic-eval/src/batch.ts');
@@ -114,13 +38,11 @@ test('A/B compares six planned rows by ID with independent coverage, costs, vers
   await runBatch(f.run, async input => {
     const answer = fixtureAnswer(input);
     answer.evidence.usage = { input_tokens: 6, output_tokens: 0, requests_with_usage: 1 };
-    answer.evidence.tool_calls[0].call_id = 'same';
     return answer;
   }, { limit: 1 });
   const { plan, items: [graded, pending] } = readBatch(f.run);
   graded.attempts[0].end.duration_ms = 20;
   graded.answer.duration_ms = 30;
-  graded.answer.evidence.tool_calls.push({ call_id: 'same' });
   function report(scores, adjust = () => {}) {
     return projectReport(scores.map((ex, index) => {
       const item = structuredClone(ex === undefined ? pending : graded);
@@ -144,10 +66,9 @@ test('A/B compares six planned rows by ID with independent coverage, costs, vers
   assert.deepEqual([comparison.paired, comparison.left.correct, comparison.right.correct, comparison.net], [4, 2, 2, 0]);
   assert.deepEqual(comparison.left.overall, { numerator: 4, denominator: 6 });
   assert.deepEqual(comparison.right.overall, { numerator: 2, denominator: 4 });
-  assert.deepEqual(comparison.rows[0].left.cost, { input: 10, output: 7, tools: 3, durationMs: 50 });
+  assert.deepEqual(comparison.rows[0].left.cost, { input: 10, output: 7, durationMs: 50 });
   assert.equal(comparison.rows[1].left.cost.input, undefined);
   assert.deepEqual(comparison.left.cost.output, { total: 35, count: 5, average: 7 });
-  assert.deepEqual(comparison.right.cost.tools, { total: 15, count: 5, average: 3 });
   const projected = report([1, 1, 0, 0, 1, 1], (result, index) => {
     if (!index) result.bird_ex = 0;
   });

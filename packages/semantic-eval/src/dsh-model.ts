@@ -33,8 +33,14 @@ export function checkDshModelRequest(value: unknown, model: DshModelDescriptor, 
       JSON.stringify(tools.map(({ name }) => name).sort()) !== JSON.stringify(contract.toolNames)) {
     throw new Error('model_tools');
   }
-  const messages: unknown = value.messages;
-  if (!Array.isArray(messages) || !messages.every(isRecord)) throw new Error('model_messages');
+  const incoming: unknown = value.messages;
+  if (!Array.isArray(incoming) || !incoming.every(isRecord)) throw new Error('model_messages');
+  // Native read requires DSH's working-directory service. Its fixed cwd reminder is
+  // local harness metadata; only the frozen question is sent to the model.
+  const cwd = 'Current working directory: "/state/work".';
+  const messages = contract.toolNames.includes('read') ? incoming.filter(message =>
+    !(message.role === 'user' && isRecord(message.source) && message.source.kind === 'runtime-context' &&
+      text(message.content) === '<system-reminder>\nThe following information describes your current session:\n\n' + cwd + '\n</system-reminder>')) : incoming;
   const [system, user, ...history] = messages;
   if (system?.role !== 'system' || text(system.content) !== contract.prompt) throw new Error('model_system_prompt');
   if (user?.role !== 'user' || text(user.content) !== question || (first && history.length) ||

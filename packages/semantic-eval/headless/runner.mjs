@@ -6,7 +6,7 @@ import { networkInterfaces } from 'node:os';
 import { createInterface } from 'node:readline';
 import { SQLiteSources } from 'dsh-semantic-core';
 import { profile } from './profile.mjs';
-import { descriptionMount, descriptionTool, loadDescriptions } from './descriptions.ts';
+import { descriptionMount, loadDescriptions } from './descriptions.ts';
 
 const home = '/state/home';
 const work = '/state/work';
@@ -66,13 +66,11 @@ async function probe(privatePaths, descriptions, semantic, candidates) {
   }
 
   const unreadable = {};
-  let semanticTools = [];
   if (semantic) {
-    const { loadSemantic, semanticMount, semanticToolNames } = await import('./semantic-material.ts');
+    const { loadSemantic, semanticMount } = await import('./semantic-material.ts');
     if (descriptions || semantic.file !== semanticMount ||
         !await blocked(semanticMount, 'r+', ['EROFS', 'EACCES', 'EPERM'])) throw new Error('semantic_layout_or_write');
     loadSemantic(semantic);
-    semanticTools = semanticToolNames;
   }
   if (descriptions) {
     const material = loadDescriptions(descriptions);
@@ -91,13 +89,12 @@ async function probe(privatePaths, descriptions, semantic, candidates) {
     ...(semantic && { semantic_read_only: true, material_version: semantic.version }),
     ...(descriptions && { descriptions_read_only: true, material_version: descriptions.version }),
     loopback_only: loopbackOnly, network_namespace: await readlink('/proc/self/ns/net'), snapshot_read_only: true, unreadable, databases });
-  return semanticTools;
 }
 
 const incoming = createInterface({ input: process.stdin, crlfDelay: Infinity })[Symbol.asyncIterator]();
 
 async function start(config) {
-  const semanticTools = await probe(config.privatePaths, config.descriptions, config.semantic, config.candidates);
+  await probe(config.privatePaths, config.descriptions, config.semantic, config.candidates);
   let busy = false;
   const relay = createServer(async (request, response) => {
     if (request.method !== 'POST' || request.url !== '/dsh' || busy) {
@@ -167,7 +164,6 @@ async function start(config) {
   child.stderr.resume();
   const exit = once(child, 'close');
   let sessionId;
-  const reads = new Map();
   for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
     let event;
     try { event = JSON.parse(line); } catch { continue; }
@@ -181,16 +177,11 @@ async function start(config) {
         code: typeof code === 'string' && /^[A-Z_0-9]{1,64}$/u.test(code) ? code : undefined, text: event.text });
     }
     if (event?.type === 'tool_call') {
-      if (event.tool === descriptionTool) reads.set(event.callId, 'description');
-      if (semanticTools.includes(event.tool)) reads.set(event.callId, 'semantic');
       emit({ type: 'tool_call', name: event.tool, callId: event.callId,
-        ...((event.tool === 'submit_answer' || reads.has(event.callId)) && { input: event.input }) });
+        ...(event.tool === 'submit_answer' && { input: event.input }) });
     }
     if (event?.type === 'tool_result') {
-      const kind = reads.get(event.callId);
-      reads.delete(event.callId);
-      emit({ type: 'tool_result', callId: event.callId, status: event.status,
-        ...(kind && event.status === 'completed' && { [kind]: event.result }) });
+      emit({ type: 'tool_result', callId: event.callId, status: event.status });
     }
   }
   const [code] = await exit;

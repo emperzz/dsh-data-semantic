@@ -1,5 +1,5 @@
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
-import { SQLiteSourceError, type SQLiteSources, type SQLiteMetadata } from 'dsh-semantic-core';
+import { SQLiteSourceError, type SQLiteSources } from 'dsh-semantic-core';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { join } from 'node:path';
 
@@ -30,8 +30,8 @@ export async function sqliteRequest(request: Request, sources: SQLiteSources, ev
         if (!dataset || (name !== '*' && !dataset.databases.includes(name))) {
           throw new SQLiteSourceError(422, '评测候选库不可用，请重新扫描。');
         }
-        return json(sources.configure(name === '*' ? { kind: 'directory', path: dataset.dbRoot }
-          : { kind: 'file', path: join(dataset.dbRoot, name, name + '.sqlite') }));
+        const { configureDocuments } = await import('./maintenance-documents.ts');
+        return json(await configureDocuments(evaluationHome, sources, dataset, name));
       }
       if (!evaluationHome && body.operation === 'configure' && 'source' in body && Object.keys(body).length === 2) {
         return json(sources.configure(body.source));
@@ -69,11 +69,8 @@ function sqliteTool<const S extends ParameterSchemaSpec>(name: string, title: st
   });
 }
 
-// The headless evaluation contract shares these tools and keeps its original schema.
-export function sqliteTools(sources: SQLiteSources, { tableFilter = false, workbench = false, documentation }: {
-  tableFilter?: boolean; workbench?: boolean;
-  documentation?: (id: string, metadata: SQLiteMetadata, signal: AbortSignal) => Promise<object>;
-} = {}) {
+// Maintenance and answer sessions share the same physical schema contract.
+export function sqliteTools(sources: SQLiteSources, { workbench = false }: { workbench?: boolean } = {}) {
   const table = { type: 'string', description: 'Exact table or view name, case-sensitive.' } as const;
   return [
     sqliteTool('list_sqlite_databases', '发现 SQLite 数据库',
@@ -83,14 +80,9 @@ export function sqliteTools(sources: SQLiteSources, { tableFilter = false, workb
         return { configured: source !== null, databases, ...(warning && { warning }) };
       }),
     sqliteTool('get_sqlite_schema', '读取 SQLite 结构',
-      (tableFilter ? 'Pass table for one table or view. Omit it to discover or inspect the whole database in one call. ' : '') +
-        'Read ordinary tables and views, declared column names and types, primary key positions, and foreign key mappings for one configured SQLite database.' +
-        (documentation ? ' Includes filtered source documentation for the authorized database. Verify it against SQLite.' : ''),
-      { database_id, ...(tableFilter && { table }) },
-      async ({ database_id, table }, signal) => {
-        const metadata = await sources.metadata(database_id, signal, table);
-        return documentation ? { ...metadata, documentation: await documentation(database_id, metadata, signal) } : metadata;
-      }),
+      'Pass table for one table or view. Omit it to discover or inspect the whole database in one call. ' +
+        'Read ordinary tables and views, declared column names and types, primary key positions, and foreign key mappings for one configured SQLite database.',
+      { database_id, table }, async ({ database_id, table }, signal) => sources.metadata(database_id, signal, table)),
     sqliteTool('query_sqlite', '查询 SQLite',
       'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. Returns ordered columns and rows. returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.' +
       (workbench ? ' Use the returned query_ref for query_log evidence, never copy SQL. Only visible rows count. truncated=false does not exclude a SQL LIMIT.' : ''),

@@ -1,12 +1,12 @@
 import { realpathSync } from 'node:fs';
-import { basename, join, relative } from 'node:path';
+import { join, relative } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-agent-preset-registry';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
-import { SQLiteSourceError, type SQLiteSource, type SQLiteMetadata, type SQLiteSources } from 'dsh-semantic-core';
+import { SQLiteSourceError, type SQLiteSource } from 'dsh-semantic-core';
 import { isSQLiteFile } from '../../semantic-core/src/sqlite/sources.ts';
-import { kaggleDocumentation } from '../../semantic-eval/src/descriptions.ts';
+import { documentsAuthorized } from './maintenance-documents.ts';
 import { managedDataset } from './evaluation-datasets.ts';
 import { workspace } from './evaluation-environment.ts';
 
@@ -49,22 +49,11 @@ export function restrictEvaluationAgents(ctx: Context, home: string) {
     const decision = await next();
     return decision.kind === 'enter' && !safeInput(decision.messages) ? { kind: 'reject' } : decision;
   }, { prepend: true });
-  ctx.tools.guard(({ agent, name }) =>
-    agent && allowed(agent)?.has(name) ? undefined : '评测环境不允许此工具或来源。');
-}
-
-// Resolve through the current scope after reading the schema, including single-file grants.
-export function maintenanceDocumentation(home: string, sources: SQLiteSources) {
-  return async (id: string, metadata: SQLiteMetadata, signal: AbortSignal) => {
-    const discovery = await sources.list(signal);
-    const entry = discovery.databases.find(db => db.id === id);
-    const source = managedDataset(home);
-    if (!entry || source?.id !== 'kaggledbqa') throw new SQLiteSourceError(422, '维护资料授权已失效。');
-    sources.currentSnapshotId(id);
-    const tables = metadata.relations.filter(r => r.kind === 'table').map(({ name, columns }) =>
-      ({ name, columns: columns.map(c => c.name), records: [] }));
-    return kaggleDocumentation(source.dbRoot).bind(basename(entry.path, '.sqlite'), tables);
-  };
+  ctx.tools.guard(({ agent, name }) => {
+    if (!agent || !allowed(agent)?.has(name)) return '评测环境不允许此工具或来源。';
+    if (['read', 'read_image', 'glob', 'grep'].includes(name) && !documentsAuthorized(home))
+      return '评测业务文档授权已失效，请重新保存数据源。';
+  });
 }
 
 // Re-check the published inventory on every authorization, including direct IDs.

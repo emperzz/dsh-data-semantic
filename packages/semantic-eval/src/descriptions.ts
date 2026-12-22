@@ -8,6 +8,7 @@ import { withSQLite } from './run.ts';
 import { snapshotMount } from './single.ts';
 import { isRecord, parseJson } from './bird.ts';
 import { type DatasetKind } from './dataset.ts';
+import { documentFilter } from './document-filter.ts';
 import { candidateDatabases, fingerprintSnapshot, snapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
 
 const fields = ['original_column_name', 'column_name', 'column_description', 'data_format', 'value_description'] as const;
@@ -15,7 +16,7 @@ export type DescriptionRecord = Record<typeof fields[number], string> & { column
 export type Table = { name: string; columns: string[]; records: DescriptionRecord[] };
 export type DescriptionMaterial = { databases: { id: string; overview?: string; tables: Table[] }[] };
 type Issue = 'missing_file' | 'unknown_table' | 'ambiguous_table' | 'duplicate_table' | 'invalid_csv' | 'encoding' |
-  'unknown_column' | 'ambiguous_column' | 'duplicate_column' | 'missing_column' | 'empty' | 'replacement_character' | 'unverified_enum';
+  'unknown_column' | 'ambiguous_column' | 'duplicate_column' | 'missing_column' | 'empty' | 'replacement_character' | 'unverified_enum' | 'excluded_text';
 type Diagnostic = { code: Issue; source: string; record?: number; column?: string };
 type Coverage = Record<'databases' | 'tables' | 'columns', [covered: number, total: number]>;
 export type DescriptionPreview = { version: string; coverage: Coverage; diagnostics: Diagnostic[] };
@@ -167,11 +168,11 @@ export function kaggleDocumentation(dbRoot: string) {
     } };
 }
 
-export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFingerprint, kind: DatasetKind = 'bird-dev') {
+export async function inspectDescriptions(dbRoot: string, snapshot?: SnapshotFingerprint, kind: DatasetKind = 'bird-dev') {
   const original = await candidateDatabases(dbRoot, [], kind);
   const checked = await fingerprintSnapshot(original);
   const snapshotId = snapshotVersion(checked.manifest);
-  if (snapshotVersion(snapshot) !== snapshotId) throw new Error('原生说明的候选库与批次快照不一致。');
+  if (snapshot && snapshotVersion(snapshot) !== snapshotId) throw new Error('原生说明的候选库与批次快照不一致。');
   const sources: { source: string; sha256: string }[] = [];
   const material: DescriptionMaterial = { databases: [] };
   const diagnostics: Diagnostic[] = [];
@@ -217,9 +218,25 @@ export async function inspectDescriptions(dbRoot: string, snapshot: SnapshotFing
       original.databases.flatMap(db => sourceFiles(original.db_root, db.db_id!).map(file => file.fingerprint));
     if (JSON.stringify(current) !== JSON.stringify(sources)) throw new Error('原生说明已变化，请重新预检。');
     checked.verifyStable();
+    screening.verify();
+  }
+  const screening = documentFilter(original.db_root, kind);
+  for (const db of material.databases) {
+    if (db.overview) {
+      const overview = screening.clean(db.overview);
+      if (overview !== db.overview) diagnostics.push({ code: 'excluded_text', source: db.id });
+      db.overview = overview;
+    }
+    for (const table of db.tables) for (const row of table.records) {
+      for (const field of ['column_name', 'column_description', 'data_format', 'value_description'] as const) {
+        const clean = screening.clean(row[field]);
+        if (row[field] !== clean) diagnostics.push({ code: 'excluded_text', source: row.source, record: row.record, column: row.column });
+        row[field] = clean;
+      }
+    }
   }
   verifySource();
-  const { manifest, version } = materialManifest('descriptions', snapshot, material, sources);
+  const { manifest, version } = materialManifest('descriptions', checked.manifest, material, [...sources, screening.fingerprint]);
   const preview: DescriptionPreview = { version, coverage: descriptionCoverage(material), diagnostics };
   return { preview, material, manifest, verifySource };
 }

@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { DescriptionMaterial, DescriptionRecord } from '../src/descriptions.ts';
 
-export const descriptionTool = 'read_database_description';
 export const descriptionMount = '/bird-descriptions.json';
 export type DescriptionBinding = { file: string; version: string; sha256: string };
-export type DescriptionScope = { database_id: string; table: string; column?: string; cursor?: number };
 const contentFields = ['column_name', 'column_description', 'data_format', 'value_description'] as const;
 
 export function hasDescription(row: DescriptionRecord) {
@@ -18,48 +17,35 @@ export function loadDescriptions({ file, sha256 }: DescriptionBinding): Descript
   return JSON.parse(bytes.toString('utf8'));
 }
 
-// Keep logical record numbers across fragments. Split on Unicode code points, never on UTF-16 halves.
-function* fragments(row: DescriptionRecord) {
-  if (Buffer.byteLength(JSON.stringify(row)) <= 12000) { yield row; return; }
-  const fields = contentFields.map(key => [...row[key]]);
-  const parts = Math.ceil(Math.max(...fields.map(f => f.length)) / 384);
-  for (let i = 0; i < parts; i++) {
-    const part = { ...row, part: i + 1, parts };
-    contentFields.forEach((key, j) => { part[key] = fields[j].slice(384 * i, 384 * (i + 1)).join(''); });
-    yield part;
-  }
-}
-
-export function readDescription(binding: DescriptionBinding, scope: DescriptionScope) {
-  const { database_id, table, column, cursor = 0 } = scope;
-  const result = (status: 'invalid' | 'read_error' | 'not_found' | 'unavailable' | 'ok' | 'empty',
-    records: DescriptionRecord[] = [], next_cursor: number | null = null) =>
-    ({ version: binding.version, status, records, truncated: next_cursor !== null, next_cursor });
-  const identifier = (s: unknown) => typeof s === 'string' && !!s.trim() && s.length <= 1024 && !s.includes('\0');
-  if (!identifier(database_id) || !identifier(table) || (column !== undefined && !identifier(column)) ||
-      !Number.isSafeInteger(cursor) || cursor < 0 || Object.keys(scope).some(k => !['database_id', 'table', 'column', 'cursor'].includes(k))) {
-    return result('invalid');
-  }
-  try {
-    const database = loadDescriptions(binding).databases.find(d => d.id === database_id);
-    if (!database) return result('invalid');
-    const selected = database.tables.find(t => t.name === table);
-    if (!selected || (column !== undefined && !selected.columns.includes(column))) return result('not_found');
-    const records: DescriptionRecord[] = [];
-    let index = 0, bytes = 0;
-    const page = (next: number | null) => ({
-      ...result(records.some(hasDescription) ? 'ok' : 'empty', records, next),
-      ...(database.overview && cursor === 0 && { overview: database.overview }),
-    });
-    for (const row of selected.records) {
-      if (column !== undefined && column !== row.column) continue;
-      for (const part of fragments(row)) {
-        if (index++ < cursor) continue;
-        bytes += Buffer.byteLength(JSON.stringify(part));
-        if (bytes > 15000 || records.length === 8) return records.length ? page(index - 1) : result('read_error');
-        records.push(part);
-      }
+export function writeDocuments(directory: string, material: DescriptionMaterial, selected?: string) {
+  mkdirSync(directory, { recursive: true });
+  const index: string[] = [];
+  const paths = ['index.md'];
+  let usable = false;
+  for (const [i, database] of material.databases.entries()) {
+    const db = database.id.split(':').at(-1)!.split('/')[0];
+    if (selected && db !== selected) continue;
+    const folder = 'db-' + i;
+    mkdirSync(join(directory, folder));
+    index.push('# ' + db);
+    if (database.overview) {
+      index.push(database.overview);
+      usable = true;
     }
-    return records.length ? page(null) : result(cursor ? 'invalid' : 'unavailable');
-  } catch { return result('read_error'); }
+    for (const [j, table] of database.tables.entries()) {
+      const name = folder + '/table-' + j + '.md';
+      const lines = ['# ' + db + '.' + table.name];
+      for (const row of table.records.filter(hasDescription)) {
+        usable = true;
+        lines.push('## ' + row.column, ...contentFields.map(key => row[key]).filter(Boolean),
+          'Source: ' + row.source + ' · ' + row.record);
+      }
+      writeFileSync(join(directory, name), lines.join('\n\n'), { flag: 'wx', mode: 0o444 });
+      index.push(table.name + ' — ' + name);
+      paths.push(name);
+    }
+  }
+  if (!usable) index.unshift('当前范围没有可核实的业务说明。');
+  writeFileSync(join(directory, 'index.md'), index.join('\n\n'), { flag: 'wx', mode: 0o444 });
+  return paths;
 }

@@ -3,12 +3,12 @@ import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { SQLiteSources } from 'dsh-semantic-core';
 import { sqliteTools } from '../../semantic-plugin/src/sqlite-host.ts';
 import { queryReference } from './query-reference.ts';
-import { descriptionTool, readDescription, type DescriptionBinding } from './descriptions.ts';
+import { loadDescriptions, writeDocuments, type DescriptionBinding } from './descriptions.ts';
 
 export const name = 'bird-sqlite';
-export const inject = ['tools'];
+export const inject = ['tools', 'systemPrompt'];
 
-export function apply(ctx: Context, config: { descriptions?: DescriptionBinding }) {
+export function apply(ctx: Context, config: { descriptions?: DescriptionBinding; prompt: string }) {
   const key = process.env.BIRD_QUERY_REF_KEY;
   if (!key) throw new Error('Missing BIRD query reference key');
   const sources = new SQLiteSources('/state/home/sqlite-source.json');
@@ -16,20 +16,13 @@ export function apply(ctx: Context, config: { descriptions?: DescriptionBinding 
   const successful = new Map<string, string>();
   const submitted = new Set<string>();
   const binding = config.descriptions;
-  if (binding) ctx.tools.register(defineTool({
-    name: descriptionTool,
-    description: 'Read one page of native column descriptions. Use exact discovered names, starting without a cursor.',
-    parameters: {
-      database_id: { type: 'string', required: true }, table: { type: 'string', required: true },
-      column: { type: 'string' }, cursor: { type: 'integer' },
-    },
-    output: { schema: { type: 'object', additionalProperties: true },
-      render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
-    async execute(args, exec) {
-      exec.signal.throwIfAborted();
-      return readDescription(binding, args);
-    },
-  }));
+  if (binding) {
+    const root = '/state/work/documents';
+    const paths = new Set(writeDocuments(root, loadDescriptions(binding)).map(file => root + '/' + file));
+    ctx.tools.guard(exec => exec.name === 'read' && !paths.has(String(exec.arguments.file_path))
+      ? 'Use an absolute file path from /state/work/documents/index.md.' : undefined);
+    ctx.systemPrompt.section({ name: 'evaluation-task', order: 0, text: config.prompt, complete: true });
+  }
   for (const tool of sqliteTools(sources)) {
     if (tool.name === 'query_sqlite') {
       ctx.tools.register({ ...tool, async execute(args, exec) {

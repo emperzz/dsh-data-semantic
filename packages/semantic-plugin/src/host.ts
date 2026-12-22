@@ -26,7 +26,8 @@ import { managedSkillsPath } from './skill-api.ts';
 import { isDatasetId, type DatasetId, environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
 import { checkBirdHome, checkFormalPaths } from './evaluation-environment.ts';
 import { registerBirdControl, registerEnvironmentList } from './evaluation-launcher.ts';
-import { maintenanceDocumentation, birdSourceScope, restrictEvaluationAgents } from './evaluation-access.ts';
+import { birdSourceScope, restrictEvaluationAgents } from './evaluation-access.ts';
+import { restoreDocuments } from './maintenance-documents.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
 import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { EvaluationJobs } from './evaluation-jobs.ts';
@@ -638,13 +639,13 @@ export function apply(ctx: Context, config: Config): void {
     registerEvaluation(ctx, home, store.catalogRoot, schemaDir, sqliteWorker);
   } else registerEnvironmentList(ctx);
   const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), sqliteWorker, bird ? birdSourceScope(home) : undefined);
+  if (bird) void restoreDocuments(home, sqlite).catch(error => console.warn('维护资料准备失败', error.message));
   ctx.connection.fetch.register({
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
     fetch: (request) => sqliteRequest(request, sqlite, bird ? home : undefined),
   });
   ctx.provide('semanticInstance', { bird, summary: instanceSummary(store.catalogRoot, store, sqlite) });
-  const sqliteDefinitions = sqliteTools(sqlite, { tableFilter: true, workbench: true,
-    documentation: config.environment === 'kaggledbqa' ? maintenanceDocumentation(home, sqlite) : undefined });
+  const sqliteDefinitions = sqliteTools(sqlite, { workbench: true });
   for (const tool of sqliteDefinitions) ctx.tools.register(tool);
   const queries: QueryEvidenceHost = {
     sources: sqlite, sessions: () => ctx.get('sessionQuery'),

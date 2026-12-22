@@ -7,8 +7,6 @@ import { createBatch, createExecution, planDigest, readBatch, readPlan, regradeB
 import { inspectSemantic, publishSemantic } from '../packages/semantic-eval/src/semantic.ts';
 import { materialBinding } from '../packages/semantic-eval/src/material.ts';
 import { answerContract, answerMessage, strategyPrompt } from '../packages/semantic-eval/src/model-gateway.ts';
-import { projectReport } from '../packages/semantic-eval/src/report.ts';
-import { accessLabel, dimensions } from '../packages/semantic-fullpage/src/evaluation-groups.ts';
 import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
@@ -99,21 +97,4 @@ test('C binds the same knowledge for different target databases and blocks corru
   await writeFile(binding.file, bytes);
   await runBatch(run, answer);
   assert.deepEqual(seen, questions.map(q => q.question));
-  const { items: [item] } = readBatch(run);
-  const version = binding.version;
-  const hit = (name, result, delivered = true) => ({ name, call_id: name, status: 'completed', delivered,
-    arguments: name === 'get_knowledge' ? { kind: 'domain', ids: [card.id] } : { kind: 'domain', query: 'sample' },
-    semantic: JSON.stringify({ version, result }) });
-  const lookup = hit('search_knowledge', { matches: [{ kind: 'domain', id: card.id, name: card.title }] });
-  const full = hit('get_knowledge', { kind: 'domain', items: [{ status: 'ok', id: card.id, document: card }] });
-  const row = (...calls) => ({ ...item, answer: { ...item.answer, evidence: { material_version: version, tool_calls: calls } } });
-  const report = projectReport([row(lookup), row(lookup, full), row({ ...full, delivered: false }),
-    row(hit('search_knowledge', { matches: [] })), row(hit('get_knowledge', { kind: 'domain', items: [{}] })),
-    row({ ...full, arguments: { kind: 'domain', ids: ['different'] } }), row()], plan.snapshot, version, true);
-  assert.equal(report.descriptions, undefined);
-  assert.equal(report.semantic.read, 2);
-  assert.equal(report.semantic.full, 1);
-  assert.deepEqual(report.rows.map(accessLabel), ['命中知识候选', '已读取完整定义', '知识命中未确认送达',
-    '调用无有效知识', '查阅未知', '查阅未知', '未调用知识工具']);
-  assert.equal(dimensions({ left: 'B', right: 'C' }).access, 'C 知识查阅');
 });

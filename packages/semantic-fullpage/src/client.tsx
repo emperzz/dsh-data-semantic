@@ -56,7 +56,7 @@ type FrameControls = {
   conversation: HostObservable<boolean>;
   hasConversation: HostObservable<boolean>;
   setConversation: (value: boolean) => void;
-  openBusiness: (fresh: boolean) => void;
+  openBusiness: (fresh: boolean, maintenanceDraft?: boolean) => void;
   creation: HostObservable<'idle' | 'pending' | 'failed'>;
   showWorkbench: () => void;
   toggleSidebar: () => void;
@@ -163,7 +163,7 @@ function WorkbenchFrame({ environment, renderSlot, usePanelInfo, useStore, actio
           {isDatasetId(mode) ? datasetLabels[mode] + ' 评测' : mode === 'formal' ? '正式环境' : '环境未确认'}
         </span>
         {workbenchVisible && <Button type="button" size="sm" variant="outline" disabled={creating === 'pending'}
-          title="默认使用 Semantic，已在原生选择器暂存的模式优先" onClick={() => openBusiness(true)}>新建 Semantic</Button>}
+          title="默认使用 Semantic，已在原生选择器暂存的模式优先" onClick={() => openBusiness(true, isDatasetId(mode))}>新建 Semantic</Button>}
         {creating === 'failed' && <span className="sw-session-error" role="alert">创建会话失败，请检查工作区后重试。</span>}
         {conversationOnly
           ? <Button type="button" size="sm" variant="outline" onClick={showWorkbench}>返回语义工作台</Button>
@@ -344,7 +344,7 @@ export function apply(ctx: Context): void {
           }
         }
       }
-      openBusiness = (fresh) => {
+      openBusiness = (fresh, maintenanceDraft) => {
         const list = sessions.list.getSnapshot();
         const current = mainSession(list);
         if (!fresh && current) {
@@ -371,6 +371,13 @@ export function apply(ctx: Context): void {
             return creation.set('failed');
           }
           openSession(id);
+          const binding = sessions.binding(id);
+          if (maintenanceDraft && binding && latest.byId[id].blank) {
+            scope.conversation.input.requestDraftInitialization(binding, {
+              prompt: '请维护当前已授权数据库的 Semantic 知识。先核对已有定义和待处理变更，再阅读工作区业务文档，并用 SQLite 查证。只为有依据的缺口提交变更，回查审批和发布状态。说明已核实的结果及仍需澄清的问题。',
+              whenDraftExists: 'keep',
+            });
+          }
           creation.set('idle');
         }).catch(() => { if (installed) creation.set(navigation.aborted ? 'idle' : 'failed'); });
       };
@@ -449,7 +456,7 @@ export function apply(ctx: Context): void {
       children: { ...children, rightbar: rightbar as typeof children.rightbar },
       inject: (): FrameControls => ({
         environment,
-        conversation, hasConversation, setConversation, creation, openBusiness: (fresh) => openBusiness(fresh), toggleSidebar: layout.toggleSidebar, widthPreferences,
+        conversation, hasConversation, setConversation, creation, openBusiness: (fresh, draft) => openBusiness(fresh, draft), toggleSidebar: layout.toggleSidebar, widthPreferences,
         showWorkbench: () => layout.selectPanel(workbenchPanelId),
       }),
     }, WorkbenchFrame);

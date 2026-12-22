@@ -1,4 +1,4 @@
-import type { compareReports, descriptionTrace, semanticTrace, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
+import type { compareReports, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { Strategy, BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
 import type { ScoringVersion } from '../../semantic-eval/src/run.ts';
 import type { SemanticPreview } from '../../semantic-eval/src/semantic.ts';
@@ -143,8 +143,6 @@ export type EvaluationReport = ReturnType<typeof projectReport> & { batch: Evalu
 export type EvaluationRow = EvaluationReport['rows'][number];
 export type EvaluationUsage = ReturnType<typeof projectEvidence>['usage'];
 export type EvaluationEvidence = {
-  descriptions?: ReturnType<typeof descriptionTrace>;
-  semantic?: ReturnType<typeof semanticTrace>;
   usage: EvaluationUsage;
   diagnostic?: string;
   sessionId?: string;

@@ -5,12 +5,13 @@ import { completeCandidates } from './dataset.ts';
 import { isCanonicalPath, snapshotVersion, validSnapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
 
 export type MaterialKind = 'descriptions' | 'semantic';
-const parsers = { descriptions: 'bird-native-csv-v1', semantic: 'bird-semantic-v1' };
+export const documentFormat = 'business-documents-v1';
+const parsers = { descriptions: 'bird-csv-' + documentFormat, semantic: 'bird-semantic-v1' };
 
 export const digest = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 function materialParser(kind: MaterialKind, snapshot: SnapshotFingerprint) {
   return kind === 'descriptions' && completeCandidates(snapshot.map(row => row.db_id), 'kaggledbqa')
-    ? 'kaggledbqa-json-v1' : parsers[kind];
+    ? 'kaggledbqa-json-' + documentFormat : parsers[kind];
 }
 
 export function materialManifest(kind: MaterialKind, snapshot: SnapshotFingerprint, material: unknown, sources?: unknown) {
