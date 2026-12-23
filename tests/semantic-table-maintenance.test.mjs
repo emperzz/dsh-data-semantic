@@ -71,6 +71,35 @@ async function queryFixture(t) {
 
 const queryLog = query_ref => ({ source: 'query_log', query_ref, detail: '仅当前快照' });
 
+test('compact maintenance receipts retain candidates, diagnostic paths and original evidence', async t => {
+  const { home } = await hostFixture(t);
+  const { store, wrongBinding } = ordersFixture(home);
+  const context = { agent: { session: { id: 'compact' } }, signal: new AbortController().signal };
+  const tools = knowledgeDiscoveryTools(store);
+  const read = async (name, args) => {
+    const tool = tools.find(item => item.name === name);
+    const result = await tool.execute(args, context);
+    const [{ text }] = tool.output.render(args, result);
+    const json = text.split('\n').at(-1);
+    assert.ok(json.startsWith('{'), name + ' should end in one JSON line');
+    assert.deepEqual(JSON.parse(json), result);
+    return result;
+  };
+  const field = { id: '@shipment', name: 'shipment_id', description: '运单  原编号', semantic_type: 'identifier' };
+  const asset = { ...wrongBinding, columns: [{ name: field.name, data_type: 'TEXT', field_id: field.id }] };
+  const check = await read('validate_knowledge_candidate', { asset, fields: [field], metrics: [], include_candidate: true });
+  assert.equal(check.candidate.fields[0].description, '运单  原编号');
+  assert.equal(check.candidate.asset.columns[0].field_id, check.candidate.fields[0].id);
+  const batch = await read('validate_knowledge_candidate', { entries: [entries[0], { ...entries[1], field: {} }] });
+  assert.equal(batch.items[0].ok, true);
+  assert.ok(batch.items[1].diagnostics[0].path);
+  const evidence = [{ source: 'documentation', locator: '发运表  §2', detail: '原样保留\n第二行' }];
+  const { id } = await assetImportTool(store).execute({ ...check.candidate, rationale: '补运单编号', evidence }, context);
+  const list = await read('list_pending_changes', { status: 'open' });
+  assert.equal(list.changes[0].id, id);
+  assert.deepEqual((await read('get_knowledge_change', { id })).change.evidence, evidence);
+});
+
 test('a new session traces field history through an approved import to its original query evidence', async t => {
   const { store, root, query, run, order, wrongBinding } = await queryFixture(t);
   const field = { ...entries[0].field, name: 'shipment_id' };

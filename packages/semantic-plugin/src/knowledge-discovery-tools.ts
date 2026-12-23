@@ -38,7 +38,7 @@ function formatDiagnostic(item: CatalogDiagnostic) {
 
 function readTool<const S extends ParameterSchemaSpec, R extends object>(
   name: string, title: string, description: string, parameters: S, read: (args: InferArgs<S>) => R,
-  summary: (result: R, args: InferArgs<S>) => string, { search, compact }: { search?: boolean; compact?: boolean } = {},
+  summary: (result: R, args: InferArgs<S>) => string, { search }: { search?: boolean } = {},
 ) {
   return defineTool({
     name, description, parameters,
@@ -50,8 +50,7 @@ function readTool<const S extends ParameterSchemaSpec, R extends object>(
         const warning = receipt.applying_changes
           ? `待结算变更 ${receipt.applying_changes.map(item => item.id).join('、')}。文件落盘不能证明已结算，请勿重提。用 get_knowledge_change 逐条核对，由所有者从「变更」继续原记录。\n`
           : '';
-        const dense = compact || ('view' in args && args.view === 'verify');
-        return [{ type: 'text', text: `${warning}${summary(receipt, args)}\n${JSON.stringify(receipt, null, dense ? 0 : 2)}` }];
+        return [{ type: 'text', text: `${warning}${summary(receipt, args)}\n${JSON.stringify(receipt)}` }];
       },
     },
     async execute(args, exec) {
@@ -117,7 +116,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
           const column = binding && (kind === 'asset' ? binding.column : `${binding.assetId}.${binding.column}`);
           return [id, matchReason[match.by], column].filter(Boolean).join(' · ');
         }),
-      ].join('\n') : '未找到匹配的已发布知识。', { search: true, compact: true }),
+      ].join('\n') : '未找到匹配的已发布知识。', { search: true }),
     readTool('get_knowledge', '读取已登记定义',
       'Read by kind and id or batch 1–20 distinct known ids. Ordered items: ok (complete document), not_found, error (diagnostics), too_large (retry with id).' + settlement,
       { kind: requiredKind, id, ids: { type: 'array', items: { type: 'string' } } },
@@ -130,7 +129,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         if (Buffer.byteLength(JSON.stringify(receipt)) > 64 * 1024) throw new RangeError('Use a smaller ids batch or a single id');
         return receipt;
       }, result => 'items' in result ? `已读取 ${result.items.filter(item => item.status === 'ok').length}/${result.items.length} 份定义。`
-        : `已读取 ${result.id}。`, { compact: true }),
+        : `已读取 ${result.id}。`),
     readTool('resolve_knowledge_fields', '批量解析字段',
       'Batch 1–20 field queries in order. Exact means a search hit only. Compare get_knowledge(ids), binding notes and source evidence before reuse.' + settlement,
       { queries: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
@@ -138,13 +137,13 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         limit: { type: 'integer', description: 'Candidates per query from 1 to 10. Defaults to 5.' },
       } } } },
       ({ queries }) => store.resolveKnowledgeFields(queries),
-      ({ items }) => items.map(({ key, status }) => `${key} · ${fieldStatus[status]}`).join('\n'), { search: true, compact: true }),
+      ({ items }) => items.map(({ key, status }) => `${key} · ${fieldStatus[status]}`).join('\n'), { search: true }),
     readTool('list_knowledge_history', '查询知识对象变更历史',
       'Trace one object across sessions, newest first. Pass next_cursor as cursor while truncated. Use get_knowledge_change by change ID for full evidence. Evidence belongs to the whole change, including joint imports. Do not submit query_ref from another session.',
       { kind: requiredKind, document_id: { ...id, required: true }, limit, cursor },
       ({ kind, document_id, limit, cursor }) => store.listKnowledgeHistory(kind, document_id, limit, cursor),
       ({ changes, total, truncated }) => `变更历史，本页 ${changes.length} 条，共 ${total} 条。` +
-        (truncated ? '还有后页，请用 next_cursor 继续查询。' : ''), { search: true, compact: true }),
+        (truncated ? '还有后页，请用 next_cursor 继续查询。' : ''), { search: true }),
     readTool('list_pending_changes', '查询待审与待结算变更',
       'Before maintenance use status=open to find pending and applying changes, even when a document is missing or already on disk. Includes package members, lineage participants and both rename IDs. Inspect matched_documents and use get_knowledge_change by change ID. While truncated, pass next_cursor as cursor with the same filters or narrow the query. Restart without cursor if stale.',
       { kind, document_id: { type: 'string', description: 'Target or member knowledge object ID.' },
@@ -172,7 +171,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       { kind: requiredKind, view: { type: 'string', enum: ['summary', 'example', 'full'] },
         path: { type: 'string', description: 'JSON Pointer to a declared property or item, e.g. /columns/0. For conditional branches read the parent, e.g. /where. Omit view.' } },
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
-      ({ kind }) => `已读取 ${kind} 契约。`, { compact: true }),
+      ({ kind }) => `已读取 ${kind} 契约。`),
     withFieldEnumSchema(readTool('validate_knowledge_candidate', '预检知识候选',
       'Read-only. Choose a single kind + operation, 1–50 independent entries (published references only), or a joint import with asset + fields + metrics. Joint preflight accepts real IDs and unique @labels for new members. Reference the same label, e.g. field id @status and column field_id @status. Use include_candidate=true and submit the returned real IDs. Single/entries: create under the kind name, omit new field, domain or metric id for document.id. Update with target ID and proposal or column_patch. Add rationale and evidence only on submission.',
       {
@@ -186,7 +185,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         column_patch: columnPatchParameter,
         entries: { type: 'array', description: 'Each item has a unique key plus the same kind, operation and fields as a single check. Do not mix with single arguments.',
           items: { ...object, properties: { key: { type: 'string', required: true } } } },
-        include_candidate: { type: 'boolean', description: 'Include each successful computed candidate. Defaults to false.' },
+        include_candidate: { type: 'boolean', description: 'Return successful candidates for joint imports, generated IDs or normalization. Omit for routine update patches.' },
       },
       ({ entries, include_candidate, fields, metrics, ...single }) => {
         if (fields !== undefined || metrics !== undefined) {
