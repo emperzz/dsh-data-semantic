@@ -14,6 +14,7 @@ description: 归纳同表和跨表的业务属性，判断哪些列能共用字�
 
 ## 与已有定义比对
 
+- 核对已有表的绑定时用 get_knowledge 传资产 id 或 ids 和 expand=bindings，按 via 对照各列，复用本轮已读的完整定义。盘点全部字段才用 list_knowledge 传 kind=field，含未绑定字段。truncated 时用 next_cursor 续查。
 - 用 resolve_knowledge_fields 合查列名和有依据的业务名、别名，每批 1–20 项，queries 每项给唯一 key 和单个 query。无新证据就停止扩词。
 - 按 key 看 match.by 和 bindings。exact 只表示命中，binding 只证明已有绑定。候选或绑定截短按需缩小查询，notes 截短读对应资产。同类候选去重，get_knowledge 传 kind 和 ids 一次读 1–20 个。按 items 的 id 比对完整定义，too_large 改用单读，区分 not_found 和 error。
 - 同一业务编码可支持字段复用。只有样本而无完整码表或封闭约束的状态用 text，省略 enum_values。示例未覆盖某值不代表该值非法。核心码义、单位或适用对象无法确定时说明缺口，必要时澄清。

@@ -19,7 +19,7 @@ import { stringify } from 'yaml';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
-import { atomic, branded, brand, condition, group, id, seedMetrics } from './support/metric-discovery.mjs';
+import { atomic, branded, brand, city, combined, condition, derived, group, id, ratio, resultAsset, seedMetrics, urban } from './support/metric-discovery.mjs';
 import { birdFixture, installFixture, publishFixture } from './support/bird-evaluation-fixture.mjs';
 import { createBirdHome } from '../scripts/bird.mjs';
 import { seedDocument } from './support/seed-document.mjs';
@@ -248,6 +248,7 @@ test('reviewer excludes proposals even when the workbench registers after the pr
   await scope.ctx.plugin(reviewer).await();
   await mount().await();
   assert.ok(tools.executable('get_knowledge', agent));
+  assert.ok(tools.executable('list_knowledge', agent));
   assert.ok(tools.executable('submit_field_proposal'));
   assert.equal(tools.executable('submit_field_proposal', agent), undefined);
   assert.ok(tools.checkGuards({ name: 'submit_field_proposal', agent }));
@@ -486,6 +487,229 @@ test('DSH rejects invalid ID batches and never returns partial documents when th
   assert.deepEqual(items[1], { id, status: 'too_large' });
   assert.deepEqual((await read({ id })).document, cards[1]);
   await assert.rejects(read({ ids: ['x'.repeat(65536)] }), /smaller|single/u);
+});
+
+test('DSH inventories a complete typed scope, paginates by content and never silently omits damaged entries', async t => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const directory = tools.get('list_knowledge');
+  const exec = session => ({ agent: { session: { id: session } }, signal: new AbortController().signal });
+  const list = (args, session = 'main') => directory.execute(args, exec(session));
+  await assert.rejects(directory.execute({ kind: 'field' }, {}), /session/u);
+  for (const args of [{ kind: 'field', database: 'sales' }, { kind: 'asset', database: ' ' },
+    { kind: 'field', limit: 51 }, { kind: 'metric', path: 'metrics' }]) await assert.rejects(list(args));
+  seedDocument(catalogRoot, 'domain', discoveryDomain);
+  seedDocument(catalogRoot, 'field', discoveryField);
+  seedDocument(catalogRoot, 'metric', atomic);
+  for (const database of ['sales', 'sales.eu', undefined]) seedDocument(catalogRoot, 'asset', {
+    ...discoveryAsset, database, id: database ? database + '.orders' : 'orders',
+  });
+  const scans = countChangeScans(t, catalogRoot);
+  const args = { kind: 'asset', database: 'sales' };
+  const scoped = await list(args);
+  assert.deepEqual(scoped.scope, args);
+  assert.equal(scoped.total, 1);
+  assert.equal(scoped.items[0].id, 'sales.orders');
+  assert.equal(scoped.items[0].column_count, 1);
+  assert.equal(scoped.items[0].columns, undefined);
+  assert.deepEqual(['assets', 'fields', 'metrics', 'domain', 'changes'].map(scans), [1, 1, 1, 0, 1]);
+  const all = await list({ kind: 'asset' });
+  assert.deepEqual(all.items.map(item => item.id), ['orders', 'sales.eu.orders', 'sales.orders']);
+  const empty = await list({ ...args, database: 'unknown' });
+  assert.deepEqual([empty.items, empty.total, empty.truncated, empty.next_cursor], [[], 0, false, null]);
+  assert.equal((await list({ kind: 'metric' })).items[0].type, 'atomic');
+  const [card] = (await list({ kind: 'domain' })).items;
+  assert.equal(card.name, discoveryDomain.title);
+  assert.equal(card.body, undefined);
+  const broken = { ...discoveryAsset, columns: [{ ...discoveryAsset.columns[0], field_id: id(99) }] };
+  seedDocument(catalogRoot, 'asset', broken);
+  const partial = await list({ kind: 'asset' });
+  assert.equal(partial.total, 4);
+  assert.equal(partial.unresolved, 1);
+  assert.equal(partial.items[0].diagnostics[0].code, 'CATALOG_MISSING_FIELD');
+  assert.equal(partial.items[0].diagnostics[0].source, assetFileName(broken.kind, broken.id));
+  assert.deepEqual(await list(args), scoped);
+  for (let i = 2; i <= 53; i++) seedDocument(catalogRoot, 'field',
+    { ...brand, id: id(i), name: 'item_' + i, description: '长'.repeat(121) });
+  const before = scans('assets');
+  const first = await list({ kind: 'field' });
+  assert.equal(first.total, 53);
+  assert.equal(first.items.length, 20);
+  assert.equal(first.truncated, true);
+  assert.ok(first.items.at(-1).summary_truncated);
+  const next = { kind: 'field', cursor: first.next_cursor, limit: 50 };
+  const last = await list(next);
+  assert.equal(last.next_cursor, null);
+  assert.deepEqual([...first.items, ...last.items].map(item => item.id),
+    Array.from({ length: 53 }, (_, i) => id(i + 1)));
+  assert.equal(scans('assets'), before);
+  await assert.rejects(list(next, 'reviewer'), /cursor/u);
+  await assert.rejects(list({ ...next, kind: 'asset' }), /cursor/u);
+  await writeFile(join(catalogRoot, 'fields', id(52) + '.yaml'), stringify({ ...brand, id: id(52), name: 'item_52',
+    description: '长'.repeat(121) + 'changed after the excerpt' }));
+  await assert.rejects(list(next), /cursor/u);
+  await writeFile(join(catalogRoot, 'fields', id(52) + '.yaml'), 'bad: [');
+  await assert.rejects(list({ kind: 'field' }), /CATALOG_YAML/u);
+});
+
+test('DSH expands actual bindings once across assets and follows each metric input path only on request', async t => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const exec = { agent: { session: { id: 'build' } }, signal: new AbortController().signal };
+  const read = args => tools.get('get_knowledge').execute(args, exec);
+  const window = { ...atomic, calculation: { type: 'window', expression: { function_id: 'lag', operands: [{ field_id: brand.id }] },
+    window: { partition_by: [brand.id], order_by: { field_id: city.id, direction: 'ASC' } } } };
+  const row = { ...atomic, id: brand.id, name: '差值', calculation: { type: 'row', expression: {
+    function_id: 'abs', operands: [{ function_id: 'subtract', operands: [{ field_id: city.id }, { field_id: brand.id }] }] } } };
+  const nested = derived(11, branded.name, [window], group(branded.where));
+  const composite = { ...ratio, formula: { ...ratio.formula, left: { ...ratio.formula,
+    left: { kind: 'metric', metric_id: combined.id }, right: { kind: 'metric', metric_id: row.id } },
+    right: { kind: 'metric', metric_id: row.id } } };
+  seedMetrics(catalogRoot, [window, row, urban, nested, combined, composite]);
+  const col = { name: 'brand', data_type: 'TEXT', field_id: brand.id };
+  const a = { ...resultAsset, columns: [...resultAsset.columns, col, { ...col, name: 'alias' }] };
+  const b = { ...discoveryAsset, columns: [col] };
+  for (const asset of [a, b]) seedDocument(catalogRoot, 'asset', asset);
+  const args = { kind: 'asset', ids: [a.id, b.id], expand: 'bindings' };
+  const scans = countChangeScans(t, catalogRoot);
+  const direct = await read(args);
+  assert.deepEqual(direct.items.map(item => item.document), [a, b, composite, brand]);
+  assert.deepEqual(direct.items[3].via, [{ asset_id: a.id, column: 'brand' }, { asset_id: a.id, column: 'alias' },
+    { asset_id: b.id, column: 'brand' }]);
+  assert.deepEqual(['assets', 'fields', 'metrics', 'domain', 'changes'].map(scans), [1, 1, 1, 0, 1]);
+  const expanded = { ...args, expand: 'dependencies', limit: 3 };
+  const first = await read(expanded);
+  assert.equal(first.total, 10);
+  assert.equal(first.unresolved, 0);
+  const cursor = first.next_cursor;
+  await assert.rejects(read({ ...args, cursor }), /cursor/u);
+  await assert.rejects(read({ ...expanded, ids: [b.id, a.id], cursor }), /cursor/u);
+  const last = await read({ ...expanded, cursor, limit: 50 });
+  assert.equal(last.truncated, false);
+  const items = [...first.items, ...last.items];
+  assert.equal(new Set(items.map(item => item.kind + ':' + item.id)).size, 10);
+  const paths = (document, from) => items.find(item => item.id === document.id &&
+    item.kind === (document.type ? 'metric' : 'field')).via.filter(v => v.metric_id === from.id).map(v => v.path);
+  assert.deepEqual(paths(row, composite), ['/formula/left/right/metric_id', '/formula/right/metric_id']);
+  assert.deepEqual(paths(urban, combined), ['/parent_metric_ids/1']);
+  assert.deepEqual(paths(brand, nested), ['/where/conditions/0/conditions/0/field_id']);
+  assert.deepEqual(paths(brand, window), ['/calculation/expression/operands/0/field_id', '/calculation/window/partition_by/0']);
+  assert.deepEqual(paths(city, window), ['/calculation/window/order_by/field_id']);
+  assert.deepEqual(paths(city, row), ['/calculation/expression/operands/0/operands/0/field_id']);
+  const metric = { kind: 'metric', id: composite.id, expand: 'dependencies' };
+  assert.equal((await read(metric)).total, 8);
+  for (const invalid of [{ ...metric, expand: 'bindings' }, { ...metric, kind: 'field' }, { ...args, id: a.id },
+    { ...args, ids: [] }, { ...args, ids: [a.id, a.id] }, { ...args, limit: 0 }, { kind: 'asset', id: a.id, cursor }]) {
+    await assert.rejects(read(invalid));
+  }
+  await writeFile(join(catalogRoot, 'fields', brand.id + '.yaml'), stringify({ ...brand, description: 'Changed brand code' }));
+  await assert.rejects(read({ ...expanded, cursor }), /cursor/u);
+  const conflict = { ...b, id: 'other.orders' };
+  seedDocument(catalogRoot, 'asset', conflict);
+  const mixed = await read({ ...args, ids: [conflict.id, b.id] });
+  assert.equal(mixed.items[0].diagnostics[0].code, 'CATALOG_ID_MISMATCH');
+  assert.equal(mixed.items[0].column_count, undefined);
+  assert.deepEqual(mixed.items[2].via, [{ asset_id: b.id, column: col.name }]);
+});
+
+test('expanded reads stop cycles and distinguish missing, damaged and independently readable targets', async t => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const exec = { agent: { session: { id: 'diagnostics' } }, signal: new AbortController().signal };
+  const read = () => tools.get('get_knowledge').execute({
+    kind: 'metric', ids: [id(21), atomic.id, id(99)], expand: 'dependencies',
+  }, exec);
+  const cycle = [derived(21, '第一层', [{ id: id(22) }], group(condition(brand, 'A'))),
+    derived(22, '第二层', [{ id: id(21) }, { id: id(23) }], group(condition(city, 'B')))];
+  seedMetrics(catalogRoot, [atomic, ...cycle]);
+  await writeFile(join(catalogRoot, 'fields', city.id + '.yaml'), 'broken: [');
+  const page = await read();
+  assert.equal(page.total, 7);
+  assert.equal(page.unresolved, 5);
+  const item = key => page.items.find(row => row.id === key);
+  assert.equal(item(id(99)).status, 'not_found');
+  assert.equal(item(id(23)).status, 'not_found');
+  assert.deepEqual(item(atomic.id).document, atomic);
+  assert.deepEqual(item(brand.id).document, brand);
+  assert.equal(item(city.id).diagnostics[0].code, 'CATALOG_YAML');
+  assert.equal(item(city.id).diagnostics[0].source, city.id + '.yaml');
+  for (const member of cycle) {
+    assert.equal(item(member.id).status, 'error');
+    assert.ok(item(member.id).diagnostics.some(d => d.code === 'METRIC_DEPENDENCY_CYCLE'));
+    assert.equal(item(member.id).via[0].metric_id, member.parent_metric_ids[0]);
+  }
+  await writeFile(join(catalogRoot, 'changes', id(90) + '.yaml'), 'bad: [');
+  await assert.rejects(read(), /CATALOG_YAML/u);
+  await assert.rejects(tools.get('list_knowledge').execute({ kind: 'domain' }, exec), /CATALOG_YAML/u);
+});
+
+test('expanded pages defer whole documents, keep oversized references, and count unsettled inputs across pages', async t => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  const exec = { agent: { session: { id: 'budget' } }, signal: new AbortController().signal };
+  const args = { kind: 'asset', id: discoveryAsset.id, expand: 'bindings' };
+  const read = cursor => tools.get('get_knowledge').execute({ ...args, ...(cursor && { cursor }) }, exec);
+  const long = '字'.repeat(6000);
+  const fields = [brand, city].map(field => ({ ...field, description: long }));
+  for (const field of fields) seedDocument(catalogRoot, 'field', field);
+  const asset = { ...discoveryAsset, description: long.repeat(2), columns: fields.map(field =>
+    ({ name: field.name, data_type: 'TEXT', field_id: field.id })) };
+  seedDocument(catalogRoot, 'asset', asset);
+  const change = store.editKnowledgeObject({ kind: 'field', id: id(41), documentId: brand.id,
+    before: fields[0], after: { ...fields[0], description: long + '变更' }, by: 'owner' });
+  const settled = await read();
+  assert.equal(settled.unresolved, 1);
+  const audit = join(catalogRoot, 'changes', change.id + '.yaml');
+  const interrupted = stringify({ ...change, status: 'applying' });
+  await writeFile(audit, interrupted);
+  await assert.rejects(read(settled.next_cursor), /cursor/u);
+  const first = await read();
+  assert.deepEqual(first.items.map(item => item.status), ['too_large', 'ok']);
+  assert.equal(first.items[0].document, undefined);
+  assert.deepEqual(first.items[1].document, change.apply.after);
+  assert.equal(first.applying_changes[0].id, change.id);
+  assert.equal(first.unresolved, 2);
+  const last = await read(first.next_cursor);
+  assert.equal(last.truncated, false);
+  assert.equal(last.unresolved, 2);
+  assert.equal(last.applying_changes, undefined);
+  assert.deepEqual(last.items.map(item => item.document), [fields[1]]);
+  assert.deepEqual((await tools.get('get_knowledge').execute({ kind: 'asset', id: asset.id }, exec)).document, asset);
+  assert.equal(await readFile(audit, 'utf8'), interrupted);
+  assert.equal(store.listWorkbenchChanges()[0].status, 'applying');
+  const file = join(catalogRoot, 'fields', brand.id + '.yaml');
+  const saved = await readFile(file);
+  await unlink(file);
+  const missing = await read();
+  assert.equal(missing.items[0].column_count, 2);
+  assert.equal(missing.items[1].status, 'not_found');
+  assert.deepEqual(missing.applying_changes, first.applying_changes);
+  assert.equal(missing.unresolved, 2, 'broken asset and missing unsettled field each count once');
+  await writeFile(file, saved);
+  store.resumeKnowledgeEdit('field', change.id);
+  assert.equal((await read()).unresolved, 1);
+});
+
+test('expanded pages budget reference locations as well as definition bytes', async t => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const exec = { agent: { session: { id: 'wide' } }, signal: new AbortController().signal };
+  const fields = [brand, city];
+  for (const field of fields) seedDocument(catalogRoot, 'field', field);
+  const columns = fields.map(field => ({ name: field.name + '列'.repeat(11000), data_type: 'TEXT', field_id: field.id }));
+  seedDocument(catalogRoot, 'asset', { ...discoveryAsset, columns });
+  const args = { kind: 'asset', id: discoveryAsset.id, expand: 'bindings' };
+  const items = [];
+  do {
+    const page = await tools.get('get_knowledge').execute(args, exec);
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 64 * 1024);
+    assert.ok(page.items.length && items.length < 3);
+    items.push(...page.items);
+    args.cursor = page.next_cursor;
+  } while (args.cursor);
+  assert.deepEqual(items.map(item => item.status), ['too_large', 'ok', 'ok']);
+  assert.deepEqual(items.slice(1).map(item => item.via[0].column), columns.map(col => col.name));
 });
 
 test('DSH contract views derive modeling rules, local constraints and examples from the full contract', async (t) => {
@@ -1445,4 +1669,5 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   await assert.rejects(running, { name: 'AbortError' });
   assert.equal(semanticInstance.batches.size, 0);
   assert.ok(denied('get_knowledge'));
+  assert.ok(denied('list_knowledge'));
 });

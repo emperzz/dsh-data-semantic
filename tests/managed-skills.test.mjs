@@ -47,6 +47,11 @@ test('bundled skills use stable native names and respect disabled instance overr
   const review = catalog.find(({ locator }) => locator === 'review');
   assert.match(review.description, /语义知识复核.*纠错/u);
   assert.match((await provider.get(review, {})).content, /等价修正[^。]*不重复预检或提交/u);
+  for (const skill of [build, review, metric]) {
+    const { content } = await provider.get(skill);
+    for (const name of ['list_knowledge', 'expand=dependencies', 'next_cursor', 'unresolved']) assert.ok(content.includes(name));
+    if (skill !== metric) assert.match(content, /expand=bindings/u);
+  }
   for (const skill of [metric, build, review]) {
     const override = store.update(skill.locator, store.get(skill.locator).version, draft);
     assert.equal((await provider.get(skill, {})).content, draft.body);

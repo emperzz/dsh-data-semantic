@@ -40,6 +40,7 @@ import type { ContractQuery } from "../validation/knowledge-contract.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import type { FieldQuery } from "./knowledge-discovery.ts";
+import type { Expansion, KnowledgePageQuery } from "./knowledge-page.ts";
 import type { OpenChangeQuery } from "./open-changes.ts";
 import { CatalogCore } from "./store-core.ts";
 import { AssetCreationStore } from "./store-asset-creation.ts";
@@ -152,6 +153,14 @@ export class KnowledgeStore {
 
   searchKnowledge(kind: ChangeDocumentType, query: string, limit = 20) {
     return this.#queries.searchKnowledge(kind, query, limit);
+  }
+
+  listKnowledge(kind: ChangeDocumentType, options: KnowledgePageQuery & { database?: string }) {
+    return this.#queries.listKnowledge(kind, options);
+  }
+
+  expandKnowledge(kind: ChangeDocumentType, ids: readonly string[], expand: Expansion, options: KnowledgePageQuery) {
+    return this.#queries.expandKnowledge(kind, ids, expand, options);
   }
 
   resolveKnowledgeFields(queries: readonly FieldQuery[]) {

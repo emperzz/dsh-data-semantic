@@ -44,6 +44,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
           case 5: return call('propose', 'submit_proposal_batch', { batch_key: 'sample', entries: [
             { key: 'sample', candidate_ref: JSON.parse(last.content[0].text.split('\n').at(-1)).items[0].candidate_ref,
               rationale: 'APPROVED_RULE', evidence: [{ source: 'user', detail: '本次委托核实字段标识' }] }] });
+          case 6: return call('child-inventory', 'list_knowledge', { kind: 'field' });
           default: return call('child-note', 'structured_output', {
             coverage: 'sample', reused: '', dependencies: '', unresolved: '待审' });
         }
@@ -53,6 +54,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
         if (children.length === 1) return call('outside', 'read', { file_path: secret });
         if (children.length === 2) return call('local', 'read', { file_path: 'manual.md' });
         if (children.length === 3) return call('query', 'query_sqlite', { database_id, sql: 'SELECT value FROM sample' });
+        if (children.length === 4) return call('review-inventory', 'list_knowledge', { kind: 'field' });
         return { answer: 'CHECKED_BY_REVIEWER' };
       }
       switch (++step) {
@@ -70,6 +72,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
         case 9: return call('finish', 'update_goal', { goal_id: goal.id, revision: goal.revision, action: 'complete' });
         case 10: return { answer: 'WAITING_FOR_OWNER' };
         case 11: return call('verify', 'get_knowledge_change', { id: change.id });
+        case 12: return call('published-inventory', 'list_knowledge', { kind: 'field' });
         default: return { answer: 'PUBLICATION_CHECKED' };
       }
     }, undefined, undefined, body => requests.push(body));
@@ -101,10 +104,14 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     assert.match(result('query'), /query_ref/u);
     assert.match(result('child-query'), /query_ref/u);
     assert.match(result('child-check'), /candidate_ref/u);
-    assert.equal(builders.length, 6);
+    for (const key of ['child-inventory', 'review-inventory']) {
+      const block = model.results.find(block => block.tool_use_id === 'semantic-' + key);
+      assert.equal(JSON.parse(block.content[0].text.split('\n').at(-1)).total, 0);
+    }
+    assert.equal(builders.length, 7);
     assert.ok(builders.every(body => body.tools.every(tool => !/withdraw|goal|review_semantic|maintain_semantic|ask_user/u.test(tool.name))));
     assert.match(result('review'), /CHECKED_BY_REVIEWER/u);
-    assert.equal(children.length, 4);
+    assert.equal(children.length, 5);
     assert.ok(children.every(body => body.tools.every(tool => !/submit|withdraw|goal|review_semantic/u.test(tool.name))));
     assert.ok(requests.every(body => body.tools.every(tool => !/bash|terminal|web_|office_|session|spawn|run_code/u.test(tool.name))));
     assert.equal(store.getAutoReviewPolicy().enabled, false);
@@ -126,6 +133,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     await input.press('Enter');
     await page.getByText('PUBLICATION_CHECKED', { exact: true }).waitFor();
     assert.match(result('verify'), /applied/u);
+    assert.match(result('published-inventory'), /sample_value/u);
     for (const request of requests) {
       assert.equal(/OPERATOR_ONLY|PRIVATE_EVIDENCE|PRIVATE_QUESTION|SECRET_GOLD/u.test(JSON.stringify(request)), false);
     }

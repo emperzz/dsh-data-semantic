@@ -11,7 +11,7 @@ import { managedDataset } from './evaluation-datasets.ts';
 import { workspace } from './evaluation-environment.ts';
 
 const readers = new Set([
-  'get_knowledge', 'search_knowledge', 'get_knowledge_schema', 'resolve_knowledge_fields', 'match_metric',
+  'get_knowledge', 'list_knowledge', 'search_knowledge', 'get_knowledge_schema', 'resolve_knowledge_fields', 'match_metric',
   'get_knowledge_change', 'list_knowledge_history', 'list_pending_changes',
   'list_sqlite_databases', 'get_sqlite_schema', 'query_sqlite',
   'read', 'read_image', 'glob', 'grep', 'skill',

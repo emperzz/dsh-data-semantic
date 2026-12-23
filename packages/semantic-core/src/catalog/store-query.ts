@@ -15,14 +15,15 @@ import {
 import { isLineageAttachment } from "../changes/lineage-attachment.ts";
 import { isMetricProposal } from "../changes/metric-proposal.ts";
 import { findHistoryDeletion, recordBelongsToDocument } from "../changes/rename-chain.ts";
-import type { ChangeDocumentRef, ChangeDocumentType, ChangeRecord } from "../changes/types.ts";
+import { CHANGE_DOCUMENT_TYPES, type ChangeDocumentRef, type ChangeDocumentType, type ChangeRecord } from "../changes/types.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { assetFileName } from "../fs/file-names.ts";
 import { matchDerivedMetric, metricStructure, unresolvedMetricDraft } from "../metrics/discovery.ts";
 import { collectMetricFieldReferences, type MetricDocument } from "../metrics/metric.ts";
 import { readKnowledgeContract, type ContractQuery } from "../validation/knowledge-contract.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
-import { createKnowledgeSearch, discoveryLimit, normalizeKnowledgeQuery, type FieldQuery, type KnowledgeMatch } from "./knowledge-discovery.ts";
+import { createKnowledgeSearch, discoveryLimit, inventoryRows, normalizeKnowledgeQuery, type FieldQuery, type KnowledgeMatch } from "./knowledge-discovery.ts";
+import { expandedRows, knowledgePage, type Expansion, type KnowledgePageQuery } from "./knowledge-page.ts";
 import { changePage, changeTargets, openChangePage, type OpenChangeQuery } from "./open-changes.ts";
 import { changeCandidate } from "./proposal-comparison.ts";
 import { verifyPublications, type SubmissionCheck } from "./publication-verification.ts";
@@ -51,6 +52,24 @@ function requireQuery(query: string) {
 
 function requireKnowledgeId(id: string) {
   if (!id.trim() || /[/\\]/u.test(id)) throw new RangeError("id must be a stable knowledge ID");
+}
+
+function requireIds(ids: readonly string[]) {
+  if (!ids.length || ids.length > discoveryLimit.ids || new Set(ids).size !== ids.length) {
+    throw new RangeError(`ids must contain 1 to ${discoveryLimit.ids} distinct IDs`);
+  }
+  ids.forEach(requireKnowledgeId);
+}
+
+function checkShared(diagnostics: CatalogDiagnostic[]) {
+  const shared = diagnostics.filter(item => item.kind === "catalog" ||
+    ("code" in item && item.code === "CATALOG_READ_DIRECTORY"));
+  if (shared.length) throw new KnowledgeStorageError(shared);
+}
+
+interface DiscoveryIndex {
+  byId: Map<string, CatalogEntry[]>;
+  diagnostics: CatalogDiagnostic[];
 }
 
 function isWorkbenchChange(record: ChangeRecord) {
@@ -195,6 +214,18 @@ export class KnowledgeQueryStore {
     return { ...result, ...this.#matchHints(result.matches) };
   }
 
+  listKnowledge(kind: ChangeDocumentType, { database, limit = 20, ...page }: KnowledgePageQuery & { database?: string }) {
+    boundedLimit(limit, discoveryLimit.search);
+    if (!CHANGE_DOCUMENT_TYPES.includes(kind)) throw new RangeError("Invalid knowledge kind");
+    if (database !== undefined && (kind !== "asset" || !database.trim())) {
+      throw new RangeError("database must be a non-blank logical database for kind=asset only");
+    }
+    const { entries, diagnostics } = this.#discoveryCatalog(kind);
+    const rows = inventoryRows(kind, entries.get(kind) ?? [], diagnostics, database);
+    return knowledgePage({ kind, database: database ?? null }, rows, this.#core.root, { ...page, limit },
+      targets => this.#applyingHints(targets));
+  }
+
   resolveKnowledgeFields(queries: readonly FieldQuery[]) {
     if (queries.length < 1 || queries.length > discoveryLimit.fields) {
       throw new RangeError(`queries must contain 1 to ${discoveryLimit.fields} items`);
@@ -221,30 +252,51 @@ export class KnowledgeQueryStore {
   }
 
   getPublishedKnowledgeBatch(kind: ChangeDocumentType, ids: readonly string[]) {
-    if (!ids.length || ids.length > discoveryLimit.ids || new Set(ids).size !== ids.length) {
-      throw new RangeError(`ids must contain 1 to ${discoveryLimit.ids} distinct IDs`);
-    }
-    ids.forEach(requireKnowledgeId);
+    requireIds(ids);
     const catalog = this.#discoveryCatalog(kind);
-    const shared = catalog.diagnostics.filter(item => item.kind === "catalog" ||
-      ("code" in item && item.code === "CATALOG_READ_DIRECTORY"));
-    if (shared.length) throw new KnowledgeStorageError(shared);
+    checkShared(catalog.diagnostics);
     let remaining: number = discoveryLimit.documentBytes;
     const items = ids.map(id => {
-      try {
-        const { entry: { document } } = this.#discoveryEntry(kind, id, catalog);
-        const bytes = Buffer.byteLength(JSON.stringify(document));
+      const result = this.#definition(kind, id, catalog);
+      if (result.status === "ok") {
+        const bytes = Buffer.byteLength(JSON.stringify(result.document));
         if (bytes > remaining) return { id, status: "too_large" as const };
         remaining -= bytes;
-        return { id, status: "ok" as const, document };
-      } catch (error) {
-        if (!(error instanceof KnowledgeStorageError)) throw error;
-        const [issue] = error.diagnostics;
-        if ("code" in issue && issue.code === "KNOWLEDGE_NOT_FOUND") return { id, status: "not_found" as const };
-        return { id, status: "error" as const, diagnostics: error.diagnostics };
       }
+      return { id, ...result };
     });
     return { kind, items, ...this.#applyingHints(ids.map(id => ({ type: kind, id }))) };
+  }
+
+  #definition(kind: ChangeDocumentType, id: string, catalog: DiscoveryIndex) {
+    try {
+      const { entry } = this.#discoveryEntry(kind, id, catalog);
+      return { status: "ok" as const, document: entry.document };
+    } catch (error) {
+      if (!(error instanceof KnowledgeStorageError)) throw error;
+      const [issue] = error.diagnostics;
+      if ("code" in issue && issue.code === "KNOWLEDGE_NOT_FOUND") return { status: "not_found" as const };
+      return { status: "error" as const, diagnostics: error.diagnostics };
+    }
+  }
+
+  expandKnowledge(kind: ChangeDocumentType, ids: readonly string[], expand: Expansion, { limit = 50, ...page }: KnowledgePageQuery) {
+    requireIds(ids);
+    boundedLimit(limit, discoveryLimit.search);
+    if ((kind !== "asset" && kind !== "metric") || (expand !== "dependencies" && !(kind === "asset" && expand === "bindings"))) {
+      throw new RangeError("Use expand=bindings for assets or expand=dependencies for assets or metrics");
+    }
+    const { indexes, diagnostics } = this.#scanDiscovery(kind);
+    checkShared(diagnostics);
+    const rows = expandedRows(kind, ids, expand, target => {
+      const index = indexes.get(target.kind)!;
+      const result = this.#definition(target.kind, target.id, index);
+      // An identity conflict cannot establish which object owns the references.
+      if (result.status === "error" && result.diagnostics.some(issue => issue.path === "/id")) return { result };
+      const matches = index.byId.get(target.id);
+      return { result, entry: matches?.length === 1 ? matches[0] : undefined };
+    });
+    return knowledgePage({ kind, ids, expand }, rows, this.#core.root, { ...page, limit }, targets => this.#applyingHints(targets));
   }
 
   #matchHints(matches: KnowledgeMatch[]) {
@@ -353,15 +405,24 @@ export class KnowledgeQueryStore {
     return { change, ...(candidate ? { candidate } : {}), diagnostics: [...unsettled, ...diagnostics] };
   }
 
-  #discoveryCatalog(kind: KnowledgeKind, baseline?: CatalogBaseline, bindings = false) {
+  #scanDiscovery(discovery: KnowledgeKind, baseline?: CatalogBaseline) {
     const entries = new Map<KnowledgeKind, readonly CatalogEntry[]>();
-    let byId = new Map<string, CatalogEntry[]>();
+    const indexes = new Map<KnowledgeKind, DiscoveryIndex>();
     const { diagnostics } = inspectCatalog(this.#core.root, this.#core.bundle, {
-      discovery: bindings ? "asset" : kind, baseline, onScan: (type, found, index) => {
+      discovery, baseline, onScan: (type, found, byId) => {
         entries.set(type, found);
-        if (type === kind) byId = index;
+        indexes.set(type, { byId, diagnostics: [] });
       },
     });
+    for (const item of diagnostics) {
+      if (item.kind !== "catalog") indexes.get(item.kind)?.diagnostics.push(item);
+    }
+    return { entries, indexes, diagnostics };
+  }
+
+  #discoveryCatalog(kind: KnowledgeKind, baseline?: CatalogBaseline, bindings = false) {
+    const { entries, indexes, diagnostics } = this.#scanDiscovery(bindings ? "asset" : kind, baseline);
+    const byId = indexes.get(kind)?.byId ?? new Map<string, CatalogEntry[]>();
     return { entries, byId, diagnostics: diagnostics.filter((item) => item.kind === "catalog" || item.kind === kind ||
       ("code" in item && item.code === "CATALOG_READ_DIRECTORY") ||
       (bindings && (item.kind === "asset" || item.kind === "field"))) };
@@ -376,7 +437,7 @@ export class KnowledgeQueryStore {
   }
 
   #discoveryEntry(kind: KnowledgeKind, id: string,
-    { byId, diagnostics }: { byId: Map<string, CatalogEntry[]>; diagnostics: CatalogDiagnostic[] } = this.#discoveryCatalog(kind)) {
+    { byId, diagnostics }: DiscoveryIndex = this.#discoveryCatalog(kind)) {
     const matches = byId.get(id) ?? [];
     const sources = new Set(matches.map(({ source }) => source));
     const issues = diagnostics.filter(({ source }) => {

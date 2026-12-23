@@ -40,6 +40,8 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     'find-open': ['list_pending_changes', { ...pending, status: 'open' }],
     'read-interrupted': ['get_knowledge', { kind: 'asset', id: candidate.id }],
     'read-batch': ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id] }],
+    inventory: ['list_knowledge', { kind: 'asset', database: 'analytics' }],
+    expand: ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id], expand: 'bindings' }],
     'find-settled': ['list_pending_changes', { ...pending, status: 'open' }],
     'read-history': ['list_knowledge_history', pending],
     'read-settled': ['get_knowledge', { kind: 'asset', id: candidate.id }],
@@ -150,6 +152,14 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   const batch = json(await send('read-batch', /待结算变更.*请勿重提.*get_knowledge_change.*所有者/u));
   assert.deepEqual(batch.applying_changes, actual.applying_changes);
   assert.deepEqual(batch.items.map(item => item.document), [candidate, asset]);
+  const inventory = json(await send('inventory', /待结算变更/u));
+  assert.deepEqual(inventory.applying_changes, actual.applying_changes);
+  assert.equal(inventory.total, 2);
+  assert.equal(inventory.unresolved, 1);
+  const expanded = json(await send('expand', /待结算变更/u));
+  assert.equal(expanded.unresolved, 1);
+  assert.deepEqual(expanded.applying_changes, actual.applying_changes);
+  assert.deepEqual(expanded.items.map(item => item.document), [candidate, asset, field]);
   assert.deepEqual(await readFile(auditPath), audit);
   assert.deepEqual(store.listWorkbenchChanges(), [detailReceipt.change]);
   // Only the fixture owner clears the interrupted child process's empty lock and resumes in the workbench.

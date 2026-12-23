@@ -1,6 +1,8 @@
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import type { ChangeDocumentType } from "../changes/types.ts";
 import type { CatalogEntry } from "./scan.ts";
+import { KnowledgeStorageError } from "./store-shared.ts";
+import type { CatalogDiagnostic } from "./types.ts";
 
 export const discoveryLimit = { search: 50, fields: 20, fieldCandidates: 10, ids: 20, documentBytes: 32 * 1024 } as const;
 
@@ -65,6 +67,36 @@ function aliases(document: JsonObject): string[] {
 function nameOf(kind: ChangeDocumentType, { id, document }: CatalogEntry) {
   if (kind === "asset") return asString(document.display_name) || asString(document.table_name) || id;
   return asString(document[kind === "domain" ? "title" : "name"]) || id;
+}
+
+export function inventoryRows(kind: ChangeDocumentType, entries: readonly CatalogEntry[], diagnostics: CatalogDiagnostic[], database?: string) {
+  // A broken reference still has an identifiable owner. A missing file,
+  // malformed document or ambiguous identity makes the inventory unreliable.
+  const issues = Map.groupBy(diagnostics, item => item.source);
+  if (issues.size) {
+    const readable = new Set(entries.filter(entry => entry.schemaValid).map(entry => entry.source));
+    if (diagnostics.some(item => item.path === "/id" || !readable.has(item.source))) {
+      throw new KnowledgeStorageError(diagnostics);
+    }
+  }
+  return entries.filter(({ document }) => database === undefined || document.database === database)
+    .sort((a, b) => compare(a.id, b.id)).map(entry => {
+      const { id, document } = entry;
+      const errors = issues.get(entry.source);
+      const name = nameOf(kind, entry);
+      const summary = asString(document.summary) || asString(document.description);
+      const item = {
+        kind, id, name: excerpt(name, 120), ...(name.length > 120 && { name_truncated: true }),
+        ...(summary && { summary: excerpt(summary, 120) }), ...(summary.length > 120 && { summary_truncated: true }),
+        ...(document.status ? { status: document.status } : {}),
+        ...(kind === "asset" && { type: document.kind, database: document.database ?? null,
+          column_count: (document.columns as unknown[]).length }),
+        ...(kind === "metric" && { type: document.type }),
+        ...(kind === "field" && document.semantic_type ? { semantic_type: document.semantic_type } : {}),
+        ...(errors && { diagnostics: errors }),
+      };
+      return { item, revision: document, unresolved: !!errors };
+    });
 }
 
 export function createKnowledgeSearch(kind: ChangeDocumentType, entries: readonly CatalogEntry[],

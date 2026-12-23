@@ -39,6 +39,24 @@ export function openChangePage(records: ChangeRecord[], query: OpenChangeQuery, 
   return changePage(rows, [status, kind, documentId], limit, cursor);
 }
 
+/** Bind an offset to a filtered view. A single page without a cursor needs no digest. */
+export function pageCursor<T>(rows: T[], scope: unknown, cursor: string | undefined, revision: (row: T) => unknown) {
+  const total = rows.length;
+  const offset = typeof cursor === "string" ? Number(cursor.split(".", 1)[0]) : 0;
+  let digest: ReturnType<typeof createHash> | undefined;
+  function token(index: number) {
+    if (!digest) {
+      digest = createHash("sha256").update(JSON.stringify(scope));
+      for (const row of rows) digest.update(JSON.stringify(revision(row)));
+    }
+    return index + "." + digest.copy().update(String(index)).digest("base64url");
+  }
+  if (cursor !== undefined && (!Number.isSafeInteger(offset) || offset <= 0 || offset >= total || cursor !== token(offset))) {
+    throw new RangeError("Invalid or stale cursor. Restart from the first page without cursor.");
+  }
+  return { offset, token };
+}
+
 export function changePage<T extends { record: ChangeRecord }>(
   rows: T[], scope: (string | undefined)[], limit: number, cursor?: string,
 ) {
@@ -46,17 +64,7 @@ export function changePage<T extends { record: ChangeRecord }>(
     (left.id < right.id ? -1 : Number(left.id > right.id)));
 
   const total = rows.length;
-  const offset = typeof cursor === "string" ? Number(cursor.split(".", 1)[0]) : 0;
-  // Bind the position to this filtered view, without retaining state between calls.
-  const digest = createHash("sha256").update(JSON.stringify(scope));
-  if (cursor !== undefined || total > limit) {
-    for (const { record } of rows) digest.update(JSON.stringify(record));
-  }
-  const token = (index: number) => index + "." + digest.copy().update(String(index)).digest("base64url");
-  if (cursor !== undefined && (!Number.isSafeInteger(offset) || offset <= 0 || offset >= total || cursor !== token(offset))) {
-    throw new RangeError("Invalid or stale cursor. Restart from the first page without cursor.");
-  }
-
+  const { offset, token } = pageCursor(rows, scope, cursor, row => row.record);
   const changes = rows.slice(offset, offset + limit).map(({ record, ...summary }) => {
     const { id, document, operation, status, created_at, rationale, workflow, dsh_session_id } = record;
     return { id, document, operation, status, created_at, ...summary,
