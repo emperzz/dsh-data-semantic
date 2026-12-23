@@ -19,7 +19,7 @@ const PROPOSAL_KEY_SETS: Record<ChangeDocumentType, ReadonlySet<string>> = {
   metric: new Set(PROPOSAL_KEYS.metric),
 };
 
-const TYPE_LABELS: Record<ChangeDocumentType, string> = {
+export const TYPE_LABELS: Record<ChangeDocumentType, string> = {
   asset: "资产",
   field: "字段",
   domain: "领域卡片",

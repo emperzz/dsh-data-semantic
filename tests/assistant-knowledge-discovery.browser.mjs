@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
+import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
-import { interruptAssetApproval } from './support/interrupt-asset-approval.mjs';
+import { interruptStoreWrite } from './support/interrupt-store-write.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
@@ -49,128 +49,119 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL,
     DEEPSEEK_API_KEY: 'semantic-browser-test-key' });
   const url = await host.ready;
-  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-  try {
-    const page = await browser.newPage({ colorScheme: 'light', locale: 'en-US', timezoneId: 'Asia/Shanghai',
-      viewport: { width: 1440, height: 900 } });
-    page.setDefaultTimeout(15_000);
-    await page.goto(url.href);
-    await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
-    await page.getByRole('button', { name: 'New session', exact: true }).last().click();
-    const readSession = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
-    await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
-    const session = await readSession();
-    const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
-    const finished = page.getByText('Synthetic model turn finished.', { exact: true });
-    const evidenceDir = process.env.SEMANTIC_DISCOVERY_EVIDENCE_DIR;
-    if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
-    let turn = 0;
-    async function send(key, proof, evidence) {
-      await composer.fill(key);
-      await composer.press('Enter');
-      await finished.nth(turn++).waitFor();
-      const block = model.results.find(({ tool_use_id }) => tool_use_id === `semantic-${key}`);
-      assert.ok(block, key);
-      assert.match(JSON.stringify(block.content), proof, key);
-      if (evidence) {
-        await page.getByText(/^Completed in /u).last().click();
-        await page.getByText('Called tools', { exact: true }).last().click();
-        const receipt = page.getByText(new RegExp(`^${calls[key][0]}(?: ·|$)`, 'u')).last();
-        await receipt.click();
-        const visible = page.getByText(proof).last();
-        await visible.waitFor();
-        if (evidenceDir) {
-          await visible.evaluate((element) => element.scrollIntoView({ block: 'start' }));
-          await page.screenshot({ path: join(evidenceDir, evidence), animations: 'disabled' });
-        }
+  const page = await openWorkbenchPage(t, url, { timeout: 15_000, timezoneId: 'Asia/Shanghai', colorScheme: 'light' });
+  await page.getByRole('button', { name: 'New session', exact: true }).last().click();
+  const readSession = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
+  const session = await readSession();
+  const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
+  const finished = page.getByText('Synthetic model turn finished.', { exact: true });
+  const evidenceDir = process.env.SEMANTIC_DISCOVERY_EVIDENCE_DIR;
+  if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
+  let turn = 0;
+  async function send(key, proof, evidence) {
+    await composer.fill(key);
+    await composer.press('Enter');
+    await finished.nth(turn++).waitFor();
+    const block = model.results.find(({ tool_use_id }) => tool_use_id === `semantic-${key}`);
+    assert.ok(block, key);
+    assert.match(JSON.stringify(block.content), proof, key);
+    if (evidence) {
+      await page.getByText(/^Completed in /u).last().click();
+      await page.getByText('Called tools', { exact: true }).last().click();
+      const receipt = page.getByText(new RegExp(`^${calls[key][0]}(?: ·|$)`, 'u')).last();
+      await receipt.click();
+      const visible = page.getByText(proof).last();
+      await visible.waitFor();
+      if (evidenceDir) {
+        await visible.evaluate((element) => element.scrollIntoView({ block: 'start' }));
+        await page.screenshot({ path: join(evidenceDir, evidence), animations: 'disabled' });
       }
-      return block;
     }
-
-    await send('search-published', /physical_order_key/u, 'dsh-search.png');
-    await send('search-empty', /未找到匹配的已发布知识/u, 'dsh-empty.png');
-    await send('read-published', /physical_order_key/u);
-    await send('read-missing', /KNOWLEDGE_NOT_FOUND/u);
-    await send('resolve-fields', /缺失 · 无匹配/u, 'dsh-batch-fields.png');
-    await send('read-contract', /source_system/u);
-    await send('preflight-error', /CATALOG_MISSING_FIELD/u, 'dsh-preflight-error.png');
-    await send('preflight-fixed', /预检通过/u, 'dsh-preflight-passed.png');
-    assert.deepEqual(store.listWorkbenchChanges(), []);
-    await send('submit-fixed', /待审/u);
-    const [change] = store.listWorkbenchChanges();
-    assert.equal(change.document.id, candidate.id);
-    assert.equal(change.dsh_session_id, session);
-    await send('list-pending', new RegExp(change.id, 'u'));
-    calls['read-change'] = ['get_knowledge_change'];
-    args['read-change'] = { id: change.id };
-    await send('read-change', /复用已登记订单编号/u);
-    assert.equal(store.listWorkbenchChanges().length, 1);
-    assert.ok(model.turns.every(({ declared }) => declared));
-    assert.deepEqual(model.errors, []);
-
-    await page.getByRole('button', { name: '收起会话', exact: true }).click();
-    await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '变更', exact: true }).click();
-    const changes = page.getByRole('region', { name: '变更', exact: true });
-    await changes.getByRole('button', { name: `审核 ${candidate.id}`, exact: true }).click();
-    const detail = changes.getByRole('region', { name: '提案详情', exact: true });
-    await detail.getByText('复用已登记订单编号', { exact: true }).waitFor();
-    if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'dsh-review.png'), animations: 'disabled' });
-    await page.setViewportSize({ width: 390, height: 850 });
-    await detail.getByRole('button', { name: '打开来源会话' }).press('Enter');
-    await composer.waitFor();
-    assert.equal(await readSession(), session);
-    if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'dsh-narrow-session.png'), animations: 'disabled' });
-
-    // The original session submitted the proposal. The new session only knows the asset ID.
-    await page.setViewportSize({ width: 1440, height: 900 });
-    interruptAssetApproval(catalogRoot, change.id, 'before-settlement', { by: 'first-owner' });
-    const auditPath = join(catalogRoot, 'changes', change.id + '.yaml');
-    const audit = await readFile(auditPath);
-    await changes.getByRole('button', { name: '刷新', exact: true }).click();
-    await detail.getByText('批准待结算', { exact: true }).waitFor();
-    await page.getByRole('button', { name: '新建 Semantic', exact: true }).last().click();
-    await page.waitForFunction((old) => {
-      const id = JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId;
-      return id && id !== old;
-    }, session);
-    await page.getByRole('button', { name: 'Semantic', exact: true }).last().waitFor();
-    const nextSession = await readSession();
-    turn = 0;
-    const json = ({ content }) => {
-      const text = typeof content === 'string' ? content : content.map(({ text }) => text).join('\n');
-      return JSON.parse(text.slice(text.indexOf('{')));
-    };
-    const open = json(await send('find-open', /待结算/u));
-    assert.equal(open.total, 1);
-    assert.equal(open.truncated, false);
-    const [found] = open.changes;
-    assert.equal(found.status, 'applying');
-    assert.equal(found.dsh_session_id, session);
-    assert.equal(found.id, change.id);
-    calls['read-original'] = ['get_knowledge_change'];
-    args['read-original'] = { id: found.id };
-    const detailReceipt = json(await send('read-original', /CHANGE_NOT_SETTLED/u));
-    const actual = json(await send('read-interrupted', new RegExp('待结算变更 ' + found.id, 'u'), 'dsh-applying.png'));
-    assert.equal(actual.applying_changes[0].id, found.id);
-    assert.deepEqual(actual.document, detailReceipt.change.apply.after);
-    const batch = json(await send('read-batch', /待结算变更.*请勿重提.*get_knowledge_change.*所有者/u));
-    assert.deepEqual(batch.applying_changes, actual.applying_changes);
-    assert.deepEqual(batch.items.map(item => item.document), [candidate, asset]);
-    assert.deepEqual(await readFile(auditPath), audit);
-    assert.deepEqual(store.listWorkbenchChanges(), [detailReceipt.change]);
-    // Only the fixture owner clears the interrupted child process's empty lock and resumes in the workbench.
-    await rmdir(join(catalogRoot, '.write-lock'));
-    await detail.getByRole('button', { name: '继续批准', exact: true }).click();
-    await detail.getByRole('button', { name: '确认批准', exact: true }).click();
-    await detail.getByText('已批准', { exact: true }).waitFor();
-    assert.deepEqual(store.getAssetCreation(found.id), { ...detailReceipt.change, status: 'applied' });
-    assert.equal(json(await send('find-settled', /共 0 条/u)).total, 0);
-    const history = json(await send('read-history', /复用已登记订单编号/u));
-    assert.deepEqual(history.changes.map(item => [item.id, item.status, item.dsh_session_id]), [[change.id, 'applied', session]]);
-    assert.deepEqual(json(await send('read-settled', /physical_order_key/u)), { kind: 'asset', id: candidate.id, document: candidate });
-    assert.equal(await readSession(), nextSession);
-    assert.deepEqual(model.errors, []);
-  } finally {
-    await browser.close();
+    return block;
   }
+
+  await send('search-published', /physical_order_key/u, 'dsh-search.png');
+  await send('search-empty', /未找到匹配的已发布知识/u, 'dsh-empty.png');
+  await send('read-published', /physical_order_key/u);
+  await send('read-missing', /KNOWLEDGE_NOT_FOUND/u);
+  await send('resolve-fields', /缺失 · 无匹配/u, 'dsh-batch-fields.png');
+  await send('read-contract', /source_system/u);
+  await send('preflight-error', /CATALOG_MISSING_FIELD/u, 'dsh-preflight-error.png');
+  await send('preflight-fixed', /预检通过/u, 'dsh-preflight-passed.png');
+  assert.deepEqual(store.listWorkbenchChanges(), []);
+  await send('submit-fixed', /待审/u);
+  const [change] = store.listWorkbenchChanges();
+  assert.equal(change.document.id, candidate.id);
+  assert.equal(change.dsh_session_id, session);
+  await send('list-pending', new RegExp(change.id, 'u'));
+  calls['read-change'] = ['get_knowledge_change'];
+  args['read-change'] = { id: change.id };
+  await send('read-change', /复用已登记订单编号/u);
+  assert.equal(store.listWorkbenchChanges().length, 1);
+  assert.ok(model.turns.every(({ declared }) => declared));
+  assert.deepEqual(model.errors, []);
+
+  await page.getByRole('button', { name: '收起会话', exact: true }).click();
+  await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '变更', exact: true }).click();
+  const changes = page.getByRole('region', { name: '变更', exact: true });
+  await changes.getByRole('button', { name: `审核 ${candidate.id}`, exact: true }).click();
+  const detail = changes.getByRole('region', { name: '提案详情', exact: true });
+  await detail.getByText('复用已登记订单编号', { exact: true }).waitFor();
+  if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'dsh-review.png'), animations: 'disabled' });
+  await page.setViewportSize({ width: 390, height: 850 });
+  await detail.getByRole('button', { name: '打开来源会话' }).press('Enter');
+  await composer.waitFor();
+  assert.equal(await readSession(), session);
+  if (evidenceDir) await page.screenshot({ path: join(evidenceDir, 'dsh-narrow-session.png'), animations: 'disabled' });
+
+  // The original session submitted the proposal. The new session only knows the asset ID.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  interruptStoreWrite(catalogRoot, 2, 'approveAssetCreation', change.id, { by: 'first-owner' });
+  const auditPath = join(catalogRoot, 'changes', change.id + '.yaml');
+  const audit = await readFile(auditPath);
+  await changes.getByRole('button', { name: '刷新', exact: true }).click();
+  await detail.getByText('批准待结算', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '新建 Semantic', exact: true }).last().click();
+  await page.waitForFunction((old) => {
+    const id = JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId;
+    return id && id !== old;
+  }, session);
+  await page.getByRole('button', { name: 'Semantic', exact: true }).last().waitFor();
+  const nextSession = await readSession();
+  turn = 0;
+  const json = ({ content }) => {
+    const text = typeof content === 'string' ? content : content.map(({ text }) => text).join('\n');
+    return JSON.parse(text.slice(text.indexOf('{')));
+  };
+  const open = json(await send('find-open', /待结算/u));
+  assert.equal(open.total, 1);
+  assert.equal(open.truncated, false);
+  const [found] = open.changes;
+  assert.equal(found.status, 'applying');
+  assert.equal(found.dsh_session_id, session);
+  assert.equal(found.id, change.id);
+  calls['read-original'] = ['get_knowledge_change'];
+  args['read-original'] = { id: found.id };
+  const detailReceipt = json(await send('read-original', /CHANGE_NOT_SETTLED/u));
+  const actual = json(await send('read-interrupted', new RegExp('待结算变更 ' + found.id, 'u'), 'dsh-applying.png'));
+  assert.equal(actual.applying_changes[0].id, found.id);
+  assert.deepEqual(actual.document, detailReceipt.change.apply.after);
+  const batch = json(await send('read-batch', /待结算变更.*请勿重提.*get_knowledge_change.*所有者/u));
+  assert.deepEqual(batch.applying_changes, actual.applying_changes);
+  assert.deepEqual(batch.items.map(item => item.document), [candidate, asset]);
+  assert.deepEqual(await readFile(auditPath), audit);
+  assert.deepEqual(store.listWorkbenchChanges(), [detailReceipt.change]);
+  // Only the fixture owner clears the interrupted child process's empty lock and resumes in the workbench.
+  await rmdir(join(catalogRoot, '.write-lock'));
+  await detail.getByRole('button', { name: '继续批准', exact: true }).click();
+  await detail.getByRole('button', { name: '确认批准', exact: true }).click();
+  await detail.getByText('已批准', { exact: true }).waitFor();
+  assert.deepEqual(store.getAssetCreation(found.id), { ...detailReceipt.change, status: 'applied' });
+  assert.equal(json(await send('find-settled', /共 0 条/u)).total, 0);
+  const history = json(await send('read-history', /复用已登记订单编号/u));
+  assert.deepEqual(history.changes.map(item => [item.id, item.status, item.dsh_session_id]), [[change.id, 'applied', session]]);
+  assert.deepEqual(json(await send('read-settled', /physical_order_key/u)), { kind: 'asset', id: candidate.id, document: candidate });
+  assert.equal(await readSession(), nextSession);
+  assert.deepEqual(model.errors, []);
 });

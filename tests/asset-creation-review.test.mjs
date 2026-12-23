@@ -11,7 +11,7 @@ import { KnowledgeStore, KnowledgeStorageError, validateCatalog } from "dsh-sema
 import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
 import { stringify } from "yaml";
 import { seedDocument } from "./support/seed-document.mjs";
-import { interruptAssetApproval } from "./support/interrupt-asset-approval.mjs";
+import { interruptStoreWrite } from "./support/interrupt-store-write.mjs";
 import { isAssetCreation } from "../packages/semantic-core/src/changes/asset-creation.ts";
 
 const field = {
@@ -58,8 +58,6 @@ function assetPath(root, candidate = asset()) {
 function recordPath(root, { id }) {
   return join(root, "changes", id + ".yaml");
 }
-
-const interruptApproval = (root, id, stage) => interruptAssetApproval(root, id, stage, review);
 
 test("refuses to recover an automatic creation without its authorizing policy", (t) => {
   const { root, store } = catalog(t);
@@ -245,11 +243,11 @@ test("approval rechecks available references and conflicting targets against the
   assert.equal(readFileSync(path, "utf8"), external);
 });
 
-for (const stage of ["before-asset", "before-settlement"]) {
+for (const [stage, stop] of [["before-asset", "link"], ["before-settlement", 2]]) {
   test(`continues an interrupted approval at ${stage} using the first review`, async (t) => {
     const { root, store } = catalog(t);
     const draft = store.submitAssetCreation({ ...proposal(), dshSessionId: "original" });
-    interruptApproval(root, draft.id, stage);
+    interruptStoreWrite(root, stop, "approveAssetCreation", draft.id, review);
     const reopened = new KnowledgeStore(root);
     const applying = reopened.getAssetCreation(draft.id);
     assert.equal(applying.status, "applying");
@@ -315,7 +313,7 @@ for (const stage of ["before-asset", "before-settlement"]) {
 test("retry refuses an existing asset that differs from the stored approval snapshot", (t) => {
   const { root, store } = catalog(t);
   const draft = store.submitAssetCreation(proposal());
-  interruptApproval(root, draft.id, "before-settlement");
+  interruptStoreWrite(root, 2, "approveAssetCreation", draft.id, review);
   rmdirSync(join(root, ".write-lock"));
   const path = assetPath(root);
   const external = stringify({ ...asset(), display_name: "Edited during downtime" });
@@ -330,7 +328,7 @@ test("retry refuses an existing asset that differs from the stored approval snap
 test("retry refuses identical contents from an unexpected asset path", (t) => {
   const { root, store } = catalog(t);
   const draft = store.submitAssetCreation(proposal());
-  interruptApproval(root, draft.id, "before-settlement");
+  interruptStoreWrite(root, 2, "approveAssetCreation", draft.id, review);
   rmdirSync(join(root, ".write-lock"));
   const moved = join(root, "assets", "moved.yaml");
   const bytes = readFileSync(assetPath(root));

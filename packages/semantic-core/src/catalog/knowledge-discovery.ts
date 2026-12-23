@@ -67,20 +67,10 @@ function nameOf(kind: ChangeDocumentType, { id, document }: CatalogEntry) {
   return asString(document[kind === "domain" ? "title" : "name"]) || id;
 }
 
-function indexBindings(bindings: Binding[], key: "fieldId" | "assetId") {
-  const index = new Map<string, Binding[]>();
-  for (const binding of bindings) {
-    const group = index.get(binding[key]);
-    if (group) group.push(binding);
-    else index.set(binding[key], [binding]);
-  }
-  return index;
-}
-
 export function createKnowledgeSearch(kind: ChangeDocumentType, entries: readonly CatalogEntry[],
   assets: readonly CatalogEntry[], fields: readonly CatalogEntry[]) {
   const fieldTerms = new Map(fields.map(({ id, document }) => [id, [id, asString(document.name), ...aliases(document)]]));
-  const bindingsById = indexBindings(lookupBindings(assets), kind === "field" ? "fieldId" : "assetId");
+  const bindingsById = Map.groupBy(lookupBindings(assets), binding => kind === "field" ? binding.fieldId : binding.assetId);
   const records = entries.map((entry) => {
     const { id, document } = entry;
     const name = nameOf(kind, entry);

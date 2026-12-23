@@ -3,7 +3,7 @@ import { copyFile, link, mkdir, readFile, readdir, realpath, symlink, writeFile 
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { zstdDecompressSync } from 'node:zlib';
-import { chromium } from 'playwright';
+import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
@@ -72,15 +72,10 @@ async function setup(t) {
     SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'fixture',
     HOME: home, USERPROFILE: home, DSH_AGENTS_HOME: join(home, '.agents'), TMP: home, TEMP: home, TMPDIR: home,
   });
-  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(20_000);
+  const page = await openWorkbenchPage(t, await host.ready, { timeout: 20_000 });
   const button = (name) => page.getByRole('button', { name, exact: true }).last();
   const current = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current')).sessionId);
   const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
-  await page.goto((await host.ready).href);
-  await button('Continue').click();
   await page.getByRole('dialog', { name: 'Preview Notice' }).waitFor({ state: 'hidden' });
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
   async function semantic() {

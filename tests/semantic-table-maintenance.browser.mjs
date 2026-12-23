@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
 import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
+import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
@@ -177,13 +177,8 @@ test('locked DSH follows one maintenance request through a published orders impo
     });
     const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL,
       DEEPSEEK_API_KEY: 'semantic-maintenance-browser-key' });
-    const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-    t.after(() => browser.close());
-    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
-    page.setDefaultTimeout(20_000);
+    const page = await openWorkbenchPage(t, await host.ready, { timeout: 20_000 });
     const button = (name) => page.getByRole('button', { name, exact: true }).last();
-    await page.goto((await host.ready).href);
-    await button('Continue').click();
     const session = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current')).sessionId);
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
     const initialSession = await session();

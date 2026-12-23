@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
+import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
@@ -22,19 +22,12 @@ test('manages skills in the workbench and loads current Markdown in the same DSH
     DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key',
   });
   const url = await host.ready;
-  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ locale: 'en-US', timezoneId: 'Asia/Shanghai', colorScheme: 'light',
-    viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(12_000);
+  const page = await openWorkbenchPage(t, url, { timeout: 12_000, timezoneId: 'Asia/Shanghai', colorScheme: 'light' });
   const evidence = process.env.SEMANTIC_SKILLS_EVIDENCE_DIR;
   if (evidence) await mkdir(evidence, { recursive: true });
   async function capture(name) {
     if (evidence) await page.screenshot({ path: join(evidence, 'dsh-' + name + '.png'), animations: 'disabled' });
   }
-
-  await page.goto(url.href);
-  await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByRole('button', { name: 'New session', exact: true }).last().click();
   const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
   const menu = page.getByRole('listbox', { name: 'Trigger suggestions' });

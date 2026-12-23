@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
+import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
@@ -49,13 +49,8 @@ test('Semantic reads the instance and only sent references through native DSH', 
     SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL,
     DEEPSEEK_API_KEY: 'semantic-browser-test-key' });
   const url = await host.ready;
-  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(18_000);
-  await page.goto(url.href);
+  const page = await openWorkbenchPage(t, url, { timeout: 18_000 });
   const button = (name) => page.getByRole('button', { name, exact: true }).last();
-  await button('Continue').click();
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
   await button('新建 Semantic').click();
   await button('Semantic').waitFor();
@@ -83,7 +78,7 @@ test('Semantic reads the instance and only sent references through native DSH', 
   assert.match(latest(), /SQLite 已配置.*自动审批=关闭.*资产=1，字段=2.*引用（请核实）=asset:sales.orders/u);
   assert.doesNotMatch(requests[0], /从来源到行粒度|逐列核对业务含义/u);
   // A second tab has its own session and an unsent draft, on the same DSH instance.
-  const other = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+  const other = await page.context().browser().newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
   await other.context().addCookies(await page.context().cookies());
   await other.goto(page.url());
   const notice = other.getByRole('dialog', { name: 'Preview Notice' });

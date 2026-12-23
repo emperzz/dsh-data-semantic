@@ -71,6 +71,15 @@ export const proposalReceiptProperties = {
   warnings: proposalWarnings,
 } as const;
 
+export const assetReceiptSchema = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    id: { type: 'string', required: true },
+    asset_id: { type: 'string', required: true },
+    ...proposalReceiptProperties,
+  },
+} as const;
+
 export function proposalReceipt(store: KnowledgeStore, sessionId: string, record: ChangeRecord,
   diagnostics: ProposalDiagnostic[], warnings?: ProposalWarning[]) {
   const automatic = record.status === 'applied' && record.review?.automatic;

@@ -6,7 +6,6 @@ import { checkChangeCatalog } from "../changes/catalog-validation.ts";
 import { asString } from "../document.ts";
 import { checkDomainDocument } from "../domain/checks.ts";
 import { checkFieldDocument } from "../fields/checks.ts";
-import { buildEntryIndex } from "../fs/entry-index.ts";
 import { isTolerantIdFileName } from "../fs/file-names.ts";
 import { checkMetricCatalog } from "../metrics/catalog-validation.ts";
 import type { KnowledgeKind } from "../validation/candidate.ts";
@@ -24,7 +23,7 @@ export function validateCatalog(catalogRoot: string, bundle?: SchemaBundle): Cat
 type DocumentScan = ReturnType<typeof scanDocuments>;
 
 function inspectFields(fields: DocumentScan) {
-  const fieldNames = buildEntryIndex(fields.entries, ({ document }) => asString(document.name));
+  const fieldNames = Map.groupBy(fields.entries, ({ document }) => asString(document.name));
   const fieldIds = new Set<string>();
   const diagnostics: CatalogDiagnostic[] = [];
   for (const entry of fields.entries) {

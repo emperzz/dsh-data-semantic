@@ -2,7 +2,7 @@ import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { importCandidate, importFields, importMetrics, withFieldEnumSchema } from './proposal-input.ts';
-import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { assetReceiptSchema, evidenceParameter, proposalReceipt, verificationLines, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
@@ -18,14 +18,7 @@ export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHo
       evidence: evidenceParameter,
     },
     output: {
-      schema: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          id: { type: 'string', required: true },
-          asset_id: { type: 'string', required: true },
-          ...proposalReceiptProperties,
-        },
-      },
+      schema: assetReceiptSchema,
       render: (_args, value) => [{
         type: 'text', text: [`Asset import ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),

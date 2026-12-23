@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
+import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { atomic, brand, branded, city, condition, derived, group, id, ratio, resultAsset, seedMetrics, urban } from './support/metric-discovery.mjs';
@@ -21,11 +21,7 @@ test('locked DSH matches metric drafts, rechecks binding, preserves conflicts an
   seedDocument(catalogRoot, 'asset', resultAsset);
   const model = await proposalModel(t, { 'match-scope': { draft: { parent_metric_ids: [atomic.id], where: branded.where } } }, 'match_metric');
   const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'metric-test-key' });
-  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ colorScheme: 'light', locale: 'en-US', timezoneId: 'Asia/Shanghai',
-    viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(12_000);
+  const page = await openWorkbenchPage(t, await host.ready, { timeout: 12_000, timezoneId: 'Asia/Shanghai', colorScheme: 'light' });
   const evidence = process.env.SEMANTIC_METRIC_EVIDENCE_DIR;
   if (evidence) await mkdir(evidence, { recursive: true });
   async function capture(label, focus) {
@@ -33,9 +29,6 @@ test('locked DSH matches metric drafts, rechecks binding, preserves conflicts an
     await focus?.evaluate((element) => element.scrollIntoView({ block: 'center' }));
     await page.screenshot({ path: join(evidence, `dsh-${label}.png`), animations: 'disabled' });
   }
-
-  await page.goto((await host.ready).href);
-  await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByRole('button', { name: 'New session', exact: true }).last().click();
   const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
   await composer.fill('match-scope');

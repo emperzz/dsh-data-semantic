@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, readFileSync, realpathSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { KnowledgeStorageError, KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { stringify } from "yaml";
 import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
+import { interruptStoreWrite } from "./support/interrupt-store-write.mjs";
 import { seedDocument } from "./support/seed-document.mjs";
 import { isMetricProposal } from "../packages/semantic-core/src/changes/metric-proposal.ts";
 
@@ -35,7 +34,6 @@ const metadata = {
 };
 const review = { by: "owner", note: "Checked the order definition" };
 const removeDescription = { name: next.name, description: null };
-const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const audit = {
   id: "01K00000000000000000000009",
   document: { type: "metric", id: atomic.id }, operation: "create",
@@ -184,38 +182,11 @@ test("a pending metric creation rejects an occupied target even when the content
   assert.equal(validateCatalog(root).ok, true);
 });
 
-function interruptApproval(root, id, stage) {
-  const script = `
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    import { KnowledgeStore } from "dsh-semantic-core";
-    const [root, id, stage, review] = process.argv.slice(1);
-    const link = fs.linkSync;
-    fs.linkSync = (source, target) => {
-      if (stage === "before-create-link") process.exit(42);
-      return link(source, target);
-    };
-    const rename = fs.renameSync;
-    let replacements = 0;
-    fs.renameSync = (source, target) => {
-      const stopAt = stage === "before-create-settlement" ? 2 : Number(stage);
-      if (++replacements === stopAt) process.exit(42);
-      return rename(source, target);
-    };
-    syncBuiltinESMExports();
-    new KnowledgeStore(root).approveMetricProposal(id, JSON.parse(review));
-  `;
-  const result = spawnSync(process.execPath,
-    ["--input-type=module", "-e", script, root, id, String(stage), JSON.stringify(review)],
-    { cwd: repoRoot, encoding: "utf8" });
-  assert.equal(result.status, 42, result.stderr);
-}
-
-for (const stage of ["before-create-link", "before-create-settlement"]) {
+for (const [stage, stop] of [["before-create-link", "link"], ["before-create-settlement", 2]]) {
   test(`resumes a metric creation interrupted at ${stage}`, async (t) => {
     const { root, store } = catalog(t);
     const pending = create(store);
-    interruptApproval(root, pending.id, stage);
+    interruptStoreWrite(root, stop, "approveMetricProposal", pending.id, review);
     rmdirSync(join(root, ".write-lock"));
     const applying = store.getMetricProposal(pending.id);
     assert.equal(applying.status, "applying");
@@ -259,7 +230,7 @@ for (const stage of [2, 3]) {
     const path = join(root, "metrics", atomic.id + ".yml");
     renameSync(join(root, "metrics", atomic.id + ".yaml"), path);
     const pending = update(store);
-    interruptApproval(root, pending.id, stage);
+    interruptStoreWrite(root, stage, "approveMetricProposal", pending.id, review);
     const applying = store.getMetricProposal(pending.id);
     assert.equal(applying.status, "applying");
     assert.deepEqual(applying.apply, { at: applying.review.at, before: atomic, after: next });
@@ -277,7 +248,7 @@ for (const stage of [2, 3]) {
 test("recovery refuses a divergent metric and keeps the original approval", (t) => {
   const { root, store } = catalog(t);
   const pending = update(store);
-  interruptApproval(root, pending.id, 2);
+  interruptStoreWrite(root, 2, "approveMetricProposal", pending.id, review);
   rmdirSync(join(root, ".write-lock"));
   const applying = store.getMetricProposal(pending.id);
   const manual = { ...atomic, name: "External edit" };

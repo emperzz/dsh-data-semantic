@@ -1,7 +1,7 @@
 import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { columnPatchParameter, evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
+import { assetReceiptSchema, columnPatchParameter, evidenceParameter, proposalReceipt, verificationLines, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetUpdateTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
@@ -21,14 +21,7 @@ export function assetUpdateTool(store: KnowledgeStore, queries?: QueryEvidenceHo
       replaces: { type: 'string', description: 'Explicit ID of a pending proposal from this session. Requires request_id.' },
     },
     output: {
-      schema: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          id: { type: 'string', required: true },
-          asset_id: { type: 'string', required: true },
-          ...proposalReceiptProperties,
-        },
-      },
+      schema: assetReceiptSchema,
       render: (_args, value) => [{
         type: 'text', text: [`资产更新提案 ${value.id} · ${value.asset_id} · ${proposalBatchLabels[value.status]}`,
           ...verificationLines(value.verification), ...(value.diagnostics ?? [])].join('\n'),

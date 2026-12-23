@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
 import { largeComparisonLimits, sqliteComparisonLimits, SQLiteSourceError, type SmallPrediction, type SQLiteRead, type SQLiteComparison, type SQLiteComparisonStage } from './types.ts';
 
@@ -51,7 +52,7 @@ function matchesProjection(predicted: Iterable<string>, expected: Set<string>, s
   const predictionColumns = Array.from({ length: submittedWidth }, (_, column) => project(prediction, [column]));
   const referenceColumns = Array.from({ length: referenceWidth }, (_, column) => {
     const values = project(reference, [column]);
-    return { column, candidates: predictionColumns.flatMap((candidate, index) => equalSets(candidate, values) ? [index] : []) };
+    return { column, candidates: predictionColumns.flatMap((candidate, index) => isDeepStrictEqual(candidate, values) ? [index] : []) };
   }).sort((left, right) => left.candidates.length - right.candidates.length);
   if (referenceColumns.some(({ candidates }) => !candidates.length)) return false;
   const referenceOrder = referenceColumns.map(({ column }) => column);
@@ -62,7 +63,7 @@ function matchesProjection(predicted: Iterable<string>, expected: Set<string>, s
     for (const candidate of referenceColumns[depth].candidates) {
       if (used.has(candidate)) continue;
       selected.push(candidate);
-      if (equalSets(project(prediction, selected), prefix)) {
+      if (isDeepStrictEqual(project(prediction, selected), prefix)) {
         if (depth + 1 === referenceWidth) return true;
         used.add(candidate);
         if (search(depth + 1)) return true;
@@ -73,12 +74,6 @@ function matchesProjection(predicted: Iterable<string>, expected: Set<string>, s
     return false;
   }
   return search(0);
-}
-
-function equalSets(left: Set<string>, right: Set<string>) {
-  if (left.size !== right.size) return false;
-  for (const key of left) if (!right.has(key)) return false;
-  return true;
 }
 
 export function compareQueries(db: DatabaseSync, encoding: string, prepare: (sql: string) => StatementSync,

@@ -80,10 +80,6 @@ export class KnowledgeQueryStore {
     return this.#core.read(kind).entries.map(({ document }) => document);
   }
 
-  listAssetsWithMetadata() {
-    return this.listDocumentsWithMetadata("asset");
-  }
-
   listDocumentsWithMetadata(kind: "asset" | KnowledgeObjectKind) {
     return this.#documentsWithMetadata(this.#core.read(kind).entries);
   }

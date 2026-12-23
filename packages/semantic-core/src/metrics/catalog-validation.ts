@@ -2,7 +2,7 @@ import type { CatalogError, MetricEffectiveDefinition } from "../api-types.ts";
 import type { CatalogEntry } from "../catalog/scan.ts";
 import type { CatalogRuleDiagnostic } from "../catalog/types.ts";
 import { asString } from "../document.ts";
-import { buildEntryIndex, findDuplicateEntry } from "../fs/entry-index.ts";
+import { findDuplicateEntry } from "../fs/entry-index.ts";
 import { isTolerantIdFileName } from "../fs/file-names.ts";
 import { assessMetricDependencies, buildMetricDependencyIndex } from "./dependency-graph.ts";
 import { metricConditionKeys } from "./condition-comparison.ts";
@@ -102,8 +102,8 @@ function assessCatalog(
 }
 
 export function checkMetricCatalog(entries: CatalogEntry[], fieldIds: ReadonlySet<string>) {
-  const byId = buildEntryIndex(entries, (entry) => entry.id);
-  const byName = buildEntryIndex(
+  const byId = Map.groupBy(entries, (entry) => entry.id);
+  const byName = Map.groupBy(
     entries.filter(({ document }) => asString(document.name).trim()),
     ({ document }) => normalizeMetricName(asString(document.name)),
   );

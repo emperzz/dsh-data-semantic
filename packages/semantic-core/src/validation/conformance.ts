@@ -56,7 +56,6 @@ export function runConformanceSuite(
   const invalidFiles = listFiles(examplesDir, "invalid");
   const expectations = readExampleExpectations(examplesDir);
   const issues: string[] = [];
-  const files: ConformanceFileResult[] = [];
 
   const invalidFileSet = new Set(invalidFiles);
   for (const file of invalidFiles) {
@@ -72,111 +71,34 @@ export function runConformanceSuite(
     }
   }
 
-  let validPassed = 0;
-  for (const file of validFiles) {
-    const path = join(examplesDir, "valid", file);
-    const result = validateYaml(bundle, kind, readFileSync(path, "utf8"), path);
+  function checkExample(file: string, example: ExampleKind): ConformanceFileResult {
+    const expectedKeyword = example === "invalid" ? expectations[file] : undefined;
+    if (example === "invalid" && !expectedKeyword) {
+      return { file, kind: example, ok: false, keywords: [], errors: [], failure: "missing-expectation" };
+    }
 
-    if (result.yamlError) {
-      files.push({
-        file,
-        kind: "valid",
-        ok: false,
-        keywords: [],
-        errors: [],
-        yamlError: result.yamlError,
-        failure: "yaml-error",
-      });
-      continue;
+    const path = join(examplesDir, example, file);
+    const { ok, diagnostics, yamlError } = validateYaml(bundle, kind, readFileSync(path, "utf8"), path);
+    const result = {
+      file, kind: example, keywords: uniqueKeywords(diagnostics), errors: diagnostics,
+      ...(expectedKeyword ? { expectedKeyword } : {}),
+    };
+    if (yamlError) return { ...result, ok: false, yamlError, failure: "yaml-error" };
+    if (expectedKeyword) {
+      if (ok) return { ...result, ok: false, failure: "expected-fail" };
+      if (!result.keywords.includes(expectedKeyword)) return { ...result, ok: false, failure: "keyword-mismatch" };
+    } else if (!ok) {
+      return { ...result, ok: false, failure: "expected-pass" };
     }
-    if (result.ok) {
-      validPassed += 1;
-      files.push({ file, kind: "valid", ok: true, keywords: [], errors: [] });
-      continue;
-    }
-    files.push({
-      file,
-      kind: "valid",
-      ok: false,
-      keywords: uniqueKeywords(result.diagnostics),
-      errors: result.diagnostics,
-      failure: "expected-pass",
-    });
+    return { ...result, ok: true };
   }
 
-  let invalidPassed = 0;
-  for (const file of invalidFiles) {
-    const expectedKeyword = expectations[file];
-    if (!expectedKeyword) {
-      files.push({
-        file,
-        kind: "invalid",
-        ok: false,
-        keywords: [],
-        errors: [],
-        failure: "missing-expectation",
-      });
-      continue;
-    }
-
-    const path = join(examplesDir, "invalid", file);
-    const result = validateYaml(bundle, kind, readFileSync(path, "utf8"), path);
-
-    if (result.yamlError) {
-      files.push({
-        file,
-        kind: "invalid",
-        ok: false,
-        expectedKeyword,
-        keywords: [],
-        errors: [],
-        yamlError: result.yamlError,
-        failure: "yaml-error",
-      });
-      continue;
-    }
-    if (result.ok) {
-      files.push({
-        file,
-        kind: "invalid",
-        ok: false,
-        expectedKeyword,
-        keywords: [],
-        errors: [],
-        failure: "expected-fail",
-      });
-      continue;
-    }
-
-    const keywords = uniqueKeywords(result.diagnostics);
-    if (!keywords.includes(expectedKeyword)) {
-      files.push({
-        file,
-        kind: "invalid",
-        ok: false,
-        expectedKeyword,
-        keywords,
-        errors: result.diagnostics,
-        failure: "keyword-mismatch",
-      });
-      continue;
-    }
-
-    invalidPassed += 1;
-    files.push({
-      file,
-      kind: "invalid",
-      ok: true,
-      expectedKeyword,
-      keywords,
-      errors: result.diagnostics,
-    });
-  }
-
+  const valid = validFiles.map(file => checkExample(file, "valid"));
+  const invalid = invalidFiles.map(file => checkExample(file, "invalid"));
   return {
-    valid: { total: validFiles.length, passed: validPassed },
-    invalid: { total: invalidFiles.length, passed: invalidPassed },
-    files,
+    valid: { total: valid.length, passed: valid.filter(result => result.ok).length },
+    invalid: { total: invalid.length, passed: invalid.filter(result => result.ok).length },
+    files: [...valid, ...invalid],
     issues,
   };
 }

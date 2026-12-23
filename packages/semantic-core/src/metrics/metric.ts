@@ -8,8 +8,6 @@ export const METRIC_TYPES = {
   composite: "复合指标",
 };
 
-export type MetricType = keyof typeof METRIC_TYPES;
-
 export const CALCULATION_TYPES = {
   row: "行级计算",
   aggregate: "聚合计算",

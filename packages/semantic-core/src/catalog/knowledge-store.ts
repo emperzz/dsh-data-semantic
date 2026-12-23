@@ -118,10 +118,6 @@ export class KnowledgeStore {
     return this.#queries.list(kind);
   }
 
-  listAssetsWithMetadata() {
-    return this.#queries.listAssetsWithMetadata();
-  }
-
   listDocumentsWithMetadata(kind: "asset" | KnowledgeObjectKind) {
     return this.#queries.listDocumentsWithMetadata(kind);
   }

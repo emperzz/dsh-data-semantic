@@ -4,9 +4,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
-import { chromium } from 'playwright';
 import { stringify } from 'yaml';
 import { assetFileName } from '../packages/semantic-core/src/fs/file-names.ts';
+import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
@@ -36,15 +36,8 @@ test('locked DSH selects and confirms downstreams, then reports and resumes an i
     const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'synthetic-lineage' });
     const evidence = process.env.SEMANTIC_LINEAGE_EVIDENCE_DIR;
     if (evidence) await mkdir(evidence, { recursive: true });
-    const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-    t.after(() => browser.close());
-    const page = await browser.newPage({ colorScheme: 'light', locale: 'en-US', timezoneId: 'Asia/Shanghai',
-      viewport: { width: 1440, height: 900 } });
-    page.setDefaultTimeout(12_000);
+    const page = await openWorkbenchPage(t, await host.ready, { timeout: 12_000, timezoneId: 'Asia/Shanghai', colorScheme: 'light' });
     const capture = (name) => evidence && page.screenshot({ path: join(evidence, `dsh-${name}.png`), animations: 'disabled' });
-
-    await page.goto((await host.ready).href);
-    await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
     await page.getByRole('button', { name: 'New session', exact: true }).last().click();
     const session = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);

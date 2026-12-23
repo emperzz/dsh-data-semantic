@@ -1,7 +1,7 @@
 
 import type { CatalogEntry } from "../catalog/scan.ts";
 import type { CatalogRuleDiagnostic } from "../catalog/types.ts";
-import { buildEntryIndex, findDuplicateEntry } from "../fs/entry-index.ts";
+import { findDuplicateEntry } from "../fs/entry-index.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import { checkChange } from "./checks.ts";
 import { documentSnapshotErrors, isValidDeletionRecord } from "./deletion.ts";
@@ -40,7 +40,7 @@ export function checkChangeCatalog(
   discovery = false,
 ): CatalogRuleDiagnostic[] {
   const diagnostics: CatalogRuleDiagnostic[] = [];
-  const byId = buildEntryIndex(entries, (entry) => entry.id);
+  const byId = Map.groupBy(entries, (entry) => entry.id);
   const validRecords = entries.filter((entry) => entry.schemaValid).map((entry) => ({
     entry, record: entry.document as unknown as ChangeRecord,
   }));

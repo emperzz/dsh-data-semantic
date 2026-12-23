@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { KnowledgeStorageError, KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { stringify } from "yaml";
+import { interruptStoreWrite } from "./support/interrupt-store-write.mjs";
 import { seedDocument } from "./support/seed-document.mjs";
 import { isAssetUpdateProposal, isAssetEdit } from "../packages/semantic-core/src/changes/asset-update.ts";
 
@@ -385,30 +386,6 @@ test("invalid candidates preserve the asset and incomplete audit snapshots are r
   assert.equal(validateCandidate("change", { ...changedEdit, apply: { ...changedEdit.apply, before: { id: asset.id } } }).ok, false);
 });
 
-function interrupt(root, action, id, stage, payload = action === "approve" ? reviewer : edit) {
-  const script = `
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    import { KnowledgeStore } from "dsh-semantic-core";
-    const [root, action, id, stage, payload] = process.argv.slice(1);
-    const rename = fs.renameSync;
-    let replacements = 0;
-    fs.renameSync = (source, target) => {
-      if (++replacements === Number(stage)) process.exit(42);
-      return rename(source, target);
-    };
-    syncBuiltinESMExports();
-    const store = new KnowledgeStore(root);
-    const input = JSON.parse(payload);
-    if (action === "approve") store.approveAssetUpdate(id, input);
-    else store.editAsset(input);
-  `;
-  const result = spawnSync(process.execPath,
-    ["--input-type=module", "-e", script, root, action, id, String(stage), JSON.stringify(payload)],
-    { cwd: repoRoot, encoding: "utf8" });
-  assert.equal(result.status, 42, result.stderr);
-}
-
 test("resumes the first edited approval and blocks withdrawal and replacement during settlement", (t) => {
   const { root, store, path } = catalog(t);
   const pending = submitColumn(store);
@@ -416,7 +393,7 @@ test("resumes the first edited approval and blocks withdrawal and replacement du
   const base = store.preflightAssetUpdate(pending.id).candidate;
   const candidate = { ...base, columns: [{ ...base.columns[0], notes: "Human checked" }] };
   const check = store.preflightAssetUpdate(pending.id, candidate, base);
-  interrupt(root, "approve", pending.id, 3, { ...reviewer, candidate, draftBase: base, basis: check.basis });
+  interruptStoreWrite(root, 3, "approveAssetUpdate", pending.id, { ...reviewer, candidate, draftBase: base, basis: check.basis });
   rmdirSync(join(root, ".write-lock"));
   const published = readFileSync(path);
   const applying = store.getAssetUpdate(pending.id);
@@ -483,7 +460,8 @@ for (const [action, stage, published] of [["approve", 2, false], ["approve", 3, 
     const { root, store, path } = catalog(t);
     const pending = action === "approve" ? submit(store) : undefined;
     const id = pending?.id ?? editId;
-    interrupt(root, action, id, stage);
+    if (action === "approve") interruptStoreWrite(root, stage, "approveAssetUpdate", id, reviewer);
+    else interruptStoreWrite(root, stage, "editAsset", edit);
     const applying = store.get("change", id);
     assert.equal(applying.status, "applying");
     const after = action === "approve" ? { ...asset, description: "Assistant description" } : humanAsset;
@@ -506,7 +484,7 @@ for (const [action, stage, published] of [["approve", 2, false], ["approve", 3, 
 test("a divergent asset blocks recovery and preserves the original intent", (t) => {
   const { root, store, path, changePath } = catalog(t);
   const pending = submit(store);
-  interrupt(root, "approve", pending.id, 2);
+  interruptStoreWrite(root, 2, "approveAssetUpdate", pending.id, reviewer);
   rmdirSync(join(root, ".write-lock"));
   const bytes = readFileSync(changePath(pending.id));
   writeFileSync(path, stringify(humanAsset));

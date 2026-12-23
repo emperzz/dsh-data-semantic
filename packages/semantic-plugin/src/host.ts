@@ -320,7 +320,7 @@ function assetDirectoryRequest(request: Request, store: KnowledgeStore): Respons
       if (!store.get('asset', id)) return json({ message: '找不到资产。' }, 404);
       return json(assetHistory(store, id));
     }
-    return json(store.listAssetsWithMetadata().map(({
+    return json(store.listDocumentsWithMetadata('asset').map(({
       document: { id, table_name, kind, database, display_name, description, status }, updatedAt,
     }) => ({ id, table_name, kind, database, display_name, description, status, updated_at: updatedAt }) as AssetSummary));
   } catch (error) {

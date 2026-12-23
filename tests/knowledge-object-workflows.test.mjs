@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
+import { interruptStoreWrite } from "./support/interrupt-store-write.mjs";
 import { seedDocument } from "./support/seed-document.mjs";
 import { isMetricProposal } from "../packages/semantic-core/src/changes/metric-proposal.ts";
 
@@ -26,28 +26,6 @@ function catalog(t) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new KnowledgeStore(root);
   return { root, store };
-}
-
-function interrupt(root, action, input, stage, kind = "domain") {
-  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    import { KnowledgeStore } from "dsh-semantic-core";
-    const [root, action, payload, stage, kind] = process.argv.slice(1);
-    const rename = fs.renameSync;
-    let replacements = 0;
-    fs.renameSync = (source, target) => {
-      if (++replacements === Number(stage)) process.exit(42);
-      return rename(source, target);
-    };
-    syncBuiltinESMExports();
-    const store = new KnowledgeStore(root);
-    const input = JSON.parse(payload);
-    if (action === "approve") store.reviewKnowledgeProposal(kind, input.id, input.reviewer, "approved");
-    else store.editKnowledgeObject(input);
-  `, root, action, JSON.stringify(input), String(stage), kind], { encoding: "utf8" });
-  assert.equal(child.status, 42, child.stderr);
-  rmSync(join(root, ".write-lock"), { recursive: true });
 }
 
 test("field proposals preserve evidence, enforce uniqueness and retain live asset binding after a human update", (t) => {
@@ -155,7 +133,8 @@ test("human create resumes once after publishing under the original actor and gu
   mkdirSync(join(root, ".write-lock"));
   assert.throws(() => store.editKnowledgeObject(edit), hasCode("CATALOG_BUSY"));
   rmSync(join(root, ".write-lock"), { recursive: true });
-  interrupt(root, "edit", edit, 1);
+  interruptStoreWrite(root, 1, "editKnowledgeObject", edit);
+  rmSync(join(root, ".write-lock"), { recursive: true });
   const writing = store.get("change", edit.id);
   assert.equal(writing.status, "applying");
   assert.deepEqual(store.get("domain", domain.id), domain);
@@ -241,7 +220,9 @@ for (const [kind, action, stage, published] of [
     const before = action === "approve" ? store.submitKnowledgeProposal({
       ...metadata, kind, operation: "update", documentId: document.id, proposal: changed,
     }) : edit;
-    interrupt(root, action, action === "approve" ? { id: before.id, reviewer } : edit, stage, kind);
+    if (action === "approve") interruptStoreWrite(root, stage, "reviewKnowledgeProposal", kind, before.id, reviewer, "approved");
+    else interruptStoreWrite(root, stage, "editKnowledgeObject", edit);
+    rmSync(join(root, ".write-lock"), { recursive: true });
     const intent = store.get("change", before.id);
     assert.equal(intent.status, "applying");
     assert.deepEqual(intent.apply.before, document);

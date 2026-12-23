@@ -11,7 +11,7 @@ import {
   matchesKnowledgeProposalSnapshots,
 } from "./knowledge-object.ts";
 import { isMetricProposal, matchesMetricApproval, metricProposalCandidate } from "./metric-proposal.ts";
-import { checkProposalKeys } from "./proposal-keys.ts";
+import { checkProposalKeys, TYPE_LABELS } from "./proposal-keys.ts";
 import { isCanonicalIdFileName } from "../fs/file-names.ts";
 import type { ChangeDocumentType, ChangeRecord } from "./types.ts";
 
@@ -30,13 +30,6 @@ interface ChangeCheckOptions {
   ) => ValidationError[];
   hasLaterDeletion?: (record: ChangeRecord) => boolean;
 }
-
-const TYPE_LABELS: Record<ChangeDocumentType, string> = {
-  asset: "资产",
-  field: "字段",
-  domain: "领域卡片",
-  metric: "指标",
-};
 
 export function changeRequiresExistingTarget(record: ChangeRecord): boolean {
   if (isKnowledgeProposal(record) && (record.status === "pending" || record.status === "rejected")) return false;

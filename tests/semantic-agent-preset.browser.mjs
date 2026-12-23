@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
+import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
@@ -63,12 +63,7 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL,
     DEEPSEEK_API_KEY: 'semantic-browser-test-key' });
   const url = await host.ready;
-  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(14_000);
-  await page.goto(url.href);
-  await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
+  const page = await openWorkbenchPage(t, url, { timeout: 14_000 });
   const session = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
   await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
   await page.getByRole('button', { name: '新建 Semantic', exact: true }).last().click();
@@ -146,12 +141,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL,
     DEEPSEEK_API_KEY: 'semantic-browser-test-key' });
   const url = await host.ready;
-  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(14_000);
-  await page.goto(url.href);
-  await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue', exact: true }).click();
+  const page = await openWorkbenchPage(t, url, { timeout: 14_000 });
   const button = (name) => page.getByRole('button', { name, exact: true }).last();
   const session = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
   const composer = page.locator('[data-composer-input][contenteditable="true"]').first();

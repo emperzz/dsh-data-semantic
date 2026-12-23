@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { isAssetUpdateProposal } from "../changes/asset-update.ts";
 import type { ChangeRecord } from "../changes/types.ts";
 import { asString, isPlainObject } from "../document.ts";
-import { buildEntryIndex } from "../fs/entry-index.ts";
 import { isCanonicalIdFileName } from "../fs/file-names.ts";
 import { projectYamlDirectory, readYamlDirectory, type YamlDirectoryScan, type YamlFile, type YamlWrite } from "../fs/yaml-directory.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
@@ -66,7 +65,7 @@ export function scanDocuments(
     if (id) entries.push({ id, document, fileName, source, schemaValid });
   }
 
-  const byId = buildEntryIndex(entries, (entry) => entry.id);
+  const byId = Map.groupBy(entries, (entry) => entry.id);
   if (kind === "change") {
     // Publishing the successor is the only write needed to switch open eligibility.
     for (const entry of entries) {

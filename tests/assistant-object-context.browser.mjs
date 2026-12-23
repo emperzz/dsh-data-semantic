@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
+import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
@@ -31,20 +31,13 @@ async function setup(t) {
   const model = await proposalModel(t, Object.fromEntries(Object.entries(objects).map(([kind, { id }]) =>
     [reference(kind), { kind, id }])), 'get_knowledge', (text, key) => text?.trimEnd().endsWith(key));
   const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key' });
-  const browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ colorScheme: 'light', locale: 'en-US', timezoneId: 'Asia/Shanghai',
-    viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(10_000);
+  const page = await openWorkbenchPage(t, await host.ready, { timeout: 10_000, timezoneId: 'Asia/Shanghai', colorScheme: 'light' });
   const evidence = process.env.SEMANTIC_OBJECT_CONTEXT_EVIDENCE_DIR;
   if (evidence) await mkdir(evidence, { recursive: true });
   const capture = async (name) => {
     if (evidence) await page.screenshot({ path: join(evidence, `dsh-${name}.png`), animations: 'disabled' });
   };
-  await page.goto((await host.ready).href);
-  const notice = page.getByRole('dialog', { name: 'Preview Notice' });
-  await notice.getByRole('button', { name: 'Continue', exact: true }).click();
-  await notice.waitFor({ state: 'hidden' });
+  await page.getByRole('dialog', { name: 'Preview Notice' }).waitFor({ state: 'hidden' });
   const nav = page.getByRole('navigation', { name: '语义工作台导航' });
   const collapse = page.getByRole('button', { name: '收起会话', exact: true });
   async function detail(kind) {
