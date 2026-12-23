@@ -1,4 +1,5 @@
-import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
+import { candidateParameter } from './proposal-input.ts';
+import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { assetReceiptSchema, evidenceParameter, proposalReceipt, verificationLines, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
@@ -10,7 +11,7 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
     description: 'Submit a complete new data asset for review in the Semantic Workbench. The asset is published only after approval.',
     parameters: {
       asset: {
-        type: 'object', required: true, additionalProperties: true,
+        type: 'object', additionalProperties: true,
         description: 'The complete asset document, including known optional metadata and all columns.',
         properties: {
           id: { type: 'string', required: true, description: 'Use database.table_name when database is present, otherwise table_name.' },
@@ -32,6 +33,7 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
           },
         },
       },
+      candidate_ref: candidateParameter,
       rationale: rationaleParameter,
       evidence: evidenceParameter,
     },
@@ -42,15 +44,16 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
           ...warningLines(value.warnings)].join('\n'),
       }],
     },
-    async execute({ asset, rationale, evidence, ...extra }, exec) {
+    async execute(request, exec) {
+      const { input, queryEvidence: resolve } = await singleSubmission(queries, exec, request);
+      const { asset, rationale, evidence, ...extra } = input;
+      if (!asset) throw new ToolArgsError(['Use an asset creation candidate_ref or asset']);
       const unexpected = Object.keys(extra);
       if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error('submit_asset_creation requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const resolve = await queryEvidence(queries, exec, [{ evidence }]);
-        exec.signal.throwIfAborted();
         const { record, diagnostics, warnings } = store.submitAssistantAssetCreation({ asset, rationale, evidence, dshSessionId }, resolve);
         return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), asset_id: record.document.id };
       } catch (error) {

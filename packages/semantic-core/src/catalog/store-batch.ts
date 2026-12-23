@@ -18,7 +18,7 @@ import type { KnowledgeObjectStore } from "./store-knowledge-object.ts";
 import type { MetricProposalStore } from "./store-metric-proposal.ts";
 import {
   asChange, assistant, invalidMetadata, proposalDiagnostics, requireDirectory, requireText, storageError,
-  KnowledgeStorageError, type ProposalContext,
+  KnowledgeStorageError, type CandidateResolver, type ProposalContext,
 } from "./store-shared.ts";
 
 const batchIdPattern = /^[a-f0-9]{64}$/u;
@@ -38,7 +38,7 @@ function storedJson<T>(path: string): T | undefined {
 function retryableProposal(diagnostics: ProposalDiagnostic[]) {
   return diagnostics.some(({ code }) => code?.startsWith("STORAGE_") || code?.endsWith("_PENDING") ||
     code?.endsWith("_TARGET_MISSING") || code?.endsWith("_TARGET_EXISTS") || code?.endsWith("_BASE_CONFLICT") ||
-    ["QUERY_SESSION_UNAVAILABLE", "QUERY_SOURCE_UNAVAILABLE", "QUERY_TOOL_UNAVAILABLE",
+    ["CANDIDATE_SESSION_UNAVAILABLE", "QUERY_SESSION_UNAVAILABLE", "QUERY_SOURCE_UNAVAILABLE", "QUERY_TOOL_UNAVAILABLE",
       "DUPLICATE_KNOWLEDGE", "CATALOG_BUSY", "CATALOG_MISSING_REFERENCE", "CATALOG_MISSING_FIELD", "CATALOG_MISSING_METRIC", "CHANGE_NOT_SETTLED",
       "CATALOG_LINEAGE_CYCLE", "DOMAIN_UNKNOWN_RELATED_CARD", "FIELD_DUPLICATE_NAME", "KNOWLEDGE_TARGET_CONFLICT", "METRIC_UNKNOWN_FIELD",
       "METRIC_UNKNOWN_METRIC", "METRIC_DEPENDENCY_INVALID", "METRIC_DEPENDENCY_CYCLE", "METRIC_DUPLICATE_NAME",
@@ -118,7 +118,8 @@ export class ProposalBatchStore {
     });
   }
 
-  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], queryEvidence?: ProposalContext["queryEvidence"]): ProposalBatchResult {
+  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], queryEvidence?: ProposalContext["queryEvidence"],
+    resolveCandidate?: CandidateResolver): ProposalBatchResult {
     const directory = join(this.#core.root, ".proposal-batches");
     const invalid = (path: string, message: string) => invalidMetadata(directory, path, message, "BATCH_METADATA");
     requireText(sessionId, directory, "/session", "BATCH_METADATA");
@@ -138,14 +139,14 @@ export class ProposalBatchStore {
             input.some((entry) => !isDeepStrictEqual(original.get(entry.key), entry.input))) {
           throw storageError("change", directory, "BATCH_REQUEST_CONFLICT", "此批次键已绑定其他条目内容。");
         }
-        return this.#processBatch(existing, undefined, undefined, queryEvidence);
+        return this.#processBatch(existing, undefined, undefined, queryEvidence, resolveCandidate);
       }
       const first = this.#core.proposalContext();
       const now = this.#core.nextChangeTime(first.changes.entries);
       const batch: StoredProposalBatch = { id, sessionId, requestId, createdAt: new Date(now).toISOString(),
         entries: input.map((entry) => ({ ...entry, changeId: generateUlid(now) })) };
       this.#writeBatch(batch, "create");
-      return this.#processBatch(batch, undefined, first, queryEvidence);
+      return this.#processBatch(batch, undefined, first, queryEvidence, resolveCandidate);
     });
   }
 
@@ -271,7 +272,8 @@ export class ProposalBatchStore {
   }
 
   #processBatch(batch: StoredProposalBatch, key?: string, first?: ProposalContext,
-    queryEvidence?: ProposalContext["queryEvidence"]): ProposalBatchResult {
+    queryEvidence?: ProposalContext["queryEvidence"],
+    resolveCandidate?: CandidateResolver): ProposalBatchResult {
     for (const entry of batch.entries) {
       if ((key !== undefined && key !== entry.key) || entry.accepted || entry.failure?.retryable === false) continue;
       const context = first ?? this.#core.proposalContext();
@@ -289,7 +291,14 @@ export class ProposalBatchStore {
         else delete entry.warnings;
       };
       try {
-        const record = this.#submitBatchEntry(batch.sessionId, entry.input, {
+        // Do not expand references on the web or before reconciling a lost receipt.
+        let input = entry.input;
+        if (Object.hasOwn(input, "candidate_ref")) {
+          if (!resolveCandidate) throw invalidMetadata(this.#core.directory("change"), "/candidate_ref",
+            "请回到原会话核实预检引用后重试。", "CANDIDATE_SESSION_UNAVAILABLE");
+          input = resolveCandidate(input);
+        }
+        const record = this.#submitBatchEntry(batch.sessionId, input, {
           ...context, queryEvidence, reservedId: entry.changeId,
           beforePublish: () => {
             // If the final receipt is interrupted, replay must not recompute warnings against the new catalog.

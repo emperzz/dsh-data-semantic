@@ -1369,6 +1369,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   await assert.rejects(run({ agentPreset: 'standard' }), /参数/u);
   await assert.rejects(run({ files: ['../private.txt'] }), /文件/u);
   await assert.rejects(run({ scope: '引用 q_' + 'a'.repeat(24) }), /查询引用/u);
+  await assert.rejects(run({ scope: '引用 c_' + 'a'.repeat(24) }), /候选引用/u);
   await assert.rejects(run(), /未启用/u);
   enabled = true;
   const running = run();
@@ -1396,6 +1397,46 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   }
   for (const name of ['create_goal', 'ask_user_question', 'maintain_semantic_batch', 'review_semantic_build',
     'withdraw_asset_update', 'spawn', 'bash', 'approve', 'list_sqlite_databases']) assert.ok(denied(name));
+  // Run the actual plugin and scoped guards, narrowing the live handoff
+  // between successful validation and submission.
+  const scopeGrant = semanticInstance.batches.get(childId).scope;
+  const events = [];
+  root.provide('sessionQuery', { observeSession: async () => ({
+    header: child.session.header, events, cursor: events.length - 1, inheritedEventCount: 0, [Symbol.dispose]() {},
+  }) });
+  const invoke = async (name, args) => {
+    const tool = tools.executable(name, child);
+    const seq = events.length;
+    const data = { name, arguments: JSON.stringify(args), callId: 'scope-' + seq, step: seq, turn: 1 };
+    events.push({ seq, type: 'tool/call', data });
+    const exec = { agent: child, name, callId: data.callId, arguments: args, signal: controller.signal };
+    assert.equal(tools.checkGuards(exec), undefined);
+    const value = await tool.execute(args, exec);
+    const message = { role: 'tool', source: { kind: 'tool', callId: data.callId }, toolCallId: data.callId,
+      isError: false, content: tool.output.render(args, value) };
+    events.push({ seq: events.length, type: 'tool/result', sourceEventSeqs: [seq], data: { step: seq, turn: 1, message } });
+    return value;
+  };
+  const field = { name: 'item_code', semantic_type: 'identifier' };
+  const pack = { asset: { ...order, kind: 'table', source_system: 'sqlite',
+    columns: [{ name: field.name, data_type: 'TEXT', field_id: '@item' }] }, fields: [{ ...field, id: '@item' }], metrics: [] };
+  const { candidate_ref } = await invoke('validate_knowledge_candidate', pack);
+  assert.match(candidate_ref, /^c_/u);
+  assert.ok(denied('structured_output', { coverage: candidate_ref, dependencies: '', unresolved: '', reused: '' }));
+  scopeGrant.create = ['field', 'domain'];
+  const { items } = await invoke('validate_knowledge_candidate', { entries: [
+    { key: 'field', kind: 'field', operation: 'create', field },
+    { key: 'domain', kind: 'domain', operation: 'create', domain: { title: '订单', summary: '订单口径', status: 'active', body: '按行计' } },
+  ] });
+  scopeGrant.create = ['field'];
+  scopeGrant.asset_ids = ['sales.other'];
+  await assert.rejects(invoke('submit_asset_import', { candidate_ref, rationale: '订单' }), /CANDIDATE_SCOPE/u);
+  const result = await invoke('submit_proposal_batch', { batch_key: 'changed', entries: items.map(({ key, candidate_ref }) =>
+    ({ key, candidate_ref, rationale: '核对权限' })) });
+  assert.equal(result.items[0].status, 'pending');
+  assert.equal(result.items[1].diagnostics[0].code, 'CANDIDATE_SCOPE');
+  assert.ok(denied('submit_asset_update', { candidate_ref, asset_id: order.id, replaces: 'old' }));
+  assert.equal(new KnowledgeStore(join(home, 'knowledge')).list('change').length, 1);
   child.session.header.parentSession = 'other';
   assert.ok(denied('submit_field_proposal', update));
   child.session.header.parentSession = 'main';

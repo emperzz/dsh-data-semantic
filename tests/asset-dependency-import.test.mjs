@@ -122,7 +122,8 @@ test("joint preflight resolves typed local IDs without rewriting literal values 
   const check = await validate({ ...input, include_candidate: true });
   assert.ok(check.ok, JSON.stringify(check.diagnostics));
   const { candidate } = check;
-  assert.equal(check.local_ids, undefined);
+  assert.equal(check.local_ids["@order"], candidate.fields[0].id);
+  assert.equal(check.local_ids["@paid"], candidate.metrics[2].id);
   const [order, shop] = candidate.fields;
   const [rate, window, paid, count] = candidate.metrics;
   assert.deepEqual(candidate.asset.columns.map(c => c.field_id ?? c.metric_id), [order.id, existing.id, shop.id, rate.id, window.id]);

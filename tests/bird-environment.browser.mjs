@@ -39,9 +39,11 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
           case 1: return call('child-doc', 'read', { file_path: 'manual.md' });
           case 2: return call('child-query', 'query_sqlite', { database_id, sql: 'SELECT value FROM sample' });
           case 3: return call('child-private', 'read', { file_path: secret });
-          case 4: return call('propose', 'submit_field_proposal', { operation: 'create',
-            field: { name: 'sample_value', semantic_type: 'identifier' }, rationale: 'APPROVED_RULE',
-            evidence: [{ source: 'user', detail: '本次委托核实字段标识' }] });
+          case 4: return call('child-check', 'validate_knowledge_candidate', { entries: [
+            { key: 'sample', kind: 'field', operation: 'create', field: { name: 'sample_value', semantic_type: 'identifier' } }] });
+          case 5: return call('propose', 'submit_proposal_batch', { batch_key: 'sample', entries: [
+            { key: 'sample', candidate_ref: JSON.parse(last.content[0].text.split('\n').at(-1)).items[0].candidate_ref,
+              rationale: 'APPROVED_RULE', evidence: [{ source: 'user', detail: '本次委托核实字段标识' }] }] });
           default: return call('child-note', 'structured_output', {
             coverage: 'sample', reused: '', dependencies: '', unresolved: '待审' });
         }
@@ -98,7 +100,8 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     assert.doesNotMatch(result('dbs'), /db1.sqlite/u);
     assert.match(result('query'), /query_ref/u);
     assert.match(result('child-query'), /query_ref/u);
-    assert.equal(builders.length, 5);
+    assert.match(result('child-check'), /candidate_ref/u);
+    assert.equal(builders.length, 6);
     assert.ok(builders.every(body => body.tools.every(tool => !/withdraw|goal|review_semantic|maintain_semantic|ask_user/u.test(tool.name))));
     assert.match(result('review'), /CHECKED_BY_REVIEWER/u);
     assert.equal(children.length, 4);

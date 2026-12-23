@@ -17,12 +17,13 @@ description: 处理开放变更、预检、提交、部分失败与按变更 ID 
 1. get_knowledge_schema 只传 kind 看概要，按需传 path 查约束、view=example 看示例，确需完整契约才用 view=full。validate_knowledge_candidate 只读。
    - 单项给 kind（asset、field、metric、domain）和 operation。create 用同名键装完整文档，update 给 *_id 和只含改动维度的 proposal。仅改已有资产列属性用 asset_id 和 column_patch，省略 proposal，见 semantic-asset-maintenance。
    - 独立批次顶层只放 entries（1–50 项）和可选的 include_candidate。每项是唯一 key 加完整单项参数，如 `{"key":"a","kind":"field","operation":"create","field":{"name":"event_id","semantic_type":"identifier"}}`。只引用已发布定义，同批新定义不能互引。
-   - 新字段、领域卡和指标可省略 id。设 include_candidate=true 取回含 id 的 candidate，批次按 key 对应。联合建档或需核对规范化结果也取完整候选。常规更新以变更维度或 column_patch 核对，省略 include_candidate，提交沿用通过的补丁，勿回传整份对象。预检不预留 ID。按路径纠正再检，不重复同错。
+   - 新字段、领域卡和指标可省略 id。成功预检返回 document.id 和本会话 candidate_ref，按 key 核对独立项。默认省略全文，需看规范化结果时才设 include_candidate=true。预检不预留 ID。按路径纠正再检，不重复同错。
 2. 正式提交才加非空 rationale 说明改动及影响，附可用 evidence。按对象和结论分条给 source 和 detail。非查询证据用 locator 标明出处。结构声明用 ddl，原文用 documentation（文件、版本与位置），用户直接说明或澄清用 user，推断用 agent_inference，不能替代核心证据。
    - query_log 按本会话每次成功的 query_sqlite 分条，用 `{"source":"query_log","query_ref":"回执中的原值","detail":"支持的结论与适用范围、局限"}`。不要填 locator，程序按实际查询生成定位，对简单 COUNT 自动附上计数。无需抄 SQL 或这些数字。rationale 写改动和影响，不重复粘贴候选、原文或查询回执。总行数不能代替各列非空数，推算注明算法。工具截断仅支持可见行，truncated=false 也可能有 SQL LIMIT。
    - 引用无效、会话不可查、权限或快照变化时保留未知。在获准范围内按需重新查证，沿用原请求重试先查受理状态。不要拼接回执、改作手写、把新结果当历史事实，或为不依赖查询的证据额外执行 SQL。
-   - 单项创建时将返回的 candidate 原样放回同名键，沿用其中的 id。提交前对照成功候选与依据，核准目标、绑定、去重键、筛选值和原值。纠错保留证据，实质修改后重新预检。新资产含新字段时按 semantic-asset-maintenance 用 asset、fields、metrics 整包预检和提交，不拆包。其他单项用 submit_field_proposal、submit_metric_proposal、submit_domain_proposal。
-   - 多项独立提交用 submit_proposal_batch，给 batch_key，每项含 key、预检主体及理由和证据。按 key 核对部分成功，同会话仅对可重试故障沿用原批键和全部原始条目重试。修改输入须用新批键，仅提交仍需处理的项。
+   - 核准目标、绑定、去重键、筛选值和原值后，用本执行会话的 candidate_ref 代替文档和补丁。submit_field_proposal、submit_metric_proposal、submit_domain_proposal 另带 operation，更新还带对应 *_id。submit_asset_creation、submit_asset_import 不传 operation，submit_asset_update 要带 asset_id。例 `{"operation":"create","candidate_ref":"预检原值","rationale":"按订单字典登记","evidence":[{"source":"documentation","locator":"订单字典 §2"}]}`。联合包不拆分。不得混入正文或用候选引用代替 query_ref。
+   - 引用不明、重试或丢失回执先查开放变更、历史与原决定。未受理且仍需改动，核实依据并在本会话重新预检。实质修改必须重新预检，不借用父子或其他会话的引用。
+   - 多项独立提交用 submit_proposal_batch，给 batch_key，每项只给预检原 key、该项 candidate_ref、rationale 和可用 evidence，不能换键或借用单项引用。按 key 核对部分成功，同会话仅对可重试故障沿用原批键和全部原始条目重试。修改输入须用新批键，仅提交仍需处理的项。
 3. 核对提交。按单项 id 或批次各成功项 changeId 对照 verification.id。自动应用且 verified=true 表示程序已按本会话、目标、决定和批准快照核实落盘，approved 给出可用的主体和成员 ID。复用已核实候选，无需重复查变更或重读全部对象。预检检查契约，发布验证检查落盘一致，业务结论与实际用法另按依据核实。
 4. 续轮、超时、未决、缺少核实或出现异常时，用 get_knowledge_change 传 view=verify 和 ids（1–50 个不同变更 ID），按顺序核对 id、目标、dsh_session_id、理由和 evidence。pending 待审，applying 待结算，均未发布。applied 按 review.automatic 区分自动与人工。拒绝、撤回、替代和诊断照实报告。
 5. too_large、detail_required、编辑批准、恢复或需要理解完整内容时，用 id 查单条详情，按需用 get_knowledge 读对象，核对 apply.after、fields_after、metrics_after。different 保留原审批状态，按 later 核实后续变更，无依据时说明原因未知。verified=false 不直接引用。

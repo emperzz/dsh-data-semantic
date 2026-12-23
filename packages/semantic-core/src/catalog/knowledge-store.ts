@@ -46,14 +46,14 @@ import { AssetCreationStore } from "./store-asset-creation.ts";
 import { MetricProposalStore } from "./store-metric-proposal.ts";
 import { KnowledgeObjectStore } from "./store-knowledge-object.ts";
 import { AssetImportStore } from "./store-asset-import.ts";
-import { AssetUpdateStore } from "./store-asset-update.ts";
+import { AssetUpdateStore, type AssetUpdateReference } from "./store-asset-update.ts";
 import { ProposalBatchStore } from "./store-batch.ts";
 import { LineageAttachmentStore } from "./store-lineage.ts";
 import { MaintenanceStore } from "./store-maintenance.ts";
 import { KnowledgeQueryStore } from "./store-query.ts";
 import type { SubmissionCheck } from "./publication-verification.ts";
 import {
-  asChange, knowledgeKinds, proposalDiagnostics, requireDirectory, storageError, KnowledgeStorageError, type ProposalContext,
+  asChange, knowledgeKinds, proposalDiagnostics, requireDirectory, storageError, KnowledgeStorageError, type CandidateResolver, type ProposalContext,
 } from "./store-shared.ts";
 
 export { KnowledgeStorageError };
@@ -242,8 +242,9 @@ export class KnowledgeStore {
     return this.#batches.saveAutoReviewPolicy(scope, version, actor);
   }
 
-  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], queryEvidence?: ProposalContext["queryEvidence"]): ProposalBatchResult {
-    return this.#batches.submitProposalBatch(sessionId, requestId, entries, queryEvidence);
+  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], queryEvidence?: ProposalContext["queryEvidence"],
+    resolveCandidate?: CandidateResolver): ProposalBatchResult {
+    return this.#batches.submitProposalBatch(sessionId, requestId, entries, queryEvidence, resolveCandidate);
   }
 
   validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false) {
@@ -274,8 +275,9 @@ export class KnowledgeStore {
     return this.#updates.submitAssetUpdate(input, owner);
   }
 
-  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">, queryEvidence?: ProposalContext["queryEvidence"]) {
-    return this.#updates.submitAssistantAssetUpdate(input, queryEvidence);
+  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">, queryEvidence?: ProposalContext["queryEvidence"],
+    reference?: AssetUpdateReference) {
+    return this.#updates.submitAssistantAssetUpdate(input, queryEvidence, reference);
   }
 
   preflightAssetUpdate(id: string, candidate?: unknown, draftBase?: unknown): AssetUpdatePreflight {

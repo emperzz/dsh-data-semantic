@@ -1,19 +1,20 @@
-import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
+import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { importCandidate, importFields, importMetrics, withFieldEnumSchema } from './proposal-input.ts';
+import { candidateParameter, importCandidate, importFields, importMetrics, withProposalSchema } from './proposal-input.ts';
 import { assetReceiptSchema, evidenceParameter, proposalReceipt, verificationLines, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
-  return withFieldEnumSchema(defineTool({
+  return withProposalSchema(defineTool({
     name: 'submit_asset_import',
-    description: 'Submit one new asset with its new fields and optional new metrics. Reuse asset, fields and metrics from the successful joint preflight candidate with real IDs, never @labels. Add rationale and available evidence. References are rechecked. For all existing bindings use submit_asset_creation.',
+    description: 'Submit one new asset with its new fields and optional new metrics. Use a joint candidate_ref alone or supply asset, fields and metrics with real IDs, never @labels. Add rationale and available evidence. References are rechecked. For all existing bindings use submit_asset_creation.',
     parameters: {
-      asset: { type: 'object', required: true, additionalProperties: true,
+      asset: { type: 'object', additionalProperties: true,
         description: 'Complete asset definition with columns bound through field_id or metric_id.' },
-      fields: { ...importFields, required: true },
-      metrics: { ...importMetrics, required: true },
+      fields: importFields,
+      metrics: importMetrics,
+      candidate_ref: candidateParameter,
       rationale: rationaleParameter,
       evidence: evidenceParameter,
     },
@@ -24,15 +25,16 @@ export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHo
           ...warningLines(value.warnings)].join('\n'),
       }],
     },
-    async execute({ asset, fields, metrics, rationale, evidence, ...extra }, exec) {
+    async execute(request, exec) {
+      const { input, queryEvidence: resolve } = await singleSubmission(queries, exec, request);
+      const { asset, fields, metrics, rationale, evidence, ...extra } = input;
+      if (!asset || !fields || !metrics) throw new ToolArgsError(['Use a joint candidate_ref or asset, fields and metrics']);
       const unexpected = Object.keys(extra);
       if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error('submit_asset_import requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const resolve = await queryEvidence(queries, exec, [{ evidence }]);
-        exec.signal.throwIfAborted();
         const { record, diagnostics, warnings } = store.submitAssistantAssetImport({
           ...importCandidate(asset, fields, metrics), rationale, evidence, dshSessionId,
         }, resolve);

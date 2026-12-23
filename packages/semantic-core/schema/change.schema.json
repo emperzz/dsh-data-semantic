@@ -91,6 +91,7 @@
     "proposal_base": {
       "type": "object"
     },
+    "candidate_ref": { "type": "string", "pattern": "^c_[a-f0-9]{24}$", "maxLength": 26 },
     "request_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
     "replaces": { "$ref": "#/properties/id" },
     "withdrawal": {
@@ -435,7 +436,7 @@
       }
     },
     {
-      "if": { "required": ["replaces"] },
+      "if": { "anyOf": [{ "required": ["replaces"] }, { "required": ["candidate_ref"] }] },
       "then": { "required": ["request_id"] }
     },
     {

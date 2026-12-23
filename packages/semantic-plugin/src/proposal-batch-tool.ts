@@ -1,20 +1,20 @@
-import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
+import { submissionReferences, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { batchTarget } from '../../semantic-core/src/catalog/store-batch.ts';
-import { normalizeAliases, prepareEntry, withFieldEnumSchema } from './proposal-input.ts';
+import { normalizeAliases, prepareEntry, withProposalSchema } from './proposal-input.ts';
 import { boundedChecks, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
-  return withFieldEnumSchema(defineTool({
+  return withProposalSchema(defineTool({
     name: 'submit_proposal_batch',
     description: 'Submit independent proposals. Check each changeId and verification. Verified automatic publications need no additional read. Retry recoverable failures with the original key and identical entries. For corrections use a new batch key and only the remaining items.',
     parameters: {
       batch_key: { type: 'string', required: true, description: 'Stable batch key scoped to this session.' },
       entries: {
         type: 'array', required: true,
-        description: '1–50 independent entries. Each needs key, kind (asset, field, domain, metric), operation, non-blank rationale and any available evidence. For each query_log use {source:"query_log",query_ref,detail} from one success, omit locator. Simple counts are attached automatically. For create, reuse the full preflight candidate with its id under its kind name. For update, give the target asset_id, field_id, domain_id or metric_id and proposal. For existing column attributes use asset_id and column_patch only.',
+        description: '1–50 independent entries. Each needs key, non-blank rationale and any available evidence. For each query_log use {source:"query_log",query_ref,detail} from one success, omit locator. Simple counts are attached automatically. Prefer {key,candidate_ref,rationale,evidence} from a successful entries preflight, matching key exactly. Omit kind, operation and content in this form. Direct: kind + operation + full document with id for create, or target *_id + proposal or asset column_patch for update.',
         items: {
           type: 'object', additionalProperties: true,
           properties: { key: { type: 'string', required: true, description: 'Unique stable item key within the batch.' } },
@@ -78,14 +78,26 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
       if (!session) throw new Error('submit_proposal_batch requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const resolve = await queryEvidence(queries, exec, entries);
+        const { queryEvidence, candidate } = await submissionReferences(queries, exec, entries);
         exec.signal.throwIfAborted();
-        const batch = store.submitProposalBatch(session, batch_key, entries.map(entry => prepareEntry(entry, normalizeAliases)), resolve);
-        const inputs = new Map(entries.map(entry => [entry.key, batchTarget(entry)]));
+        const inputs = new Map(entries.map(entry => [entry.key, entry]));
+        const targets = new Map<string, ReturnType<typeof batchTarget>>();
+        const expand = (entry: Record<string, unknown>) => {
+          const resolved = candidate(entry);
+          targets.set(entry.key as string, batchTarget(resolved));
+          return resolved;
+        };
+        const batch = store.submitProposalBatch(session, batch_key,
+          entries.map(entry => entry.candidate_ref === undefined ? prepareEntry(entry, normalizeAliases) : entry), queryEvidence, expand);
         const expected = new Map<string, ReturnType<typeof batchTarget>>();
         for (const { status, changeId, key } of batch.items) {
           if (status === 'automatic-applied' && changeId) {
-            expected.set(changeId, expected.has(changeId) ? {} : inputs.get(key) ?? {});
+            const input = inputs.get(key)!;
+            // Replays skip acceptance. A lost event must not manufacture a verified target.
+            if (input.candidate_ref !== undefined && !targets.has(key)) {
+              try { expand(input); } catch { /* keep the original decision, mark unverified */ }
+            }
+            expected.set(changeId, expected.has(changeId) ? {} : targets.get(key) ?? batchTarget(input));
           }
         }
         if (!expected.size) return batch;

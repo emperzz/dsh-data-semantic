@@ -10,7 +10,7 @@ const list = description => ({ type: 'array', items: { type: 'string' }, descrip
 const parameters = {
   type: 'object', required: ['scope'], additionalProperties: false,
   properties: {
-    scope: { type: 'string', description: 'One authorized database or topic, goals, stage and dependencies. No transcripts or query references.' },
+    scope: { type: 'string', description: 'One authorized database or topic, goals, stage and dependencies. No transcripts, query or candidate references.' },
     database_ids: list('Exact list_sqlite_databases IDs for read-only SQL. Each grants the whole database.'),
     files: list('Exact workspace-relative document paths, no directories, attachments or external paths.'),
     asset_ids: list('Exact asset IDs permitted for creation.'),
@@ -26,12 +26,12 @@ const outputSchema = {
   properties: Object.fromEntries(noteFields.map(key => [key, { type: 'string' }])),
 };
 const denied = '超出建设批次范围或授权已结束。将缺口交回主会话。';
-const sessionReference = /dsh-session:|q_[0-9a-f]{24}/iu;
+const sessionReference = /dsh-session:|[qc]_[0-9a-f]{24}/iu;
 
 function validate(args) {
   const text = JSON.stringify(args);
   if (!args || typeof args.scope !== 'string' || !args.scope.trim() || Buffer.byteLength(text) > 8192 ||
-      sessionReference.test(text)) throw new Error('批次参数需要明确范围，交接上限 8 KiB，不接受会话或查询引用。');
+      sessionReference.test(text)) throw new Error('批次参数需要明确范围，交接上限 8 KiB，不接受会话、查询引用或候选引用。');
   for (const [key, value] of Object.entries(args)) {
     const spec = parameters.properties[key];
     if (!Object.hasOwn(parameters.properties, key) || (spec.type === 'string' ? typeof value !== 'string'
@@ -52,8 +52,15 @@ function allowsProposal(scope, name, args) {
     if (operation === 'update') return !!item[kind + '_id'] && scope.updates?.includes(kind + ':' + item[kind + '_id']);
     return operation === 'create' && (kind === 'asset' ? createAsset(item.asset) : scope.create?.includes(kind));
   };
+  // Only the host can expand references. It runs these guards again on
+  // the resolved input (one entry at a time) before any new acceptance.
+  const referenced = item => item && Object.hasOwn(item, 'candidate_ref');
+  if ((name === 'submit_asset_creation' || name === 'submit_asset_import') && referenced(args)) {
+    return !args.asset && !args.fields && !args.metrics && !!(scope.asset_ids?.length || scope.asset_databases?.length);
+  }
   if (name === 'submit_proposal_batch' || (name === 'validate_knowledge_candidate' && args.entries !== undefined)) {
-    return Array.isArray(args.entries) && args.entries.length > 0 && args.entries.every(item => entry(item));
+    return Array.isArray(args.entries) && args.entries.length > 0 && args.entries.every(item =>
+      (name === 'submit_proposal_batch' && referenced(item)) || entry(item));
   }
   if (name === 'submit_asset_import' || (name === 'validate_knowledge_candidate' && (args.fields || args.metrics))) {
     return createAsset(args.asset) && scope.create?.includes('field') &&
@@ -244,7 +251,7 @@ function builder(ctx) {
   ctx.tools.guard(({ agent, name, arguments: args, signal }) => {
     const batch = active(agent);
     if (!batch || signal.aborted || !builderTools.has(name)) return denied;
-    if (name === 'structured_output') return validNotes(args) ? undefined : '请填写覆盖范围，小结限 2 KiB，不含会话或查询引用。';
+    if (name === 'structured_output') return validNotes(args) ? undefined : '请填写覆盖范围，小结限 2 KiB，不含会话、查询引用或候选引用。';
     if (!batch.permitted(name)) return denied;
     const { scope } = batch;
     if (name === 'read' || name === 'read_image') {

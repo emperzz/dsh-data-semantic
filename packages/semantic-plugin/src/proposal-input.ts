@@ -2,6 +2,11 @@ import type { JsonSchemaNode, ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { generateUlid } from 'dsh-semantic-core';
 import { isPlainObject, type JsonObject } from '../../semantic-core/src/document.ts';
 
+export const candidateParameter = {
+  type: 'string',
+  description: 'Same-session preflight. Replaces document or patch only.',
+} as const;
+
 const enumValues: JsonSchemaNode = {
   type: 'array', items: {
     type: 'object', additionalProperties: false, required: ['value'],
@@ -13,8 +18,8 @@ const enumValues: JsonSchemaNode = {
 };
 
 // Advertise the canonical spelling without making defineTool reject a whole batch
-// before the field validator can diagnose each member or normalize integer codes.
-export function withFieldEnumSchema(tool: ToolDefinition): ToolDefinition {
+// before an entry can diagnose a bad reference or normalize integer codes.
+export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
   const properties = structuredClone(tool.parameters.properties) as Record<string, JsonSchemaNode>;
   const { field, proposal, fields, entries } = properties;
   const patch: JsonSchemaNode = { oneOf: [enumValues, { type: 'null' }] };
@@ -22,6 +27,9 @@ export function withFieldEnumSchema(tool: ToolDefinition): ToolDefinition {
   if (proposal) (proposal.properties ??= {}).enum_values = patch;
   if (fields?.items) (fields.items.properties ??= {}).enum_values = enumValues;
   if (entries?.items?.properties) {
+    if (tool.name === 'submit_proposal_batch') {
+      entries.items.properties.candidate_ref = { type: 'string', description: 'From the same successful preflight key. Omit kind, operation and payload.' };
+    }
     entries.items.properties.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
     entries.items.properties.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch } };
   }
@@ -63,7 +71,7 @@ export function importCandidate(asset: JsonObject, fields: JsonObject[], metrics
 }
 
 // Expand only typed binding slots, leaving descriptions and filter literals untouched.
-export function preflightImport(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[]) {
+export function preflightImport(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[], assigned?: JsonObject) {
   const pack = structuredClone(importCandidate(asset, fields, metrics));
   const labels = new Map<string, { kind: string; id: string }>();
   const diagnostics: { code: string; path: string; message: string }[] = [];
@@ -77,7 +85,8 @@ export function preflightImport(asset: JsonObject, fields: JsonObject[], metrics
       } else if (labels.has(label)) {
         diagnostics.push({ code: 'DUPLICATE_LOCAL_ID', path, message: `包内临时标识 ${label} 重复。` });
       } else {
-        const id = generateUlid(Date.now());
+        const id = assigned ? assigned[label] : generateUlid(Date.now());
+        if (typeof id !== 'string') throw new Error('Missing allocated ID');
         labels.set(label, { kind, id });
         pack[`${kind}s`][i] = { ...member, id };
       }
@@ -114,9 +123,9 @@ export function normalizeAliases(document: JsonObject): JsonObject {
     ? { ...document, aliases: [aliases.item] } : document;
 }
 
-export function newDefinition(document: JsonObject): JsonObject {
+export function newDefinition(document: JsonObject, allocate = () => generateUlid(Date.now())): JsonObject {
   const draft = normalizeAliases(document);
-  return Object.hasOwn(draft, 'id') ? draft : { ...draft, id: generateUlid(Date.now()) };
+  return Object.hasOwn(draft, 'id') ? draft : { ...draft, id: allocate() };
 }
 
 // Formal batches must reuse explicit IDs so replay cannot mint a different request.

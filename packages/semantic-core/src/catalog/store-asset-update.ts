@@ -51,6 +51,8 @@ function validateOpenAssetProposal(proposal: JsonObject, source: string): void {
   }
 }
 
+export type AssetUpdateReference = { ref: string; resolve: () => JsonObject };
+
 /** Asset update proposals, their preflight plan, review decisions and human edits. */
 export class AssetUpdateStore {
   readonly #core: CatalogCore;
@@ -69,17 +71,21 @@ export class AssetUpdateStore {
     return record && isAssetUpdateProposal(record) ? record : undefined;
   }
 
-  submitAssetUpdate(input: AssetUpdateInput, owner?: { by: string; owner: true }, context?: ProposalContext): AssetUpdateRecord {
+  submitAssetUpdate(input: AssetUpdateInput, owner?: { by: string; owner: true }, context?: ProposalContext,
+    reference?: AssetUpdateReference): AssetUpdateRecord {
     const source = this.#core.directory("change");
     const code = "ASSET_UPDATE_METADATA";
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset update proposal", code);
-    const { assetId, proposal, proposer, rationale, evidence, dshSessionId, columnPatch, requestId, replaces, replacementBase } =
+    const { assetId, proposal: inline, proposer, rationale, evidence, dshSessionId, columnPatch: columns, requestId, replaces, replacementBase } =
       this.#core.copy("change", input);
     requireText(assetId, source, "/document/id", code);
     requireText(proposer, source, "/proposer", code);
     requireText(rationale, source, "/rationale", code);
     requireText(dshSessionId, source, "/dsh_session_id", code);
-    if (!isPlainObject(proposal) && (proposal !== undefined || columnPatch === undefined)) {
+    if (reference && (inline !== undefined || columns !== undefined)) {
+      throw invalidMetadata(source, "/candidate_ref", "candidate_ref 不能混入正文或补丁，请核对原预检。", "CANDIDATE_REFERENCE");
+    }
+    if (!reference && !isPlainObject(inline) && (inline !== undefined || columns === undefined)) {
       throw invalidMetadata(source, "/proposal", "Expected an asset update object or column_patch", code);
     }
     if (requestId !== undefined) requireText(requestId, source, "/request_id", code);
@@ -96,18 +102,23 @@ export class AssetUpdateStore {
       if (previous) {
         // The same column intent already fixes the omitted columns against the original baseline.
         if (previous.document.id !== assetId || previous.rationale !== rationale || previous.replaces !== replaces ||
-            (proposal !== undefined && !isDeepStrictEqual(previous.proposal, proposal)) ||
+            previous.candidate_ref !== reference?.ref ||
+            (inline !== undefined && !isDeepStrictEqual(previous.proposal, inline)) ||
             !isDeepStrictEqual(previous.evidence?.map(item => {
               if (!item.query_ref) return item;
               const { locator, ...original } = item;
               return original;
             }), evidence) ||
-            !isDeepStrictEqual(previous.column_patch, columnPatch) ||
+            (!reference && !isDeepStrictEqual(previous.column_patch, columns)) ||
             (replacementBase !== undefined && !isDeepStrictEqual(previous.proposal_base, replacementBase))) {
           throw storageError("change", source, "ASSET_UPDATE_REQUEST_CONFLICT", "该提交标识已用于其他提案内容。");
         }
         return previous;
       }
+      const resolved = reference?.resolve();
+      const proposal = resolved ? resolved.proposal : inline;
+      const columnPatch = resolved ? resolved.column_patch : columns;
+      if (proposal !== undefined && !isPlainObject(proposal)) throw invalidMetadata(source, "/proposal", "Expected a patch", code);
       if (replaces !== undefined) {
         const [priorEntry, prior] = this.#requireAssetUpdate(replaces, changes.byId);
         this.#authorizeAssetUpdate(prior, owner ?? { by: proposer, sessionId: dshSessionId }, priorEntry.source);
@@ -134,6 +145,7 @@ export class AssetUpdateStore {
         ...(evidence === undefined ? {} : { evidence }),
         ...(columnPatch === undefined ? {} : { column_patch: columnPatch as AssetUpdateRecord["column_patch"] }),
         ...(requestId === undefined ? {} : { request_id: requestId }),
+        ...(requestId && reference ? { candidate_ref: reference.ref } : {}),
         ...(replaces === undefined ? {} : { replaces }),
       };
       this.#core.validateDocument("change", record);
@@ -143,8 +155,10 @@ export class AssetUpdateStore {
     });
   }
 
-  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">, queryEvidence?: ProposalContext["queryEvidence"]) {
-    return this.#submitForAutomaticReview((context) => this.submitAssetUpdate({ ...input, proposer: assistant }, undefined, { ...context, queryEvidence }));
+  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">, queryEvidence?: ProposalContext["queryEvidence"],
+    reference?: AssetUpdateReference) {
+    return this.#submitForAutomaticReview((context) =>
+      this.submitAssetUpdate({ ...input, proposer: assistant }, undefined, { ...context, queryEvidence }, reference));
   }
 
   preflightAssetUpdate(id: string, candidate?: unknown, draftBase?: unknown): AssetUpdatePreflight {

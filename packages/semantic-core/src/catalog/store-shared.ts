@@ -18,6 +18,8 @@ export const reviewYaml = { aliasDuplicateObjects: false };
 export const knowledgeYaml = { ...reviewYaml, blockQuote: false } as const;
 export const assistant = "dsh-assistant";
 
+export type CandidateResolver = (input: JsonObject) => JsonObject;
+
 export type QueryEvidenceResolver = (session: string, ref: string) =>
   { locator: string } | { code: string; message: string };
 

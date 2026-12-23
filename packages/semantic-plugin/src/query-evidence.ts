@@ -1,16 +1,20 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-session-query';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { SQLiteResult, SQLiteSources } from 'dsh-semantic-core';
 import type { QueryEvidenceResolver } from '../../semantic-core/src/catalog/store-shared.ts';
 import { isPlainObject } from '../../semantic-core/src/document.ts';
+import { candidateResolver, collectCandidates, type Candidates, type ProposalGuard } from './candidate-reference.ts';
+import { proposalToolError } from './proposal-tool-parameters.ts';
 
 type Query = { database_id: string; sql: string; max_rows?: number };
 
 export interface QueryEvidenceHost {
   sources: SQLiteSources;
   sessions: () => Pick<SessionQueryEngine, 'observeSession'> | undefined;
-  allowed: (exec: ToolRunContext) => boolean;
+  allowed: (exec: ToolRunContext, database: string) => boolean;
+  guard?: ProposalGuard;
 }
 
 function digest(value: unknown) {
@@ -48,13 +52,18 @@ type Receipt = { database: string; snapshot: string; locator: string };
 const unavailable = { code: 'QUERY_SESSION_UNAVAILABLE', message: '无法读取本次提交所在会话的事件，请在原会话重试。' };
 const invalid = { code: 'QUERY_REFERENCE', message: '找不到本会话提交前唯一且匹配的成功查询回执，请核对 query_ref 或重新查证。' };
 
-function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<string>) {
+const validPosition = (value: number) => Number.isSafeInteger(value) && value >= 0;
+
+function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<string>, refs: Set<string>) {
   const { events, inheritedEventCount } = view;
   const calls = Map.groupBy(events.filter(event => event.type === 'tool/call'), e => e.data.callId);
   const submits = calls.get(exec.callId);
-  if (view.header.id !== exec.agent?.session.id || submits?.length !== 1) return;
+  if (view.header.id !== exec.agent?.session.id || submits?.length !== 1 || !exec.callId ||
+      !validPosition(inheritedEventCount) || !validPosition(view.cursor)) return;
   const [submit] = submits;
-  if (submit.data.name !== exec.name || submit.seq < inheritedEventCount || submit.seq > view.cursor) return;
+  if (submit.data.name !== exec.name || ![submit.seq, submit.data.turn, submit.data.step].every(validPosition) ||
+      submit.seq < inheritedEventCount || submit.seq > view.cursor ||
+      !isDeepStrictEqual(JSON.parse(submit.data.arguments), exec.arguments)) return;
 
   const results = events.filter(event => event.type === 'tool/result');
   const byCall = Map.groupBy(results, e => e.data.message.toolCallId);
@@ -63,21 +72,33 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
     bySource.set(seq, (bySource.get(seq) ?? 0) + 1);
   }
   const found = new Map<string, Receipt>();
+  const candidates: Candidates = new Map();
   for (const group of calls.values()) {
+    if (found.size === wanted.size && candidates.size === refs.size) break;
     if (group.length !== 1) continue;
     const [call] = group;
     const { callId, name, turn, step } = call.data;
-    if (name !== 'query_sqlite' || call.seq < inheritedEventCount || call.seq >= submit.seq) continue;
+    if ((name !== 'query_sqlite' && name !== 'validate_knowledge_candidate') ||
+        !callId || ![call.seq, turn, step].every(validPosition) || call.seq < inheritedEventCount || call.seq >= submit.seq) continue;
     const pairs = byCall.get(callId);
     if (pairs?.length !== 1 || bySource.get(call.seq) !== 1) continue;
     const result = pairs[0];
     const message = result.data.message;
-    if (result.seq <= call.seq || result.seq >= submit.seq || result.sourceEventSeqs?.length !== 1 ||
+    if (!validPosition(result.seq) || result.seq <= call.seq || result.seq >= submit.seq || result.sourceEventSeqs?.length !== 1 ||
         result.sourceEventSeqs[0] !== call.seq || result.data.turn !== turn || result.data.step !== step ||
         message.role !== 'tool' || message.source.kind !== 'tool' || message.source.callId !== callId ||
-        message.toolCallId !== callId || message.isError !== false ||
+        message.toolCallId !== callId || message.isError !== false || result.data.error !== undefined ||
         message.content.length !== 1 || message.content[0].type !== 'text') continue;
     try {
+      if (name === 'validate_knowledge_candidate') {
+        if (candidates.size < refs.size) {
+          const text = message.content[0].text;
+          collectCandidates(view.header.id, callId, JSON.parse(call.data.arguments),
+            JSON.parse(text.slice(text.lastIndexOf('\n') + 1)), refs, candidates);
+        }
+        continue;
+      }
+      if (found.size === wanted.size) continue;
       const body: SQLiteResult & { query_ref: string; snapshot_id: string } = JSON.parse(message.content[0].text);
       if (!wanted.has(body.query_ref)) continue;
       const args: Query = JSON.parse(call.data.arguments);
@@ -94,43 +115,45 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
         ' truncated=' + body.truncated + (body.truncated ? ' (' + body.truncation_reason + ')' : '') +
         countFacts(args.sql, body);
       found.set(body.query_ref, { database: args.database_id, snapshot: body.snapshot_id, locator });
-      if (found.size === wanted.size) break;
     } catch {
       // A malformed or spilled result cannot establish facts for this reference.
     }
   }
-  return found;
+  return { queries: found, candidates };
 }
 
 // Observe once outside the write lock. Resolve only when the store actually accepts a new item.
-export async function queryEvidence(host: QueryEvidenceHost | undefined, exec: ToolRunContext,
-  proposals: readonly Record<string, unknown>[]): Promise<QueryEvidenceResolver | undefined> {
+export async function submissionReferences(host: QueryEvidenceHost | undefined, exec: ToolRunContext,
+  proposals: readonly Record<string, unknown>[]) {
   const wanted = new Set<string>();
-  for (const { evidence } of proposals) {
+  const refs = new Set<string>();
+  for (const { evidence, candidate_ref } of proposals) {
+    if (typeof candidate_ref === 'string') refs.add(candidate_ref);
     if (!Array.isArray(evidence)) continue;
     for (const item of evidence) {
       if (isPlainObject(item) && item.source === 'query_log' && typeof item.query_ref === 'string') wanted.add(item.query_ref);
     }
   }
   const session = exec.agent?.session.id;
-  if (!wanted.size || !host || !session) return;
   let found: ReturnType<typeof receipts>;
-  try {
-    const view = await host.sessions()?.observeSession(session, { projectionMode: 'none', signal: exec.signal });
-    if (view) {
-      try { found = receipts(view, exec, wanted); }
-      finally { view[Symbol.dispose](); }
+  if ((wanted.size || refs.size) && host && session) {
+    try {
+      const view = await host.sessions()?.observeSession(session, { projectionMode: 'none', signal: exec.signal });
+      if (view) {
+        try { found = receipts(view, exec, wanted, refs); }
+        finally { view[Symbol.dispose](); }
+      }
+    } catch {
+      found = undefined;
     }
-  } catch {
-    found = undefined;
   }
   exec.signal.throwIfAborted();
-  return (sessionId, reference) => {
-    if (!found || sessionId !== session) return unavailable;
-    const receipt = found.get(reference);
+  const queryEvidence: QueryEvidenceResolver = (sessionId, reference) => {
+    if (!host || !found || sessionId !== session) return unavailable;
+    const receipt = found.queries.get(reference);
     if (!receipt) return invalid;
     try {
-      if (!host.allowed(exec)) return { code: 'QUERY_TOOL_UNAVAILABLE', message: '当前执行范围不允许使用 query_sqlite。' };
+      if (!host.allowed(exec, receipt.database)) return { code: 'QUERY_TOOL_UNAVAILABLE', message: '当前执行范围不允许使用 query_sqlite。' };
       if (host.sources.currentSnapshotId(receipt.database) !== receipt.snapshot) {
         return { code: 'QUERY_SNAPSHOT_CHANGED', message: '查询时的快照已变化，请重新查证后再提交。' };
       }
@@ -139,4 +162,17 @@ export async function queryEvidence(host: QueryEvidenceHost | undefined, exec: T
     }
     return { locator: receipt.locator };
   };
+  return { queryEvidence, candidate: candidateResolver(exec, found?.candidates, host?.guard) };
+}
+
+export async function singleSubmission<T extends Record<string, unknown>>(host: QueryEvidenceHost | undefined,
+  exec: ToolRunContext, args: T) {
+  exec.signal.throwIfAborted();
+  const { queryEvidence, candidate } = await submissionReferences(host, exec, [args]);
+  try {
+    const input = args.candidate_ref === undefined ? args : candidate(args);
+    return { input: input as T, queryEvidence };
+  } catch (error) {
+    throw proposalToolError(error);
+  }
 }

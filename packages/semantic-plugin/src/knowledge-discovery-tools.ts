@@ -1,7 +1,8 @@
 import { basename } from 'node:path';
-import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
+import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec, type ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
-import { preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withFieldEnumSchema } from './proposal-input.ts';
+import { preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withProposalSchema } from './proposal-input.ts';
+import { referencedReceipt } from './candidate-reference.ts';
 import { boundedChecks, columnPatchParameter } from './proposal-tool-parameters.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
@@ -37,7 +38,7 @@ function formatDiagnostic(item: CatalogDiagnostic) {
 }
 
 function readTool<const S extends ParameterSchemaSpec, R extends object>(
-  name: string, title: string, description: string, parameters: S, read: (args: InferArgs<S>) => R,
+  name: string, title: string, description: string, parameters: S, read: (args: InferArgs<S>, exec: ToolRunContext) => R,
   summary: (result: R, args: InferArgs<S>) => string, { search }: { search?: boolean } = {},
 ) {
   return defineTool({
@@ -60,7 +61,7 @@ function readTool<const S extends ParameterSchemaSpec, R extends object>(
       if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
       try {
         // The host checks that catalog data is lossless JSON at the output boundary.
-        return read(args) as InferValue<typeof object>;
+        return read(args, exec) as InferValue<typeof object>;
       } catch (error) {
         if (error instanceof RangeError) throw new ToolArgsError([error.message]);
         if (error instanceof KnowledgeStorageError) throw new Error(error.diagnostics.map(formatDiagnostic).join('\n'));
@@ -79,11 +80,11 @@ function preflightReceipt({ diagnostics, ...result }: Preflight) {
 function importReceipt(store: KnowledgeStore, { pack, labels, diagnostics }: ReturnType<typeof preflightImport>, include?: boolean) {
   if (diagnostics.length) return { ok: false, diagnostics };
   const result = preflightReceipt(store.validateAssetImportCandidate(pack, include));
-  if (!labels.size || (result.ok && !result.warnings?.length)) return result;
+  if (!labels.size) return result;
   // A warning can refer to a generated ID even when no candidate was returned.
   const ids = new Set(result.diagnostics.map(item => item.relatedId));
   for (const item of result.warnings ?? []) ids.add(item.candidateId);
-  const matches = [...labels].filter(([, ref]) => ids.has(ref.id));
+  const matches = [...labels].filter(([, ref]) => result.ok || ids.has(ref.id));
   return matches.length ? { ...result, local_ids: Object.fromEntries(matches.map(([key, ref]) => [key, ref.id])) } : result;
 }
 
@@ -172,8 +173,8 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         path: { type: 'string', description: 'JSON Pointer to a declared property or item, e.g. /columns/0. For conditional branches read the parent, e.g. /where. Omit view.' } },
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`),
-    withFieldEnumSchema(readTool('validate_knowledge_candidate', '预检知识候选',
-      'Read-only. Choose a single kind + operation, 1–50 independent entries (published references only), or a joint import with asset + fields + metrics. Joint preflight accepts real IDs and unique @labels for new members. Reference the same label, e.g. field id @status and column field_id @status. Use include_candidate=true and submit the returned real IDs. Single/entries: create under the kind name, omit new field, domain or metric id for document.id. Update with target ID and proposal or column_patch. Add rationale and evidence only on submission.',
+    withProposalSchema(readTool('validate_knowledge_candidate', '预检知识候选',
+      'Read-only. Choose a single kind + operation, 1–50 independent entries (published references only), or a joint import with asset + fields + metrics. Joint preflight accepts real IDs and unique @labels for new members. Reference the same label, e.g. field id @status and column field_id @status. Submit each successful candidate_ref in this session without repeating content. Keep batch keys. Never split a joint import. Single/entries: create under the kind name, omit new field, domain or metric id for document.id. Update with target ID and proposal or column_patch. Add rationale and evidence only on submission.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
@@ -185,24 +186,29 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         column_patch: columnPatchParameter,
         entries: { type: 'array', description: 'Each item has a unique key plus the same kind, operation and fields as a single check. Do not mix with single arguments.',
           items: { ...object, properties: { key: { type: 'string', required: true } } } },
-        include_candidate: { type: 'boolean', description: 'Return successful candidates for joint imports, generated IDs or normalization. Omit for routine update patches.' },
+        include_candidate: { type: 'boolean', description: 'Optional full projection for inspection. Omit for references, assigned IDs, warnings and diagnostics.' },
       },
-      ({ entries, include_candidate, fields, metrics, ...single }) => {
+      (args, exec) => {
+        const { entries, include_candidate, ...input } = args;
+        const { fields, metrics, ...single } = input;
         if (fields !== undefined || metrics !== undefined) {
           const { asset, ...extra } = single;
           if (entries !== undefined || Object.keys(extra).length) {
             throw new ToolArgsError(['Use asset, fields and metrics without single arguments or entries']);
           }
           if (!asset || !fields || !metrics) throw new ToolArgsError(['Joint imports require asset, fields and metrics (use [] for no metrics)']);
-          return importReceipt(store, preflightImport(asset, fields, metrics), include_candidate);
+          const prepared = preflightImport(asset, fields, metrics);
+          return referencedReceipt(exec, 'import', input, prepared.pack, importReceipt(store, prepared, include_candidate));
         }
         if (entries === undefined) {
-          return preflightReceipt(store.validateKnowledgeProposalCandidate(prepareEntry(single, newDefinition), include_candidate));
+          const prepared = prepareEntry(single, newDefinition);
+          return referencedReceipt(exec, 'single', input, prepared,
+            preflightReceipt(store.validateKnowledgeProposalCandidate(prepared, include_candidate)));
         }
         if (Object.keys(single).length) throw new ToolArgsError(['entries cannot be combined with single-candidate arguments']);
         const candidates = entries.map(entry => prepareEntry(entry, newDefinition));
-        return { items: store.validateKnowledgeProposalBatch(candidates, include_candidate).items.map(({ key, ...item }) =>
-          ({ key, ...preflightReceipt(item) })) };
+        return { items: store.validateKnowledgeProposalBatch(candidates, include_candidate).items.map(({ key, ...item }, i) =>
+          referencedReceipt(exec, 'batch', entries[i], candidates[i], { key, ...preflightReceipt(item) })) };
       }, (result) => {
         const items = 'items' in result ? result.items : [result];
         return items.map((item) => [

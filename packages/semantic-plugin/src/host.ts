@@ -651,8 +651,10 @@ export function apply(ctx: Context, config: Config): void {
   for (const tool of sqliteDefinitions) ctx.tools.register(tool);
   const queries: QueryEvidenceHost = {
     sources: sqlite, sessions: () => ctx.get('sessionQuery'),
-    allowed: exec => sqliteDefinitions.some(tool => tool.name === 'query_sqlite' &&
-      ctx.tools.executable(tool.name, exec.agent, exec.toolSet) === tool),
+    guard: (exec, args) => ctx.tools.checkGuards({ ...exec, arguments: args })?.reason,
+    allowed: (exec, database_id) => !ctx.tools.checkGuards({ ...exec, name: 'query_sqlite', arguments: { database_id } }) &&
+      sqliteDefinitions.some(tool => tool.name === 'query_sqlite' &&
+        ctx.tools.executable(tool.name, exec.agent, exec.toolSet) === tool),
   };
 
   ctx.inject(['skills'], (scope) => {

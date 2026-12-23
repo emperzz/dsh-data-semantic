@@ -1,7 +1,7 @@
-import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
+import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { PROPOSAL_KEYS, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
-import { createProperties, newDefinition, normalizeFieldCodes, withFieldEnumSchema } from './proposal-input.ts';
+import { candidateParameter, createProperties, newDefinition, normalizeFieldCodes, withProposalSchema } from './proposal-input.ts';
 import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 import { fieldVocabulary } from './field-metadata.ts';
@@ -30,6 +30,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
         type: 'object', additionalProperties: true,
         description: `For update, supply top-level changes only. Use null to remove optional fields. Omit id. Allowed keys: ${proposalKeys.join(', ')}.`,
       },
+      candidate_ref: candidateParameter,
       rationale: rationaleParameter,
       evidence: evidenceParameter,
     },
@@ -47,7 +48,9 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
           ...warningLines(value.warnings)].join('\n'),
       }],
     },
-    async execute({ operation, proposal, rationale, evidence, ...args }, exec) {
+    async execute(request, exec) {
+      const { input, queryEvidence: resolve } = await singleSubmission(queries, exec, request);
+      const { operation, proposal, rationale, evidence, ...args } = input;
       const unexpected = Object.keys(args).filter((key) => key !== kind && key !== documentId);
       if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
       const dshSessionId = exec.agent?.session.id;
@@ -63,8 +66,6 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
           : undefined;
       if (!draft) throw new ToolArgsError([`create requires ${kind} only; update requires ${documentId} and proposal only`]);
       try {
-        const resolve = await queryEvidence(queries, exec, [{ evidence }]);
-        exec.signal.throwIfAborted();
         const { record, diagnostics, warnings } = store.submitAssistantKnowledgeProposal(draft, resolve);
         return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), document_id: record.document.id };
       } catch (error) {
@@ -72,5 +73,5 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
       }
     },
   });
-  return kind === 'field' ? withFieldEnumSchema(tool) : tool;
+  return kind === 'field' ? withProposalSchema(tool) : tool;
 }

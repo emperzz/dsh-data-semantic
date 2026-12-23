@@ -18,10 +18,10 @@ description: 表和列语义明确后，选择单项创建、联合建档或基�
 
 预检前检查来源。只有明确加工链路才填 upstream。能指出哪段 SQL、原文或确认说目标表实际从某表生成吗？若只知道复用字段、引用指标或值匹配，省略整个 upstream。已有表绑定了计算所用字段，只能证明它使用这些定义，不能证明它给新表供数。
 
-- 引用全已发布且定义相符，预检完整资产后 submit_asset_creation。
+- 引用全已发布且定义相符，预检完整资产后用 candidate_ref 调 submit_asset_creation。
 - 至少一个新字段与表一起登记时，直接整包预检。新成员已有正式 ID 就沿用，未取号时可用包内唯一的 @短名，两种写法可以混用。共享的新字段只放一份，如 id 为 @supplier_id，两列的 field_id 都填 @supplier_id。已发布对象只引用原 ID。已有等价待审则报告原变更 ID 并等待，不能重新打包。
-- 用 validate_knowledge_candidate 直接传完整 asset、非空 fields、metrics（无新指标传 []）和 include_candidate=true。不要带 kind、operation 或 entries。fields、metrics 只放由资产直接或间接用到的新定义，每个都带 id。逐一核对列、指标输入和父指标的引用。
-- 依据 local_ids 对照诊断或相似提示中的正式 ID 与短名。整包 ok=true 并核实 warnings 后，将本目标最近通过的 candidate 的 asset、fields、metrics 原样传 submit_asset_import，另附理由和可用证据。提交只用正式 ID。引用报错先逐字比对原候选，纠正抄写错误时保留原口径。定义或绑定有变则重新整包预检，短名会重新取号。按 semantic-proposal-tools 回查整包，不拆开提交。
+- 用 validate_knowledge_candidate 直接传完整 asset、非空 fields、metrics（无新指标传 []）。需要核对完整规范化包时才传 include_candidate=true。不要带 kind、operation 或 entries。fields、metrics 只放由资产直接或间接用到的新定义，每个都带 id。逐一核对列、指标输入和父指标的引用。
+- 依据 local_ids 对照诊断或相似提示中的正式 ID 与短名。整包 ok=true 并核实 warnings 后，用本次 candidate_ref 调 submit_asset_import，另附理由和可用证据，程序沿用全部正式 ID 和绑定。不要重传 asset、fields 或 metrics。定义或绑定有变则重新整包预检，短名会重新取号。按 semantic-proposal-tools 回查整包，不拆开提交。
 - 已授权且只缺新指标时先走指标提案，确认发布后再预检、创建资产。不能传空 fields 凑包。
 
 ### 已有资产
@@ -32,6 +32,6 @@ description: 表和列语义明确后，选择单项创建、联合建档或基�
 2. 只改已有列属性时，用 asset_id 和 column_patch，省略 proposal。每个列名与属性组合只写一次。预检另带 kind=asset、operation=update。
    - name 精确匹配原列，before 取已读原值。缺省用不带引号的 JSON null，字符串 "null" 表示文本。原值冲突时重读核对，不能改用完整列覆盖。
    - after 按证据填写。要求照录原文时，逐字核对指定文本，若材料用引号划定说明，只取引号内文字，外围解释放入 evidence。例 [{"name":"status","property":"notes","before":null,"after":"记录下单时的支付状态快照"}]。
-   - submit_asset_update 原样沿用预检通过的 asset_id 和 column_patch，值为 null 的 before 或 after 也必须保留，另加理由和可用证据。
-3. 普通更新传 asset_id 和只含变化顶层维度的 proposal，数组整体替换，移除可选维度用 null。新增、删除、重排或同时修改其他维度时，列变化用完整 proposal.columns，保留无关列及属性，省略 column_patch。来源缺列先核实是否删列。
-4. 冲突重读目标、待审及旧变更，重算并预检，不覆盖并发修改。同会话同请求重试沿用 request_id 与原输入。明确替代本会话待审才带 replaces 和新 request_id，withdraw_asset_update 仅用于明确要求撤回的本会话待审资产更新，不能撤回联合创建。最终按 semantic-proposal-tools 回查。
+   - submit_asset_update 传 asset_id 和 candidate_ref，另加理由和可用证据。程序保留原 column_patch 及 null 值。
+3. 普通更新预检传 asset_id 和只含变化顶层维度的 proposal，数组整体替换，移除可选维度用 null。新增、删除、重排或同时修改其他维度时，列变化用完整 proposal.columns，保留无关列及属性，省略 column_patch。来源缺列先核实是否删列。正式提交同样用 asset_id 和 candidate_ref，不重复传 proposal。
+4. 冲突重读目标、待审及旧变更，重算并预检，不覆盖并发修改。同会话同请求重试沿用 request_id 与原输入。只有明确替代本会话待审时才带 replaces 和新 request_id。若原待审阻止预检，核对基线、差异和证据后走原直接补丁入口，不要重试同一预检。withdraw_asset_update 仅用于明确要求撤回的本会话待审资产更新，不能撤回联合创建。最终按 semantic-proposal-tools 回查。

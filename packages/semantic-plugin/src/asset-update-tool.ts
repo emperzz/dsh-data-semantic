@@ -1,4 +1,5 @@
-import { queryEvidence, type QueryEvidenceHost } from './query-evidence.ts';
+import { candidateParameter } from './proposal-input.ts';
+import { submissionReferences, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { assetReceiptSchema, columnPatchParameter, evidenceParameter, proposalReceipt, verificationLines, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
@@ -14,6 +15,7 @@ export function assetUpdateTool(store: KnowledgeStore, queries?: QueryEvidenceHo
         type: 'object', additionalProperties: true,
         description: 'Top-level changes. Replace arrays in full for structural edits. Use null to remove an optional dimension. Omit for column_patch.',
       },
+      candidate_ref: candidateParameter,
       rationale: rationaleParameter,
       evidence: evidenceParameter,
       column_patch: columnPatchParameter,
@@ -27,17 +29,19 @@ export function assetUpdateTool(store: KnowledgeStore, queries?: QueryEvidenceHo
           ...verificationLines(value.verification), ...(value.diagnostics ?? [])].join('\n'),
       }],
     },
-    async execute({ asset_id, proposal, rationale, evidence, column_patch, request_id, replaces, ...extra }, exec) {
+    async execute(input, exec) {
+      const { asset_id, proposal, rationale, evidence, column_patch, request_id, replaces, candidate_ref, ...extra } = input;
       const unexpected = Object.keys(extra);
       if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error('submit_asset_update requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const resolve = await queryEvidence(queries, exec, [{ evidence }]);
+        const { queryEvidence, candidate } = await submissionReferences(queries, exec, [input]);
         exec.signal.throwIfAborted();
         const { record, diagnostics } = store.submitAssistantAssetUpdate({ assetId: asset_id, proposal, rationale, evidence,
-          columnPatch: column_patch, requestId: request_id, replaces, dshSessionId }, resolve);
+          columnPatch: column_patch, requestId: request_id, replaces, dshSessionId }, queryEvidence,
+          candidate_ref === undefined ? undefined : { ref: candidate_ref, resolve: () => candidate(input) });
         return { ...proposalReceipt(store, dshSessionId, record, diagnostics), asset_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);

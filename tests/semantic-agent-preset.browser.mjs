@@ -294,7 +294,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   const patch = () => ({ asset_id: 'sales.orders', proposal: { columns: [
     ...store.get('asset', 'sales.orders').columns, { name: 'line_no', data_type: 'INTEGER', field_id: candidate.id },
   ] } });
-  let next = 0, ownRef, candidate, accepted;
+  let next = 0, ownRef, candidate, accepted, candidateRef;
   const model = await proposalModel(t, (blocks, body) => {
     const last = blocks.find(b => b.type === 'tool_result');
     const value = () => JSON.parse(last.content[0].text.split('\n').at(-1));
@@ -312,13 +312,14 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
         case 8: return call('outside', 'submit_domain_proposal', { operation: 'create',
           domain: { name: 'outside' }, rationale: 'outside' });
         case 9: return call('check', 'validate_knowledge_candidate', { kind: 'field', operation: 'create',
-          field: { name: 'line_no', description: 'BATCH_CANDIDATE', semantic_type: 'identifier' }, include_candidate: true });
+          field: { name: 'line_no', description: 'BATCH_CANDIDATE', semantic_type: 'identifier' } });
         case 10:
-          candidate = value().candidate;
+          candidate = value().document;
+          candidateRef = value().candidate_ref;
           return call('count', 'query_sqlite', query);
         case 11:
           ownRef = value().query_ref;
-          return call('send', 'submit_field_proposal', { operation: 'create', field: candidate, rationale: '核对明细',
+          return call('send', 'submit_field_proposal', { operation: 'create', candidate_ref: candidateRef, rationale: '核对明细',
             evidence: [{ source: 'query_log', query_ref: ownRef, detail: '仅当前订单样本量' }] });
         case 12:
           accepted = store.listWorkbenchChanges()[0]?.id;
@@ -328,14 +329,16 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
         case 14: return call('prior', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
         case 15: return call('preflight-update', 'validate_knowledge_candidate',
           { kind: 'asset', operation: 'update', ...patch() });
-        case 16: return call('bind', 'submit_asset_update', { ...patch(), rationale: '绑定已发布的订单行号',
+        case 16: return call('bind', 'submit_asset_update', { asset_id: 'sales.orders', candidate_ref: value().candidate_ref, rationale: '绑定已发布的订单行号',
           evidence: [{ source: 'ddl', detail: '订单表行号为 INTEGER', locator: 'sales.orders.line_no' }] });
         case 17: return call('cross', 'submit_field_proposal', { operation: 'create',
           field: { name: 'bad_ref', semantic_type: 'identifier' }, rationale: '跨会话',
           evidence: [{ source: 'query_log', query_ref: ownRef, detail: '跨会话' }] });
-        case 18: return call('done', 'structured_output', { coverage: '复查依赖', reused: candidate.id,
+        case 18: return call('other-child', 'submit_field_proposal', { operation: 'create',
+          candidate_ref: candidateRef, rationale: '前一个子会话' });
+        case 19: return call('done', 'structured_output', { coverage: '复查依赖', reused: candidate.id,
           dependencies: accepted, unresolved: '' });
-        case 19: return { answer: 'NO_STRUCTURED_OUTPUT' };
+        case 20: return { answer: 'NO_STRUCTURED_OUTPUT' };
       }
     }
     parents.push(body);
@@ -380,6 +383,8 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.equal(first.changes[0].status, 'pending');
   assert.equal(first.changes[0].verified, false);
   assert.equal(first.notes.reused, order);
+  assert.match(candidateRef, /^c_[a-f0-9]{24}$/u);
+  assert.ok(!JSON.stringify(parents).includes(candidateRef));
   assert.notEqual(first.session_id, parent);
   const change = store.get('change', accepted);
   assert.equal(change.dsh_session_id, first.session_id);
@@ -402,6 +407,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.equal(reports[1].checks[0].id, accepted);
   assert.equal(reports[1].checks[0].verified, true);
   assert.equal(reports[1].checks[0].status, 'applied');
+  assert.match(JSON.stringify(result('other-child')), /CANDIDATE_REFERENCE/u);
   assert.equal(result('cross').is_error, true);
   assert.match(JSON.stringify(result('cross')), /QUERY_REFERENCE/u);
   assert.equal(store.listWorkbenchChanges().length, 2);

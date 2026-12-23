@@ -35,7 +35,7 @@ test('locked DSH follows one maintenance request through a published orders impo
     assert.deepEqual(store.list('asset'), []);
     assert.deepEqual(store.list('field'), []);
 
-    let databaseId, asset, fields, candidate, changeId;
+    let databaseId, asset, fields, candidate_ref, changeId;
     const fieldDrafts = [
       ['order_id', 'identifier', '文本订单标识，样本包含前导零。'],
       ['line_no', 'identifier', '联合主键中的行号。'],
@@ -114,19 +114,20 @@ test('locked DSH follows one maintenance request through a published orders impo
           source_system: 'sqlite', grain: '一个订单标识下的一行', grain_columns: [['order_id', 'line_no']],
           columns: fields.map(({ id, name }, index) => ({ name, data_type: index === 1 ? 'INTEGER' : 'TEXT', field_id: id })) };
       }],
-      ['preflight-import', 'validate_knowledge_candidate', () => ({ asset, fields, metrics: [], include_candidate: true }), (result) => {
+      ['preflight-import', 'validate_knowledge_candidate', () => ({ asset, fields, metrics: [] }), (result) => {
         const check = toolJson(result);
         assert.ok(check.ok, JSON.stringify(check.diagnostics));
-        candidate = check.candidate;
-        const noteId = candidate.fields.at(-1).id;
+        candidate_ref = check.candidate_ref;
+        assert.match(candidate_ref, /^c_[a-f0-9]{24}$/u);
+        assert.equal(check.candidate, undefined);
+        const noteId = check.local_ids['@note'];
         assert.match(noteId, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u);
         fields.at(-1).id = noteId;
         asset.columns.at(-1).field_id = noteId;
-        assert.deepEqual(candidate, { asset, fields, metrics: [] });
         assert.deepEqual(store.list('field'), []);
         assert.deepEqual(store.listWorkbenchChanges(), []);
       }],
-      ['submit', 'submit_asset_import', () => ({ ...candidate, evidence,
+      ['submit', 'submit_asset_import', () => ({ candidate_ref, evidence,
         rationale: '登记经 SQLite 结构和样本核对的订单表及四个源字段' }), (result) => {
         const match = /Asset import ([0-9A-Z]{26}) for sales\.orders · 已自动应用/u.exec(toolText(result));
         assert.ok(match, toolText(result));
