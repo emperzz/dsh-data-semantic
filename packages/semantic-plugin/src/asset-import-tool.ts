@@ -20,6 +20,9 @@ export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHo
     },
     output: {
       schema: assetReceiptSchema,
+      presentationMeta: (_args, value) => ({
+        changes: [{ id: value.id, document: { type: 'asset', id: value.asset_id }, operation: 'create' }],
+      }),
       render: (_args, value) => [{
         type: 'text', text: [`Asset import ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),

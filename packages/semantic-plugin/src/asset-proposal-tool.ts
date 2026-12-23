@@ -39,6 +39,9 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
     },
     output: {
       schema: assetReceiptSchema,
+      presentationMeta: (_args, value) => ({
+        changes: [{ id: value.id, document: { type: 'asset', id: value.asset_id }, operation: 'create' }],
+      }),
       render: (_args, value) => [{
         type: 'text', text: [`Proposal ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),

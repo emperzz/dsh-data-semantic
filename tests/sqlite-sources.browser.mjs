@@ -101,7 +101,7 @@ test('locked DSH configures and reloads SQLite, reads schema and SQL, and shares
     if (key === 'sqlite-query') {
       const content = typeof block.content === 'string' ? block.content : block.content[0].text;
       const { query_ref, snapshot_id, ...query } = JSON.parse(content);
-      assert.match(query_ref, /^q_[0-9a-f]{24}$/u);
+      assert.match(query_ref, /^q_[0-9]{12}$/u);
       assert.match(snapshot_id, /^[0-9a-f]{24}$/u);
       assert.deepEqual(query, { columns: ['Label'], rows: [['North']],
         returned_rows: 1, truncated: true, truncation_reason: 'row_limit' });

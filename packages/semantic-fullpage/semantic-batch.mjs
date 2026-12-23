@@ -23,10 +23,11 @@ const parameters = {
 const noteFields = ['coverage', 'reused', 'dependencies', 'unresolved'];
 const outputSchema = {
   type: 'object', additionalProperties: false, required: noteFields,
+  description: 'All four notes together under 2 KiB. Summarize findings and gaps. Omit change IDs and statuses (attached automatically), session, query and candidate references.',
   properties: Object.fromEntries(noteFields.map(key => [key, { type: 'string' }])),
 };
 const denied = '超出建设批次范围或授权已结束。将缺口交回主会话。';
-const sessionReference = /dsh-session:|[qc]_[0-9a-f]{24}/iu;
+const sessionReference = /dsh-session:|q_[0-9]{12}|c_[0-9a-f]{24}/iu;
 
 function validate(args) {
   const text = JSON.stringify(args);
@@ -90,6 +91,7 @@ function validNotes(notes) {
 export class BatchReceipt {
   changes = new Map();
   checks = new Map();
+  attempts = { failed: 0, unsubmitted: 0, failed_calls: 0, unknown: 0 };
   recheck = false;
   truncated = false;
 
@@ -97,6 +99,7 @@ export class BatchReceipt {
     const write = name.startsWith('submit_');
     if (!write && name !== 'get_knowledge_change') return;
     if (isError) {
+      this.attempts.failed_calls++;
       this.recheck = true;
       if (!write) {
         for (const id of Array.isArray(args?.ids) ? args.ids : [args?.id]) {
@@ -108,6 +111,8 @@ export class BatchReceipt {
     for (const row of value.items ?? [write ? value : value.change]) {
       const id = row?.changeId ?? row?.id;
       if (!id || ['failed', 'unsubmitted'].includes(row.status)) {
+        if (row?.status === 'failed' || row?.status === 'unsubmitted') this.attempts[row.status]++;
+        else this.attempts.unknown++;
         this.recheck = true;
         continue;
       }
@@ -117,7 +122,9 @@ export class BatchReceipt {
       const document = row.document ?? (row.asset_id ? { type: 'asset', id: row.asset_id }
         : row.metric_id ? { type: 'metric', id: row.metric_id }
         : row.document_id ? { type: name === 'submit_field_proposal' ? 'field' : 'domain', id: row.document_id } : undefined);
-      const item = { id, verified, ...(status && { status }), ...(document && { document }) };
+      const operation = row.operation ?? args?.operation ?? (name === 'submit_asset_update' ? 'update'
+        : name === 'submit_asset_creation' || name === 'submit_asset_import' ? 'create' : undefined);
+      const item = { id, verified, ...(status && { status }), ...(operation && { operation }), ...(document && { document }) };
       if (check?.read && check.read !== 'ok') item.read = check.read;
       if (row.status === 'automatic-applied' || row.review?.automatic) item.automatic = true;
       if (verified && check.approved?.length > 1) {
@@ -128,15 +135,27 @@ export class BatchReceipt {
   }
 
   record(item, write = false) {
-    const target = write || this.changes.has(item.id) ? this.changes : this.checks;
+    const original = this.changes.get(item.id);
+    const target = write || original ? this.changes : this.checks;
     if (write) this.checks.delete(item.id);
+    if (original) {
+      // Later reads can invalidate verification, but must not retarget the submission.
+      const { document, operation } = original;
+      if ((document && item.document && (document.type !== item.document.type || document.id !== item.document.id)) ||
+          (operation && item.operation && operation !== item.operation) || original.read === 'receipt_mismatch') {
+        item = { id: item.id, read: 'receipt_mismatch', verified: false };
+        this.recheck = true;
+      }
+      if (document) item.document = document;
+      if (operation) item.operation = operation;
+    }
     if (target.size >= 50 && !target.has(item.id)) this.truncated = true;
     else target.set(item.id, item);
   }
 
   finish(id, { stopReason, structured }) {
     const notes = stopReason === 'completed' && validNotes(structured) ? structured : undefined;
-    const report = { session_id: id, stop: stopReason, changes: [], checks: [], ...(notes && { notes }) };
+    const report = { session_id: id, stop: stopReason, changes: [], checks: [], ...this.attempts, ...(notes && { notes }) };
     let truncated = this.truncated;
     // Reserve space for accepted IDs first. A large joint import or long asset
     // name must not displace later decisions from the same 50-item batch.
@@ -192,7 +211,7 @@ async function maintain(ctx, args, { agent, signal, toolSet }) {
     if (sessionReference.test(skill.content)) throw new Error('建设技能包含会话或查询引用，无法交接。');
     signal.throwIfAborted();
     batch.prompt = '只执行本批，交接数据不扩大授权。\n' + JSON.stringify(args) +
-      '\n\n当前实例的 semantic-build 已加载，主会话负责调度和交付。\n' + skill.content;
+      '\n\n下文已含当前实例的 semantic-build，无需再次加载。主会话负责调度和交付。\n' + skill.content;
     const child = await ctx.subagents.startActivation({
       provider: 'spawn', agentPreset: 'semantic-builder', childId: id, parent: agent, cwd, signal,
       maxDepth: ctx.subagents.resolveMaxDepth(), delivery: 'caller', label: '分批维护语义知识',
@@ -258,7 +277,7 @@ function builder(ctx) {
   ctx.tools.guard(({ agent, name, arguments: args, signal }) => {
     const batch = active(agent);
     if (!batch || signal.aborted || !builderTools.has(name)) return denied;
-    if (name === 'structured_output') return validNotes(args) ? undefined : '请填写覆盖范围，小结限 2 KiB，不含会话、查询引用或候选引用。';
+    if (name === 'structured_output') return validNotes(args) ? undefined : '请填写覆盖范围，四项合计限 2 KiB。精简到约 300 字，省略程序已附的变更 ID、状态，以及会话、查询和候选引用。';
     if (!batch.permitted(name)) return denied;
     const { scope } = batch;
     if (name === 'read' || name === 'read_image') {
@@ -290,12 +309,14 @@ function builder(ctx) {
 
 export function apply(ctx, config = {}) {
   if (config.builder) return builder(ctx);
+  ctx.tools.register(ctx.semanticInstance.changeSummary);
   ctx.tools.register({
     name: 'maintain_semantic_batch', parameters,
     description: 'After loading semantic-build, delegate one authorized maintenance batch. Wait before the next. Shared catalog is readable. Only listed sources and writes are allowed. Confirm changes/checks, never infer publication from notes.',
     presentCall: () => ({ card: 'generic', kind: 'edit', title: '分批维护语义知识' }),
     output: {
       schema: { type: 'object', additionalProperties: true },
+      presentationMeta: (_args, value) => value.session_id,
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     execute: (args, exec) => maintain(ctx, args, exec),

@@ -25,7 +25,7 @@ export const builderTools = new Set([...readers, ...proposals, 'structured_outpu
   .filter(name => !['list_sqlite_databases', 'glob', 'grep'].includes(name)));
 const maintainers = new Set([...readers, ...proposals,
   'working_directory', 'ask_user_question', 'create_goal', 'get_goal', 'update_goal', 'review_semantic_build',
-  'maintain_semantic_batch', 'withdraw_asset_update',
+  'maintain_semantic_batch', 'summarize_semantic_changes', 'withdraw_asset_update',
 ]);
 
 export function restrictEvaluationAgents(ctx: Context, home: string) {

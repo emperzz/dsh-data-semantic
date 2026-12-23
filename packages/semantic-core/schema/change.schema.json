@@ -150,7 +150,7 @@
           },
           "query_ref": {
             "type": "string",
-            "pattern": "^q_[0-9a-f]{24}$"
+            "pattern": "^q_[0-9]{12}$", "maxLength": 14
           }
         },
         "if": { "required": ["source"], "properties": { "source": { "const": "query_log" } } },

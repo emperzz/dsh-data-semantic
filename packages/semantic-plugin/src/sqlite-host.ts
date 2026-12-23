@@ -54,11 +54,15 @@ const resultSchema = { type: 'object', additionalProperties: true } as const;
 const database_id = { type: 'string', required: true, description: 'Database ID returned by list_sqlite_databases.' } as const;
 
 function sqliteTool<const S extends ParameterSchemaSpec>(name: string, title: string, description: string,
-  parameters: S, read: (args: InferArgs<S>, signal: AbortSignal, exec: ToolRunContext) => Promise<object>) {
+  parameters: S, read: (args: InferArgs<S>, signal: AbortSignal, exec: ToolRunContext) => Promise<object>, evidence = false) {
   return defineTool({
     name, description, parameters,
     presentCall: () => ({ card: 'generic', kind: 'read', title }),
-    output: { schema: resultSchema, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
+    output: {
+      schema: resultSchema,
+      render: (_args, { query_digest, ...result }) => [{ type: 'text', text: JSON.stringify(result) }],
+      ...(evidence && { presentationMeta: (_args: unknown, result: InferValue<typeof resultSchema>) => result.query_digest }),
+    },
     async execute(args, exec) {
       if (!exec.agent?.session.id) throw new Error(`${name} requires a DSH agent session`);
       exec.signal.throwIfAborted();
@@ -85,7 +89,7 @@ export function sqliteTools(sources: SQLiteSources, { workbench = false }: { wor
       { database_id, table }, async ({ database_id, table }, signal) => sources.metadata(database_id, signal, table)),
     sqliteTool('query_sqlite', '查询 SQLite',
       'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. Returns ordered columns and rows. returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.' +
-      (workbench ? ' Use the returned query_ref for query_log evidence, never copy SQL. Only visible rows count. truncated=false does not exclude a SQL LIMIT.' : ''),
+      (workbench ? ' Copy query_ref (q_ and 12 digits) exactly for query_log evidence. Only visible rows count. truncated=false does not exclude a SQL LIMIT.' : ''),
       { database_id, sql: { type: 'string', required: true, description: 'One read-only SQLite query.' },
         max_rows: { type: 'integer', description: 'Maximum number of rows, from 1 to 500. Defaults to 100.' } },
       async (args, signal, exec) => {
@@ -94,8 +98,8 @@ export function sqliteTools(sources: SQLiteSources, { workbench = false }: { wor
         const { queryReference } = await import('./query-evidence.ts');
         let snapshot_id = '';
         const result = await sources.query(database_id, sql, { maxRows: max_rows, signal, onSnapshot: id => { snapshot_id = id; } });
-        const query_ref = queryReference(exec.agent!.session.id, exec.callId, args, snapshot_id, result);
-        return { ...result, snapshot_id, query_ref };
-      }),
+        const receipt = queryReference(exec.agent!.session.id, exec.callId, args, snapshot_id, result);
+        return { ...result, snapshot_id, ...receipt };
+      }, workbench),
   ];
 }

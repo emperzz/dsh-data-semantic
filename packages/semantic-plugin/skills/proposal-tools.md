@@ -28,7 +28,7 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 
 正式提交时加非空 rationale 说明改动及影响，附可用 evidence。按对象和结论分条给 source 和 detail。非查询证据用 locator 标明出处。结构声明用 ddl，原文用 documentation（文件、版本与位置），用户直接说明或澄清用 user，推断用 agent_inference，不能替代核心证据。
 
-- query_log 按本会话每次成功的 query_sqlite 分条，用 `{"source":"query_log","query_ref":"回执中的原值","detail":"支持的结论与适用范围、局限"}`。不要填 locator，程序按实际查询生成定位，对简单 COUNT 自动附上计数。无需抄 SQL 或这些数字。rationale 写改动和影响，不重复粘贴候选、原文或查询回执。总行数不能代替各列非空数，推算注明算法。工具截断仅支持可见行，truncated=false 也可能有 SQL LIMIT。
+- query_log 按本会话每次成功的 query_sqlite 分条。逐项核对库表、列、条件和结果，原样复制 q_ 和 12 位数字（保留前导零），不要用预检的 candidate_ref 或猜改数字。用 `{"source":"query_log","query_ref":"回执中的原值","detail":"支持的结论与适用范围、局限"}`。不要填 locator，程序按实际查询生成定位，对简单 COUNT 自动附上计数。无需抄 SQL 或这些数字。rationale 写改动和影响，不重复粘贴候选、原文或查询回执。总行数不能代替各列非空数，推算注明算法。工具截断仅支持可见行，truncated=false 也可能有 SQL LIMIT。
 - 引用无效、会话不可查、权限或快照变化时保留未知。在获准范围内按需重新查证，沿用原请求重试先查受理状态。不要拼接回执、改作手写、把新结果当历史事实，或为不依赖查询的证据额外执行 SQL。
 
 ## 处理回执
@@ -39,4 +39,4 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 - 续轮、超时、未决、缺少核实或出现异常时，用 get_knowledge_change 传 view=verify 和 ids（1–50 个不同变更 ID），按顺序核对 id、目标、dsh_session_id、理由和 evidence。pending 待审，applying 待结算，均未发布。applied 按 review.automatic 区分自动与人工。拒绝、撤回、替代和诊断照实报告。
 - too_large、detail_required、编辑批准、恢复或需要理解完整内容时，用 id 查单条详情，按需用 get_knowledge 读对象，核对 apply.after、fields_after、metrics_after。different 保留原审批状态，按 later 核实后续变更，无依据时说明原因未知。verified=false 不直接引用。
 
-收尾用受理 ID 对照提交内核实或回查的 ID，漏查先补。逐项报告状态，分清未查、缺失和读取失败，不盲目重提。汇总按变更 ID 去重并以最新状态计数，按对象类型和 ID 另计涉及对象，区分创建和后续更新。不能核全时只报已核实部分。只读对象不算查过变更，受理、审批开关或待审列表为空都不能证明发布。自动审批由所有者控制，不直接改文件或代为审批。
+收尾用受理 ID 对照提交内核实或回查的 ID，漏查先补。逐项报告状态，分清未查、缺失和读取失败，不盲目重提。跨批按 semantic-build 用 summarize_semantic_changes 核实本会话，汇总按变更 ID 去重并以最新状态计数，按对象类型和 ID 另计涉及对象，区分创建和后续更新。不能核全时只报已核实部分。只读对象不算查过变更，受理、审批开关或待审列表为空都不能证明发布。自动审批由所有者控制，不直接改文件或代为审批。

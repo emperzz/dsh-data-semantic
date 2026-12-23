@@ -24,6 +24,9 @@ export function assetUpdateTool(store: KnowledgeStore, queries?: QueryEvidenceHo
     },
     output: {
       schema: assetReceiptSchema,
+      presentationMeta: (_args, value) => ({
+        changes: [{ id: value.id, document: { type: 'asset', id: value.asset_id }, operation: 'update' }],
+      }),
       render: (_args, value) => [{
         type: 'text', text: [`资产更新提案 ${value.id} · ${value.asset_id} · ${proposalBatchLabels[value.status]}`,
           ...verificationLines(value.verification), ...(value.diagnostics ?? [])].join('\n'),

@@ -45,6 +45,9 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
           ...proposalReceiptProperties,
         },
       },
+      presentationMeta: (args, value) => ({
+        changes: [{ id: value.id, document: { type: 'metric', id: value.metric_id }, operation: args.operation }],
+      }),
       render: (_args, value) => [{
         type: 'text', text: [`Proposal ${value.id} for ${value.metric_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),

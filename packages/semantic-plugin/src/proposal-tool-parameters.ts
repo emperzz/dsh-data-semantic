@@ -29,7 +29,7 @@ export const evidenceParameter = {
       },
       detail: { type: 'string', description: 'What the evidence supports.' },
       locator: { type: 'string', description: 'Where to find non-query evidence. Omit for query_log.' },
-      query_ref: { type: 'string', description: 'Required for query_log only. Copy the exact query_ref of one successful query_sqlite result in this session. Locator and eligible simple counts are attached automatically. Explain conclusions and limits in detail.' },
+      query_ref: { type: 'string', description: 'Required for query_log only. Copy q_ and all 12 digits from the matching query_sqlite result in this session. Locator and eligible simple counts are attached automatically. Explain conclusions and limits in detail.' },
     },
   },
 } as const;

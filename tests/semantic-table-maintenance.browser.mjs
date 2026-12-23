@@ -70,7 +70,7 @@ test('locked DSH follows one maintenance request through a published orders impo
       ['sample', 'query_sqlite', () => ({ database_id: databaseId, sql:
         'SELECT order_id, line_no, status, note FROM orders ORDER BY order_id, line_no LIMIT 10' }), (result) => {
         const { query_ref, rows } = toolJson(result);
-        assert.match(query_ref, /^q_[a-f0-9]{24}$/u);
+        assert.match(query_ref, /^q_[0-9]{12}$/u);
         evidence[1].query_ref = query_ref;
         assert.deepEqual(rows, [['0012', 1, 'paid', null], ['0012', 2, 'paid', 'gift'], ['12', 1, 'unpaid', null]]);
       }],

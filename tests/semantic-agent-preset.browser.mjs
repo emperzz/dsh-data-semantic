@@ -190,7 +190,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
     'glob', 'grep', 'list_knowledge', 'list_knowledge_history', 'list_pending_changes', 'list_sqlite_databases', 'maintain_semantic_batch', 'match_metric', 'query_sqlite', 'read',
     'read_image', 'resolve_knowledge_fields', 'review_semantic_build', 'search_knowledge', 'skill', 'submit_asset_creation',
     'submit_asset_import', 'submit_asset_update', 'submit_domain_proposal', 'submit_field_proposal',
-    'submit_metric_proposal', 'submit_proposal_batch', 'update_goal', 'validate_knowledge_candidate', 'withdraw_asset_update',
+    'submit_metric_proposal', 'submit_proposal_batch', 'summarize_semantic_changes', 'update_goal', 'validate_knowledge_candidate', 'withdraw_asset_update',
     'working_directory',
   ]);
   assert.match(JSON.stringify(model.results.at(-1)?.content), /order_key/u);
@@ -233,6 +233,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.ok(!standardContext.includes('当前语义实例'));
   assert.ok(!names(last).includes('review_semantic_build'));
   assert.ok(!names(last).includes('maintain_semantic_batch'));
+  assert.ok(!names(last).includes('summarize_semantic_changes'));
   assert.match(JSON.stringify(model.results.at(-1).content), /Standard.*沿用.*收尾/u);
   for (const term of [...developer, 'semantic-asset-maintenance']) assert.ok(standardContext.includes(term), term);
   for (const name of ['write', 'edit', 'get_knowledge', 'skill', 'get_goal', 'create_goal', 'update_goal']) {
@@ -297,7 +298,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   const patch = () => ({ asset_id: 'sales.orders', proposal: { columns: [
     ...store.get('asset', 'sales.orders').columns, { name: 'line_no', data_type: 'INTEGER', field_id: candidate.id },
   ] } });
-  let next = 0, ownRef, candidate, accepted, candidateRef;
+  let next = 0, ownRef, candidate, accepted, candidateRef, summary;
   const model = await proposalModel(t, (blocks, body) => {
     const last = blocks.find(b => b.type === 'tool_result');
     const value = () => JSON.parse(last.content[0].text.split('\n').at(-1));
@@ -358,6 +359,10 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
     if (blocks.some(block => block.text === '无回执')) return call('empty', 'maintain_semantic_batch', { scope: '仅盘点剩余范围' });
     if (last?.tool_use_id === 'semantic-empty') {
       reports.push(value());
+      return call('totals', 'summarize_semantic_changes', {});
+    }
+    if (last?.tool_use_id === 'semantic-totals') {
+      summary = value();
       return { answer: '未完成交接' };
     }
     return { answer: '调用失败' };
@@ -423,6 +428,18 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.ok(!reports[2].notes && reports[2].stop !== 'completed');
   assert.doesNotMatch(JSON.stringify(parents), /BATCH_RAW_SQL|BATCH_DOCUMENT_TEXT|BATCH_CANDIDATE|NO_STRUCTURED_OUTPUT/u);
   assert.ok(!JSON.stringify(parents).includes(ownRef));
+  assert.match(ownRef, /^q_[0-9]{12}$/u);
+  assert.ok(children.every(b => !b.tools.some(tool => tool.name === 'summarize_semantic_changes')));
+  assert.equal(summary.submitted.total, 2);
+  assert.equal(summary.submitted.published, 2);
+  assert.equal(summary.submitted.create, 1);
+  assert.equal(summary.submitted.update, 1);
+  assert.equal(summary.checks, 0);
+  assert.equal(summary.receipt_issues.incomplete_batches, 1);
+  assert.ok(summary.receipt_issues.failed_calls >= 2);
+  assert.deepEqual(summary.items.map(row => row.id), [accepted, binding.id]);
+  assert.ok(summary.items.every(row => row.source === 'builder' && row.verified));
+  assert.doesNotMatch(JSON.stringify(summary), /MODEL_CLAIMS|BATCH_|query_ref|candidate_ref|notes|rationale|evidence/u);
   assert.equal(await session(), parent);
   assert.deepEqual(model.errors, []);
 });

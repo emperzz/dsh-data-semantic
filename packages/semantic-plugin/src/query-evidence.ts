@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
+import { priorTools } from './session-tools.ts';
 import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-session-query';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { SQLiteResult, SQLiteSources } from 'dsh-semantic-core';
@@ -23,8 +23,13 @@ function digest(value: unknown) {
 
 // A lookup key, never authority. Only the host's original event pair can establish a receipt.
 export function queryReference(session: string, call: string, args: Query, snapshot: string, result: SQLiteResult) {
-  return 'q_' + digest([session, call, args.database_id, args.sql, args.max_rows, snapshot,
+  const query_digest = digest([session, call, args.database_id, args.sql, args.max_rows, snapshot,
     result.columns, result.rows, result.returned_rows, result.truncated, result.truncation_reason]);
+  // All twelve digits form a multiple of 97. A single substitution or adjacent
+  // transposition of different digits cannot produce another valid reference.
+  const number = (Number.parseInt(query_digest.slice(0, 12), 16) % 10_000_000_000) * 100;
+  const query_ref = 'q_' + String(number + (97 - number % 97) % 97).padStart(12, '0');
+  return { query_ref, query_digest };
 }
 
 // Deliberately accept only an entire, unfiltered, single-table count projection.
@@ -52,65 +57,47 @@ type Receipt = { database: string; snapshot: string; locator: string };
 const unavailable = { code: 'QUERY_SESSION_UNAVAILABLE', message: '无法读取本次提交所在会话的事件，请在原会话重试。' };
 const invalid = { code: 'QUERY_REFERENCE', message: '找不到本会话提交前唯一且匹配的成功查询回执，请核对 query_ref 或重新查证。' };
 
-const validPosition = (value: number) => Number.isSafeInteger(value) && value >= 0;
-
 function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<string>, refs: Set<string>) {
-  const { events, inheritedEventCount } = view;
-  const calls = Map.groupBy(events.filter(event => event.type === 'tool/call'), e => e.data.callId);
-  const submits = calls.get(exec.callId);
-  if (view.header.id !== exec.agent?.session.id || submits?.length !== 1 || !exec.callId ||
-      !validPosition(inheritedEventCount) || !validPosition(view.cursor)) return;
-  const [submit] = submits;
-  if (submit.data.name !== exec.name || ![submit.seq, submit.data.turn, submit.data.step].every(validPosition) ||
-      submit.seq < inheritedEventCount || submit.seq > view.cursor ||
-      !isDeepStrictEqual(JSON.parse(submit.data.arguments), exec.arguments)) return;
-
-  const results = events.filter(event => event.type === 'tool/result');
-  const byCall = Map.groupBy(results, e => e.data.message.toolCallId);
-  const bySource = new Map<number, number>();
-  for (const result of results) for (const seq of result.sourceEventSeqs ?? []) {
-    bySource.set(seq, (bySource.get(seq) ?? 0) + 1);
-  }
+  const history = priorTools(view, exec);
+  if (!history) return;
   const found = new Map<string, Receipt>();
+  const seen = new Set<string>();
   const candidates: Candidates = new Map();
-  for (const group of calls.values()) {
-    if (found.size === wanted.size && candidates.size === refs.size) break;
-    if (group.length !== 1) continue;
-    const [call] = group;
-    const { callId, name, turn, step } = call.data;
-    if ((name !== 'query_sqlite' && name !== 'validate_knowledge_candidate') ||
-        !callId || ![call.seq, turn, step].every(validPosition) || call.seq < inheritedEventCount || call.seq >= submit.seq) continue;
-    const pairs = byCall.get(callId);
-    if (pairs?.length !== 1 || bySource.get(call.seq) !== 1) continue;
-    const result = pairs[0];
-    const message = result.data.message;
-    if (!validPosition(result.seq) || result.seq <= call.seq || result.seq >= submit.seq || result.sourceEventSeqs?.length !== 1 ||
-        result.sourceEventSeqs[0] !== call.seq || result.data.turn !== turn || result.data.step !== step ||
-        message.role !== 'tool' || message.source.kind !== 'tool' || message.source.callId !== callId ||
-        message.toolCallId !== callId || message.isError !== false || result.data.error !== undefined ||
-        message.content.length !== 1 || message.content[0].type !== 'text') continue;
+  for (const call of history.calls) {
+    const { callId, name } = call.data;
+    const query = name === 'query_sqlite' && wanted.size;
+    const preflight = name === 'validate_knowledge_candidate' && candidates.size < refs.size;
+    if (!query && !preflight) continue;
+    const result = history.outcome(call);
+    if (!result || result.failed) continue;
     try {
       if (name === 'validate_knowledge_candidate') {
-        if (candidates.size < refs.size) {
-          const text = message.content[0].text;
-          collectCandidates(view.header.id, callId, JSON.parse(call.data.arguments),
-            JSON.parse(text.slice(text.lastIndexOf('\n') + 1)), refs, candidates);
-        }
+        collectCandidates(view.header.id, callId, JSON.parse(call.data.arguments),
+          JSON.parse(result.text.slice(result.text.lastIndexOf('\n') + 1)), refs, candidates);
         continue;
       }
-      if (found.size === wanted.size) continue;
-      const body: SQLiteResult & { query_ref: string; snapshot_id: string } = JSON.parse(message.content[0].text);
+      const body: SQLiteResult & { query_ref: string; snapshot_id: string } = JSON.parse(result.text);
       if (!wanted.has(body.query_ref)) continue;
+      // A second claim poisons the lookup even when one of the digests is invalid.
+      if (seen.has(body.query_ref)) {
+        found.delete(body.query_ref);
+        continue;
+      }
+      seen.add(body.query_ref);
       const args: Query = JSON.parse(call.data.arguments);
       if (typeof args.database_id !== 'string' || typeof args.sql !== 'string' ||
+          (args.max_rows !== undefined && (!Number.isInteger(args.max_rows) || args.max_rows < 1 || args.max_rows > 500)) ||
+          Object.keys(args).some(key => !['database_id', 'sql', 'max_rows'].includes(key)) ||
+          Object.keys(body).some(key => !['query_ref', 'snapshot_id', 'columns', 'rows', 'returned_rows', 'truncated', 'truncation_reason'].includes(key)) ||
           typeof body.snapshot_id !== 'string' || !/^[a-f0-9]{24}$/u.test(body.snapshot_id) ||
           !Array.isArray(body.columns) || !body.columns.every(c => typeof c === 'string') ||
           !Array.isArray(body.rows) || body.returned_rows !== body.rows.length ||
           !body.rows.every(row => Array.isArray(row) && row.length === body.columns.length) ||
           typeof body.truncated !== 'boolean' ||
-          (body.truncated ? !['row_limit', 'byte_limit'].includes(body.truncation_reason) : body.truncation_reason !== undefined) ||
-          queryReference(view.header.id, callId, args, body.snapshot_id, body) !== body.query_ref) continue;
-      const locator = 'query_sqlite seq=' + call.seq + '→' + result.seq + ' db=' + digest(args.database_id) +
+          (body.truncated ? !['row_limit', 'byte_limit'].includes(body.truncation_reason) : body.truncation_reason !== undefined)) continue;
+      const expected = queryReference(view.header.id, callId, args, body.snapshot_id, body);
+      if (expected.query_ref !== body.query_ref || expected.query_digest !== result.meta) continue;
+      const locator = 'query_sqlite seq=' + call.seq + '→' + result.seq + ' db_hash=' + digest(args.database_id) +
         ' snapshot=' + body.snapshot_id + ' returned_rows=' + body.returned_rows +
         ' truncated=' + body.truncated + (body.truncated ? ' (' + body.truncation_reason + ')' : '') +
         countFacts(args.sql, body);

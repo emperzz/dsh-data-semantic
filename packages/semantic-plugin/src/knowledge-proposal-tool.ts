@@ -43,6 +43,9 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
           ...proposalReceiptProperties,
         },
       },
+      presentationMeta: (args, value) => ({
+        changes: [{ id: value.id, document: { type: kind, id: value.document_id }, operation: args.operation }],
+      }),
       render: (_args, value) => [{
         type: 'text', text: [`Proposal ${value.id} for ${value.document_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),

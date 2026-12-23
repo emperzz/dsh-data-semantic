@@ -250,11 +250,22 @@ test('batch reports distinguish accepted writes, unresolved lookups, loss of ver
     assert.equal(lost.checks[0].read, failure ? 'too_large' : 'error');
     assert.equal(lost.needs_recheck, true);
   }
+  for (const replacement of [null, { items: [{ ...check, document: { type: 'field', id: 'wrong' } }] }]) {
+    const changed = run(emit => {
+      emit('submit_field_proposal', { id, document_id: document.id, status: 'pending' }, { operation: 'create' });
+      emit(lookup, replacement, { ids: [id], view: 'verify' });
+      return done;
+    });
+    assert.equal(changed.needs_recheck, true);
+    assert.deepEqual(changed.changes[0], { id, document, operation: 'create', verified: false,
+      read: replacement ? 'receipt_mismatch' : 'error' });
+  }
   const interrupted = run(emit => {
     emit('submit_proposal_batch', { items: [{ changeId: id, document, status: 'automatic-applied', verification: check },
       { status: 'failed', diagnostics: [{ message: 'RAW_TEXT' }] }] });
     return { stopReason: 'max-tokens', structured, output: [{ type: 'text', text: 'RAW_TEXT' }] };
   });
+  assert.equal(interrupted.failed, 1);
   assert.equal(interrupted.changes[0].verified, true);
   assert.deepEqual(interrupted.changes[0].document, document);
   assert.equal(interrupted.needs_recheck, true);

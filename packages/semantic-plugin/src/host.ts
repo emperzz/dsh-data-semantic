@@ -36,6 +36,7 @@ import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts'
 import { instanceSummary } from './instance-summary.ts';
 import { sqlitePath } from './sqlite-api.ts';
 import { sqliteRequest, sqliteTools } from './sqlite-host.ts';
+import { maintenanceSummaryTool } from './maintenance-summary.ts';
 import type { QueryEvidenceHost } from './query-evidence.ts';
 import {
   assetCreationsPath, assetImportsPath, lineageAttachmentsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath,
@@ -645,6 +646,7 @@ export function apply(ctx: Context, config: Config): void {
     fetch: (request) => sqliteRequest(request, sqlite, bird ? home : undefined),
   });
   ctx.provide('semanticInstance', {
+    changeSummary: maintenanceSummaryTool(store, () => ctx.get('sessionQuery')),
     bird, summary: instanceSummary(store.catalogRoot, store, sqlite), builderTools, batches: new Map(),
   });
   const sqliteDefinitions = sqliteTools(sqlite, { workbench: true });

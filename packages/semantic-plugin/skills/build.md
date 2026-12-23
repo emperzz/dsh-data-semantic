@@ -15,7 +15,7 @@ description: 整库建档、按主题或材料系统维护多个对象时加载�
 1. 主会话按最新要求与 Goal 核对授权和缺口。用 list_sqlite_databases 识别库，定位工作区材料，先做跨批共享定义，再按库或主题分批。每轮一批，等回执再安排后续。将详细结构、逐项查重和 SQL 留给本批。只授权读部分表时不能交出整库读取权限，需一次性材料或范围无法安全表达时由主会话直接办理。
 2. scope 写本批范围、交付条件、共享依赖 ID 和须核实的问题。confirmed_facts 仅写用户确认的业务事实。database_ids 传获准整库读取的发现 ID，files 传具体工作区相对文件名。不要传会话、附件、外部授权、SQL 回执或候选正文。
 3. 写入按需授权，省略即禁止。新资产用 asset_ids，仅整库新建可用 asset_databases 指定逻辑库名。create 列允许新建的 field、metric、domain 类型，联合成员也要列。updates 按 kind:id 列可修改的现有对象。未知目标先查明再授权，不扩大到无关定义。例 `{"scope":"核对并建立 sales.orders 的表与字段","database_ids":["实际发现 ID"],"files":["orders.md"],"asset_ids":["sales.orders"],"create":["field"]}`。
-4. 子会话在同一会话按下文执行，查证与预检各用本会话的 query_ref、candidate_ref，引用不交接。结束用 structured_output 简报覆盖、复用、依赖和未决问题，缺口交主会话裁定。主会话对照用户目标和变更 ID 核实。notes 只提供线索，changes 来自提交，checks 是回查，不能混作本批新建。只有 applied 且 verified=true 可确认批准内容与现状一致。待审或待结算的依赖不引用、不重提，先推进独立项。需要澄清时由主会话汇总冲突和原始依据。
+4. 子会话在同一会话按下文执行，查证与预检各用本会话的 query_ref、candidate_ref，引用不交接。结束用 structured_output 简报覆盖、复用、依赖和未决问题，四项合计限 2 KiB。只给结论和缺口，变更 ID 与状态由程序附上，主会话不要求重抄。主会话对照用户目标和变更 ID 核实。notes 只提供线索，changes 来自提交，checks 是回查，不能混作本批新建。只有 applied 且 verified=true 可确认批准内容与现状一致。待审或待结算的依赖不引用、不重提，先推进独立项。需要澄清时由主会话汇总冲突和原始依据。
 5. 中断、失败、无回执、truncated 或 needs_recheck 时不判定完成。按下文复查已发布、开放变更和已知 ID，必要时按对象追溯历史，查清受理情况再决定剩余工作。不要整批重送或跨会话沿用批键和查询引用。最终交付仍需下文的一次独立复核。
 
 ## 先找出已满足的部分
@@ -40,7 +40,8 @@ description: 整库建档、按主题或材料系统维护多个对象时加载�
 
 ## 主会话续做与收尾
 
-- 按 semantic-proposal-tools 逐项核实发布并汇总。修改影响已有用法时按 semantic-review 对照原问题和原有正确用法，复用仍有效的检查结果。
+- 主会话跨批收尾、续轮或中断时优先用 summarize_semantic_changes（若提供）。汇总覆盖本会话所有轮次，按目标区分本次范围，first_receipt_turn 只表示首次见到回执，重放可能晚于受理。submitted 按变更 ID 去重，checks 只回查，objects 包含联合成员，published 仅计批准与现状一致。receipt_issues 计回执异常，含原键重放再次返回的失败，不能据此推断未办数。总数跨页，truncated 时用 next_cursor 续查，不重复累加。unknown、回执或目录缺失、未完批次、detail_required 按原 ID、历史和开放变更补查。零写入或无记录不能证明覆盖。
+- 简单任务已有核实回执不另调汇总。按 semantic-proposal-tools 逐项核实发布并汇总。修改影响已有用法时按 semantic-review 对照原问题和原有正确用法，复用仍有效的检查结果。
 - 小结简记已查范围、复用项、变更 ID 和实际状态（待审批、待结算、已发布）、待补证和下一步。总量不明只报已查范围和未核实部分。仍有可做的下一批就保持目标 active，给出小结并结束本轮。
 - 自动续轮、澄清、范围变更、压缩或恢复后，核对最新要求与 get_goal。按小结重查相关已发布知识、开放变更和原 ID，只做当前范围内的剩余工作。用户明确修改目标时用 update_goal 同步，不自行解除暂停。
 - 只复用能追溯到原出处且仍适用的事实。附件、Office 产物、搜索结果文件和一次性外部授权不随目标延续。需重读时按本轮授权查证，否则请求补件。

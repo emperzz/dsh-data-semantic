@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { KnowledgeStore, validateCandidate, validateCatalog } from 'dsh-semantic-core';
+import { maintenanceSummaryTool } from '../packages/semantic-plugin/src/maintenance-summary.ts';
 import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
 import { assetImportTool } from '../packages/semantic-plugin/src/asset-import-tool.ts';
 import { knowledgeDiscoveryTools } from '../packages/semantic-plugin/src/knowledge-discovery-tools.ts';
@@ -65,7 +66,7 @@ async function queryFixture(t) {
     const { seq, data: { step, turn, callId } } = view.events.at(-1);
     const message = { role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId,
       isError: false, content: tool.output.render(args, result) };
-    view.events.push({ seq: ++view.cursor, type: 'tool/result', sourceEventSeqs: [seq], data: { step, turn, message } });
+    view.events.push({ seq: ++view.cursor, type: 'tool/result', sourceEventSeqs: [seq], data: { step, turn, message, meta: tool.output.presentationMeta?.(args, result) } });
     return result;
   }
   const validate = args => record(preflight, args);
@@ -75,10 +76,155 @@ async function queryFixture(t) {
   const run = (name, args) => tools.find(tool => tool.name === name).execute(args, call(name, args));
   const update = evidence => run('submit_asset_update', { asset_id, proposal: { description: '按订单与行号记录销售明细' },
     request_id: 'from-query', rationale, evidence });
-  return { ...fixture, run, update, host, view, query, context, validate };
+  const summary = maintenanceSummaryTool(store, () => host.sessions());
+  const summarize = (args = {}) => summary.execute(args, call(summary.name, args));
+  const track = (name, args) => record([...tools, ...knowledgeDiscoveryTools(store)].find(tool => tool.name === name), args);
+  return { ...fixture, run, update, host, view, query, context, validate, summarize, track, call, record };
 }
 
 const queryLog = query_ref => ({ source: 'query_log', query_ref, detail: '仅当前快照' });
+
+test('session summary separates reads, retries, failures and writes, verifies current states and detects stale pages', async t => {
+  const { store, root, payment, order, track, summarize, view, host } = await queryFixture(t);
+  const before = await summarize();
+  assert.equal(before.total, 0);
+  assert.equal(before.coverage, 'not_assessed');
+  await assert.rejects(summarize({ session_id: 'another' }), /limit/u);
+  const other = store.submitKnowledgeProposal({ kind: 'field', documentId: order, operation: 'update',
+    proposal: { description: 'other' }, rationale: 'PRIVATE_REASON', proposer: 'assistant', dshSessionId: 'other' });
+  await track('get_knowledge_change', { id: other.id });
+  const request = { batch_key: 'mixed', entries: [{ ...entries[0], rationale },
+    { ...entries[1], operation: 'invalid', rationale }] };
+  const result = await track('submit_proposal_batch', request);
+  const created = result.items[0].changeId;
+  assert.equal(result.items[1].status, 'failed');
+  await track('submit_proposal_batch', request);
+  await track('get_knowledge_change', { ids: [other.id, created], view: 'verify' });
+  const page = await summarize({ limit: 1 });
+  assert.equal(page.total, 2);
+  assert.equal(page.checks, 1);
+  assert.equal(page.items[0].source, 'check');
+  assert.equal(page.submitted.total, 1);
+  assert.equal(page.submitted.pending, 1);
+  assert.equal(page.receipt_issues.failed, 2);
+  assert.equal(page.truncated, true);
+  const tail = await summarize({ limit: 1, cursor: page.next_cursor });
+  assert.equal(tail.items[0].id, created);
+  assert.equal(tail.items[0].first_receipt_turn, 1);
+  assert.equal(tail.truncated, false);
+  assert.doesNotMatch(JSON.stringify([page, tail]), /PRIVATE_REASON|proposal|evidence/u);
+  store.reviewKnowledgeProposal('field', created, { by: 'owner' }, 'approved');
+  await assert.rejects(summarize({ cursor: page.next_cursor }), /stale cursor/u);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const changed = await track('submit_field_proposal', { operation: 'update', field_id: payment,
+    proposal: { description: '下单时的状态' }, rationale });
+  let report = await summarize();
+  assert.deepEqual(report.submitted, { total: 2, create: 1, update: 1, published: 2, pending: 0, applying: 0, closed: 0, unverified: 0 });
+  assert.equal(report.objects.published, 2);
+  assert.equal(report.missing_receipts, 0);
+  const update = store.get('change', changed.id);
+  const file = join(root, 'changes', update.id + '.yaml');
+  writeFileSync(file, JSON.stringify({ ...update, status: 'applying' }));
+  report = await summarize();
+  assert.equal(report.submitted.applying, 1);
+  assert.equal(report.submitted.published, 1);
+  const lock = join(root, '.write-lock');
+  mkdirSync(lock);
+  try {
+    report = await summarize();
+    assert.equal(report.catalog_incomplete, true);
+    assert.equal(report.unknown, 3);
+    assert.equal(report.submitted.published, 0);
+  } finally { rmdirSync(lock); }
+  unlinkSync(file);
+  report = await summarize();
+  assert.equal(report.items.find(row => row.id === changed.id).source, 'unknown');
+  assert.equal(report.unknown, 1);
+  assert.equal(host.released, host.observations);
+  host.sessions = () => undefined;
+  await assert.rejects(summarize(), /会话记录不可用/u);
+});
+
+test('summary flags lost and truncated Builder receipts without attributing unlinked sessions', async t => {
+  const { store, view, summarize, record, call, context } = await queryFixture(t);
+  context.agent.session.header = { origin: 'subagent' };
+  await assert.rejects(summarize(), /仅限 Semantic 主会话/u);
+  context.agent.session.header = { origin: 'user' };
+  const child = 'authorized-builder';
+  const change = store.submitKnowledgeProposal({ kind: 'field', operation: 'create', document: entries[1].field,
+    rationale, proposer: 'dsh-assistant', dshSessionId: child });
+  const name = 'maintain_semantic_batch';
+  call(name, { scope: child }); // interrupted without a result
+  const missed = await summarize();
+  assert.equal(missed.total, 0);
+  assert.equal(missed.receipt_issues.incomplete_batches, 1);
+  const receipt = { session_id: child, changes: [], checks: [], notes: { coverage: 'PRIVATE' },
+    stop: 'completed', needs_recheck: true, truncated: true };
+  await record({ name, execute: () => receipt, output: { presentationMeta: () => child,
+    render: () => [{ type: 'text', text: JSON.stringify(receipt) }] } }, { scope: 'field' });
+  const result = view.events.at(-1);
+  const recovered = await summarize();
+  assert.equal(recovered.items[0].id, change.id);
+  assert.equal(recovered.items[0].source, 'builder');
+  assert.equal(recovered.missing_receipts, 1);
+  assert.equal(recovered.receipt_issues.truncated_batches, 1);
+  assert.equal(recovered.receipt_issues.incomplete_batches, 1);
+  assert.ok(!JSON.stringify(recovered).includes('PRIVATE'));
+  result.data.meta = 'another';
+  const invalid = await summarize();
+  assert.equal(invalid.total, 0);
+  assert.equal(invalid.receipt_issues.incomplete_batches, 2);
+});
+
+test('owner replacements retain session provenance but do not count as assistant submissions', async t => {
+  const { store, track, summarize } = await queryFixture(t);
+  const first = await track('submit_asset_update', { asset_id, proposal: { description: '订单表已核实的原始说明' }, rationale });
+  const owner = { by: 'dsh-owner', owner: true };
+  const next = store.submitAssetUpdate({ assetId: asset_id, replaces: first.id, proposer: owner.by,
+    requestId: 'owner', dshSessionId: 'query-session', proposal: { description: '订单表经所有者修订后的说明' }, rationale }, owner);
+  store.approveAssetUpdate(next.id, owner);
+  assert.equal((await summarize()).total, 1);
+  await track('get_knowledge_change', { id: next.id });
+  const report = await summarize();
+  assert.equal(report.submitted.closed, 1);
+  assert.equal(report.submitted.published, 0);
+  assert.equal(report.checks, 1);
+  assert.equal(report.items.find(row => row.id === next.id).source, 'check');
+});
+
+test('session summary counts import members, handles lost receipts and excludes inherited and mismatched events', async t => {
+  const { store, wrongBinding, track, summarize, view } = await queryFixture(t);
+  const field = { ...entries[0].field, name: 'shipment_id' };
+  const asset = { ...wrongBinding, columns: [
+    { name: field.name, data_type: 'TEXT', field_id: field.id }, wrongBinding.columns[0],
+  ] };
+  const other = store.submitKnowledgeProposal({ kind: 'field', operation: 'create', document: entries[1].field,
+    rationale, proposer: 'assistant', dshSessionId: 'other' });
+  await track('get_knowledge_change', { id: other.id });
+  view.inheritedEventCount = 2;
+  const pack = await track('submit_asset_import', { asset, fields: [field], metrics: [], rationale });
+  const receipt = view.events.at(-1);
+  let report = await summarize();
+  assert.equal(report.total, 1);
+  assert.equal(report.checks, 0);
+  assert.equal(report.submitted.pending, 1);
+  assert.deepEqual(report.objects, { distinct: 2, joint_members: 1, published: 0 });
+  assert.deepEqual(report.items[0].members, [{ type: 'field', id: field.id }]);
+  store.reviewAssetImport(pack.id, 'approve', { by: 'owner' });
+  report = await summarize();
+  assert.equal(report.submitted.published, 1);
+  assert.equal(report.objects.published, 2);
+  receipt.data.meta.changes[0].document.id = 'unrelated';
+  report = await summarize();
+  assert.equal(report.unknown, 1);
+  assert.equal(report.submitted.published, 0);
+  view.events.splice(view.events.indexOf(receipt), 1);
+  report = await summarize();
+  assert.equal(report.receipt_issues.unknown, 1);
+  assert.equal(report.missing_receipts, 1);
+  assert.equal(report.items[0].id, pack.id);
+  assert.equal(report.items[0].verified, true);
+});
 
 test('missing operation and misplaced update arguments identify the exact input without guessing the intent', async t => {
   const { validate, run, view, store, payment } = await queryFixture(t);
@@ -300,7 +446,7 @@ test('referenced column patches retain before checks, evidence and the original 
   const submit = extra => run('submit_asset_update', { ...input, ...extra });
   await assert.rejects(submit({ column_patch }), /candidate_ref/u);
   await assert.rejects(submit({ asset_id: 'sales.other' }), /CANDIDATE_REFERENCE/u);
-  await assert.rejects(submit({ evidence: [queryLog('q_' + 'a'.repeat(24))] }), /QUERY_REFERENCE/u);
+  await assert.rejects(submit({ evidence: [queryLog('q_' + '1'.repeat(12))] }), /QUERY_REFERENCE/u);
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
   const first = await submit();
   assert.equal(first.verification.verified, true);
@@ -493,6 +639,36 @@ test('query evidence binds real counts but never promotes short details, literal
   assert.equal(store.list('change').length, 1);
 });
 
+test('short query references detect copying errors, resist ambiguous receipts and stay with their own proposal', async t => {
+  const { query, update, run, view, store } = await queryFixture(t);
+  const a = await query('SELECT COUNT(*) FROM orders');
+  const b = await query('SELECT COUNT(*) FROM shipments');
+  assert.match(a, /^q_[0-9]{12}$/u);
+  assert.notEqual(a, b);
+  assert.equal(Number(a.slice(2)) % 97, 0);
+  const [first, second] = [view.events[1], view.events[3]];
+  assert.match(first.data.meta, /^[a-f0-9]{24}$/u);
+  assert.ok(!first.data.message.content[0].text.includes(first.data.meta));
+  const swap = a.replace(/(\d)(?!\1)(\d)/u, '$2$1');
+  for (const wrong of [a.slice(0, -1), swap, a.slice(0, -1) + (a.endsWith('3') ? '4' : '3'), 'c_' + 'a'.repeat(24)]) {
+    await assert.rejects(update([queryLog(wrong)]), /evidence\/0\/query_ref/u);
+  }
+  const original = second.data.message.content[0].text;
+  second.data.message.content[0].text = original.replace(b, a);
+  await assert.rejects(update([queryLog(a)]), /QUERY_REFERENCE/u);
+  second.data.message.content[0].text = original;
+  assert.equal(store.list('change').length, 0);
+  const batch = await run('submit_proposal_batch', { batch_key: 'separate', entries: entries.map((entry, i) => ({
+    ...entry, rationale, evidence: [queryLog(i ? a : b)],
+  })) });
+  const saved = batch.items.map(({ changeId }) => store.get('change', changeId));
+  assert.match(saved[0].evidence[0].locator, /shipments #1 COUNT\(\*\)=2/u);
+  assert.match(saved[1].evidence[0].locator, /orders #1 COUNT\(\*\)=3/u);
+  for (const query_ref of ['q_' + '1'.repeat(24), 'c_' + '1'.repeat(24), 123]) {
+    assert.equal(validateCandidate('change', { ...saved[0], evidence: [queryLog(query_ref)] }).ok, false);
+  }
+});
+
 test('only a prior unique successful query and result from the executing session can support new proposals', async t => {
   const { query, update, view, host, store, path, sources, run } = await queryFixture(t);
   const ref = await query('SELECT COUNT(*) FROM orders');
@@ -509,6 +685,16 @@ test('only a prior unique successful query and result from the executing session
   await reject(() => { view.inheritedEventCount = 1; });
   await reject(call => { call.data.name = 'read'; });
   await reject(call => { call.data.arguments = JSON.stringify({ database_id: 'another', sql: 'SELECT COUNT(*) FROM orders' }); });
+  for (const extra of [{ max_rows: null }, { table: 'fake' }]) {
+    await reject(call => { call.data.arguments = JSON.stringify({ ...JSON.parse(call.data.arguments), ...extra }); });
+  }
+  await reject((_, result) => {
+    const block = result.data.message.content[0];
+    block.text = JSON.stringify({ ...JSON.parse(block.text), extra: 'fake' });
+  });
+  await reject((_, result) => { delete result.data.meta; });
+  await reject((_, result) => { result.data.meta = '0'.repeat(24); });
+  await reject((_, result) => { result.data.message.content[0].text = result.data.message.content[0].text.replace('[[3]]', '[[4]]'); });
   await reject((_, result) => { result.data.message.isError = true; });
   await reject((_, result) => { result.data.message.source.callId = 'other'; });
   await reject((_, result) => { result.sourceEventSeqs = []; });
@@ -522,7 +708,7 @@ test('only a prior unique successful query and result from the executing session
   const asset = { ...store.get('asset', asset_id), id: 'sales.new', table_name: 'new',
     columns: [{ name: 'note', data_type: 'TEXT', field_id: entries[1].field.id }] };
   await assert.rejects(run('submit_asset_import', { asset, fields: [entries[1].field], metrics: [], rationale,
-    evidence: [...evidence, queryLog('q_' + '0'.repeat(24))] }), /QUERY_REFERENCE.*evidence\/1\/query_ref/u);
+    evidence: [...evidence, queryLog('q_' + '0'.repeat(12))] }), /QUERY_REFERENCE.*evidence\/1\/query_ref/u);
   assert.equal(store.get('field', entries[1].field.id), undefined);
   const db = new DatabaseSync(path);
   try { db.exec("DELETE FROM orders WHERE note IS NULL"); } finally { db.close(); }
@@ -540,7 +726,7 @@ test('batch evidence is isolated by key and replay keeps the committed decision 
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
   const ref = await query('SELECT COUNT(*) FROM orders');
   const input = { batch_key: 'bound', entries: entries.map((entry, i) => ({
-    ...entry, rationale, evidence: [queryLog(i ? 'q_' + 'a'.repeat(24) : ref)],
+    ...entry, rationale, evidence: [queryLog(i ? 'q_' + '1'.repeat(12) : ref)],
   })) };
   const submit = () => run('submit_proposal_batch', input);
   const batch = await submit();

@@ -6,7 +6,7 @@ import type { KnowledgeKind } from "../validation/candidate.ts";
 import { changeTargets } from "./open-changes.ts";
 import type { CatalogEntry } from "./scan.ts";
 import type { CatalogCore } from "./store-core.ts";
-import { asChange, knowledgeKinds, KnowledgeStorageError, proposalDiagnostics, withWriteLock } from "./store-shared.ts";
+import { asChange, assistant, knowledgeKinds, KnowledgeStorageError, proposalDiagnostics, withWriteLock } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
 
@@ -55,15 +55,20 @@ function snapshot(core: CatalogCore) {
 }
 
 export function verifyPublications(core: CatalogCore, ids: readonly string[], submission: SubmissionCheck | undefined,
-  lookup: (kind: KnowledgeKind, id: string, index: Index) => CatalogEntry) {
+  lookup: (kind: KnowledgeKind, id: string, index: Index) => CatalogEntry, sessions?: ReadonlySet<string>) {
   let indexes: Map<KnowledgeKind, Index>;
   try {
     indexes = snapshot(core);
   } catch (error) {
-    return { items: ids.map(id => ({ id, verified: false, ...failure(error) })) };
+    return { items: ids.map(id => ({ id, verified: false, ...failure(error) })), ...(sessions && { incomplete: true }) };
   }
 
   const changes = indexes.get("change")!;
+  // Find accepted writes with missing receipts in the very same snapshot used for verification.
+  const selected = sessions && new Set(ids);
+  // Owner replacements retain the proposing session and origin; only the assistant's own records are its writes.
+  const submitted = (record: ChangeRecord) => record.origin === "agent" && record.proposer === assistant &&
+    !!record.dsh_session_id && !!sessions?.has(record.dsh_session_id);
   const key = ({ type, id }: ChangeDocumentRef) => type + ":" + id;
   const applying = new Map<string, string[]>();
   const boundaries = new Map<string, ChangeRecord[]>();
@@ -72,6 +77,7 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
     "code" in d && d.code === "CHANGE_NOT_SETTLED" ? [] : [d.source]));
   for (const entries of changes.byId.values()) for (const entry of entries) {
     const record = asChange(entry);
+    if (selected && entry.id && submitted(record)) selected.add(entry.id);
     // Damaged intents still prevent confirming a known target as settled.
     if (record.status === "applying" && record.document?.id) {
       for (const target of entry.schemaValid ? changeTargets(record) : [record.document]) {
@@ -117,6 +123,7 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
     const record = asChange(lookup("change", id, changes));
     const { status, document, operation, dsh_session_id, rationale, evidence, review, apply, superseded_by } = record;
     const summary = { id, read: "ok", status, document, operation, verified: false,
+      ...(sessions && { targets: changeTargets(record), submitted: submitted(record) }),
       ...(dsh_session_id && { dsh_session_id }), ...(superseded_by && { superseded_by }),
       ...(review && { review }), ...(rationale && { rationale }), ...(evidence && { evidence }) };
     if (isMaintenanceRecord(record) || isLineageAttachment(record) || operation === "delete") {
@@ -147,9 +154,9 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
       approved.every(item => item.comparison === "match" && !item.applying) };
   }
 
-  const items = ids.map(id => {
+  const items = (selected ? [...selected] : ids).map(id => {
     try { return check(id); }
     catch (error) { return { id, verified: false, ...failure(error) }; }
   });
-  return { items };
+  return { items, ...(sessions && { incomplete: invalid.size > 0 }) };
 }

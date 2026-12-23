@@ -369,6 +369,14 @@ export class KnowledgeQueryStore {
       throw new RangeError("ids must contain 1 to 50 distinct change IDs, each at most 128 bytes");
     }
     ids.forEach(requireKnowledgeId);
+    return this.#verify(ids, submission);
+  }
+
+  verifySessionChanges(sessions: ReadonlySet<string>, ids: readonly string[]) {
+    return this.#verify(ids, undefined, sessions);
+  }
+
+  #verify(ids: readonly string[], submission?: SubmissionCheck, sessions?: ReadonlySet<string>) {
     return verifyPublications(this.#core, ids, submission, (kind, id, index) => {
       const { entry } = this.#discoveryEntry(kind, id, index);
       if (kind === "change") {
@@ -377,7 +385,7 @@ export class KnowledgeQueryStore {
         this.#validateApplyingSnapshot(entry, record);
       }
       return entry;
-    });
+    }, sessions);
   }
 
   getKnowledgeChange(id: string) {

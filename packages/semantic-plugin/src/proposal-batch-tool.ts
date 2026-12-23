@@ -14,7 +14,7 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
       batch_key: { type: 'string', required: true, description: 'Stable batch key scoped to this session.' },
       entries: {
         type: 'array', required: true,
-        description: '1–50 items. Direct update: key, kind, operation="update", matching *_id and proposal or asset column_patch. Preflighted: original key and candidate_ref from entries only. Both need rationale and available evidence. Use {source:"query_log",query_ref,detail} from one same-session success, omit locator.',
+        description: '1–50 items. Direct update: key, kind, operation="update", matching *_id and proposal or asset column_patch. Preflighted: original key and candidate_ref from entries only. Both need rationale and available evidence. Use {source:"query_log",query_ref,detail} from the matching same-session query (q_ + 12 digits), omit locator.',
         items: {
           type: 'object', additionalProperties: true,
           properties: { key: { type: 'string', required: true, description: 'Unique stable item key within the batch.' } },
@@ -55,6 +55,12 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
           },
         },
       },
+      presentationMeta: (_args, { items }) => ({
+        changes: items.flatMap(({ changeId, document, operation }) =>
+          changeId && document && operation ? [{ id: changeId, document, operation }] : []),
+        failed: items.filter(item => item.status === 'failed').length,
+        unsubmitted: items.filter(item => item.status === 'unsubmitted').length,
+      }),
       render: (_args, batch) => [{
         type: 'text',
         text: [

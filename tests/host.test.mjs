@@ -1600,7 +1600,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     asset_ids: ['sales.orders'], updates: ['field:allowed'], ...extra }, { agent, signal: controller.signal });
   await assert.rejects(run({ agentPreset: 'standard' }), /参数/u);
   await assert.rejects(run({ files: ['../private.txt'] }), /文件/u);
-  await assert.rejects(run({ scope: '引用 q_' + 'a'.repeat(24) }), /查询引用/u);
+  await assert.rejects(run({ scope: '引用 q_' + '3'.repeat(12) }), /查询引用/u);
   await assert.rejects(run({ scope: '引用 c_' + 'a'.repeat(24) }), /候选引用/u);
   await assert.rejects(run(), /未启用/u);
   enabled = true;
@@ -1617,7 +1617,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   assert.equal(denied('submit_field_proposal', update), undefined);
   assert.equal(denied('submit_proposal_batch', { entries: [update] }), undefined);
   assert.equal(denied('query_sqlite', { database_id: 'orders-db' }), undefined);
-  assert.ok(denied('structured_output', { coverage: '订单', dependencies: '', unresolved: '', reused: 'q_' + 'a'.repeat(24) }));
+  assert.ok(denied('structured_output', { coverage: '订单', dependencies: '', unresolved: '', reused: 'q_' + '3'.repeat(12) }));
   assert.ok(denied('query_sqlite', { database_id: 'other' }));
   assert.ok(denied('submit_asset_update', { asset_id: order.id }));
   assert.ok(denied('submit_asset_creation', { asset: { ...order, id: 'sales.private' } }));
@@ -1633,7 +1633,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   }
   assert.match(denied('submit_field_proposal', { operation: 'update' }).reason, /\/field_id.*目标/u);
   assert.match(denied('submit_asset_update', { proposal: {} }).reason, /\/asset_id.*目标/u);
-  for (const name of ['create_goal', 'ask_user_question', 'maintain_semantic_batch', 'review_semantic_build',
+  for (const name of ['create_goal', 'ask_user_question', 'maintain_semantic_batch', 'summarize_semantic_changes', 'review_semantic_build',
     'withdraw_asset_update', 'spawn', 'bash', 'approve', 'list_sqlite_databases']) assert.ok(denied(name));
   // Run the actual plugin and scoped guards, narrowing the live handoff
   // between successful validation and submission.

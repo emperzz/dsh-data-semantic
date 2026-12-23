@@ -131,6 +131,7 @@ ORDER BY rows_per_status DESC
 
 | 任务 | 工具 | 关键输入或结果 |
 | --- | --- | --- |
+| 核对本会话维护 | `summarize_semantic_changes` | Semantic 主会话可用。跨轮次核实直接提交及建设批次，区分仅回查和实际提交。总数跨页，传 `cursor` 续查。按目标另核对复用和遗漏。 |
 | 找库、看结构、查数据 | `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` | 将发现的 `id` 作为 `database_id`。看结构时可传 `table` 指定表或视图原名，区分大小写，省略时返回全库结构。查询另传 `sql`，可设 `max_rows` 为 1 至 500。 |
 | 盘点知识 | `list_knowledge` | 按 `kind` 列出资产、字段、指标或领域卡摘要。只有资产可按逻辑库名 `database` 精确筛选。带 `diagnostics` 的摘要仅用于定位。目录和展开都按 `scope`、`total` 核对范围。`truncated` 为真时，同一会话按原条件将 `next_cursor` 传给 `cursor`，失效从首页重查。`unresolved` 统计所有页中缺失、失败、超大或待结算的对象。 |
 | 查找候选 | `search_knowledge`、`resolve_knowledge_fields`、`match_metric` | 多列可一次查字段。核对命中依据、绑定列和表内说明。`exact` 仅表示检索命中，支付状态和发货状态都可能叫 status。 |

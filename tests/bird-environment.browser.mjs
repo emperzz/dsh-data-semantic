@@ -73,6 +73,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
         case 10: return { answer: 'WAITING_FOR_OWNER' };
         case 11: return call('verify', 'get_knowledge_change', { id: change.id });
         case 12: return call('published-inventory', 'list_knowledge', { kind: 'field' });
+        case 13: return call('changes', 'summarize_semantic_changes', {});
         default: return { answer: 'PUBLICATION_CHECKED' };
       }
     }, undefined, undefined, body => requests.push(body));
@@ -134,6 +135,11 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     await page.getByText('PUBLICATION_CHECKED', { exact: true }).waitFor();
     assert.match(result('verify'), /applied/u);
     assert.match(result('published-inventory'), /sample_value/u);
+    const summary = JSON.parse(model.results.find(block => block.tool_use_id === 'semantic-changes').content[0].text);
+    assert.equal(summary.submitted.published, 1);
+    assert.equal(summary.items[0].id, change.id);
+    assert.equal(summary.checks, 0);
+    assert.ok([...children, ...builders].every(b => !b.tools.some(tool => tool.name === 'summarize_semantic_changes')));
     for (const request of requests) {
       assert.equal(/OPERATOR_ONLY|PRIVATE_EVIDENCE|PRIVATE_QUESTION|SECRET_GOLD/u.test(JSON.stringify(request)), false);
     }

@@ -10,7 +10,7 @@ description: 检查已有定义或交付成果是否可靠、是否误导使用�
 - 盘点用 list_knowledge 按 kind 列全。指定库就传 kind=asset 和逻辑库名 database，只在范围内比较共用列，未要求跨库核对时不展开其他库的表。字段、指标和领域卡全局共享。查词用 search_knowledge，已知 ID 直接用 get_knowledge，同类用 ids 合查。
 - 核对列时直接用 get_knowledge 传资产 id 或 ids 和 expand=bindings。还要核对指标口径就直接选 expand=dependencies，从资产或指标追到输入。按 via 对照列和引用路径。ok 已含完整定义，包括根对象，同轮无变化时不再抄 ID 重读。
 - 目录和展开按 scope、total 查覆盖。truncated 为真时同条件传 next_cursor 给 cursor，失效从首页重查。按 unresolved 查缺失、错误、超大或待结算项，too_large 用 id 单读。分清已定位、已读、已核实和剩余部分。摘要、目录总数或读过定义都不能证明已核实。
-- 用 list_pending_changes 传 status=open 查完相关页及联合包成员，用 get_knowledge_change 核对原 ID。分开看已发布、待审和待结算。需要追溯时，用 list_knowledge_history 定位变更，再查详情中的原证据和批准内容。缺少历史本身不能判错。
+- 用 list_pending_changes 传 status=open 查完相关页及联合包成员，用 get_knowledge_change 核对原 ID。分开看已发布、待审和待结算。需要追溯时，用 list_knowledge_history 定位变更，再查详情中的原证据和批准内容。查询定位的 db_hash 是发现 ID 的摘要，不能与原 ID 直接比较。缺少历史本身不能判错。
 
 ## 什么证据能推翻这条结论？
 
