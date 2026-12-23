@@ -9,12 +9,12 @@ import { proposalBatchLabels } from './review-api.ts';
 export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return withProposalSchema(defineTool({
     name: 'submit_proposal_batch',
-    description: 'Submit independent proposals. Check each changeId and verification. Verified automatic publications need no additional read. Retry recoverable failures with the original key and identical entries. For corrections use a new batch key and only the remaining items.',
+    description: 'Prefer one batch for multiple independent updates. Mix direct patches with preflight references for reviewed creates or inspected updates. Published dependencies only. Check each key, changeId and verification. Reconcile unknown outcomes first. Retry recoverable failures with identical inputs. Use a new batch key for corrected remaining items.',
     parameters: {
       batch_key: { type: 'string', required: true, description: 'Stable batch key scoped to this session.' },
       entries: {
         type: 'array', required: true,
-        description: '1–50 independent entries. Each needs key, non-blank rationale and any available evidence. For each query_log use {source:"query_log",query_ref,detail} from one success, omit locator. Simple counts are attached automatically. Prefer {key,candidate_ref,rationale,evidence} from a successful entries preflight, matching key exactly. Omit kind, operation and content in this form. Direct: kind + operation + full document with id for create, or target *_id + proposal or asset column_patch for update.',
+        description: '1–50 items. Direct update: key, kind, operation="update", matching *_id and proposal or asset column_patch. Preflighted: original key and candidate_ref from entries only. Both need rationale and available evidence. Use {source:"query_log",query_ref,detail} from one same-session success, omit locator.',
         items: {
           type: 'object', additionalProperties: true,
           properties: { key: { type: 'string', required: true, description: 'Unique stable item key within the batch.' } },
@@ -66,14 +66,15 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
             ...warningLines(item.warnings), ...verificationLines(item.verification),
             item.retryable ? '可重试' : undefined,
           ].filter(Boolean).join(' · ')),
-          ...(batch.counts.failed ? ['修正内容后仅提交仍需处理的条目，使用新批次键。'] : []),
-          `在「语义工作台 → 变更 → 批量提案」查看批次 ${batch.id}。verified=true 无需重复读取，其他项按变更 ID 核实。`,
+          ...(batch.counts.failed ? ['先核实受理情况。明确未受理的参数错误按路径修正，用新批次键只提交剩余项。可重试故障原样重放用原键和全部原条目。'] : []),
+          `在「语义工作台 → 变更 → 批量提案」查看批次 ${batch.id}。verified=true 可复用，其他已受理项按变更 ID 核实。`,
         ].join('\n'),
       }],
     },
     async execute({ batch_key, entries, ...extra }, exec) {
       const unexpected = Object.keys(extra);
-      if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
+      if (unexpected.length) throw new ToolArgsError(unexpected.map(key =>
+        `/${key} 不适用于批量提交顶层。只传 batch_key 和 entries，单项参数放在各条目内。`));
       const session = exec.agent?.session.id;
       if (!session) throw new Error('submit_proposal_batch requires a DSH agent session');
       exec.signal.throwIfAborted();

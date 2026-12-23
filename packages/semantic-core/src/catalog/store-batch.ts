@@ -6,7 +6,7 @@ import type { AssetUpdateActor } from "../changes/asset-update.ts";
 import type {
   AutoReviewPolicy, AutoReviewPolicyInput, ProposalBatchItem, ProposalBatchResult, ProposalDiagnostic, StoredProposalBatch,
 } from "../changes/proposal-batch.ts";
-import type { ChangeEvidence, ChangeRecord } from "../changes/types.ts";
+import type { ChangeDocumentType, ChangeEvidence, ChangeRecord } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
@@ -67,6 +67,34 @@ export function batchTarget(input: JsonObject): Pick<ProposalBatchItem, "documen
   return typeof id === "string" && id.trim() ? { document: { type: kind, id }, operation } : {};
 }
 
+// Single submissions and independent entries use the same create/update payload.
+export function proposalPayload(kind: ChangeDocumentType, operation: unknown, payload: JsonObject,
+  invalid: (path: string, message: string) => Error) {
+  const id = kind + "_id";
+  const patch = kind === "asset" ? "proposal 或定向列补丁 column_patch" : "proposal";
+  if (operation !== "create" && operation !== "update") {
+    throw invalid("/operation", `${operation === undefined ? "缺少" : "无效的"} operation。新建用 create 和完整 ${kind}，更新用 update、${id} 和 ${patch}。`);
+  }
+  const allowed = operation === "create" ? [kind] : [id, "proposal", ...(kind === "asset" ? ["column_patch"] : [])];
+  const extra = Object.keys(payload).find(key => !allowed.includes(key));
+  if (extra !== undefined) {
+    const expected = operation === "create" ? `create 只传完整 ${kind}` : `update 需要 ${id} 和 ${patch}`;
+    throw invalid("/" + extra.replace(/~/gu, "~0").replace(/\//gu, "~1"), `请移除此参数。${expected}。`);
+  }
+  if (operation === "create") {
+    const document = payload[kind];
+    if (!isPlainObject(document)) throw invalid("/" + kind, `create 需要完整的 ${kind} 对象。`);
+    return { operation, document } as const;
+  }
+  const target = payload[id];
+  if (typeof target !== "string" || !target.trim()) throw invalid("/" + id, `update 需要用 ${id} 指定已发布的目标 ID。`);
+  const { proposal, column_patch } = payload;
+  if (!isPlainObject(proposal) && (proposal !== undefined || column_patch === undefined)) {
+    throw invalid("/proposal", `update 需要只含改动维度的对象补丁 ${patch}。`);
+  }
+  return { operation, target, proposal, column_patch } as const;
+}
+
 export interface BatchDependencies {
   creations: AssetCreationStore;
   metrics: MetricProposalStore;
@@ -123,9 +151,8 @@ export class ProposalBatchStore {
     const directory = join(this.#core.root, ".proposal-batches");
     const invalid = (path: string, message: string) => invalidMetadata(directory, path, message, "BATCH_METADATA");
     requireText(sessionId, directory, "/session", "BATCH_METADATA");
-    if (typeof requestId !== "string" || !requestId.trim() || requestId.length > 128 ||
-        !Array.isArray(entries) || entries.length < 1 || entries.length > proposalBatchLimit) {
-      throw invalid("/", "需提供批次键和 1 至 50 个条目。");
+    if (typeof requestId !== "string" || !requestId.trim() || requestId.length > 128) {
+      throw invalid("/batch_key", "请提供不超过 128 个字符的非空批次键。");
     }
     const input = this.#independentEntries(entries, directory);
     const id = createHash("sha256").update(JSON.stringify([sessionId, requestId])).digest("hex");
@@ -166,7 +193,7 @@ export class ProposalBatchStore {
     return normalized.map((entry, index) => {
       if (!isPlainObject(entry) || typeof entry.key !== "string" || !entry.key.trim() ||
           entry.key.length > 128 || keys.has(entry.key)) {
-        throw invalid("/entries/" + index + "/key", "批次内每个条目都需要唯一的条目键。");
+        throw invalid("/entries/" + index + "/key", "每项须有批内唯一的非空 key，最多 128 个字符。");
       }
       keys.add(entry.key);
       return { key: entry.key, input: entry };
@@ -329,29 +356,23 @@ export class ProposalBatchStore {
     const source = this.#core.directory("change");
     const invalid = (path: string, message: string) => invalidMetadata(source, path, message, "BATCH_ITEM_INVALID");
     if (preview && (rationale !== undefined || evidence !== undefined)) {
-      throw invalid("/", "候选预检只接受文档和补丁参数。");
+      throw invalid(rationale !== undefined ? "/rationale" : "/evidence", "预检请移除 rationale 和 evidence，仅在正式提交时附上。");
     }
     const reason = preview ? "Candidate preflight" : rationale;
-    requireText(reason, source, "/rationale", "BATCH_ITEM_INVALID");
-    const args = { rationale: reason, evidence: evidence as ChangeEvidence[] | undefined, proposer: assistant, dshSessionId: sessionId };
     if (kind !== "asset" && kind !== "field" && kind !== "domain" && kind !== "metric") {
-      throw invalid("/kind", "请选择资产、字段、领域卡或指标。");
+      throw invalid("/kind", "请用 kind 指明 asset、field、domain 或 metric。");
     }
-    if (operation === "create" && Object.keys(payload).every((name) => name === kind)) {
-      if (kind === "asset") return this.#deps.creations.submitAssetCreation({ ...args, asset: payload.asset }, context);
-      if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation, metric: payload.metric }, context);
-      return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation, document: payload[kind] }, context);
+    const draft = proposalPayload(kind, operation, payload, invalid);
+    if (typeof reason !== "string" || !reason.trim()) throw invalid("/rationale", "正式提交请用非空 rationale 说明改动理由。");
+    const args = { rationale: reason, evidence: evidence as ChangeEvidence[] | undefined, proposer: assistant, dshSessionId: sessionId };
+    if (draft.operation === "create") {
+      if (kind === "asset") return this.#deps.creations.submitAssetCreation({ ...args, asset: draft.document }, context);
+      if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation: draft.operation, metric: draft.document }, context);
+      return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, ...draft }, context);
     }
-    const idKey = kind + "_id";
-    const target = payload[idKey];
-    if (operation !== "update" || Object.keys(payload).some((name) =>
-      name !== idKey && name !== "proposal" && !(kind === "asset" && name === "column_patch"))) {
-      throw invalid("/", "条目含不适用于此提案的参数。");
-    }
-    requireText(target, source, "/" + idKey, "BATCH_ITEM_INVALID");
-    const { proposal } = payload;
-    if (kind === "asset") return this.#deps.updates.submitAssetUpdate({ ...args, assetId: target, proposal, columnPatch: payload.column_patch }, undefined, context);
-    if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation, metricId: target, proposal }, context);
-    return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation, documentId: target, proposal }, context);
+    const { target, proposal, column_patch } = draft;
+    if (kind === "asset") return this.#deps.updates.submitAssetUpdate({ ...args, assetId: target, proposal, columnPatch: column_patch }, undefined, context);
+    if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation: draft.operation, metricId: target, proposal }, context);
+    return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation: draft.operation, documentId: target, proposal }, context);
   }
 }

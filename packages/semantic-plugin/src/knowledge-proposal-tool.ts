@@ -1,7 +1,7 @@
 import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
-import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
+import { defineTool } from '@deepseek-ai/dsh-tools';
 import { PROPOSAL_KEYS, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
-import { candidateParameter, createProperties, newDefinition, normalizeFieldCodes, withProposalSchema } from './proposal-input.ts';
+import { candidateParameter, createProperties, definitionPayload, withProposalSchema } from './proposal-input.ts';
 import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 import { fieldVocabulary } from './field-metadata.ts';
@@ -19,9 +19,9 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
     properties: createProperties,
   } as const;
   const idParameter = { type: 'string', description: `For update, the existing ${label} ID.` } as const;
-  const tool = defineTool({
+  return withProposalSchema(defineTool({
     name,
-    description: `Propose a ${label} creation or update for review in the Semantic Workbench.`,
+    description: `Update a ${label} directly with operation=update, ${documentId} and proposal. Preflight creates and check warnings. If preflighted, use candidate_ref instead of content.`,
     parameters: {
       operation: { type: 'string', required: true, enum: ['create', 'update'] },
       ...({ [kind]: documentParameter } as Partial<Record<KnowledgeProposalKind, typeof documentParameter>>),
@@ -50,21 +50,11 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
     },
     async execute(request, exec) {
       const { input, queryEvidence: resolve } = await singleSubmission(queries, exec, request);
-      const { operation, proposal, rationale, evidence, ...args } = input;
-      const unexpected = Object.keys(args).filter((key) => key !== kind && key !== documentId);
-      if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
+      const { operation, rationale, evidence, ...args } = input;
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error(`${name} requires a DSH agent session`);
       exec.signal.throwIfAborted();
-      const document = args[kind];
-      const target = args[documentId];
-      const metadata = { kind, rationale, evidence, proposer: 'dsh-assistant', dshSessionId };
-      const draft = operation === 'create' && document !== undefined && target === undefined && proposal === undefined
-        ? { ...metadata, operation: 'create' as const, document: newDefinition(kind === 'field' ? normalizeFieldCodes(document) : document) }
-        : operation === 'update' && document === undefined && typeof target === 'string' && proposal !== undefined
-          ? { ...metadata, operation: 'update' as const, documentId: target, proposal: kind === 'field' ? normalizeFieldCodes(proposal) : proposal }
-          : undefined;
-      if (!draft) throw new ToolArgsError([`create requires ${kind} only; update requires ${documentId} and proposal only`]);
+      const draft = { kind, rationale, evidence, proposer: 'dsh-assistant', dshSessionId, ...definitionPayload(kind, operation, args) };
       try {
         const { record, diagnostics, warnings } = store.submitAssistantKnowledgeProposal(draft, resolve);
         return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), document_id: record.document.id };
@@ -72,6 +62,5 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
         throw proposalToolError(error);
       }
     },
-  });
-  return kind === 'field' ? withProposalSchema(tool) : tool;
+  }));
 }

@@ -45,11 +45,18 @@ function validate(args) {
   if (args.updates?.some(target => !/^(asset|field|metric|domain):\S+$/u.test(target))) throw new Error('更新参数应为 kind:id。');
 }
 
-function allowsProposal(scope, name, args) {
+function allowsProposal(scope, name, args, invalid) {
   const createAsset = asset => !!asset?.id && (scope.asset_ids?.includes(asset.id) ||
     (scope.asset_databases?.includes(asset.database) && asset.id === asset.database + '.' + asset.table_name));
   const entry = (item, kind = item?.kind, operation = item?.operation) => {
-    if (operation === 'update') return !!item[kind + '_id'] && scope.updates?.includes(kind + ':' + item[kind + '_id']);
+    if (!item) return false;
+    if (operation === undefined) return invalid(item, '/operation 缺少操作，请按授权指定 create 或 update。');
+    if (operation === 'update') {
+      if (!['asset', 'field', 'metric', 'domain'].includes(kind)) return false;
+      const id = item[kind + '_id'];
+      if (typeof id !== 'string' || !id.trim()) return invalid(item, `/${kind}_id 缺少更新目标，请填写已获授权的目标 ID。`);
+      return scope.updates?.includes(kind + ':' + id);
+    }
     return operation === 'create' && (kind === 'asset' ? createAsset(item.asset) : scope.create?.includes(kind));
   };
   // Only the host can expand references. It runs these guards again on
@@ -260,8 +267,15 @@ function builder(ctx) {
       catch { return denied; }
     }
     if (['get_sqlite_schema', 'query_sqlite'].includes(name) && !scope.database_ids?.includes(args.database_id)) return denied;
-    if ((name.startsWith('submit_') || name === 'validate_knowledge_candidate') &&
-        !allowsProposal(scope, name, args)) return denied;
+    if (name.startsWith('submit_') || name === 'validate_knowledge_candidate') {
+      // Scope checks precede tool validation. Keep the whole request denied for incomplete targets.
+      let reason = denied;
+      const invalid = (item, message) => {
+        reason = typeof item.key === 'string' ? item.key + ' ' + message : message;
+        return false;
+      };
+      if (!allowsProposal(scope, name, args, invalid)) return reason;
+    }
   });
   ctx.on('tools/execute', (exec, next) => {
     const original = exec.signal;

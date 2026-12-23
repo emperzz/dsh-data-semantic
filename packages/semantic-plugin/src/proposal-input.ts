@@ -1,11 +1,22 @@
-import type { JsonSchemaNode, ToolDefinition } from '@deepseek-ai/dsh-tools';
-import { generateUlid } from 'dsh-semantic-core';
+import { ToolArgsError, valueSchemaSpecToJsonSchema, type JsonSchemaNode, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { CHANGE_DOCUMENT_TYPES, generateUlid } from 'dsh-semantic-core';
+import { proposalPayload } from '../../semantic-core/src/catalog/store-batch.ts';
+import { parseColumnPatch } from '../../semantic-core/src/changes/column-patch.ts';
 import { isPlainObject, type JsonObject } from '../../semantic-core/src/document.ts';
+import { columnPatchParameter } from './proposal-tool-parameters.ts';
 
 export const candidateParameter = {
   type: 'string',
-  description: 'Same-session preflight. Replaces document or patch only.',
+  description: 'Same-session preflight. Keep required operation and target, omit content.',
 } as const;
+
+export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation: string, payload: JsonObject) {
+  const draft = proposalPayload(kind, operation, payload, (path, message) => new ToolArgsError([path + ' ' + message]));
+  const normalize = (doc: JsonObject) => kind === 'field' ? normalizeFieldCodes(doc) : doc;
+  return draft.operation === 'create'
+    ? { operation: draft.operation, document: newDefinition(normalize(draft.document)) }
+    : { operation: draft.operation, documentId: draft.target, proposal: normalize(draft.proposal as JsonObject) };
+}
 
 const enumValues: JsonSchemaNode = {
   type: 'array', items: {
@@ -24,16 +35,44 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
   const { field, proposal, fields, entries } = properties;
   const patch: JsonSchemaNode = { oneOf: [enumValues, { type: 'null' }] };
   if (field) (field.properties ??= {}).enum_values = enumValues;
-  if (proposal) (proposal.properties ??= {}).enum_values = patch;
+  if (field && proposal) (proposal.properties ??= {}).enum_values = patch;
   if (fields?.items) (fields.items.properties ??= {}).enum_values = enumValues;
   if (entries?.items?.properties) {
+    const item = entries.items.properties;
+    item.kind = { type: 'string', enum: [...CHANGE_DOCUMENT_TYPES] };
+    item.operation = { type: 'string', enum: ['create', 'update'] };
     if (tool.name === 'submit_proposal_batch') {
-      entries.items.properties.candidate_ref = { type: 'string', description: 'From the same successful preflight key. Omit kind, operation and payload.' };
+      entries.items.required = ['key', 'rationale'];
+      for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = { type: 'string' };
+      item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
+      item.rationale = { type: 'string' };
+      item.candidate_ref = { type: 'string', description: 'From the same successful preflight key. Omit kind, operation and payload.' };
+    } else {
+      entries.items.required = ['key', 'kind', 'operation'];
     }
-    entries.items.properties.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
-    entries.items.properties.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch } };
+    item.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
+    item.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch } };
   }
-  return { ...tool, parameters: { ...tool.parameters, properties } };
+  return {
+    ...tool, parameters: { ...tool.parameters, properties },
+    async execute(args, exec) {
+      try {
+        return await tool.execute(args, exec);
+      } catch (error) {
+        // DSH rejects missing required properties before the domain checks run.
+        if (!(error instanceof ToolArgsError) || !isPlainObject(args)) throw error;
+        const { required } = tool.parameters;
+        if (args.operation === undefined && Array.isArray(required) && required.includes('operation')) {
+          throw new ToolArgsError([...error.violations, '/operation 缺少操作。新建用 create，更新用 update 并指定目标 ID。']);
+        }
+        if (properties.column_patch && args.column_patch !== undefined) {
+          const issue = parseColumnPatch(args.column_patch);
+          if ('path' in issue) throw new ToolArgsError([...error.violations, issue.path + ' ' + issue.message]);
+        }
+        throw error;
+      }
+    },
+  };
 }
 
 export function normalizeFieldCodes(document: JsonObject): JsonObject {
@@ -52,7 +91,7 @@ const aliases = {
 } as const;
 
 export const createProperties = {
-  id: { type: 'string', description: 'Reuse the ID from preflight. Omit for a new host-assigned ID.' },
+  id: { type: 'string', description: 'Use preflight to allocate a new ID.' },
   aliases,
 } as const;
 

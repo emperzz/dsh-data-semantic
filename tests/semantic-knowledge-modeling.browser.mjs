@@ -37,6 +37,7 @@ test('Semantic reads policy files through native Office and checks published dom
     const scope = { parent_metric_ids: [orders.id], where: metric.where };
     const inputs = { domain, metric };
     const receipts = {};
+    const references = {};
     let attachment, converted;
     const text = (result) => {
       assert.ok(result && !result.is_error, JSON.stringify(result));
@@ -45,15 +46,16 @@ test('Semantic reads policy files through native Office and checks published dom
     const json = (result) => JSON.parse(text(result).slice(text(result).indexOf('{')));
     const propose = (kind, rationale, facts) => [
       ['validate_knowledge_candidate', () => ({ kind, operation: 'create', [kind]: inputs[kind], include_candidate: true }), (result) => {
-        const { ok, candidate, warnings } = json(result);
+        const { ok, candidate, warnings, candidate_ref } = json(result);
         assert.equal(ok, true, text(result));
         if (kind === 'domain') assert.equal(warnings?.[0]?.relatedId, historical.id);
         assert.match(candidate.id, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u);
         assert.deepEqual(candidate, { ...inputs[kind], id: candidate.id });
         inputs[kind] = candidate;
+        references[kind] = candidate_ref;
       }],
       ['submit_' + kind + '_proposal', () => ({ operation: 'create', rationale, evidence: facts,
-        [kind]: kind === 'metric' ? { ...inputs.metric, aliases: { item: '支付成功订单量' } } : inputs.domain }), (result) => {
+        candidate_ref: references[kind] }), (result) => {
         const match = /Proposal ([0-9A-Z]{26}) for ([0-9A-Z]{26}) · 已自动应用/u.exec(text(result));
         assert.equal(match?.[2], inputs[kind].id, text(result));
         if (kind === 'domain') assert.match(text(result), new RegExp('POSSIBLE_DUPLICATE.*' + historical.id + '.*published'));

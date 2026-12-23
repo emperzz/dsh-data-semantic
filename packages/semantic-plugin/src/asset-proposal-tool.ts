@@ -8,7 +8,7 @@ import { proposalBatchLabels } from './review-api.ts';
 export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return defineTool({
     name: 'submit_asset_creation',
-    description: 'Submit a complete new data asset for review in the Semantic Workbench. The asset is published only after approval.',
+    description: 'For published dependencies, preflight the new asset, check warnings and bindings, then submit its candidate_ref.',
     parameters: {
       asset: {
         type: 'object', additionalProperties: true,

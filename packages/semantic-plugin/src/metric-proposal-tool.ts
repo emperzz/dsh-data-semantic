@@ -1,14 +1,14 @@
 import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
-import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
+import { defineTool } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { candidateParameter, createProperties, newDefinition } from './proposal-input.ts';
+import { candidateParameter, createProperties, definitionPayload, withProposalSchema } from './proposal-input.ts';
 import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
-  return defineTool({
+  return withProposalSchema(defineTool({
     name: 'submit_metric_proposal',
-    description: 'Propose an independent metric creation or update for review in the Semantic Workbench.',
+    description: 'Update directly with operation=update, metric_id and proposal. Preflight creates and check warnings. If preflighted, use candidate_ref instead of content.',
     parameters: {
       operation: { type: 'string', required: true, enum: ['create', 'update'] },
       metric: {
@@ -52,19 +52,15 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
     },
     async execute(request, exec) {
       const { input, queryEvidence: resolve } = await singleSubmission(queries, exec, request);
-      const { operation, metric, metric_id, proposal, rationale, evidence, ...extra } = input;
-      const unexpected = Object.keys(extra);
-      if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
+      const { operation, rationale, evidence, ...args } = input;
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error('submit_metric_proposal requires a DSH agent session');
       exec.signal.throwIfAborted();
       const metadata = { rationale, evidence, proposer: 'dsh-assistant', dshSessionId };
-      const draft = operation === 'create' && metric !== undefined && metric_id === undefined && proposal === undefined
-        ? { ...metadata, operation, metric: newDefinition(metric) }
-        : operation === 'update' && metric === undefined && metric_id !== undefined && proposal !== undefined
-          ? { ...metadata, operation, metricId: metric_id, proposal }
-          : undefined;
-      if (!draft) throw new ToolArgsError(['create requires metric only; update requires metric_id and proposal only']);
+      const payload = definitionPayload('metric', operation, args);
+      const draft = payload.operation === 'create'
+        ? { ...metadata, operation: payload.operation, metric: payload.document }
+        : { ...metadata, operation: payload.operation, metricId: payload.documentId, proposal: payload.proposal };
       try {
         const { record, diagnostics, warnings } = store.submitAssistantMetricProposal(draft, resolve);
         return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), metric_id: record.document.id };
@@ -72,5 +68,5 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
         throw proposalToolError(error);
       }
     },
-  });
+  }));
 }

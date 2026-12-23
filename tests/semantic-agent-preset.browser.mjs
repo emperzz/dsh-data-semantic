@@ -171,6 +171,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(context, /当前语义实例。SQLite 未配置.*字段=1/u);
   const identity = JSON.stringify(first.system);
   assert.match(identity, /list_knowledge.*database.*expand=bindings.*expand=dependencies.*不绕查知识文件/u);
+  assert.match(identity, /普通更新默认直接提交补丁.*创建和联合建档先预检.*更新按需预检.*candidate_ref/u);
   for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答和只读任务不写入',
     'create_goal', '简单单项维护不主动建目标', '自动续轮不继承', '全库', '按需加载',
     '从启用目录加载「语义知识复核」', '整体新建或整体纠错交付前按构建技能调用一次 review_semantic_build',
@@ -179,7 +180,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
     assert.ok(identity.includes(term), term);
   }
   for (const term of ['semantic-asset-maintenance', 'office-xlsx', 'semantic-build', 'semantic-review']) assert.ok(context.includes(term), term);
-  assert.doesNotMatch(context, /在预检前判断是否值得改|从来源到行粒度|先确定交付范围|什么证据能推翻这条结论/u);
+  assert.doesNotMatch(context, /判断是否值得改|从来源到行粒度|先确定交付范围|什么证据能推翻这条结论/u);
   const developer = ['LOCAL_DEVELOPER_INSTRUCTION_AGENTS.md', 'LOCAL_DEVELOPER_INSTRUCTION_CLAUDE.md',
     'UNRELATED_DEVELOPER_SKILL', 'implementation checkout', 'pnpm run dev:web', 'coding agent'];
   for (const term of developer) assert.ok(!context.includes(term), term);
@@ -329,18 +330,16 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
         case 13: return call('summary', 'structured_output', { coverage: '行号', reused: order, dependencies: '订单',
           unresolved: 'MODEL_CLAIMS_PUBLISHED' });
         case 14: return call('prior', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
-        case 15: return call('preflight-update', 'validate_knowledge_candidate',
-          { kind: 'asset', operation: 'update', ...patch() });
-        case 16: return call('bind', 'submit_asset_update', { asset_id: 'sales.orders', candidate_ref: value().candidate_ref, rationale: '绑定已发布的订单行号',
+        case 15: return call('bind', 'submit_asset_update', { ...patch(), rationale: '绑定已发布的订单行号',
           evidence: [{ source: 'ddl', detail: '订单表行号为 INTEGER', locator: 'sales.orders.line_no' }] });
-        case 17: return call('cross', 'submit_field_proposal', { operation: 'create',
+        case 16: return call('cross', 'submit_field_proposal', { operation: 'create',
           field: { name: 'bad_ref', semantic_type: 'identifier' }, rationale: '跨会话',
           evidence: [{ source: 'query_log', query_ref: ownRef, detail: '跨会话' }] });
-        case 18: return call('other-child', 'submit_field_proposal', { operation: 'create',
+        case 17: return call('other-child', 'submit_field_proposal', { operation: 'create',
           candidate_ref: candidateRef, rationale: '前一个子会话' });
-        case 19: return call('done', 'structured_output', { coverage: '复查依赖', reused: candidate.id,
+        case 18: return call('done', 'structured_output', { coverage: '复查依赖', reused: candidate.id,
           dependencies: accepted, unresolved: '' });
-        case 20: return { answer: 'NO_STRUCTURED_OUTPUT' };
+        case 19: return { answer: 'NO_STRUCTURED_OUTPUT' };
       }
     }
     parents.push(body);
@@ -395,6 +394,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   for (const key of ['wrong-db', 'wrong-file', 'outside']) assert.match(JSON.stringify(result(key)), /批次范围/u);
   assert.match(JSON.stringify(result('local')), /BATCH_DOCUMENT_TEXT/u);
   assert.match(JSON.stringify(result('skills')), /verification/u);
+  assert.match(JSON.stringify(children[0].system), /普通更新默认直接提交补丁.*创建和联合建档先预检.*candidate_ref/u);
   assert.match(JSON.stringify(result('schema')), /line_no/u);
   assert.match(JSON.stringify(result('existing')), /前导零/u);
   assert.match(JSON.stringify(result('pending')), /待审/u);

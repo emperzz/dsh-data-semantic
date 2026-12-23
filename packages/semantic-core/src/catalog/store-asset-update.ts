@@ -8,7 +8,7 @@ import {
   type AssetEditInput, type AssetEditRecord, type AssetUpdateActor, type AssetUpdateApproval,
   type AssetUpdateDiagnostic, type AssetUpdateInput, type AssetUpdatePreflight, type AssetUpdateRecord,
 } from "../changes/asset-update.ts";
-import { isColumnPatch, projectAssetColumns } from "../changes/column-patch.ts";
+import { columnInputIssue, parseColumnPatch, projectAssetColumns } from "../changes/column-patch.ts";
 import { checkProposalKeys } from "../changes/proposal-keys.ts";
 import type { ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
@@ -24,21 +24,21 @@ import {
 } from "./store-shared.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
 
-function columnDiagnostics(source: string, conflicts: ReturnType<typeof projectAssetColumns>["conflicts"]): AssetUpdateDiagnostic[] {
-  return conflicts.map(({ path, ...columnConflict }) => ({
-    kind: "asset", source, path, columnConflict, code: "ASSET_UPDATE_COLUMN_CONFLICT",
-    message: `列 ${columnConflict.name} 的属性 ${columnConflict.property} 已变化，或目标列缺失或重复。`,
-  }));
+function columnDiagnostics(source: string, conflicts: ReturnType<typeof projectAssetColumns>["conflicts"], submitting = false): AssetUpdateDiagnostic[] {
+  return conflicts.map(conflict => {
+    const { path, patchIndex, ...columnConflict } = conflict;
+    const issue = submitting ? columnInputIssue(conflict) : {
+      path, message: `列 ${columnConflict.name} 的属性 ${columnConflict.property} 已变化，或目标列缺失或重复。`,
+    };
+    return { kind: "asset", source, ...issue, columnConflict, code: "ASSET_UPDATE_COLUMN_CONFLICT" };
+  });
 }
 
 function columnProposal(existing: CatalogEntry, patch: unknown): JsonObject {
-  if (!isColumnPatch(patch)) {
-    throw invalidMetadata(existing.source, "/column_patch",
-      "列补丁须非空，每项给出 name、可修改的 property（不能改列名）、before 和 after。值限字符串、布尔值或 null。",
-      "CHANGE_INVALID_COLUMN_PATCH");
-  }
-  const { candidate, conflicts } = projectAssetColumns(existing.document, patch);
-  if (conflicts.length) throw new KnowledgeStorageError(columnDiagnostics(existing.source, conflicts));
+  const parsed = parseColumnPatch(patch);
+  if ("path" in parsed) throw invalidMetadata(existing.source, parsed.path, parsed.message, "CHANGE_INVALID_COLUMN_PATCH");
+  const { candidate, conflicts } = projectAssetColumns(existing.document, parsed.changes);
+  if (conflicts.length) throw new KnowledgeStorageError(columnDiagnostics(existing.source, conflicts, true));
   return { columns: candidate.columns };
 }
 
@@ -78,7 +78,7 @@ export class AssetUpdateStore {
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset update proposal", code);
     const { assetId, proposal: inline, proposer, rationale, evidence, dshSessionId, columnPatch: columns, requestId, replaces, replacementBase } =
       this.#core.copy("change", input);
-    requireText(assetId, source, "/document/id", code);
+    requireText(assetId, source, "/asset_id", code);
     requireText(proposer, source, "/proposer", code);
     requireText(rationale, source, "/rationale", code);
     requireText(dshSessionId, source, "/dsh_session_id", code);
@@ -86,7 +86,7 @@ export class AssetUpdateStore {
       throw invalidMetadata(source, "/candidate_ref", "candidate_ref 不能混入正文或补丁，请核对原预检。", "CANDIDATE_REFERENCE");
     }
     if (!reference && !isPlainObject(inline) && (inline !== undefined || columns === undefined)) {
-      throw invalidMetadata(source, "/proposal", "Expected an asset update object or column_patch", code);
+      throw invalidMetadata(source, "/proposal", "请传资产更新补丁 proposal，或使用 column_patch 定向修改已有列属性。", code);
     }
     if (requestId !== undefined) requireText(requestId, source, "/request_id", code);
     if (replaces !== undefined) {

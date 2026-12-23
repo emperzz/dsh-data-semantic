@@ -80,6 +80,128 @@ async function queryFixture(t) {
 
 const queryLog = query_ref => ({ source: 'query_log', query_ref, detail: '仅当前快照' });
 
+test('missing operation and misplaced update arguments identify the exact input without guessing the intent', async t => {
+  const { validate, run, view, store, payment } = await queryFixture(t);
+  const metric = { kind: 'metric', metric: atomic };
+  const incomplete = { ...metric, key: 'mt16_totalgoals' };
+  const edit = { kind: 'field', operation: 'update', field_id: payment, proposal: { description: '订单的支付状态' } };
+  const single = await validate({ ...metric, include_candidate: true });
+  const { items } = await validate({ entries: [
+    incomplete, { key: 'wrong', ...edit, field: {} }, { key: 'missing', kind: 'field', operation: 'update' },
+    { key: 'reason', ...edit, rationale }, { key: 'valid', ...edit },
+  ] });
+  assert.match(view.events.at(-1).data.message.content[0].text, /mt16_totalgoals .*\/operation.*create.*update/u);
+  assert.deepEqual(items.map(item => item.key), ['mt16_totalgoals', 'wrong', 'missing', 'reason', 'valid']);
+  assert.deepEqual(items.slice(0, 4).map(i => i.diagnostics[0].path), ['/operation', '/field', '/field_id', '/rationale']);
+  assert.ok(items[4].candidate_ref);
+  for (const result of [single, items[0]]) {
+    assert.equal(result.ok, false);
+    assert.equal(result.candidate_ref, undefined);
+    assert.equal(result.diagnostics[0].path, '/operation');
+    assert.match(result.diagnostics[0].message, /缺少.*create.*update/u);
+  }
+  assert.ok((await validate({ ...metric, operation: 'create' })).candidate_ref);
+  await assert.rejects(validate({ entries: [incomplete], kind: 'metric' }), /\/kind.*entries.*include_candidate/u);
+  await assert.rejects(run('submit_proposal_batch', { batch_key: 'bad', entries: [incomplete], operation: 'create' }),
+    /\/operation.*batch_key.*entries/u);
+  await assert.rejects(run('submit_metric_proposal', { operation: 'update', metric: atomic, rationale }),
+    /\/metric .*metric_id.*proposal/u);
+  await assert.rejects(run('submit_metric_proposal', { metric: atomic, rationale }), /\/operation.*create.*update/u);
+  await assert.rejects(run('submit_field_proposal', { operation: 'update', field_id: payment, rationale }),
+    /\/proposal.*补丁/u);
+  await assert.rejects(run('submit_asset_update', { asset_id, rationale }), /\/proposal.*column_patch/u);
+  await assert.rejects(run('submit_asset_update', { asset_id: '  ', proposal: {}, rationale }), /\/asset_id/u);
+  const partial = { asset_id, column_patch: [{ name: 'status', property: 'notes' }] };
+  await assert.rejects(run('submit_asset_update', { ...partial, rationale }),
+    /column_patch\[0\].before.*column_patch\[0\].after.*\/column_patch\/0\/before.*原值.*null/u);
+  await assert.rejects(validate({ ...partial, kind: 'asset', operation: 'update' }), /\/column_patch\/0\/before.*原值.*null/u);
+  assert.deepEqual(store.listProposalBatches(), []);
+  assert.deepEqual(store.list('change'), []);
+});
+
+test('independent updates and reviewed creates share a batch, corrected failures alone get a new key', async t => {
+  const { validate, run, store, payment, order } = await queryFixture(t);
+  const { items: [created] } = await validate({ entries: [entries[0]] });
+  const change = { kind: 'field', operation: 'update', field_id: payment, proposal: { description: '下单时支付状态' } };
+  const fix = { key: 'fix', kind: 'field', field_id: order, proposal: { description: '订单号，前导零有意义' }, rationale };
+  const batch = { batch_key: 'mixed', entries: [
+    { key: created.key, candidate_ref: created.candidate_ref, rationale }, { key: 'status', ...change, rationale }, fix,
+    { key: 'no-diff', ...change, field_id: order, proposal: { description: store.get('field', order).description }, rationale },
+  ] };
+  const submit = input => run('submit_proposal_batch', input);
+  const receipt = await submit(batch);
+  const [added, updated, failed, same] = receipt.items;
+  assert.deepEqual(receipt.items.map(i => i.status), ['pending', 'pending', 'failed', 'failed']);
+  assert.equal(store.get('change', added.changeId).document.id, created.document.id);
+  assert.deepEqual(store.get('change', updated.changeId).proposal, change.proposal);
+  assert.equal(failed.key, 'fix');
+  assert.equal(failed.changeId, undefined);
+  assert.equal(failed.retryable, false);
+  assert.equal(failed.diagnostics[0].path, '/operation');
+  assert.match(failed.diagnostics[0].message, /create.*update.*field_id.*proposal/u);
+  assert.match(proposalBatchTool(store).output.render(batch, receipt)[0].text, /fix .*\/operation.*create.*update/u);
+  assert.match(same.diagnostics[0].code, /NO_CHANGE$/u);
+  assert.deepEqual(await submit(batch), receipt);
+  const remaining = [{ ...fix, operation: 'update' }];
+  await assert.rejects(submit({ ...batch, entries: remaining }), /BATCH_REQUEST_CONFLICT/u);
+  const { items: [corrected] } = await submit({ batch_key: 'corrected', entries: remaining });
+  assert.equal(corrected.status, 'pending');
+  assert.deepEqual(store.get('change', corrected.changeId).proposal, fix.proposal);
+  assert.equal(store.list('change').length, 3);
+});
+
+test('direct and referenced updates preserve the same decisions, patches, evidence and approved documents', async t => {
+  async function exercise(preflight) {
+    const { store, root, run, validate, payment, order } = await queryFixture(t);
+    const domain = { id: '01K00000000000000000000020', title: '结算口径', summary: '按月', body: '账单按月结算', status: 'active' };
+    seedDocument(root, 'metric', atomic);
+    seedDocument(root, 'domain', domain);
+    store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+    const evidence = [{ source: 'user', detail: '确认账期、口径及订单快照' }];
+    const results = [];
+    for (const [kind, id, patch] of [
+      ['field', payment, { proposal: { description: '下单时的支付状态' } }],
+      ['metric', atomic.id, { proposal: { description: '明细行数，不按订单去重' } }],
+      ['domain', domain.id, { proposal: { summary: '按自然月结算' } }],
+      ['asset', asset_id, { proposal: { description: '按销售订单明细行记录的下单快照' } }],
+      ['asset', asset_id, { column_patch: [{ name: 'status', property: 'notes', before: null, after: '下单时记录' }] }],
+    ]) {
+      const target = { [kind + '_id']: id };
+      const payload = preflight ? { candidate_ref: (await validate({ kind, operation: 'update', ...target, ...patch })).candidate_ref } : patch;
+      const receipt = await run(kind === 'asset' ? 'submit_asset_update' : 'submit_' + kind + '_proposal',
+        { ...target, ...(kind !== 'asset' && { operation: 'update' }), ...payload, rationale, evidence });
+      const change = store.get('change', receipt.id);
+      assert.equal(receipt.status, 'automatic-applied');
+      assert.equal(receipt.verification.verified, true);
+      assert.equal(change.dsh_session_id, 'query-session');
+      assert.deepEqual(change.evidence, evidence);
+      assert.equal(change.rationale, rationale);
+      assert.deepEqual(change.column_patch, patch.column_patch);
+      if (patch.proposal) assert.deepEqual(change.proposal, patch.proposal);
+      assert.deepEqual(store.get(kind, id), change.apply.after);
+      results.push([change.document, change.proposal_base, change.proposal, change.apply.after]);
+    }
+    const edits = [
+      { key: 'orders', kind: 'field', operation: 'update', field_id: order, proposal: { description: '保留订单号前导零' } },
+      { key: 'billing', kind: 'domain', operation: 'update', domain_id: domain.id, proposal: { body: '以自然月为账期' } },
+    ];
+    const items = preflight ? (await validate({ entries: edits })).items.map(({ key, candidate_ref }) => ({ key, candidate_ref })) : edits;
+    const receipt = await run('submit_proposal_batch', { batch_key: 'billing', entries: items.map(item => ({ ...item, rationale, evidence })) });
+    for (const [i, item] of receipt.items.entries()) {
+      const change = store.get('change', item.changeId);
+      assert.equal(item.verification.verified, true);
+      assert.deepEqual(change.proposal, edits[i].proposal);
+      assert.deepEqual(change.evidence, evidence);
+      assert.deepEqual(store.get(item.document.type, item.document.id), change.apply.after);
+      results.push([item.key, item.status, change.document, change.proposal_base, change.apply.after]);
+    }
+    assert.equal(store.list('change').length, 7);
+    assert.ok(validateCatalog(root).ok);
+    return results;
+  }
+  assert.deepEqual(await exercise(false), await exercise(true));
+});
+
 test('a candidate reference requires the original successful event pair, shape, target and unmodified arguments', async t => {
   const { validate, run, view, store, order, context, host } = await queryFixture(t);
   const draft = { kind: 'field', operation: 'create', field: { name: 'order_source', semantic_type: 'enum',
@@ -566,6 +688,7 @@ test('invalid column intents fail each item without accepting partial changes', 
     [{ ...patch, after: null }],
     [null],
     [],
+    [{ name: 'status', property: 'notes', after: '需核对原值' }],
   ].map((column_patch, index) => ({ kind: 'asset', operation: 'update', asset_id, column_patch, key: String(index) }));
   const { items } = await run('validate_knowledge_candidate', { entries });
   assert.ok(items.every(item => !item.ok && item.diagnostics.length));
@@ -574,6 +697,15 @@ test('invalid column intents fail each item without accepting partial changes', 
   assert.equal(items[6].diagnostics[0].code, 'ASSET_UPDATE_NO_CHANGE');
   const result = await run('submit_proposal_batch', { batch_key: 'invalid', entries: entries.map(e => ({ ...e, rationale })) });
   assert.ok(result.items.every(item => item.status === 'failed' && !item.changeId));
+  for (const list of [items, result.items]) {
+    assert.equal(list[0].diagnostics[0].path, '/column_patch/1/name');
+    for (const item of [list[1], list.at(-1)]) {
+      assert.equal(item.diagnostics[0].path, '/column_patch/0/before');
+      assert.match(item.diagnostics[0].message, /原值.*null/u);
+    }
+  }
+  await assert.rejects(run('submit_asset_update', { asset_id, column_patch: entries[1].column_patch, rationale }),
+    /\/column_patch\/0\/before.*原值.*null/u);
   assert.deepEqual(store.list('change'), []);
   assert.deepEqual(store.get('asset', asset_id), before);
 });

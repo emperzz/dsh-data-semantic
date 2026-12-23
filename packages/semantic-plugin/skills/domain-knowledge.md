@@ -10,4 +10,4 @@ description: 查证或维护业务定义、跨对象约定和例外。核对来�
 2. 按 semantic-source-library 核对原文或业务确认，比较版本、生效时间、地域、渠道、例外与优先级。适用范围不同时分别说明。若只差同一范围内哪条规则生效，查表和统计分布无法裁定，就此停止查库。并列出处，中立询问以哪条为准，不凭文件名或数据频率推荐一方。未决时不预检或提交该卡，也不提供虚构的卡片状态。
 3. 明确维护且有跨对象依据才推进。逐个核对规则适用的对象、粒度、条件和例外。只写共同约定和会改变判断的差异，不汇编各表说明、字段释义或指标公式。单份报表、多表取值相符或相同说法被多处引用，都不能独立确立通则。已覆盖复用原 ID，等价待审报原变更。确证变化修订原卡，保留仍适用的例外与关联。新主题才创建。
 
-按需查 domain 契约。创建传 title、最多 120 字的 summary、status（active 或 deprecated）和 Markdown 字符串 body，写清定义、范围、例外与依据。related_cards 仅用已核实的卡 ID。更新用 domain_id 和顶层 proposal，省略 id，正文或数组有变时保留其他内容。按 semantic-proposal-tools 预检、用 submit_domain_proposal 携本会话 candidate_ref 提交并核验结果。
+按需查 domain 契约。创建传 title、最多 120 字的 summary、status（active 或 deprecated）和 Markdown 字符串 body，写清定义、范围、例外与依据。related_cards 仅用已核实的卡 ID。更新用 domain_id 和顶层 proposal，省略 id，正文或数组有变时保留其他内容。按 semantic-proposal-tools 办理并核验结果。

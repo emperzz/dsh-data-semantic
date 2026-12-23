@@ -3,14 +3,14 @@ import type { InferValue } from '@deepseek-ai/dsh-tools';
 import commonSchema from '../../semantic-core/schema/common.schema.json' with { type: 'json' };
 
 export const rationaleParameter = {
-  type: 'string', required: true, description: 'Why this change should be made.',
+  type: 'string', required: true, description: 'Non-blank reason and impact of this change.',
 } as const;
 
 const columnValue = { required: true, oneOf: [{ type: 'null' }, { type: 'boolean' }, { type: 'string' }] } as const;
 
 export const columnPatchParameter = {
   type: 'array',
-  description: 'Existing asset columns only. Omit proposal. Use the exact current value for before. An absent value is JSON null without quotes.',
+  description: 'Existing columns only. Omit proposal. Each item requires {name, property, before, after}. Copy the exact current value into before (JSON null if absent). Set after to the verified new value.',
   items: { type: 'object', additionalProperties: false, properties: {
     name: { type: 'string', required: true }, property: { type: 'string', required: true },
     before: columnValue, after: columnValue,

@@ -768,6 +768,14 @@ test('DSH advertises string field codes for single, batch and joint proposals an
   const single = params('submit_field_proposal');
   const batch = params('submit_proposal_batch').entries.items.properties;
   const items = preflight.entries.items.properties;
+  for (const key of ['key', 'kind', 'operation']) assert.ok(preflight.entries.items.required.includes(key));
+  for (const item of [items, batch]) {
+    assert.deepEqual(item.operation.enum, ['create', 'update']);
+    assert.ok(item.kind.enum.includes('metric'));
+  }
+  assert.ok(!params('submit_proposal_batch').entries.items.required.includes('operation'));
+  assert.deepEqual(batch.column_patch, params('submit_asset_update').column_patch);
+  for (const kind of batch.kind.enum) assert.equal(batch[kind + '_id'].type, 'string');
   for (const input of [single.field, preflight.field, items.field, batch.field,
     preflight.fields.items, params('submit_asset_import').fields.items]) {
     const check = ajv.compile(input);
@@ -838,7 +846,7 @@ test('DSH contract and candidate tools reuse proposal rules without writing even
   assert.equal(patched.candidate.columns[0].notes, '列说明');
   assert.equal('aliases' in fieldUpdated.candidate, false);
   assert.ok(immutable.diagnostics.some(({ path }) => path === '/proposal/id'), JSON.stringify(immutable));
-  assert.ok(badColumn.diagnostics.some(({ path }) => path === '/column_patch'));
+  assert.ok(badColumn.diagnostics.some(({ path }) => path === '/column_patch/0/before'));
   const diagnosticOnly = await validate({ kind: 'asset', operation: 'create', asset });
   assert.equal(diagnosticOnly.ok, true);
   assert.equal('candidate' in diagnosticOnly, false);
@@ -1617,8 +1625,14 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     assert.ok(denied(name, { asset: order, fields: [{}], metrics: [{ id: 'other' }] }));
   }
   for (const name of ['validate_knowledge_candidate', 'submit_proposal_batch']) {
-    assert.ok(denied(name, { entries: [update, { ...update, field_id: 'other' }] }));
+    assert.match(denied(name, { entries: [update, { ...update, field_id: 'other' }] }).reason, /超出建设批次范围/u);
+    const missing = { kind: 'field', key: 'status', field_id: 'allowed' };
+    assert.match(denied(name, { entries: [missing] }).reason, /status.*\/operation.*create.*update/u);
+    const noTarget = { key: 'status', kind: 'field', operation: 'update', proposal: { description: '订单支付状态' } };
+    assert.match(denied(name, { entries: [update, noTarget] }).reason, /status.*\/field_id.*目标/u);
   }
+  assert.match(denied('submit_field_proposal', { operation: 'update' }).reason, /\/field_id.*目标/u);
+  assert.match(denied('submit_asset_update', { proposal: {} }).reason, /\/asset_id.*目标/u);
   for (const name of ['create_goal', 'ask_user_question', 'maintain_semantic_batch', 'review_semantic_build',
     'withdraw_asset_update', 'spawn', 'bash', 'approve', 'list_sqlite_databases']) assert.ok(denied(name));
   // Run the actual plugin and scoped guards, narrowing the live handoff

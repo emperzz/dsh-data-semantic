@@ -35,7 +35,7 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     'read-contract': ['get_knowledge_schema', { kind: 'asset' }],
     'preflight-error': ['validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset: invalid }],
     'preflight-fixed': ['validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset: candidate, include_candidate: true }],
-    'submit-fixed': ['submit_asset_creation', { asset: candidate, rationale: '复用已登记订单编号' }],
+    'submit-fixed': ['submit_asset_creation', { rationale: '复用已登记订单编号' }],
     'list-pending': ['list_pending_changes', pending],
     'find-open': ['list_pending_changes', { ...pending, status: 'open' }],
     'read-interrupted': ['get_knowledge', { kind: 'asset', id: candidate.id }],
@@ -90,7 +90,8 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   await send('resolve-fields', /缺失 · 无匹配/u, 'dsh-batch-fields.png');
   await send('read-contract', /source_system/u);
   await send('preflight-error', /CATALOG_MISSING_FIELD/u, 'dsh-preflight-error.png');
-  await send('preflight-fixed', /预检通过/u, 'dsh-preflight-passed.png');
+  const checked = await send('preflight-fixed', /预检通过/u, 'dsh-preflight-passed.png');
+  args['submit-fixed'].candidate_ref = JSON.parse(checked.content[0].text.split('\n').at(-1)).candidate_ref;
   assert.deepEqual(store.listWorkbenchChanges(), []);
   await send('submit-fixed', /待审/u);
   const [change] = store.listWorkbenchChanges();

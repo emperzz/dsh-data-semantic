@@ -138,27 +138,33 @@ ORDER BY rows_per_status DESC
 | 比对定义 | `get_knowledge` | 同一 `kind` 传 `id` 单读或 `ids` 批读 1–20 个不同 ID。按 `items` 区分完整定义、缺失和失败，`too_large` 改用单读。出现 `applying_changes` 时按变更 ID 核对，即使文件完整，也要由所有者[继续原记录](#审阅与恢复)。 |
 | 查待审与待结算 | `list_pending_changes`、`get_knowledge_change` | 默认只查待审。传 `status=open` 同查待结算，或用 `applying` 单查待结算。按 `kind` 和 `document_id` 可找到联合包，查看 `matched_documents`。若 `truncated` 为真，用原条件将 `next_cursor` 传给 `cursor` 续查，游标失效从首页重查。 |
 | 准备候选 | `get_knowledge_schema`、`validate_knowledge_candidate` | 只传 `kind` 看概要。加 `path`（如 `/columns/0`）查局部约束，或用 `view=example` 看示例、`view=full` 取原完整契约。单项和独立批次预检新字段、领域卡和指标可省略 `id`。成功时返回 `candidate_ref` 和实际 ID，按需设 `include_candidate: true` 查看完整候选。 |
-| 创建资产 | `submit_asset_creation` | 引用的字段或指标均已发布，提交单项 `candidate_ref` 或完整 `asset`。 |
+| 创建资产 | `submit_asset_creation` | 引用的字段或指标均已发布，先预检完整资产，核对相似提示、ID 和绑定，提交单项 `candidate_ref`。 |
 | 联合建档 | `validate_knowledge_candidate`、`submit_asset_import` | 预检传新资产 `asset`、至少一个新字段 `fields`、新指标 `metrics`（无则 `[]`），不带 `kind`、`operation` 或 `entries`。提交整包的 `candidate_ref`。 |
-| 更新资产 | `submit_asset_update`、`withdraw_asset_update` | 用 `asset_id` 和 `candidate_ref` 提交。原会话可撤回待审更新，或用 `replaces`、新的 `request_id` 和直接补丁提交替代。原样重试沿用原请求键。 |
-| 字段、指标、领域卡 | `submit_field_proposal`、`submit_metric_proposal`、`submit_domain_proposal` | 提交 `operation` 和 `candidate_ref`，更新时还需对应的 `*_id`。直接创建传 `field`、`metric` 或 `domain`，省略 `id` 由宿主分配。别名用字符串数组。 |
-| 批量提交独立变更 | `submit_proposal_batch` | 独立预检的 `entries` 只能依赖已发布对象。提交时逐项给原 `key`、对应的 `candidate_ref`、理由及可用证据。用成功项的 `changeId` 回查。原样重试沿用 `batch_key` 和全部原始条目。修正后换新批次键只提交剩余项。 |
+| 更新资产 | `submit_asset_update`、`withdraw_asset_update` | 用 `asset_id` 和 `proposal` 或 `column_patch` 直接提交。原会话可撤回待审更新，或用 `replaces`、新的 `request_id` 和直接补丁提交替代。原样重试沿用原请求键。 |
+| 字段、指标、领域卡 | `submit_field_proposal`、`submit_metric_proposal`、`submit_domain_proposal` | 更新传 `operation=update`、对应的 `*_id` 和 `proposal`。创建先用 `kind`、`operation=create` 和同名键的完整定义预检，核对警告和正式 ID 后传 `operation=create` 和 `candidate_ref`。 |
+| 批量提交独立变更 | `submit_proposal_batch` | 多项独立更新优先一次批提。顶层传 `batch_key` 和 `entries`。每项给唯一 `key`、理由和可用证据。直接更新项加 `kind`、`operation=update`、目标及补丁。可混入预检成功并已核实的创建或更新项，用原条目键和对应的 `candidate_ref`，省略操作、类型与正文。 |
 
 联合预检时，例如把新字段的 `id` 写成 `@status`，绑定它的列或指标条件也写 `"field_id": "@status"`。`@` 后可用 1–64 个字母、数字、下划线、点或短横线，区分大小写，字段和指标之间也不能重名。按路径修正错误，用 `local_ids` 核对正式 ID 和相似提示。短名只在当次预检生效，重新预检会重新分配。
 
-`candidate_ref` 只在实际预检的会话内使用，主会话和建设子会话各自预检。提交引用时不要附带定义、成员或补丁。需要改内容时重新预检。引用失效或回执丢失先查原变更和历史，确认未受理后再查证和预检。提案仍按当前目录、来源、证据和所有者策略处理。
+先查已发布知识与开放变更。已授权、已查证、有实质差异且依赖满足的普通更新默认直接提交。需要检查规范化结果时可只读预检，带上 `kind`、`operation=update`、目标和补丁。独立批量预检顶层只传 `entries` 和可选的 `include_candidate`，每项带 `key`、`kind`、`operation` 和候选参数。同批不能依赖未发布项，联合包单独办理。
+
+已预检的候选用本执行会话 `candidate_ref` 替代正文或补丁，单项更新保留目标和该工具要求的操作。主会话和建设子会话不能互借引用，单项引用不能用于批次。调整候选后重新预检。正式提交仍按当前目录、来源、证据和所有者策略处理。
 
 提交时说明理由 `rationale`，按实际来源附上 `evidence`。普通更新的 `proposal` 只写有变化的顶层维度，数组整体替换，`null` 移除可选维度。新增列、删除列或调整列顺序时给完整 `proposal.columns`。
 
-仅改已有列属性时，单项和独立批次都可省略 `proposal`。例如字典确认了支付状态的记录时点，且原列没有说明，可这样预检。
+仅改已有列属性时，单项和独立批次都可省略 `proposal`。例如字典确认了支付状态的记录时点，且原列没有说明，可直接调用 `submit_asset_update`。
 
 ```json
 {
-  "kind": "asset", "operation": "update", "asset_id": "sales.orders",
+  "asset_id": "sales.orders",
+  "rationale": "注明记录时点，避免将下单快照当作当前状态",
+  "evidence": [{"source": "documentation", "locator": "订单字典 §2", "detail": "支付状态取下单时的快照"}],
   "column_patch": [
     {"name": "status", "property": "notes", "before": null, "after": "记录下单时的支付状态快照"}
   ]
 }
 ```
 
-每项用精确列名和属性定位，`before` 必须匹配原值，缺省用 `null`。调用 `submit_asset_update` 时取上面的 `asset_id` 和成功回执的 `candidate_ref`，加上理由和可用证据。也可直接传原补丁，此时同时传入的 `proposal` 只能包含与补丁结果完全一致的完整列数组。
+每项用精确列名和属性定位，`before` 必须匹配原值，缺省用 JSON `null`。原值冲突先重读，不能改用整列覆盖。双传时 `proposal` 只能包含与补丁结果完全一致的完整列数组。
+
+按单项 `id` 或批次 `key` 和 `changeId` 核对结果。自动应用且 `verification.verified=true` 可复用落盘核实，纠错仍须定向验证实际用法。待审或待结算保留原 ID。超时、引用失效或回执不明时先回查原变更和历史。明确未受理的参数错误按路径纠正，批次换新键只提交剩余项。仅对可重试故障在同一会话用原 `batch_key` 和全部原始条目重放。

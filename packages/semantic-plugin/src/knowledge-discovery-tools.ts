@@ -75,7 +75,8 @@ function readTool<const S extends ParameterSchemaSpec, R extends object>(
       if (!exec.agent?.session.id) throw new Error(`${name} requires a DSH agent session`);
       exec.signal.throwIfAborted();
       const unexpected = Object.keys(args).filter((key) => !Object.hasOwn(parameters, key));
-      if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
+      if (unexpected.length) throw new ToolArgsError(unexpected.map(key => name === 'validate_knowledge_candidate'
+        ? `/${key} 不适用于只读预检，请移除。理由和证据只在正式提交时提供。` : `unexpected argument ${key}`));
       try {
         // The host checks that catalog data is lossless JSON at the output boundary.
         return read(args, exec) as InferValue<typeof object>;
@@ -202,7 +203,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`),
     withProposalSchema(readTool('validate_knowledge_candidate', '预检知识候选',
-      'Read-only. Choose a single kind + operation, 1–50 independent entries (published references only), or a joint import with asset + fields + metrics. Joint preflight accepts real IDs and unique @labels for new members. Reference the same label, e.g. field id @status and column field_id @status. Submit each successful candidate_ref in this session without repeating content. Keep batch keys. Never split a joint import. Single/entries: create under the kind name, omit new field, domain or metric id for document.id. Update with target ID and proposal or column_patch. Add rationale and evidence only on submission.',
+      'Read-only. Preflight creates and joint imports. Submit verified ordinary updates directly unless inspecting the projection. Single or each independent entry requires kind + operation. For create put the document under its kind. For update send *_id and proposal or asset column_patch. Joint import only: asset + fields + metrics, with real IDs or unique @labels for new members and their bindings. Check warnings, IDs and bindings, then submit the same-session candidate_ref with rationale and evidence. Never split an import.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
@@ -212,31 +213,33 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
         column_patch: columnPatchParameter,
-        entries: { type: 'array', description: 'Each item has a unique key plus the same kind, operation and fields as a single check. Do not mix with single arguments.',
+        entries: { type: 'array', description: '1–50 independent items with unique key and single-check parameters. Published dependencies only. No other top-level arguments except include_candidate.',
           items: { ...object, properties: { key: { type: 'string', required: true } } } },
         include_candidate: { type: 'boolean', description: 'Optional full projection for inspection. Omit for references, assigned IDs, warnings and diagnostics.' },
       },
       (args, exec) => {
         const { entries, include_candidate, ...input } = args;
+        if (entries !== undefined) {
+          const extra = Object.keys(input);
+          if (extra.length) throw new ToolArgsError(extra.map(key =>
+            `/${key} 与批量预检混用。顶层只传 entries 和可选的 include_candidate，各项单独给 key、kind 和 operation。联合包须整包另行预检。`));
+          const candidates = entries.map(entry => prepareEntry(entry, newDefinition));
+          return { items: store.validateKnowledgeProposalBatch(candidates, include_candidate).items.map(({ key, ...item }, i) =>
+            referencedReceipt(exec, 'batch', entries[i], candidates[i], { key, ...preflightReceipt(item) })) };
+        }
         const { fields, metrics, ...single } = input;
         if (fields !== undefined || metrics !== undefined) {
           const { asset, ...extra } = single;
-          if (entries !== undefined || Object.keys(extra).length) {
-            throw new ToolArgsError(['Use asset, fields and metrics without single arguments or entries']);
+          if (Object.keys(extra).length) {
+            throw new ToolArgsError(Object.keys(extra).map(key => `/${key} 不适用于联合预检。请传 asset、fields、metrics 和可选的 include_candidate。`));
           }
           if (!asset || !fields || !metrics) throw new ToolArgsError(['Joint imports require asset, fields and metrics (use [] for no metrics)']);
           const prepared = preflightImport(asset, fields, metrics);
           return referencedReceipt(exec, 'import', input, prepared.pack, importReceipt(store, prepared, include_candidate));
         }
-        if (entries === undefined) {
-          const prepared = prepareEntry(single, newDefinition);
-          return referencedReceipt(exec, 'single', input, prepared,
-            preflightReceipt(store.validateKnowledgeProposalCandidate(prepared, include_candidate)));
-        }
-        if (Object.keys(single).length) throw new ToolArgsError(['entries cannot be combined with single-candidate arguments']);
-        const candidates = entries.map(entry => prepareEntry(entry, newDefinition));
-        return { items: store.validateKnowledgeProposalBatch(candidates, include_candidate).items.map(({ key, ...item }, i) =>
-          referencedReceipt(exec, 'batch', entries[i], candidates[i], { key, ...preflightReceipt(item) })) };
+        const prepared = prepareEntry(single, newDefinition);
+        return referencedReceipt(exec, 'single', input, prepared,
+          preflightReceipt(store.validateKnowledgeProposalCandidate(prepared, include_candidate)));
       }, (result) => {
         const items = 'items' in result ? result.items : [result];
         return items.map((item) => [

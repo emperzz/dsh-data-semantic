@@ -1,4 +1,4 @@
-import { candidateParameter } from './proposal-input.ts';
+import { candidateParameter, withProposalSchema } from './proposal-input.ts';
 import { submissionReferences, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
@@ -6,9 +6,9 @@ import { assetReceiptSchema, columnPatchParameter, evidenceParameter, proposalRe
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetUpdateTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
-  return defineTool({
+  return withProposalSchema(defineTool({
     name: 'submit_asset_update',
-    description: 'Submit changes to an existing asset for review in the Semantic Workbench. The owner policy determines whether a proposal can be automatically approved.',
+    description: 'Submit verified changes directly with asset_id and proposal or column_patch. If preflighted, replace the patch with candidate_ref. Owner policy controls approval.',
     parameters: {
       asset_id: { type: 'string', required: true, description: 'The ID of an existing asset.' },
       proposal: {
@@ -32,7 +32,8 @@ export function assetUpdateTool(store: KnowledgeStore, queries?: QueryEvidenceHo
     async execute(input, exec) {
       const { asset_id, proposal, rationale, evidence, column_patch, request_id, replaces, candidate_ref, ...extra } = input;
       const unexpected = Object.keys(extra);
-      if (unexpected.length) throw new ToolArgsError(unexpected.map((key) => `unexpected argument ${key}`));
+      if (unexpected.length) throw new ToolArgsError(unexpected.map(key =>
+        `/${key} 不适用于资产更新。请传 asset_id 和 proposal、column_patch 或本会话 candidate_ref，省略 kind 和 operation。`));
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error('submit_asset_update requires a DSH agent session');
       exec.signal.throwIfAborted();
@@ -47,7 +48,7 @@ export function assetUpdateTool(store: KnowledgeStore, queries?: QueryEvidenceHo
         throw proposalToolError(error);
       }
     },
-  });
+  }));
 }
 
 export function withdrawAssetUpdateTool(store: KnowledgeStore) {

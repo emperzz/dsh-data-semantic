@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { CatalogError, ValidationError } from "../api-types.ts";
 import { isAssetImport, matchesAssetImportApproval, matchesImportDependencies } from "./asset-import.ts";
 import { assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, sameAssetColumnOrder } from "./asset-update.ts";
-import { projectAssetColumns, validColumnPatch } from "./column-patch.ts";
+import { columnInputIssue, projectAssetColumns, validColumnPatch } from "./column-patch.ts";
 import { hasValidDeletionSnapshot } from "./deletion.ts";
 import { isMaintenanceRecord, maintenanceSnapshotMatches, maintenanceTargetFile } from "./document-maintenance.ts";
 import { isLineageAttachment, lineageMemberMatches } from "./lineage-attachment.ts";
@@ -150,8 +150,10 @@ export function checkChange(
     const patch = record.column_patch;
     if (patch) {
       const submitted = projectAssetColumns(record.proposal_base, patch);
-      if (submitted.conflicts.length || !isDeepStrictEqual(submitted.candidate, candidate)) {
-        errors.push({ code: "CHANGE_INVALID_COLUMN_PATCH", path: "/column_patch", message: "定向列修改必须完整匹配提交基线与候选。" });
+      if (submitted.conflicts.length) {
+        errors.push({ code: "CHANGE_INVALID_COLUMN_PATCH", ...columnInputIssue(submitted.conflicts[0]) });
+      } else if (!isDeepStrictEqual(submitted.candidate, candidate)) {
+        errors.push({ code: "CHANGE_INVALID_COLUMN_PATCH", path: "/column_patch", message: "定向列修改与候选不一致。只改列属性请省略 proposal，结构或其他维度变化请用完整列清单并省略 column_patch。" });
       }
     }
     if (record.withdrawal?.session_id !== undefined && record.withdrawal.session_id !== record.dsh_session_id) {

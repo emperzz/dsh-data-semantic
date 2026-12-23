@@ -8,7 +8,7 @@ import { proposalBatchLabels } from './review-api.ts';
 export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return withProposalSchema(defineTool({
     name: 'submit_asset_import',
-    description: 'Submit one new asset with its new fields and optional new metrics. Use a joint candidate_ref alone or supply asset, fields and metrics with real IDs, never @labels. Add rationale and available evidence. References are rechecked. For all existing bindings use submit_asset_creation.',
+    description: 'Preflight the new asset, fields and optional metrics together. Check warnings, IDs and bindings. Submit the whole candidate_ref without repeating members. For all existing bindings use submit_asset_creation.',
     parameters: {
       asset: { type: 'object', additionalProperties: true,
         description: 'Complete asset definition with columns bound through field_id or metric_id.' },

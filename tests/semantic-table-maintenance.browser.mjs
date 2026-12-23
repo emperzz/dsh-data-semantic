@@ -45,7 +45,7 @@ test('locked DSH follows one maintenance request through a published orders impo
     const expectations = [
       ['maintenance', 'skill', { name: 'semantic-maintenance' }, (result) => {
         assert.match(toolText(result), /semantic-source-profiling/u);
-        assert.match(toolText(result), /在预检前判断是否值得改/u);
+        assert.match(toolText(result), /判断是否值得改/u);
         assert.match(toolText(result), /不授权另建领域卡或指标/u);
       }],
       ['profiling', 'skill', { name: 'semantic-source-profiling' }, (result) => {
