@@ -16,11 +16,16 @@ const readers = new Set([
   'list_sqlite_databases', 'get_sqlite_schema', 'query_sqlite',
   'read', 'read_image', 'glob', 'grep', 'skill',
 ]);
-const maintainers = new Set([...readers,
-  'working_directory', 'ask_user_question', 'create_goal', 'get_goal', 'update_goal', 'review_semantic_build',
-  'submit_asset_creation', 'submit_asset_import', 'submit_asset_update', 'withdraw_asset_update',
+const proposals = [
+  'submit_asset_creation', 'submit_asset_import', 'submit_asset_update',
   'submit_domain_proposal', 'submit_field_proposal', 'submit_metric_proposal', 'submit_proposal_batch',
   'validate_knowledge_candidate',
+];
+export const builderTools = new Set([...readers, ...proposals, 'structured_output']
+  .filter(name => !['list_sqlite_databases', 'glob', 'grep'].includes(name)));
+const maintainers = new Set([...readers, ...proposals,
+  'working_directory', 'ask_user_question', 'create_goal', 'get_goal', 'update_goal', 'review_semantic_build',
+  'maintain_semantic_batch', 'withdraw_asset_update',
 ]);
 
 export function restrictEvaluationAgents(ctx: Context, home: string) {
@@ -34,6 +39,7 @@ export function restrictEvaluationAgents(ctx: Context, home: string) {
     const preset = ctx.get('agentPresets')?.composedPreset(agent.ctx);
     if (preset === 'semantic') return maintainers;
     if (preset === 'semantic-reviewer') return readers;
+    if (preset === 'semantic-builder') return builderTools;
   }
 
   // A fork can carry arbitrary parent events, including the archived SQL

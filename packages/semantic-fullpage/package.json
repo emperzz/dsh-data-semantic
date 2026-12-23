@@ -7,6 +7,7 @@
   "exports": {
     ".": "./host.mjs",
     "./semantic-context": "./semantic-context.mjs",
+    "./semantic-batch": "./semantic-batch.mjs",
     "./build-review": "./build-review.mjs",
     "./semantic-reviewer": "./semantic-reviewer.mjs",
     "./semantic-source-access": "./semantic-source-access.mjs",
@@ -14,7 +15,7 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
-  "files": ["host.mjs", "semantic-context.mjs", "semantic-source-access.mjs", "build-review.mjs", "semantic-reviewer.mjs", "lib", "cordis.patch.yml"],
+  "files": ["host.mjs", "semantic-context.mjs", "semantic-source-access.mjs", "build-review.mjs", "semantic-batch.mjs", "semantic-reviewer.mjs", "lib", "cordis.patch.yml"],
   "scripts": {
     "build": "node build.mjs"
   },

@@ -26,7 +26,7 @@ import { managedSkillsPath } from './skill-api.ts';
 import { isDatasetId, type DatasetId, environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
 import { checkBirdHome, checkFormalPaths } from './evaluation-environment.ts';
 import { registerBirdControl, registerEnvironmentList } from './evaluation-launcher.ts';
-import { birdSourceScope, restrictEvaluationAgents } from './evaluation-access.ts';
+import { birdSourceScope, builderTools, restrictEvaluationAgents } from './evaluation-access.ts';
 import { restoreDocuments } from './maintenance-documents.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
 import { DshEvaluationModels } from './evaluation-dsh-models.ts';
@@ -644,7 +644,9 @@ export function apply(ctx: Context, config: Config): void {
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
     fetch: (request) => sqliteRequest(request, sqlite, bird ? home : undefined),
   });
-  ctx.provide('semanticInstance', { bird, summary: instanceSummary(store.catalogRoot, store, sqlite) });
+  ctx.provide('semanticInstance', {
+    bird, summary: instanceSummary(store.catalogRoot, store, sqlite), builderTools, batches: new Map(),
+  });
   const sqliteDefinitions = sqliteTools(sqlite, { workbench: true });
   for (const tool of sqliteDefinitions) ctx.tools.register(tool);
   const queries: QueryEvidenceHost = {

@@ -1335,3 +1335,73 @@ test('asset update and manual edit bind the DSH session and owner separately', a
   assert.equal(withdrawal.status, 'withdrawn');
   assert.equal(withdrawal.withdrawal.by, 'dsh-owner');
 });
+
+test('batch guard binds writes to a live child, checks every member and revokes on cancellation', async t => {
+  const { root, mount, tools, home } = await setup(t);
+  await mount().await();
+  const { apply } = await import('../packages/semantic-fullpage/semantic-batch.mjs');
+  const semanticInstance = root.get('semanticInstance');
+  const preset = {};
+  const scope = createScope(root, preset);
+  t.after(() => scope.dispose());
+  await scope.ctx.plugin({ name: 'test-builder', inject: ['semanticInstance', 'tools', 'systemPrompt'],
+    apply: ctx => apply(ctx, { builder: true }) }).await();
+  const agent = { session: { id: 'main', header: { cwd: home, id: 'main' } } };
+  const controller = new AbortController();
+  let tool, enabled = false;
+  const started = Promise.withResolvers(), pending = Promise.withResolvers();
+  const ctx = {
+    semanticInstance, agentPresets: { composedPreset: () => 'semantic' },
+    tools: { register: definition => { tool = definition; }, executable: (...args) => tools.executable(...args) },
+    skills: { get: async () => enabled && { provider: 'semantic-workbench-managed-skills',
+      invocation: { modelInvocable: true }, content: '当前实例的构建要求' } },
+    subagents: {
+      resolveMaxDepth: () => 2,
+      startActivation: async request => {
+        started.resolve(request);
+        return { childId: request.childId, result: pending.promise, async dispose() { pending.resolve({ stopReason: 'aborted' }); } };
+      },
+    },
+  };
+  apply(ctx);
+  const run = (extra = {}) => tool.execute({ scope: '订单', database_ids: ['orders-db'], create: ['field'],
+    asset_ids: ['sales.orders'], updates: ['field:allowed'], ...extra }, { agent, signal: controller.signal });
+  await assert.rejects(run({ agentPreset: 'standard' }), /参数/u);
+  await assert.rejects(run({ files: ['../private.txt'] }), /文件/u);
+  await assert.rejects(run({ scope: '引用 q_' + 'a'.repeat(24) }), /查询引用/u);
+  await assert.rejects(run(), /未启用/u);
+  enabled = true;
+  const running = run();
+  const { childId, prompt } = await started.promise;
+  assert.match(prompt[0].text, /当前实例的构建要求/u);
+  await assert.rejects(run(), /正在/u);
+  const child = { session: { id: childId, header: { id: childId, cwd: home, origin: 'subagent', parentSession: 'main' } } };
+  bindScopeParent(child, preset);
+  const denied = (name, args = {}) => tools.checkGuards({ agent: child, name, arguments: args, signal: controller.signal });
+  const order = { id: 'sales.orders', database: 'sales', table_name: 'orders' };
+  const update = { kind: 'field', operation: 'update', field_id: 'allowed' };
+  assert.equal(denied('submit_asset_import', { asset: order, fields: [{}], metrics: [] }), undefined);
+  assert.equal(denied('submit_field_proposal', update), undefined);
+  assert.equal(denied('submit_proposal_batch', { entries: [update] }), undefined);
+  assert.equal(denied('query_sqlite', { database_id: 'orders-db' }), undefined);
+  assert.ok(denied('structured_output', { coverage: '订单', dependencies: '', unresolved: '', reused: 'q_' + 'a'.repeat(24) }));
+  assert.ok(denied('query_sqlite', { database_id: 'other' }));
+  assert.ok(denied('submit_asset_update', { asset_id: order.id }));
+  assert.ok(denied('submit_asset_creation', { asset: { ...order, id: 'sales.private' } }));
+  for (const name of ['validate_knowledge_candidate', 'submit_asset_import']) {
+    assert.ok(denied(name, { asset: order, fields: [{}], metrics: [{ id: 'other' }] }));
+  }
+  for (const name of ['validate_knowledge_candidate', 'submit_proposal_batch']) {
+    assert.ok(denied(name, { entries: [update, { ...update, field_id: 'other' }] }));
+  }
+  for (const name of ['create_goal', 'ask_user_question', 'maintain_semantic_batch', 'review_semantic_build',
+    'withdraw_asset_update', 'spawn', 'bash', 'approve', 'list_sqlite_databases']) assert.ok(denied(name));
+  child.session.header.parentSession = 'other';
+  assert.ok(denied('submit_field_proposal', update));
+  child.session.header.parentSession = 'main';
+  controller.abort();
+  assert.ok(denied('submit_field_proposal', update));
+  await assert.rejects(running, { name: 'AbortError' });
+  assert.equal(semanticInstance.batches.size, 0);
+  assert.ok(denied('get_knowledge'));
+});

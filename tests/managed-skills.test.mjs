@@ -209,3 +209,73 @@ test('the management endpoint separates summaries from bodies and invalidates on
   assert.equal((await request(base + '?id=my-skill')).status, 404);
   assert.equal(changes, 2);
 });
+
+test('batch reports distinguish accepted writes, unresolved lookups, loss of verification and missing notes', async () => {
+  const { BatchReceipt } = await import('../packages/semantic-fullpage/semantic-batch.mjs');
+  const run = operation => {
+    const receipt = new BatchReceipt();
+    const result = operation((name, value, args = {}) =>
+      receipt.observe({ name, arguments: args }, value ? { isError: false, value } : { isError: true }));
+    return receipt.finish('child', result);
+  };
+  const structured = { coverage: '已查订单', reused: '', dependencies: '', unresolved: '' };
+  const done = { stopReason: 'completed', structured };
+  const id = '01K00000000000000000000001';
+  const document = { type: 'field', id: '01K00000000000000000000002' };
+  const check = { id, verified: true, read: 'ok', status: 'applied', document };
+  const lookup = 'get_knowledge_change';
+  const dependency = run(emit => {
+    emit(lookup, { items: [{ ...check, status: 'pending', verified: false }] });
+    return done;
+  });
+  assert.equal(dependency.needs_recheck, true);
+  assert.deepEqual(dependency.changes, []);
+  assert.equal(dependency.checks[0].status, 'pending');
+  for (const failure of [{ items: [{ id, read: 'too_large', verified: false }] }, null]) {
+    const lost = run(emit => {
+      emit(lookup, { items: [check] });
+      emit(lookup, failure, { ids: [id], view: 'verify' });
+      return done;
+    });
+    assert.equal(lost.checks[0].verified, false);
+    assert.equal(lost.checks[0].read, failure ? 'too_large' : 'error');
+    assert.equal(lost.needs_recheck, true);
+  }
+  const interrupted = run(emit => {
+    emit('submit_proposal_batch', { items: [{ changeId: id, document, status: 'automatic-applied', verification: check },
+      { status: 'failed', diagnostics: [{ message: 'RAW_TEXT' }] }] });
+    return { stopReason: 'max-tokens', structured, output: [{ type: 'text', text: 'RAW_TEXT' }] };
+  });
+  assert.equal(interrupted.changes[0].verified, true);
+  assert.deepEqual(interrupted.changes[0].document, document);
+  assert.equal(interrupted.needs_recheck, true);
+  assert.ok(!interrupted.notes && !JSON.stringify(interrupted).includes('RAW_TEXT'));
+  const missing = run(() => ({ stopReason: 'completed' }));
+  assert.equal(missing.needs_recheck, true);
+  const claims = run(() => ({ ...done, structured: { ...structured, coverage: '所有对象已发布' } }));
+  assert.equal(claims.needs_recheck, true);
+  assert.deepEqual(claims.changes, []);
+  const partial = run(emit => {
+    emit('submit_asset_import', { status: 'automatic-applied', id, asset_id: 'sales.orders',
+      verification: { ...check, approved: [{ type: 'asset', id: 'sales.orders' }, document] } });
+    return done;
+  });
+  assert.equal(partial.needs_recheck, false);
+  assert.deepEqual(partial.changes[0].members, [document]);
+  const large = run(emit => {
+    emit(lookup, { items: Array.from({ length: 51 }, (_, i) => ({ ...check, id: String(i).padStart(26, '0'),
+      document: { type: 'asset', id: 'a'.repeat(8000) } })) });
+    return done;
+  });
+  assert.equal(large.truncated, true);
+  assert.equal(large.needs_recheck, true);
+  assert.ok(large.checks.length && Buffer.byteLength(JSON.stringify(large)) <= 8192);
+  const ids = Array.from({ length: 50 }, (_, i) => String(i).padStart(26, '0'));
+  const many = run(emit => {
+    emit('submit_proposal_batch', { items: ids.map(changeId => ({ changeId, status: 'pending',
+      document: { type: 'asset', id: 'sales.' + 'a'.repeat(150) + changeId } })) });
+    return done;
+  });
+  assert.deepEqual(many.changes.map(item => item.id), ids);
+  assert.ok(many.truncated && Buffer.byteLength(JSON.stringify(many)) <= 8192);
+});

@@ -28,11 +28,24 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     const store = new KnowledgeStore(join(home, 'knowledge'));
     const secret = join(home, 'for-owner.txt');
     await writeFile(secret, 'OPERATOR_ONLY');
-    const requests = [], children = [];
+    const requests = [], children = [], builders = [];
     let goal, change, step = 0;
     const model = await proposalModel(t, (blocks, body) => {
       const call = (key, tool, args) => ({ key, tool, args });
       const last = blocks.find(block => block.type === 'tool_result');
+      if (body.tools?.some(tool => tool.name === 'structured_output')) {
+        builders.push(body);
+        switch (builders.length) {
+          case 1: return call('child-doc', 'read', { file_path: 'manual.md' });
+          case 2: return call('child-query', 'query_sqlite', { database_id, sql: 'SELECT value FROM sample' });
+          case 3: return call('child-private', 'read', { file_path: secret });
+          case 4: return call('propose', 'submit_field_proposal', { operation: 'create',
+            field: { name: 'sample_value', semantic_type: 'identifier' }, rationale: 'APPROVED_RULE',
+            evidence: [{ source: 'user', detail: '本次委托核实字段标识' }] });
+          default: return call('child-note', 'structured_output', {
+            coverage: 'sample', reused: '', dependencies: '', unresolved: '待审' });
+        }
+      }
       if (JSON.stringify(body.system).includes('独立的语义知识复核员')) {
         children.push(body);
         if (children.length === 1) return call('outside', 'read', { file_path: secret });
@@ -49,9 +62,8 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
           return call('build', 'skill', { name: 'semantic-build' });
         case 5: return call('dbs', 'list_sqlite_databases', {});
         case 6: return call('doc', 'read', { file_path: 'manual.md' });
-        case 7: return call('propose', 'submit_field_proposal', { operation: 'create',
-          field: { name: 'sample_value', semantic_type: 'identifier' }, rationale: 'APPROVED_RULE',
-          evidence: [{ source: 'user', detail: '本次委托核实字段标识' }] });
+        case 7: return call('batch', 'maintain_semantic_batch', { scope: '登记 sample 字段',
+          files: ['manual.md'], database_ids: [database_id], create: ['field'] });
         case 8: return call('review', 'review_semantic_build', { scope: '复核字段', sources: database_id + ', manual.md' });
         case 9: return call('finish', 'update_goal', { goal_id: goal.id, revision: goal.revision, action: 'complete' });
         case 10: return { answer: 'WAITING_FOR_OWNER' };
@@ -80,11 +92,14 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
       throw new Error(JSON.stringify({ errors: model.errors, turns: model.turns, results: model.results.slice(-1) }).slice(0, 1150), { cause });
     });
     const result = key => JSON.stringify(model.results.find(block => block.tool_use_id === 'semantic-' + key));
-    for (const key of ['private', 'report', 'outside']) assert.match(result(key), /SEMANTIC_SOURCE_DENIED/u);
-    for (const key of ['doc', 'local']) assert.match(result(key), /APPROVED_RULE/u);
+    for (const key of ['private', 'report', 'outside', 'child-private']) assert.match(result(key), /SEMANTIC_SOURCE_DENIED/u);
+    for (const key of ['doc', 'local', 'child-doc']) assert.match(result(key), /APPROVED_RULE/u);
     assert.match(result('dbs'), /db0.sqlite/u);
     assert.doesNotMatch(result('dbs'), /db1.sqlite/u);
     assert.match(result('query'), /query_ref/u);
+    assert.match(result('child-query'), /query_ref/u);
+    assert.equal(builders.length, 5);
+    assert.ok(builders.every(body => body.tools.every(tool => !/withdraw|goal|review_semantic|maintain_semantic|ask_user/u.test(tool.name))));
     assert.match(result('review'), /CHECKED_BY_REVIEWER/u);
     assert.equal(children.length, 4);
     assert.ok(children.every(body => body.tools.every(tool => !/submit|withdraw|goal|review_semantic/u.test(tool.name))));
@@ -92,6 +107,10 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     assert.equal(store.getAutoReviewPolicy().enabled, false);
     [change] = store.listWorkbenchChanges();
     assert.equal(change.status, 'pending');
+    const batch = JSON.parse(model.results.find(block => block.tool_use_id === 'semantic-batch').content[0].text);
+    assert.equal(change.dsh_session_id, batch.session_id);
+    assert.equal(batch.changes[0].id, change.id);
+    assert.equal(batch.changes[0].status, 'pending');
     const response = await page.request.post(new URL('/api/semantic-workbench.field-proposals', url).href,
       { data: { id: change.id, decision: 'approve' } });
     assert.equal(response.status(), 200);
@@ -172,6 +191,7 @@ test('the owner can replay an archived attempt but DSH cannot reuse it for maint
   for (const attempt of [
     rpc('session/create', { cwd: f.dbRoot, agentPreset: 'semantic' }),
     rpc('session/create', { cwd, agentPreset: 'standard' }),
+    rpc('session/create', { cwd, agentPreset: 'semantic-builder' }),
     rpc('session/fork', { sessionId: id }),
   ]) {
     const result = await attempt;

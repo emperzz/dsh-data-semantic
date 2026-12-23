@@ -184,7 +184,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const names = (request) => request.tools.map(({ name }) => name).sort();
   assert.deepEqual(names(first), [
     'ask_user_question', 'create_goal', 'get_goal', 'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema',
-    'glob', 'grep', 'list_knowledge_history', 'list_pending_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite', 'read',
+    'glob', 'grep', 'list_knowledge_history', 'list_pending_changes', 'list_sqlite_databases', 'maintain_semantic_batch', 'match_metric', 'query_sqlite', 'read',
     'read_image', 'resolve_knowledge_fields', 'review_semantic_build', 'search_knowledge', 'skill', 'submit_asset_creation',
     'submit_asset_import', 'submit_asset_update', 'submit_domain_proposal', 'submit_field_proposal',
     'submit_metric_proposal', 'submit_proposal_batch', 'update_goal', 'validate_knowledge_candidate', 'withdraw_asset_update',
@@ -229,6 +229,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.ok(!standardContext.includes('查找材料限当前工作区'));
   assert.ok(!standardContext.includes('当前语义实例'));
   assert.ok(!names(last).includes('review_semantic_build'));
+  assert.ok(!names(last).includes('maintain_semantic_batch'));
   assert.match(JSON.stringify(model.results.at(-1).content), /Standard.*沿用.*收尾/u);
   for (const term of [...developer, 'semantic-asset-maintenance']) assert.ok(standardContext.includes(term), term);
   for (const name of ['write', 'edit', 'get_knowledge', 'skill', 'get_goal', 'create_goal', 'update_goal']) {
@@ -276,5 +277,144 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
     await send('staged choice ' + entry, 0);
     assert.ok(JSON.stringify(requests.at(-1).system).includes('coding agent'));
   }
+  assert.deepEqual(model.errors, []);
+});
+
+test('Semantic builds in scoped sessions and returns only bounded receipts from real tools', { timeout: 180_000 }, async t => {
+  const { home, start } = await hostFixture(t);
+  const { root, store, sources, order } = ordersFixture(home);
+  const { databases: [{ id: database_id }] } = await sources.list();
+  const workspace = join(home, 'deepseek-harness', 'default-workspace');
+  await mkdir(workspace, { recursive: true });
+  await writeFile(join(workspace, 'sales.md'), 'BATCH_DOCUMENT_TEXT');
+  await writeFile(join(workspace, 'other.md'), 'UNRELATED_DOCUMENT');
+  const query = { database_id, sql: 'SELECT COUNT(*) AS BATCH_RAW_SQL FROM orders' };
+  const args = { scope: '维护订单行号', database_ids: [database_id], files: ['sales.md'], create: ['field'] };
+  const parents = [], children = [], reports = [];
+  const patch = () => ({ asset_id: 'sales.orders', proposal: { columns: [
+    ...store.get('asset', 'sales.orders').columns, { name: 'line_no', data_type: 'INTEGER', field_id: candidate.id },
+  ] } });
+  let next = 0, ownRef, candidate, accepted;
+  const model = await proposalModel(t, (blocks, body) => {
+    const last = blocks.find(b => b.type === 'tool_result');
+    const value = () => JSON.parse(last.content[0].text.split('\n').at(-1));
+    const call = (key, tool, args) => ({ key, tool, args });
+    if (body.tools?.some(tool => tool.name === 'structured_output')) {
+      children.push(body);
+      switch (++next) {
+        case 1: return call('skills', 'skill', { name: 'semantic-proposal-tools' });
+        case 2: return call('wrong-file', 'read', { file_path: 'other.md' });
+        case 3: return call('local', 'read', { file_path: 'sales.md' });
+        case 4: return call('wrong-db', 'query_sqlite', { ...query, database_id: 'other-db' });
+        case 5: return call('schema', 'get_sqlite_schema', { database_id, table: 'orders' });
+        case 6: return call('existing', 'get_knowledge', { kind: 'field', id: order });
+        case 7: return call('pending', 'list_pending_changes', { status: 'open' });
+        case 8: return call('outside', 'submit_domain_proposal', { operation: 'create',
+          domain: { name: 'outside' }, rationale: 'outside' });
+        case 9: return call('check', 'validate_knowledge_candidate', { kind: 'field', operation: 'create',
+          field: { name: 'line_no', description: 'BATCH_CANDIDATE', semantic_type: 'identifier' }, include_candidate: true });
+        case 10:
+          candidate = value().candidate;
+          return call('count', 'query_sqlite', query);
+        case 11:
+          ownRef = value().query_ref;
+          return call('send', 'submit_field_proposal', { operation: 'create', field: candidate, rationale: '核对明细',
+            evidence: [{ source: 'query_log', query_ref: ownRef, detail: '仅当前订单样本量' }] });
+        case 12:
+          accepted = store.listWorkbenchChanges()[0]?.id;
+          return call('verify', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
+        case 13: return call('summary', 'structured_output', { coverage: '行号', reused: order, dependencies: '订单',
+          unresolved: 'MODEL_CLAIMS_PUBLISHED' });
+        case 14: return call('prior', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
+        case 15: return call('preflight-update', 'validate_knowledge_candidate',
+          { kind: 'asset', operation: 'update', ...patch() });
+        case 16: return call('bind', 'submit_asset_update', { ...patch(), rationale: '绑定已发布的订单行号',
+          evidence: [{ source: 'ddl', detail: '订单表行号为 INTEGER', locator: 'sales.orders.line_no' }] });
+        case 17: return call('cross', 'submit_field_proposal', { operation: 'create',
+          field: { name: 'bad_ref', semantic_type: 'identifier' }, rationale: '跨会话',
+          evidence: [{ source: 'query_log', query_ref: ownRef, detail: '跨会话' }] });
+        case 18: return call('done', 'structured_output', { coverage: '复查依赖', reused: candidate.id,
+          dependencies: accepted, unresolved: '' });
+        case 19: return { answer: 'NO_STRUCTURED_OUTPUT' };
+      }
+    }
+    parents.push(body);
+    if (blocks.some(block => block.text === 'PARENT_PRIVATE')) return call('load', 'skill', { name: 'semantic-build' });
+    if (last?.tool_use_id === 'semantic-load') return call('first', 'maintain_semantic_batch', args);
+    if (last?.tool_use_id === 'semantic-first') {
+      reports.push(value());
+      return { answer: '等待所有者' };
+    }
+    if (blocks.some(block => block.text === '下一批')) return call('second', 'maintain_semantic_batch',
+      { ...args, scope: '核实已批准共享字段并绑定 ' + accepted, updates: ['asset:sales.orders'] });
+    if (last?.tool_use_id === 'semantic-second') {
+      reports.push(value());
+      return { answer: '第二批已回查' };
+    }
+    if (blocks.some(block => block.text === '无回执')) return call('empty', 'maintain_semantic_batch', { scope: '仅盘点剩余范围' });
+    if (last?.tool_use_id === 'semantic-empty') {
+      reports.push(value());
+      return { answer: '未完成交接' };
+    }
+    return { answer: '调用失败' };
+  });
+  const url = await start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_API_KEY: 'fixture', DEEPSEEK_BASE_URL: model.baseURL }).ready;
+  const page = await openWorkbenchPage(t, url, { timeout: 20_000 });
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);
+  await page.getByRole('button', { name: '新建 Semantic', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Semantic', exact: true }).last().waitFor();
+  const session = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current')).sessionId);
+  const parent = await session();
+  const input = page.locator('[data-composer-input][contenteditable="true"]').first();
+  async function send(text, expected) {
+    await input.fill(text);
+    await input.press('Enter');
+    await page.getByText(expected, { exact: true }).waitFor({ timeout: 45_000 }).catch(cause => {
+      throw new Error(JSON.stringify([model.errors, model.turns, model.results.map(r => [r.tool_use_id, r.is_error, r.content[0].text.slice(0,100)])]).slice(-2300), { cause });
+    });
+  }
+  await send('PARENT_PRIVATE', '等待所有者');
+  const result = key => model.results.find(b => b.tool_use_id === 'semantic-' + key);
+  const first = reports[0];
+  assert.equal(first.changes[0]?.id, accepted ?? 'missing', JSON.stringify([first, model.errors, model.turns]));
+  assert.equal(first.changes[0].status, 'pending');
+  assert.equal(first.changes[0].verified, false);
+  assert.equal(first.notes.reused, order);
+  assert.notEqual(first.session_id, parent);
+  const change = store.get('change', accepted);
+  assert.equal(change.dsh_session_id, first.session_id);
+  assert.equal(change.evidence[0].query_ref, ownRef);
+  assert.match(change.evidence[0].locator, /COUNT\(\*\)=3/u);
+  for (const key of ['wrong-db', 'wrong-file', 'outside']) assert.match(JSON.stringify(result(key)), /批次范围/u);
+  assert.match(JSON.stringify(result('local')), /BATCH_DOCUMENT_TEXT/u);
+  assert.match(JSON.stringify(result('skills')), /verification/u);
+  assert.match(JSON.stringify(result('schema')), /line_no/u);
+  assert.match(JSON.stringify(result('existing')), /前导零/u);
+  assert.match(JSON.stringify(result('pending')), /待审/u);
+  assert.ok(children.every(b => b.tools.every(t => !/goal|withdraw|review_semantic|maintain_semantic|ask_user|office|spawn|shell|write|bash|session/u.test(t.name))));
+  assert.doesNotMatch(JSON.stringify(children), /PARENT_PRIVATE|UNRELATED_DOCUMENT/u);
+  assert.equal((await page.request.post(new URL('/api/semantic-workbench.field-proposals', url).href,
+    { data: { id: accepted, decision: 'approve' } })).status(), 200);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  await send('下一批', '第二批已回查');
+  assert.notEqual(first.session_id, reports[1].session_id);
+  assert.doesNotMatch(JSON.stringify(children[13].messages), /BATCH_RAW_SQL|BATCH_DOCUMENT_TEXT|MODEL_CLAIMS_PUBLISHED/u);
+  assert.equal(reports[1].checks[0].id, accepted);
+  assert.equal(reports[1].checks[0].verified, true);
+  assert.equal(reports[1].checks[0].status, 'applied');
+  assert.equal(result('cross').is_error, true);
+  assert.match(JSON.stringify(result('cross')), /QUERY_REFERENCE/u);
+  assert.equal(store.listWorkbenchChanges().length, 2);
+  const [binding] = reports[1].changes;
+  assert.equal(binding.automatic, true);
+  assert.equal(binding.verified, true);
+  assert.equal(store.get('change', binding.id).dsh_session_id, reports[1].session_id);
+  assert.equal(store.get('asset', 'sales.orders').columns.at(-1).field_id, candidate.id);
+  await send('无回执', '未完成交接');
+  assert.equal(reports[2].needs_recheck, true);
+  assert.ok(!reports[2].notes && reports[2].stop !== 'completed');
+  assert.doesNotMatch(JSON.stringify(parents), /BATCH_RAW_SQL|BATCH_DOCUMENT_TEXT|BATCH_CANDIDATE|NO_STRUCTURED_OUTPUT/u);
+  assert.ok(!JSON.stringify(parents).includes(ownRef));
+  assert.equal(await session(), parent);
   assert.deepEqual(model.errors, []);
 });
