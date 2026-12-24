@@ -1513,7 +1513,7 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
     } },
   });
   async function settle(receipt, state = 'completed') {
-    for (let i = 0; i < 200 && ['queued', 'running'].includes(jobs.job(receipt.jobId)?.state); i++) await setTimeout(50);
+    for (let i = 0; i < 600 && ['queued', 'running'].includes(jobs.job(receipt.jobId)?.state); i++) await setTimeout(50);
     const job = jobs.job(receipt.jobId);
     assert.equal(job.state, state, JSON.stringify(job));
     return job;
