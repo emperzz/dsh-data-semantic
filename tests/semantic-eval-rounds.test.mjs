@@ -12,8 +12,8 @@ import { EvaluationReader } from '../packages/semantic-plugin/src/evaluation-hos
 import { roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { seedDocument } from './support/seed-document.mjs';
-import { completeSampledExecutions, publishFixture } from './support/bird-evaluation-fixture.mjs';
-import { fixture, frozen, nativeTicket, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand, inlineReports } from './support/bird-job-fixture.mjs';
+import { completeSampledExecutions, publishFixture } from './support/evaluation-fixture.mjs';
+import { fixture, frozen, nativeTicket, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand, inlineReports } from './support/evaluation-job-fixture.mjs';
 
 test('P0 zero-execution rounds expose only assigned questions, even with a previous completed round', async t => {
   const f = await fixture(t, true);
@@ -535,7 +535,7 @@ test('round plan on 13 questions schedules only 8 B answers and preserves 18 com
 });
 
 test('round plan on 1534 questions schedules only 934 B answers and preserves 2134 completed grades', {
-  skip: process.env.BIRD_TEST_SCALE !== '1', timeout: 180_000,
+  skip: process.env.EVAL_TEST_SCALE !== '1', timeout: 180_000,
 }, async t => {
   await checkRoundSupplement(t, [200, 200, 200, 200, 200, 200, 200, 134], 3);
 });

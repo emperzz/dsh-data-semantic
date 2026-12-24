@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { checkDshModelRequest, DshModelBindingError, type DshModelRequest, type DshModelStream } from './dsh-model.ts';
 import type { TokenUsage } from '@deepseek-ai/dsh-llm/types';
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session/types';
-import { isRecord } from './bird.ts';
+import { isRecord } from './inputs.ts';
 import { answerContract, answerMessage, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
 import { observeQueryArguments, submittedAnswer } from './telemetry.ts';
@@ -14,8 +14,8 @@ import { semanticMount } from '../headless/semantic-material.ts';
 import { descriptionMount } from '../headless/descriptions.ts';
 import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
 
-export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-native-v3';
-export const semanticAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v4';
+export const dshAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-native-v3';
+export const semanticAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-semantic-v4';
 const timeoutMs = 300_000;
 const maxRequests = 24;
 const maxSessionBytes = 16 * 1024 * 1024;
@@ -93,7 +93,7 @@ export async function identifyAnswerContainer(image: string): Promise<AnswerCont
   const args: DockerTarget['args'] = !context && host ? ['--host', host] : ['--context', context || await docker(['context', 'show'])];
   const daemon = await daemonId(args);
   if (!daemon) throw new Error('Cannot identify Docker daemon');
-  return { name: 'bird-eval-' + randomUUID(), token: randomUUID(), image, target: { args, daemon } };
+  return { name: 'semantic-eval-' + randomUUID(), token: randomUUID(), image, target: { args, daemon } };
 }
 
 export async function retireAnswerContainer(identity: AnswerContainerIdentity): Promise<boolean> {

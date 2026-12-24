@@ -18,7 +18,7 @@ import { inspectSemantic, publishSemantic } from '../packages/semantic-eval/src/
 import { readDataset } from '../packages/semantic-eval/src/dataset.ts';
 import { installKaggle } from './support/kaggle-fixture.mjs';
 import { seedDocument } from './support/seed-document.mjs';
-import { birdFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture } from './support/evaluation-fixture.mjs';
 
 test('snapshot preflight retries only the timed-out command and reports the final failure', async (t) => {
   const timeout = AbortSignal.timeout.bind(AbortSignal);
@@ -65,8 +65,8 @@ test('cancelling during the snapshot retry delay prevents the next check', async
   assert.equal(calls, 1);
 });
 
-test('Docker accepts one complete copy per BIRD snapshot version', {
-  skip: process.env.BIRD_TEST_CONTAINER !== '1', timeout: 120_000,
+test('Docker accepts one complete copy per evaluation snapshot version', {
+  skip: process.env.EVAL_TEST_CONTAINER !== '1', timeout: 120_000,
 }, async (t) => {
   const { prepareDockerSnapshot, dockerSnapshotMount, dockerSnapshotSubpath, dockerSnapshotVolumeName } =
     await import('../packages/semantic-eval/src/docker-snapshot.ts');
@@ -153,7 +153,7 @@ test('Docker accepts one complete copy per BIRD snapshot version', {
 });
 
 test('KaggleDBQA runs isolated A/B/C sessions with eight candidates, no demonstrations and no target hint', {
-  skip: process.env.BIRD_TEST_CONTAINER !== '1', timeout: 240_000,
+  skip: process.env.EVAL_TEST_CONTAINER !== '1', timeout: 240_000,
 }, async t => {
   const { directory, run, model } = await birdFixture(t);
   const { dbRoot, dataset } = await installKaggle(join(directory, 'kaggledbqa'));

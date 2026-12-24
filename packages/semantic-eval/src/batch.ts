@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { publishText, snapshotIdentity, sqliteDiscoveryId, type ValidatedPrediction } from 'dsh-semantic-core';
 import { completeCandidates, datasetInput, datasetKind, kaggleTotal, readDataset } from './dataset.ts';
-import { isRecord, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './bird.ts';
+import { isRecord, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './inputs.ts';
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
 import { isStrategy, needsMaterial, usesSemantic, usesTextMaterials, type Strategy, type StrategyBinding } from './strategies.ts';
 import { materialBinding } from './material.ts';

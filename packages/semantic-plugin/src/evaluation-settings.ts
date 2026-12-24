@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { publishText } from 'dsh-semantic-core';
 import { readDataset } from '../../semantic-eval/src/dataset.ts';
-import { isRecord } from '../../semantic-eval/src/bird.ts';
+import { isRecord } from '../../semantic-eval/src/inputs.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { candidateDatabases } from '../../semantic-eval/src/snapshot.ts';
 import type { EvaluationSettings } from './evaluation-api.ts';
@@ -32,7 +32,7 @@ function expectRevision(actual: string, expected: string) {
   if (actual !== expected) throw new SettingsError(409, '评测设置已更新，请重新载入后再保存。');
 }
 
-export class BirdEvaluationSettings {
+export class EvaluationSettingsService {
   constructor(private readonly file: string, private readonly home: string, private readonly dshModels: DshEvaluationModels,
     private readonly activate: () => Promise<void>) {}
 
@@ -50,7 +50,7 @@ export class BirdEvaluationSettings {
     return { raw, exists, config, revision };
   }
 
-  private async form({ raw, config, revision }: ReturnType<BirdEvaluationSettings['registry']>): Promise<EvaluationSettings> {
+  private async form({ raw, config, revision }: ReturnType<EvaluationSettingsService['registry']>): Promise<EvaluationSettings> {
     const saved = isRecord(raw.webSettings) ? raw.webSettings : undefined;
     const source = managedDataset(this.home);
     const models = await this.dshModels.options();

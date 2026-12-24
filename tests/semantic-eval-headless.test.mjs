@@ -5,7 +5,7 @@ import { queryReference } from '../packages/semantic-eval/headless/query-referen
 import { answerContract, prompt, promptVersion } from '../packages/semantic-eval/src/model-gateway.ts';
 import { submittedAnswer } from '../packages/semantic-eval/src/telemetry.ts';
 
-test('the BIRD CLI exposes offline commands only', () => {
+test('the evaluation CLI exposes offline commands only', () => {
   const cli = command => execFileSync(process.execPath, ['packages/semantic-eval/src/cli.ts', command], { encoding: 'utf8', stdio: 'pipe' });
   assert.deepEqual([...cli('--help').matchAll(/^  (\S+) /gmu)].map(match => match[1]),
     ['prepare', 'databases', 'score', 'show', 'regrade']);
@@ -32,7 +32,7 @@ test('only a completed submit can choose an earlier successful query in the same
   }
 });
 
-test('native DSH relay binds the route and accepts only the BIRD prompt, question and tools', async () => {
+test('native DSH relay binds the route and accepts only the evaluation prompt, question and tools', async () => {
   const { checkDshModelRequest } = await import('../packages/semantic-eval/src/dsh-model.ts');
   const route = { protocol: 'dsh', provider: 'fixture', name: 'test-model', maxTokens: 12345 };
   const text = (value) => [{ type: 'text', text: value }];

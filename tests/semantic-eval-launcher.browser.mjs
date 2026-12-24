@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { chromium } from 'playwright';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
-import { birdFixture, installFixture, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, installFixture, reportFixture } from './support/evaluation-fixture.mjs';
 import { installKaggle } from './support/kaggle-fixture.mjs';
 import { launcherFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
@@ -69,7 +69,7 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       await page.evaluate(() => { window.open = window.savedOpen; });
       assert.ok(!existsSync(home));
 
-      cli.createBirdHome();
+      cli.createEvaluationHome();
       const marker = join(home, '.semantic-environment.json');
       const identity = await readFile(marker);
       await writeFile(marker, '{}');
@@ -101,7 +101,7 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
           await button(setup, 'Add API Key').click();
           await button(tab, 'Configure later').click();
         });
-        await tab.getByText(title, { exact: true }).first().waitFor();
+        await tab.getByRole('banner').getByText(title, { exact: true }).waitFor();
         await button(tab.locator('.sw-native-sidebar'), '语义工作台').click();
         return tab;
       };
@@ -110,7 +110,7 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
         await button(tab, '资产').click();
         await button(tab, 'db0.sample').waitFor();
         await evaluation(tab);
-        const view = tab.getByRole('region', { name: 'BIRD 评测' });
+        const view = tab.getByRole('region', { name: 'BIRD Dev 评测' });
         await view.getByLabel('评测批次', { exact: true }).selectOption(batchId);
         await button(view, '评测设置').waitFor();
         return tab;
@@ -168,7 +168,7 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       assert.ok((await readdir(join(home, 'sessions'), { recursive: true })).some(file => file.includes(birdSession)));
       await reopened.close();
       assert.equal(await session(page), original);
-      const kaggleHome = cli.createBirdHome(join(home, '..', 'kaggledbqa'));
+      const kaggleHome = cli.createEvaluationHome(join(home, '..', 'kaggledbqa'));
       const { dbRoot, dataset } = await installKaggle(kaggleHome);
       const kg = await reportFixture({ dbRoot, dataset, directory: join(kaggleHome, 'semantic-eval'),
         model: f.model, image: f.image, ids: [24, 0] }, join(kaggleHome, 'semantic-evaluation.json'), 'KaggleDBQA');

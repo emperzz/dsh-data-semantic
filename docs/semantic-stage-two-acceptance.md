@@ -130,8 +130,8 @@
 | --- | --- |
 | 第一次完整回归，约 383 秒 | 核心 96、存储 167、宿主 26 全通过。合成 BIRD 在文件异常退出后只报告 55 项，52 通过、2 失败、1 跳过。作业测试文件未给更细错误，另一个 SQLite 比较用例报读取进程未完成。整组命令非零退出，未进入浏览器 |
 | 第二次完整回归，约 1,645 秒 | 核心 96/96（36.8 秒）、存储 167/167（47.2 秒）、宿主 26/26（94.6 秒）。合成 BIRD 1,463.1 秒，119 项中 115 通过、2 失败、2 个 Docker 用例跳过。首轮的 SQLite 比较用例和 1,534 题规模用例通过。组失败后仍需单独执行浏览器 |
-| 合成 BIRD 单项复跑 | [父批次恢复](../tests/bird-evaluation-jobs.test.mjs)期待 completed 实得 failed，[写入进程退出恢复](../tests/semantic-eval-batch.test.mjs)在创建 .prepare 临时目录时 ENOENT。按原用例分别复跑 11.0、9.4 秒，均通过 |
-| 浏览器 | 完整浏览器组单独执行 19 个文件，1,516.3 秒。43 项中 35 通过、2 失败、6 个 Docker 场景跳过。[BIRD 对比](../tests/bird-evaluation.browser.mjs)在第 1481 行读取响应体报 Network.getResponseBody 无对应数据，[字段与领域提案](../tests/knowledge-object-proposals.browser.mjs)第 66 行等待展开会话 12 秒超时。原构建原时限串行复跑 177.0 秒，2/2 通过 |
+| 合成 BIRD 单项复跑 | [父批次恢复](../tests/semantic-eval-jobs.test.mjs)期待 completed 实得 failed，[写入进程退出恢复](../tests/semantic-eval-batch.test.mjs)在创建 .prepare 临时目录时 ENOENT。按原用例分别复跑 11.0、9.4 秒，均通过 |
+| 浏览器 | 完整浏览器组单独执行 19 个文件，1,516.3 秒。43 项中 35 通过、2 失败、6 个 Docker 场景跳过。[BIRD 对比](../tests/semantic-eval.browser.mjs)在第 1481 行读取响应体报 Network.getResponseBody 无对应数据，[字段与领域提案](../tests/knowledge-object-proposals.browser.mjs)第 66 行等待展开会话 12 秒超时。原构建原时限串行复跑 177.0 秒，2/2 通过 |
 
 第二次回归加上浏览器组共 451 项，首次执行各组时 439 通过、4 失败、8 跳过。四项失败在各自的定向复跑中通过。共 443 项有通过记录，**没有一次完整命令全绿**。
 

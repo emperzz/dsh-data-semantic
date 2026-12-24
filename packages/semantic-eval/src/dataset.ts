@@ -1,6 +1,6 @@
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
-import { isRecord, parseDataset, parseJson, readText, type ScoringQuestion } from './bird.ts';
+import { isRecord, parseJson, readText, scoringQuestions, type ScoringQuestion } from './inputs.ts';
 
 export type DatasetKind = 'bird-dev' | 'kaggledbqa';
 
@@ -37,10 +37,24 @@ export function datasetInput(path: string) {
   return { kind, text: JSON.stringify([...files]), files };
 }
 
+function parseBirdDev(text: string): { prompts: { question: string }[]; questions: ScoringQuestion[] } {
+  const data = parseJson(text);
+  if (!Array.isArray(data)) throw new Error('BIRD Dev 必须是 JSON 数组。');
+  const prompts = data.map((value: unknown, index) => {
+    if (!isRecord(value) || typeof value.question !== 'string' || !value.question.trim()) {
+      throw new Error(`BIRD 题目第 ${index + 1} 项的 question 无效。`);
+    }
+    value.evidence ??= '';
+    delete value.origin; // BIRD input cannot opt into another dataset's scoring profile.
+    return { question: value.question };
+  });
+  return { prompts, questions: scoringQuestions(data) };
+}
+
 export function readDataset(path: string) {
   const input = datasetInput(path);
   const { kind, text } = input;
-  if (input.kind === 'bird-dev') return { kind, text, ...parseDataset(text) };
+  if (input.kind === 'bird-dev') return { kind, text, ...parseBirdDev(text) };
   const { files } = input;
   const prompts: { question: string }[] = [];
   const questions: ScoringQuestion[] = [];

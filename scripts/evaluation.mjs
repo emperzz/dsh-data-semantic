@@ -6,8 +6,8 @@ import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { birdControlPath, birdNonce, datasetLabels, isDatasetId } from '../packages/semantic-plugin/src/evaluation-api.ts';
-import { checkBirdHome, checkLocalPath, marker, workspace } from '../packages/semantic-plugin/src/evaluation-environment.ts';
+import { evaluationControlPath, evaluationNonce, datasetLabels, isDatasetId } from '../packages/semantic-plugin/src/evaluation-api.ts';
+import { checkEvaluationHome, checkLocalPath, marker, workspace } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 
 const root = realpathSync.native(join(import.meta.dirname, '..'));
 const parent = join(root, '.semantic-evaluations');
@@ -15,9 +15,10 @@ function datasetHome(dataset) {
   if (!isDatasetId(dataset)) throw new Error('不支持的评测数据集。');
   return join(parent, dataset);
 }
-export const birdHome = datasetHome('bird-dev');
+const defaultDataset = 'bird-dev';
+export const defaultEvaluationHome = datasetHome(defaultDataset);
 
-export function createBirdHome(home = birdHome) {
+export function createEvaluationHome(home = defaultEvaluationHome) {
   if (!isDatasetId(basename(home))) throw new Error('评测实例目录与登记身份不符。');
   if (dirname(home) === parent) {
     checkLocalPath(parent);
@@ -30,7 +31,7 @@ export function createBirdHome(home = birdHome) {
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
-  checkBirdHome(home);
+  checkEvaluationHome(home);
   mkdirSync(join(home, workspace), { recursive: true });
   mkdirSync(join(home, 'tmp'), { recursive: true, mode: 0o700 });
   return home;
@@ -38,17 +39,17 @@ export function createBirdHome(home = birdHome) {
 
 // Only OS launch dependencies cross the process boundary. DSH also reads
 // cwd/.env, so launch from the private home, never from the checkout.
-export function birdEnvironment(home) {
+export function evaluationEnvironment(home) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
     /^(path|pathext|systemroot|windir|comspec|lang|lc_all|tz|systemdrive|programfiles|programdata)$/iu.test(name)));
   const temp = join(home, 'tmp');
   return { ...env, HOME: home, USERPROFILE: home, DSH_HOME: home, TEMP: temp, TMP: temp, TMPDIR: temp };
 }
 
-export function startBird(port = '0', stdio = 'inherit', detached = false, dataset = 'bird-dev') {
-  const home = createBirdHome(datasetHome(dataset));
-  return spawn(process.execPath, [join(import.meta.dirname, 'bird-host.mjs'), '--port', String(port)], {
-    cwd: home, env: birdEnvironment(home), stdio, detached, windowsHide: true,
+export function startEvaluation(port = '0', stdio = 'inherit', detached = false, dataset = defaultDataset) {
+  const home = createEvaluationHome(datasetHome(dataset));
+  return spawn(process.execPath, [join(import.meta.dirname, 'evaluation-host.mjs'), '--port', String(port)], {
+    cwd: home, env: evaluationEnvironment(home), stdio, detached, windowsHide: true,
   });
 }
 
@@ -68,7 +69,7 @@ export function acquireHost(home, timeout = 0) {
 
 // Only these fixed diagnostics may cross the workbench API.
 function failure(message) {
-  return Object.assign(new Error(message), { code: 'BIRD_LAUNCH' });
+  return Object.assign(new Error(message), { code: 'EVAL_LAUNCH' });
 }
 const unverified = () => failure('无法确认评测进程身份，请刷新重试。若旧版实例仍在运行，请先从原终端退出。');
 
@@ -76,14 +77,14 @@ function current(home) {
   if (dirname(home) === parent) checkLocalPath(parent);
   checkLocalPath(home);
   if (!existsSync(home)) return;
-  checkBirdHome(home);
+  checkEvaluationHome(home);
   if (!existsSync(join(home, '.host.sqlite'))) return;
   const lock = acquireHost(home);
   if (lock) { lock.close(); return; } // A stale marker alone never identifies a process.
   try {
     const path = join(home, '.running');
     const { id, port } = JSON.parse(readFileSync(path, 'utf8'));
-    if (typeof id !== 'string' || !birdNonce.test(id) || !Number.isInteger(port) || port < 0 || port > 65535 ||
+    if (typeof id !== 'string' || !evaluationNonce.test(id) || !Number.isInteger(port) || port < 0 || port > 65535 ||
         (!port && Date.now() - statSync(path).mtimeMs > 60_000)) throw unverified();
     return { id, port };
   } catch { throw unverified(); }
@@ -98,30 +99,30 @@ async function contact(home, { id, port }, action = 'status') {
   try {
     const response = await new Promise((resolve, reject) => {
       const req = request({
-        hostname: '127.0.0.1', port, path: birdControlPath, method: 'POST', agent: false,
-        headers: { 'x-bird-instance': id, 'x-bird-action': action, 'x-bird-challenge': challenge },
+        hostname: '127.0.0.1', port, path: evaluationControlPath, method: 'POST', agent: false,
+        headers: { 'x-evaluation-instance': id, 'x-evaluation-action': action, 'x-evaluation-challenge': challenge },
         signal: AbortSignal.timeout(3000),
       }, res => { res.resume(); resolve(res); });
       req.on('error', reject);
       req.end();
     });
-    if (response.headers['x-bird-instance'] !== id || (proof && existsSync(proof))) throw unverified();
+    if (response.headers['x-evaluation-instance'] !== id || (proof && existsSync(proof))) throw unverified();
     if (response.statusCode === 409) throw failure('当前有评测作业或请求正在处理，请先暂停答题或等待完成，再停止环境。');
     if (response.statusCode !== 204) throw unverified();
     if (action === 'enter') {
-      const ticket = response.headers['x-bird-ticket'];
-      if (typeof ticket !== 'string' || !birdNonce.test(ticket)) throw unverified();
+      const ticket = response.headers['x-evaluation-ticket'];
+      if (typeof ticket !== 'string' || !evaluationNonce.test(ticket)) throw unverified();
       return { port, ticket };
     }
   } catch (error) {
-    if (error.code === 'BIRD_LAUNCH') throw error;
+    if (error.code === 'EVAL_LAUNCH') throw error;
     throw unverified();
   } finally {
     if (proof) rmSync(proof, { force: true });
   }
 }
 
-export async function stopBird(home = birdHome, revision) {
+export async function stopEvaluation(home = defaultEvaluationHome, revision) {
   const instance = current(home);
   if (!instance) return;
   if (!instance.port || (revision && instance.id !== revision)) throw unverified();
@@ -138,7 +139,7 @@ async function ensureRunning(dataset, home) {
   if (found?.port) return found;
   let exited = false;
   if (!found) {
-    const child = startBird('0', 'ignore', true, dataset);
+    const child = startEvaluation('0', 'ignore', true, dataset);
     child.once('error', () => { exited = true; });
     child.once('exit', () => { exited = true; });
     child.unref();
@@ -176,22 +177,22 @@ export const launcher = {
   async stop(dataset, revision) {
     const state = instances[dataset];
     if (state.startup) throw failure('评测环境正在启动，请刷新后重试。');
-    state.stopping ??= stopBird(state.home, revision).finally(() => { state.stopping = undefined; });
+    state.stopping ??= stopEvaluation(state.home, revision).finally(() => { state.stopping = undefined; });
     return state.stopping;
   },
 };
 
 async function main() {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: 'string' }, dataset: { type: 'string', default: 'bird-dev' } } });
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { port: { type: 'string' }, dataset: { type: 'string', default: defaultDataset } } });
   const [command = 'start'] = positionals;
   if (positionals.length > 1 || !['start', 'create', 'stop'].includes(command)) {
-    throw new Error('用法 npm run bird -- create|start|stop [--dataset bird-dev|kaggledbqa] [--port 0]');
+    throw new Error('用法 npm run eval -- create|start|stop [--dataset bird-dev|kaggledbqa] [--port 0]');
   }
   const home = datasetHome(values.dataset);
-  if (command === 'stop') await stopBird(home);
-  else if (command === 'create') console.log(datasetLabels[values.dataset], createBirdHome(home));
+  if (command === 'stop') await stopEvaluation(home);
+  else if (command === 'create') console.log(datasetLabels[values.dataset], createEvaluationHome(home));
   else {
-    const child = startBird(values.port, 'inherit', false, values.dataset);
+    const child = startEvaluation(values.port, 'inherit', false, values.dataset);
     child.on('exit', code => { process.exitCode = code ?? 1; });
   }
 }

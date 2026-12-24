@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { batchSnapshotDirectory, checkedMaterial, datasetDigest, executionIssue, planDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
   recoverableScore, workDigest, type BatchFiles } from '../../semantic-eval/src/batch.ts';
-import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
+import { isRecord, parseJson } from '../../semantic-eval/src/inputs.ts';
 import { canonicalModel, matchesModelReference, strategyPrompt } from '../../semantic-eval/src/model-gateway.ts';
 import { isStrategy, needsMaterial, strategyIds, usesSemantic, usesTextMaterials } from '../../semantic-eval/src/strategies.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';

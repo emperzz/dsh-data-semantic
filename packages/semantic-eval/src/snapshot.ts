@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { snapshotIdentity } from 'dsh-semantic-core';
-import { isRecord, parseJson, readText } from './bird.ts';
+import { isRecord, parseJson, readText } from './inputs.ts';
 import { completeCandidates, type DatasetKind } from './dataset.ts';
 import { discoverDatabases, type Discovery } from './run.ts';
 

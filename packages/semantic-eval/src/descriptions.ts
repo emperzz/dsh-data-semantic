@@ -6,7 +6,7 @@ import { sqliteDiscoveryId } from 'dsh-semantic-core';
 import { hasDescription, loadDescriptions } from '../headless/descriptions.ts';
 import { withSQLite } from './run.ts';
 import { snapshotMount } from './single.ts';
-import { isRecord, parseJson } from './bird.ts';
+import { isRecord, parseJson } from './inputs.ts';
 import { type DatasetKind } from './dataset.ts';
 import { documentFilter } from './document-filter.ts';
 import { candidateDatabases, fingerprintSnapshot, snapshotVersion, type SnapshotFingerprint } from './snapshot.ts';

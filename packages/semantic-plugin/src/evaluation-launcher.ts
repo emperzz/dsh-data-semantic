@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-host-webserver';
 import type {} from '@deepseek-ai/dsh-client-connection';
-import { birdControlPath, birdNonce, datasetsPath, environmentsPath, isDatasetId, type EvaluationEnvironment } from './evaluation-api.ts';
+import { evaluationControlPath, evaluationNonce, datasetsPath, environmentsPath, isDatasetId, type EvaluationEnvironment } from './evaluation-api.ts';
 import { datasets } from './evaluation-datasets.ts';
 import { DatasetDownloads } from './dataset-download.ts';
 import { runtime } from './evaluation-environment.ts';
@@ -19,7 +19,7 @@ function localListener(ctx: Context) {
 }
 
 function diagnostic(error: unknown) {
-  return error instanceof Error && 'code' in error && error.code === 'BIRD_LAUNCH'
+  return error instanceof Error && 'code' in error && error.code === 'EVAL_LAUNCH'
     ? error.message : '请检查评测目录、环境标记和访问权限，再刷新重试。';
 }
 
@@ -62,7 +62,7 @@ export function registerEnvironmentList(ctx: Context) {
         try {
           if (body.action === 'enter' && Object.keys(body).length === 2) return json(await launcher.enter(body.id));
           if (body.action === 'stop' && Object.keys(body).length === 3 &&
-              typeof body.revision === 'string' && birdNonce.test(body.revision)) {
+              typeof body.revision === 'string' && evaluationNonce.test(body.revision)) {
             await launcher.stop(body.id, body.revision);
             return json({ stopped: true });
           }
@@ -76,7 +76,7 @@ export function registerEnvironmentList(ctx: Context) {
 // A port and a .running marker confer no authority. The launcher must also
 // have written this exact operation into the private home of this live host.
 function consumeProof(home: string, id: string, action: 'enter' | 'stop', challenge: string) {
-  if (!birdNonce.test(challenge)) return false;
+  if (!evaluationNonce.test(challenge)) return false;
   const path = join(home, '.' + action + '-' + id + '-' + challenge);
   try {
     const file = lstatSync(path);
@@ -86,8 +86,8 @@ function consumeProof(home: string, id: string, action: 'enter' | 'stop', challe
   } catch { return false; }
 }
 
-export function registerBirdControl(ctx: Context, home: string, beginStop: () => boolean) {
-  const instance = runtime.semanticBird;
+export function registerEvaluationControl(ctx: Context, home: string, beginStop: () => boolean) {
+  const instance = runtime.semanticEvaluation;
   if (!instance) return;
   const { id } = instance;
   ctx.inject(['webServer'], scope => {
@@ -95,7 +95,7 @@ export function registerBirdControl(ctx: Context, home: string, beginStop: () =>
     const { origin, host, port } = localListener(scope);
     let closing = false;
     scope.effect(() => scope.webServer.register({
-      kind: 'exact', path: birdControlPath,
+      kind: 'exact', path: evaluationControlPath,
       handler(req, res) {
         const deny = () => {
           res.writeHead(403, { ...headers, 'content-type': 'text/plain; charset=utf-8' });
@@ -116,10 +116,10 @@ export function registerBirdControl(ctx: Context, home: string, beginStop: () =>
           return;
         }
         if (req.method !== 'POST' || req.headers.origin || req.headers['sec-fetch-site'] || url.search ||
-            req.headers['x-bird-instance'] !== id) return deny();
-        const action = req.headers['x-bird-action'];
-        const proof = req.headers['x-bird-challenge'];
-        const reply = { ...headers, 'x-bird-instance': id };
+            req.headers['x-evaluation-instance'] !== id) return deny();
+        const action = req.headers['x-evaluation-action'];
+        const proof = req.headers['x-evaluation-challenge'];
+        const reply = { ...headers, 'x-evaluation-instance': id };
         if (action === 'status') { res.writeHead(204, reply).end(); return; }
         if ((action !== 'enter' && action !== 'stop') || typeof proof !== 'string' ||
             !consumeProof(home, id, action, proof)) return deny();
@@ -134,7 +134,7 @@ export function registerBirdControl(ctx: Context, home: string, beginStop: () =>
         const ticket = randomUUID();
         tickets.set(ticket, Date.now() + 30_000);
         setTimeout(() => tickets.delete(ticket), 30_000).unref();
-        res.writeHead(204, { ...reply, 'x-bird-ticket': ticket }).end();
+        res.writeHead(204, { ...reply, 'x-evaluation-ticket': ticket }).end();
       },
     }));
     scope.effect(() => {

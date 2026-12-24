@@ -91,7 +91,7 @@ The SQLite service SHALL enforce filesystem-safe read-only connections and autho
 
 ### Requirement: 工作台查询提供可验证引用
 
-工作台 query_sqlite SHALL 在成功结果返回 query_ref 和不含绝对路径的快照标记，绑定本次执行会话、调用、查询参数、来源与返回结果。保留原行列、截断、权限、取消和只读边界。BIRD 共用工具与页面查询协议不变。
+工作台 query_sqlite SHALL 在成功结果返回 query_ref 和不含绝对路径的快照标记，绑定本次执行会话、调用、查询参数、来源与返回结果。保留原行列、截断、权限、取消和只读边界。评测共用工具与页面查询协议不变。
 
 #### Scenario: 同一来源重复查询
 

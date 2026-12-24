@@ -16,10 +16,10 @@ export function profile({ provider, model, prompt, contextWindow, retryPolicy, d
     { id: 'system-prompt', config: { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: prompt } },
     { id: 'agent-default-model', config: { provider, model } },
     { id: 'llm-pi-ai', disabled: true },
-    { insert: [{ id: 'bird-dsh-relay', name: '/runtime/packages/semantic-eval/headless/dsh-relay.mjs',
+    { insert: [{ id: 'eval-dsh-relay', name: '/runtime/packages/semantic-eval/headless/dsh-relay.mjs',
       config: { provider, model, port, contextWindow, retryPolicy } }] },
-    ...(semantic ? [{ insert: [{ id: 'bird-semantic', name: '/runtime/packages/semantic-eval/headless/semantic.ts',
+    ...(semantic ? [{ insert: [{ id: 'eval-semantic', name: '/runtime/packages/semantic-eval/headless/semantic.ts',
       config: semantic }] }] : []),
-    { insert: [{ id: 'bird-sqlite', name: '/runtime/packages/semantic-eval/headless/sqlite.ts', config: { descriptions, prompt } }] },
+    { insert: [{ id: 'eval-sqlite', name: '/runtime/packages/semantic-eval/headless/sqlite.ts', config: { descriptions, prompt } }] },
   ];
 }

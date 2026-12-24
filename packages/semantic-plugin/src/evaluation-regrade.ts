@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { isRecord, parseJson, readText, scoringQuestions } from '../../semantic-eval/src/bird.ts';
+import { isRecord, parseJson, readText, scoringQuestions } from '../../semantic-eval/src/inputs.ts';
 import { outcomeLabels, summarizeBatch } from '../../semantic-eval/src/report.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
 import type { EvaluationRegrade } from './evaluation-api.ts';

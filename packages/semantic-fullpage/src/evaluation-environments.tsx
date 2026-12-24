@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import { birdControlPath, birdNonce, environmentsPath, type EvaluationEntry, type EvaluationEnvironment } from '../../semantic-plugin/src/evaluation-api.ts';
+import { evaluationControlPath, evaluationNonce, environmentsPath, type EvaluationEntry, type EvaluationEnvironment } from '../../semantic-plugin/src/evaluation-api.ts';
 import { datasetsPath, type DatasetStatus } from '../../semantic-plugin/src/evaluation-api.ts';
 import { EvaluationError, evaluationRequest, pollWhileVisible } from './evaluation-controls.tsx';
 
@@ -98,11 +98,11 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
     setPending({ id, action: 'enter' });
     try {
       const { port, ticket } = await evaluationRequest<EvaluationEntry>({}, undefined, { action: 'enter', id }, environmentsPath);
-      if (!Number.isInteger(port) || port < 1 || port > 65535 || !birdNonce.test(ticket)) {
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || !evaluationNonce.test(ticket)) {
         throw new EvaluationError(400, '评测入口无效，请刷新后重试。');
       }
       if (tab.closed) throw new EvaluationError(400, '新标签页已关闭。请重新进入。');
-      tab.location.replace('http://127.0.0.1:' + port + birdControlPath + '?ticket=' + ticket);
+      tab.location.replace('http://127.0.0.1:' + port + evaluationControlPath + '?ticket=' + ticket);
     } catch (cause) {
       tab.close();
       setError(message(cause));

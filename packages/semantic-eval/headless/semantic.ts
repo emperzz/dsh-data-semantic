@@ -7,7 +7,7 @@ import { knowledgeDiscoveryTools } from '../../semantic-plugin/src/knowledge-dis
 import type { DescriptionBinding } from './descriptions.ts';
 import { loadSemantic, semanticTools } from './semantic-material.ts';
 
-export const name = 'bird-semantic';
+export const name = 'eval-semantic';
 export const inject = ['tools'];
 
 // Only the frozen JSON file crosses the mount boundary. The store's working copy

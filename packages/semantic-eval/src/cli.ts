@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { isBatch, regradeBatch } from './batch.ts';
 import { readDataset } from './dataset.ts';
-import { readText } from './bird.ts';
+import { readText } from './inputs.ts';
 import { candidateDatabases } from './snapshot.ts';
 import { discoverDatabases, regradeRun, scoreRun, showResult, writeJson } from './run.ts';
 

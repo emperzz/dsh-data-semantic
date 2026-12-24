@@ -1,11 +1,13 @@
-# BIRD Dev 与 KaggleDBQA 评测指南
+# SQL 评测指南
+
+适用于 [BIRD Dev 和 KaggleDBQA](../README.md#下载评测数据集)。
 
 两套评测都用自然语言问题测试选库和 SQL 执行结果。**模型答题从工作台启动。已有 SQL、已保存的预测和执行报告可离线处理，不需要模型凭据。**
 
 | 你手上有什么 | 入口 |
 | --- | --- |
 | 题集、数据库和一个 DSH 模型 | [先跑一道题](#先跑一道题) → [比较 A、B、C](#在已有批次对照额外文本资料) → [用 C 查本地知识](#使用本地-semantic-知识) → [批量运行](#安排整轮策略) |
-| 已有评测结果 | [看同题差异](#在工作台浏览-bird-批次) · [定位改善和退化](#从同题差异定位改善和退化) · [重评](#离线重评) · [命令行查题](#查询单题或重评批次) |
+| 已有评测结果 | [看同题差异](#在工作台浏览评测批次) · [定位改善和退化](#从同题差异定位改善和退化) · [重评](#离线重评) · [命令行查题](#查询单题或重评批次) |
 | 外部生成的 SQL | [给已有 SQL 评分](#给已有-sql-评分) |
 | 需要迁移或恢复的运行目录 | [备份与恢复](#运行目录与备份) |
 
@@ -19,7 +21,7 @@
 
 ## 先跑一道题
 
-按 README [进入评测实例](../README.md#bird-评测)并[构建答题镜像](../README.md#从工作台运行和重评-bird-批次)。以下操作都在所选数据集的独立标签页内进行。在该实例的 DSH 中配置可用模型，用实例所有者身份打开「语义工作台 → 评测」。
+按 README [进入评测实例](../README.md#sql-评测)并[构建答题镜像](../README.md#从工作台运行和重评批次)。以下操作都在所选数据集的独立标签页内进行。在该实例的 DSH 中配置可用模型，用实例所有者身份打开「语义工作台 → 评测」。
 
 1. **核对数据并选模型**。在「评测设置」确认对应数据集已就绪。若尚未就绪，先回正式页[下载数据集](../README.md#下载评测数据集)，完成后点「重新载入设置」。选择「评测模型」并「保存设置」，核对题数和库数后点「去运行模型」。
 2. **冻结题单**。选定数据集和模型，在「新建固定批次」填入题集中的一个 `question_id`（例如 `0`）。点「预检」，确认显示 1 题及全部候选库（BIRD Dev 11 库，KaggleDBQA 8 库），再点「创建批次」。预检有效期为 10 分钟。多题可用逗号或换行分隔，按输入顺序执行。
@@ -52,7 +54,7 @@
 
 ## 使用本地 Semantic 知识
 
-1. 空知识可以先跑 A、B。要在同批追加 C，按 README [构建 C 镜像](../README.md#从工作台运行和重评-bird-批次)，核对[评测实例](../README.md#bird-评测)的 `knowledge/` 并[备份运行目录](#运行目录与备份)。C 只从这个目录冻结已发布定义。
+1. 空知识可以先跑 A、B。要在同批追加 C，按 README [构建 C 镜像](../README.md#从工作台运行和重评批次)，核对[评测实例](../README.md#sql-评测)的 `knowledge/` 并[备份运行目录](#运行目录与备份)。C 只从这个目录冻结已发布定义。
 2. 在已冻结批次点击「策略 C · 本地 Semantic 知识」，核对资产、字段、指标、领域卡数量和知识版本。**所选模型能按需读取本实例全部已发布定义**。每题可查相同范围，模型从全部候选库中选库。使用专门的评测实例，避免把无关敏感资料或答案写入评测知识。
 3. 预检会校验目录，排除变更记录、待审提案和领域卡末尾的「## 依据」段，不修改原文。没有已发布知识、存在待结算变更或残留明显的题集来源标记时，先核对知识再预检。自动检查无法判断自由文本是否泄露题意。C 不接收题目的 `evidence`，也不读取原生说明。
 4. 点「确认创建 C」，等到「待启动」再点「启动模型答题」→「确认启动」。预检后知识内容变化须重新预检。确认后使用冻结版本，后续维护不影响已有执行。要比较修订效果，请用相同题号新建另一批次。
@@ -66,7 +68,7 @@
 
 1. 在「查看结果」选择「整轮」，核对轮次短号、首批时间、题数和模型。点「安排整轮策略」勾选策略，也可点「补齐 B」预选 B。从「运行模型」可用「安排本轮策略」进入。
 2. 点「预检执行计划」，逐项核对当前成绩、待答、待评分、跳过和受阻原因，以及 B 的说明覆盖或 C 的知识数量与版本。已完成或运行中的执行会跳过。对准备失败、暂停、中断或可重试的执行，明确勾选要恢复的项。
-3. 确认预计新增答题数后点「确认启动计划」。例如全轮已冻结 1,534 题，B 已完成 600 题，其余批次还没有 B，且都可执行。只选 B 时预检应显示待答 934 题。预检过期或目标变化时重新预检。
+3. 确认预计新增答题数后点「确认启动计划」。例如 BIRD Dev 全轮已冻结 1,534 题，B 已完成 600 题，其余批次还没有 B，且都可执行。只选 B 时预检应显示待答 934 题。预检过期或目标变化时重新预检。
 4. 关闭页面后宿主会继续按队列处理。按「暂停此计划」可停止尚未开始的答题，正在答的题在题间暂停。可从「历史执行计划」核对先前作业。
 
 ### 暂停、续跑和回执
@@ -78,7 +80,7 @@
 | 批次准备失败 | 排除配置或磁盘问题后，点「重新准备批次」。续跑时保留执行绑定的镜像。 |
 | 提交后没有收到确认 | 核对原动作、批次、策略和执行，回到原对象点「重试上次提交」。整轮用「重试原计划请求」。后台离线时若控制库仍可读，已受理的计划可查原回执，新计划要等后台恢复。 |
 
-## 在工作台浏览 BIRD 批次
+## 在工作台浏览评测批次
 
 「查看结果」默认显示「整轮」。用「评测轮次」固定历史轮次，或选「自动选择」跟随最近有完整可读成绩的轮次。首轮尚未判完时可先核对分配和冻结题号。要看单批，可在「评测批次」直接选定，或从「批次覆盖与效果」进入。
 
@@ -108,7 +110,8 @@
 
 ```powershell
 $cli = 'packages/semantic-eval/src/cli.ts'
-$run = (Resolve-Path '.semantic-evaluations\bird-dev\semantic-eval\batches\<执行 ID>').Path
+$dataset = 'bird-dev'  # 或 'kaggledbqa'
+$run = (Resolve-Path ".semantic-evaluations\$dataset\semantic-eval\batches\<执行 ID>").Path
 node $cli show --run $run --question-id 0
 node $cli regrade --from $run --run "$run\regraded"
 ```
@@ -117,18 +120,20 @@ node $cli regrade --from $run --run "$run\regraded"
 
 ## 给已有 SQL 评分
 
-已有数据时仅需按 README [安装依赖](../README.md#本地开发)，不必启动 Web 或 Docker。以下示例在仓库根目录用 PowerShell 运行，使用[已下载的 BIRD Dev](../README.md#下载评测数据集)。独立 CLI 也可显式指定其他快照。为 `$out` 选择一个新的私有目录，示例假设其父目录已存在。
+已有数据时仅需按 README [安装依赖](../README.md#本地开发)，不必启动 Web 或 Docker。以下示例在仓库根目录用 PowerShell 运行，使用[已下载的数据集](../README.md#下载评测数据集)。独立 CLI 也可显式指定其他快照。为 `$out` 选择一个新的私有目录，示例假设其父目录已存在。
 
 ```powershell
 $cli = 'packages/semantic-eval/src/cli.ts'
-$data = (Resolve-Path '.semantic-evaluations\datasets\bird-dev').Path
-$out = 'D:\BirdRuns\offline'
+$dataset = 'bird-dev'  # 或 'kaggledbqa'
+$data = (Resolve-Path ".semantic-evaluations\datasets\$dataset").Path
+$questions = if ($dataset -eq 'bird-dev') { "$data\dev.json" } else { "$data\examples" }
+$out = 'D:\EvaluationRuns\offline'
 New-Item -ItemType Directory -Path $out
-node $cli prepare --dataset "$data\dev.json" --out "$out\questions.json"
+node $cli prepare --dataset $questions --out "$out\questions.json"
 node $cli databases --db-root "$data\databases"
 ```
 
-对 KaggleDBQA，将 `$data` 改为受管的 `kaggledbqa` 目录，并在 prepare 和 score 中用 `"$data\examples"` 作为 `--dataset`。`questions.json` 仅导出题干。BIRD Dev 按 `dev.json` 关联 `question_id`，KaggleDBQA 使用导出数组的零基索引。在 `$out` 下保存 `predictions.json`，用题号作键，用 `databases` 输出的 `database_id` 选库。下面示例中题 0 提交了 SQL，题 1 弃答。请替换示例库 ID，并确保题号属于当前题集。
+`questions.json` 仅导出题干。BIRD Dev 按 `dev.json` 关联 `question_id`，KaggleDBQA 使用导出数组的零基索引。在 `$out` 下保存 `predictions.json`，用题号作键，用 `databases` 输出的 `database_id` 选库。下面示例中题 0 提交了 SQL，题 1 弃答。请替换示例库 ID，并确保题号属于当前题集。
 
 ```json
 {
@@ -138,19 +143,19 @@ node $cli databases --db-root "$data\databases"
 ```
 
 ```powershell
-node $cli score --dataset "$data\dev.json" --db-root "$data\databases" --predictions "$out\predictions.json" --run "$out\run"
+node $cli score --dataset $questions --db-root "$data\databases" --predictions "$out\predictions.json" --run "$out\run"
 node $cli show --run "$out\run" --question-id 0
 node $cli regrade --from "$out\run" --run "$out\regraded"
 ```
 
 - `run/predictions.json` 保存原始提交，`run/run.json` 保存评分版本、库映射和参考数据，`run/results.json` 保存逐题结果。独立 CLI 运行重评会读取原路径上**当前的 SQLite 文件**，要复现结果请保留当时的稳定快照。
-- 缺失提交、弃答或选错库记为 `ex: 0`。`ex: null` 表示没有可用判定，结合 `status`、`stage` 和诊断定位。BIRD Dev 每题比较限时 30 秒，每侧完整结果最多 100 万行、32 MiB 行键数据。KaggleDBQA 含百万行以上的参考结果，使用 90 秒、250 万行和 96 MiB 上限。两个数据集的交互查询预览限制相同。详见[离线评分规格](../openspec/specs/bird-offline-evaluation/spec.md)。
+- 缺失提交、弃答或选错库记为 `ex: 0`。`ex: null` 表示没有可用判定，结合 `status`、`stage` 和诊断定位。BIRD Dev 每题比较限时 30 秒，每侧完整结果最多 100 万行、32 MiB 行键数据。KaggleDBQA 含百万行以上的参考结果，使用 90 秒、250 万行和 96 MiB 上限。两个数据集的交互查询预览限制相同。详见[离线评分规格](../openspec/specs/evaluation-offline/spec.md)。
 
 ## 运行目录与备份
 
-登记文件和运行目录（下称 `runRoot`）固定在 [各自的评测实例](../README.md#bird-评测)内。旧正式实例内的登记、历史报告和快照保留原位，不会自动接入。请勿将旧登记文件或批准策略直接复制到新实例。
+登记文件和运行目录（下称 `runRoot`）固定在 [各自的评测实例](../README.md#sql-评测)内。旧正式实例内的登记、历史报告和快照保留原位，不会自动接入。请勿将旧登记文件或批准策略直接复制到新实例。
 
-**备份时先[停止独立评测宿主](../README.md#bird-评测)，再一起备份登记文件和整个 `runRoot`。** 需要离线复现时也请备份完整的[受管数据集目录](../README.md#下载评测数据集)，包括隐藏清单及原文件时间。恢复时使用原来的绝对路径，SQLite 发现 ID 与规范路径绑定。
+**备份时先[停止独立评测宿主](../README.md#sql-评测)，再一起备份登记文件和整个 `runRoot`。** 需要离线复现时也请备份完整的[受管数据集目录](../README.md#下载评测数据集)，包括隐藏清单及原文件时间。恢复时使用原来的绝对路径，SQLite 发现 ID 与规范路径绑定。
 
 | `runRoot` 下的位置 | 恢复时要保留的内容 |
 | --- | --- |
@@ -165,10 +170,10 @@ node $cli regrade --from "$out\run" --run "$out\regraded"
 
 预测、评分或说明损坏时，恢复原版本的完整记录，保持控制库和发布凭据的一致性，再刷新并明确继续。删除凭据或只用早期单题目录覆盖现有文件会丢失恢复依据。
 
-**旧评测需要单独保留。** 原来只查说明的 B 已删除，原 C 改为 B，原 D 改为 C。旧三策略库和四策略库均无法用当前版本打开。旧批次不能直接查看、续跑、重评或合入新成绩。工作台不会自动迁移、清空或重写旧文件。
+**早期策略格式的评测需要单独保留。** 原来只查说明的 B 已删除，原 C 改为 B，原 D 改为 C。旧三策略库和四策略库均无法用当前版本打开。旧批次不能直接查看、续跑、重评或合入新成绩。工作台不会自动迁移、清空或重写旧文件。
 
-开始新评测前，停机并完成上述备份。将实例内旧的 `semantic-eval/` 整个目录另存保留，让原路径为空，再启动评测实例。无需清空 `knowledge/` 或重新下载数据集。需要回查旧成绩时，使用对应旧版本和原路径下的完整备份。
+仅从上述旧策略格式升级时，才需要停机备份并另存运行目录。将实例内旧的 `semantic-eval/` 整个目录移到备份位置，让原路径为空，再启动评测实例。无需清空 `knowledge/` 或重新下载数据集。需要回查旧成绩时，使用对应旧版本和原路径下的完整备份。
 
 登记文件的模型必须使用 DSH 路由。`legacyBatches` 可以省略或为空数组。若有旧供应商登记，请保留原登记与运行目录，另用新登记文件和空运行目录配置 DSH 模型。旧模型的抽样设置不会自动继承。
 
-[验收命令](../README.md#容器验收) · [现行工作台规格](../openspec/specs/bird-web-evaluation/spec.md) · [开发路线及合成样例截图](bird-web-evaluation-roadmap.md)
+[验收命令](../README.md#容器验收) · [现行工作台规格](../openspec/specs/evaluation-web/spec.md) · [开发路线及合成样例截图](evaluation-roadmap.md)

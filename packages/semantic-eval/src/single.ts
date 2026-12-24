@@ -1,5 +1,5 @@
 import { sqliteDiscoveryId, type ValidatedPrediction } from 'dsh-semantic-core';
-import type { ScoringQuestion, Submission } from './bird.ts';
+import type { ScoringQuestion, Submission } from './inputs.ts';
 import { promptVersion } from './model-gateway.ts';
 import { scoreRun, validateAnswerSql, type Discovery } from './run.ts';
 import type { SnapshotFile } from './snapshot.ts';

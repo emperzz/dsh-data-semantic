@@ -19,16 +19,16 @@ import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { birdFixture, completeSampledExecutions, fixtureAnswer, installFixture, publishFixture, reportFixture,
-  seedReportAnswer } from './support/bird-evaluation-fixture.mjs';
+  seedReportAnswer } from './support/evaluation-fixture.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
 const cli = async (...args) => JSON.parse((await promisify(execFile)(process.execPath, ['packages/semantic-eval/src/cli.ts', ...args])).stdout);
 const api = 'api/semantic-workbench.evaluation';
 const launch = () => chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
-const skipContainer = process.env.BIRD_TEST_CONTAINER !== '1';
+const skipContainer = process.env.EVAL_TEST_CONTAINER !== '1';
 
-async function controlledBirdModel(questions, { outputLimit, truncateId, compareNative, nativeOnly, simpleNative, semantic } = {}) {
+async function controlledEvaluationModel(questions, { outputLimit, truncateId, compareNative, nativeOnly, simpleNative, semantic } = {}) {
   const counts = new Map();
   const first = [], pages = [];
   const databases = new Map(questions.map(({ question_id, db_id }) => [question_id, db_id]));
@@ -37,7 +37,7 @@ async function controlledBirdModel(questions, { outputLimit, truncateId, compare
   const server = createServer(async (request, response) => {
     try {
       assert.equal(request.url, '/chat/completions');
-      assert.equal(request.headers.authorization, 'Bearer locked-bird-test-key');
+      assert.equal(request.headers.authorization, 'Bearer locked-eval-test-key');
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const raw = Buffer.concat(chunks).toString();
@@ -187,9 +187,9 @@ async function openEvaluation(page, url, firstStart = true) {
     await page.getByRole('dialog', { name: 'Preview Notice' }).getByRole('button', { name: 'Continue' }).click();
   }
   await page.getByRole('complementary', { name: '工作台侧栏' }).getByRole('button', { name: '语义工作台', exact: true }).click();
-  await page.getByText('BIRD Dev 评测', { exact: true }).waitFor();
+  await page.getByRole('banner').getByText('BIRD Dev 评测', { exact: true }).waitFor();
   await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '评测', exact: true }).click();
-  return page.getByRole('region', { name: 'BIRD 评测' });
+  return page.getByRole('region', { name: 'BIRD Dev 评测' });
 }
 
 async function selectStrategy(view, strategy) {
@@ -212,46 +212,46 @@ async function theme(page, scheme) {
   await settings.waitFor({ state: 'hidden' });
 }
 
-async function configureBirdModel(home, { baseURL }, maxTokens = 8192) {
+async function configureEvaluationModel(home, { baseURL }, maxTokens = 8192) {
   const profile = join(home, 'profiles', 'semantic-workbench-fullpage');
   await mkdir(profile, { recursive: true });
   await writeFile(join(profile, 'cordis.patch.yml'), JSON.stringify([{ id: 'llm-pi-ai', config: {
-    providers: { 'bird-fixture': { apiKeyEnv: 'BIRD_FIXTURE_API_KEY', api: 'openai-completions',
+    providers: { 'eval-fixture': { apiKeyEnv: 'EVAL_FIXTURE_API_KEY', api: 'openai-completions',
       baseURL, retryPolicy: { mode: 'normal', maxRetries: 0 }, models: [{ id: 'synthetic', contextWindow: 65_536, maxTokens }] } },
   } }]));
-  await writeFile(join(home, '.credentials.yaml'), 'version: 1\nrefs:\n  BIRD_FIXTURE_API_KEY: locked-bird-test-key\n');
+  await writeFile(join(home, '.credentials.yaml'), 'version: 1\nrefs:\n  EVAL_FIXTURE_API_KEY: locked-eval-test-key\n');
 }
 
-async function managedBirdHost(t, fixture, questions, options) {
+async function managedEvaluationHost(t, fixture, questions, options) {
   await writeFile(fixture.dataset, JSON.stringify(questions));
-  const model = await controlledBirdModel(questions, options);
+  const model = await controlledEvaluationModel(questions, options);
   t.after(() => model.stop());
-  const { home, start } = await hostFixture(t, { bird: true });
-  await configureBirdModel(home, model);
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
+  await configureEvaluationModel(home, model);
   await installFixture(home, fixture);
   const config = join(home, 'semantic-evaluation.json');
   const runRoot = join(home, 'semantic-eval');
   await writeFile(config, JSON.stringify({ version: 1, runRoot, legacyBatches: [],
-    models: [{ id: 'synthetic', label: '合成模型', protocol: 'dsh', provider: 'bird-fixture', name: 'synthetic' }],
+    models: [{ id: 'synthetic', label: '合成模型', protocol: 'dsh', provider: 'eval-fixture', name: 'synthetic' }],
   }));
   const chatModel = await proposalModel(t, {});
   const environment = { DEEPSEEK_BASE_URL: chatModel.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' };
   return { model, runRoot, catalogRoot: join(home, 'knowledge'), start: (port) => start(port, environment) };
 }
 
-test('locked DSH saves BIRD settings from a fresh browser and loads them after restart', { timeout: 300_000 }, async (t) => {
+test('locked DSH saves evaluation settings from a fresh browser and loads them after restart', { timeout: 300_000 }, async (t) => {
   const fixture = await birdFixture(t);
-  const { home, start } = await hostFixture(t, { bird: true });
-  const key = 'locked-bird-test-key';
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
+  const key = 'locked-eval-test-key';
   const registry = join(home, 'semantic-evaluation.json');
   const data = JSON.parse(await readFile(fixture.dataset, 'utf8')).map((row) =>
     ({ ...row, question: 'Find the values for question ' + row.question_id }));
   await writeFile(fixture.dataset, JSON.stringify(data));
   await installFixture(home, fixture);
   const outputLimit = 12_345;
-  const model = await controlledBirdModel(data, { outputLimit, truncateId: 1 });
+  const model = await controlledEvaluationModel(data, { outputLimit, truncateId: 1 });
   t.after(() => model.stop());
-  await configureBirdModel(home, model, outputLimit);
+  await configureEvaluationModel(home, model, outputLimit);
   let host = start(0);
   let url = await host.ready;
   const browser = await launch();
@@ -286,7 +286,7 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
     const saved = await readFile(registry, 'utf8');
     assert.doesNotMatch(saved, new RegExp(key, 'u'));
     assert.deepEqual(JSON.parse(saved).models, [{ id: native.id, label: native.label, protocol: 'dsh',
-      provider: 'bird-fixture', name: 'synthetic' }]);
+      provider: 'eval-fixture', name: 'synthetic' }]);
     assert.equal((await post(draft)).status(), 409);
     assert.equal(await readFile(registry, 'utf8'), saved);
 
@@ -338,7 +338,7 @@ test('locked DSH saves BIRD settings from a fresh browser and loads them after r
       // The persisted parent uses the canonical DSH home. Windows TEMP may use a short alias.
       const run = join(await realpath(home), 'semantic-eval', 'batches', executionId);
       const { retryPolicy, settingsFingerprint, ...binding } = readPlan(run).model;
-      assert.deepEqual(binding, { protocol: 'dsh', provider: 'bird-fixture', name: 'synthetic',
+      assert.deepEqual(binding, { protocol: 'dsh', provider: 'eval-fixture', name: 'synthetic',
         contextWindow: 65_536, maxTokens: outputLimit });
       assert.equal(retryPolicy.maxRetries, 0);
       assert.match(settingsFingerprint, /^[a-f0-9]{64}$/u);
@@ -441,7 +441,7 @@ test('locked DSH strategy C consults the isolated frozen Semantic catalog and sc
   await localAnswerImage(semanticAnswerImage);
   const f = await birdFixture(t);
   const questions = JSON.parse(await readFile(f.dataset, 'utf8')).slice(0, 1);
-  const { start, model, runRoot, catalogRoot } = await managedBirdHost(t, f, questions, { semantic: true });
+  const { start, model, runRoot, catalogRoot } = await managedEvaluationHost(t, f, questions, { semantic: true });
   new KnowledgeStore(catalogRoot);
   seedMetrics(catalogRoot, [atomic, branded]);
   const field = { id: '01K00000000000000000000003', name: 'net_settlement_points',
@@ -531,11 +531,11 @@ test('locked DSH strategy B sends only the current hint and keeps the selected c
   const dir = join(f.dbRoot, 'db0', 'database_description');
   await mkdir(dir);
   await writeFile(join(dir, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,synthetic,,');
-  const { start, model, runRoot } = await managedBirdHost(t, f, questions, { simpleNative: true });
+  const { start, model, runRoot } = await managedEvaluationHost(t, f, questions, { simpleNative: true });
   const host = start(0);
   const browser = await launch();
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 1000 } });
-  const view = page.getByRole('region', { name: 'BIRD 评测' });
+  const view = page.getByRole('region', { name: 'BIRD Dev 评测' });
   const button = name => view.getByRole('button', { name, exact: true });
   page.on('pageerror', error => model.errors.push(error));
   const pair = view.getByLabel('对照策略', { exact: true });
@@ -634,7 +634,7 @@ test('locked DSH samples B first then A, compares both sessions and restores the
   const dir = join(f.dbRoot, 'db0', 'database_description');
   await mkdir(dir);
   await writeFile(join(dir, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,synthetic,,');
-  const { start, model, runRoot } = await managedBirdHost(t, f, questions, { simpleNative: true });
+  const { start, model, runRoot } = await managedEvaluationHost(t, f, questions, { simpleNative: true });
   const host = start(0);
   const browser = await launch();
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 960 } });
@@ -694,7 +694,7 @@ test('locked DSH samples B first then A, compares both sessions and restores the
       await mkdir(process.env.SEMANTIC_EVAL_EVIDENCE_DIR, { recursive: true });
       await page.setViewportSize({ width: 1440, height: 2000 });
       await view.getByRole('region', { name: '差异明细' }).screenshot({
-        path: join(process.env.SEMANTIC_EVAL_EVIDENCE_DIR, 'bird-ba.png'), animations: 'disabled',
+        path: join(process.env.SEMANTIC_EVAL_EVIDENCE_DIR, 'eval-ba.png'), animations: 'disabled',
       });
     }
     await page.setViewportSize({ width: 390, height: 850 });
@@ -819,7 +819,7 @@ test('locked DSH A/B previews native CSV, isolates both contracts and replays vi
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, table + '.csv'), 'original_column_name,column_name,column_description,data_format,value_description\n' + data);
   };
-  const { start, model, runRoot } = await managedBirdHost(t, f, questions, { compareNative: true });
+  const { start, model, runRoot } = await managedEvaluationHost(t, f, questions, { compareNative: true });
   const host = start(0);
   const browser = await launch();
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 1000 } });
@@ -860,7 +860,7 @@ test('locked DSH A/B previews native CSV, isolates both contracts and replays vi
     const evidence = process.env.SEMANTIC_EVAL_EVIDENCE_DIR;
     if (evidence) {
       await mkdir(evidence, { recursive: true });
-      await preview.screenshot({ path: join(evidence, 'bird-ab-preview.png'), animations: 'disabled' });
+      await preview.screenshot({ path: join(evidence, 'eval-ab-preview.png'), animations: 'disabled' });
     }
     await preview.getByText(/运行条件 · 差异项/).click();
     await preview.getByRole('cell', { name: 'bird-sqlite-v6-native-evidence-v1', exact: true }).waitFor();
@@ -912,7 +912,7 @@ test('locked DSH A/B previews native CSV, isolates both contracts and replays vi
     assert.equal(await table.getByRole('button', { name: /#37/ }).getAttribute('aria-expanded'), 'true');
     if (evidence) {
       await page.setViewportSize({ width: 1440, height: 3400 });
-      await view.getByRole('region', { name: '差异明细' }).screenshot({ path: join(evidence, 'bird-ab.png'), animations: 'disabled' });
+      await view.getByRole('region', { name: '差异明细' }).screenshot({ path: join(evidence, 'eval-ab.png'), animations: 'disabled' });
     }
     await page.setViewportSize({ width: 390, height: 850 });
     await page.waitForFunction(() => {
@@ -946,7 +946,7 @@ test('locked DSH continues and pauses managed batches across page and host lifet
   const fixture = await birdFixture(t);
   const dataset = JSON.parse(await readFile(fixture.dataset, 'utf8'));
   dataset[1].db_id = 'db1';
-  const managed = await managedBirdHost(t, fixture, dataset);
+  const managed = await managedEvaluationHost(t, fixture, dataset);
   const { model, runRoot, start } = managed;
   let host = start(0);
   let url = await host.ready;
@@ -1202,7 +1202,7 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
   const dir = join(fixture.dbRoot, 'db0', 'database_description');
   await mkdir(dir);
   await writeFile(join(dir, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,synthetic,,');
-  const managed = await managedBirdHost(t, fixture, dataset, { nativeOnly: true });
+  const managed = await managedEvaluationHost(t, fixture, dataset, { nativeOnly: true });
   const { model, runRoot, start } = managed;
   let host = start(0);
   let url = await host.ready;
@@ -1475,7 +1475,7 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
 
 test('locked DSH drills into unequal A/B coverage and uses only the selected question evidence', { timeout: 150_000 }, async t => {
   const f = await birdFixture(t);
-  const { home, start } = await hostFixture(t, { bird: true });
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
   const config = join(home, 'semantic-evaluation.json');
   const ids = [37, 1, 2, 3, 4, 5];
   const [example] = JSON.parse(await readFile(f.dataset, 'utf8'));
@@ -1493,7 +1493,7 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
   const gate = Promise.withResolvers(), release = Promise.withResolvers();
   const requests = [];
   const jobs = new EvaluationJobs(config, home, {
-    worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
+    worker: new URL('./support/evaluation-worker.mjs', import.meta.url),
     dshModels: { async prepare(model) { return { model }; }, async answer(input) {
       const id = Number(input.question.split(' ').at(-1));
       const native = !!input.descriptions;
@@ -1775,13 +1775,13 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
     assert.deepEqual(Object.keys(submissions[0]).sort(), ['action', 'batchId', 'executionId', 'requestId']);
     t.diagnostic('6/6 and 4/6 graded, 4 comparable. Switching basis changed net from 0 to +25 pp. Two detail reads for #37.');
   } catch (error) {
-    throw new Error(String(error) + '\n' + await page.getByRole('region', { name: 'BIRD 评测' }).innerText(), { cause: error });
+    throw new Error(String(error) + '\n' + await page.getByRole('region', { name: 'BIRD Dev 评测' }).innerText(), { cause: error });
   } finally { await browser.close(); await host.stop(); }
 });
 
 test('locked DSH switches one round or batch report for results and offline regrading', { timeout: 210_000 }, async (t) => {
   const fixture = await birdFixture(t);
-  const { home, start } = await hostFixture(t, { bird: true });
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
   const config = join(home, 'semantic-evaluation.json');
   const runRoot = join(home, 'semantic-eval');
   const pair = { datasetId: 'dev', modelId: 'fixture' };
@@ -1790,7 +1790,7 @@ test('locked DSH switches one round or batch report for results and offline regr
     models: [{ id: pair.modelId, label: '合成模型', ...fixture.model }],
   }));
   const jobs = new EvaluationJobs(config, home, {
-    worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
+    worker: new URL('./support/evaluation-worker.mjs', import.meta.url),
     dshModels: { async prepare(model) { return { model }; },
       async answer(input) { return fixtureAnswer(input, { sql: 'SELECT 99, value FROM sample' }); } },
   });
@@ -1982,7 +1982,7 @@ test('locked DSH switches one round or batch report for results and offline regr
 });
 
 test('locked DSH shows setup guidance for missing and empty evaluation registries', { timeout: 210_000 }, async (t) => {
-  const { home, start } = await hostFixture(t, { bird: true });
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
   const config = join(home, 'semantic-evaluation.json');
   const model = await proposalModel(t, {});
   const environment = { DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key' };
@@ -2004,7 +2004,7 @@ test('locked DSH shows setup guidance for missing and empty evaluation registrie
 
 test('locked DSH compares an eight-question round by matched scope and returns to the selected batch evidence', { timeout: 180_000 }, async t => {
   const f = await birdFixture(t);
-  const { home, start } = await hostFixture(t, { bird: true });
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
   const config = join(home, 'semantic-evaluation.json');
   const runRoot = join(home, 'semantic-eval');
   const [sample] = JSON.parse(await readFile(f.dataset, 'utf8'));
@@ -2019,7 +2019,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
   }));
   const order = [], batches = [];
   const jobs = new EvaluationJobs(config, home, {
-    worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
+    worker: new URL('./support/evaluation-worker.mjs', import.meta.url),
     dshModels: { async prepare(model) { return { model }; } },
   });
   async function done(receipt) {
@@ -2424,7 +2424,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     async function refreshObservation() {
       const request = page.waitForRequest(cachedRound.href);
       await button('刷新评测').click();
-      const key = (await request).headers()['x-bird-observation'];
+      const key = (await request).headers()['x-evaluation-observation'];
       assert.ok(key);
       return key;
     }
@@ -2500,8 +2500,8 @@ test('locked DSH compares an eight-question round by matched scope and returns t
       const recovery = page.waitForRequest(cachedRound.href);
       await rename(score + '.held', score);
       await button('刷新评测').click();
-      assert.ok(sent.headers()['x-bird-observation']);
-      assert.notEqual((await recovery).headers()['x-bird-observation'], sent.headers()['x-bird-observation']);
+      assert.ok(sent.headers()['x-evaluation-observation']);
+      assert.notEqual((await recovery).headers()['x-evaluation-observation'], sent.headers()['x-evaluation-observation']);
       await button('题组 ' + order[1] + ' · 仅 B 对 1').click();
       await button('#' + order[1]).click();
       await readEvidence.waitFor();
@@ -2579,7 +2579,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
       await view.getByRole('region', { name: '策略 B', exact: true }).getByText('报告不可用').waitFor();
       const backToRound = page.waitForRequest(cachedRound.href);
       await button('返回整轮结果').click();
-      assert.notEqual((await backToRound).headers()['x-bird-observation'], abandoned);
+      assert.notEqual((await backToRound).headers()['x-evaluation-observation'], abandoned);
       await round.getByText(/可比 1 \/ 8 题/).waitFor();
       await batch(0).getByText('B · 报告不可用').waitFor();
       await batch(2).getByText('可比 1 / 1').waitFor();
@@ -2608,7 +2608,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     assert.ok(requests.every(([method]) => method === 'GET'));
     t.diagnostic('3+4+1, B first, A 5/8 vs B 2/4, matched +25 pp, original +50 pp. No POST while browsing.');
   } catch (error) {
-    throw new Error(String(error) + '\n' + await page.getByRole('region', { name: 'BIRD 评测' }).innerText(), { cause: error });
+    throw new Error(String(error) + '\n' + await page.getByRole('region', { name: 'BIRD Dev 评测' }).innerText(), { cause: error });
   } finally {
     await browser.close();
     await host.stop();
@@ -2621,8 +2621,8 @@ function setExecutionState(directory, executionId, state) {
   finally { db.close(); }
 }
 
-test('locked DSH polls the BIRD batch list at the selected batch cadence', { timeout: 120_000 }, async (t) => {
-  const { home, start } = await hostFixture(t, { bird: true });
+test('locked DSH polls the evaluation batch list at the selected batch cadence', { timeout: 120_000 }, async (t) => {
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
   const fixture = await birdFixture(t, join(home, 'semantic-eval'));
   const config = join(home, 'semantic-evaluation.json');
   const { batchId: history } = await reportFixture(fixture, config, '已选批次');
@@ -2712,8 +2712,8 @@ test('locked DSH polls the BIRD batch list at the selected batch cadence', { tim
   }
 });
 
-test('locked DSH refreshes BIRD reports independently of question clicks and settings', { timeout: 120_000 }, async (t) => {
-  const { home, start } = await hostFixture(t, { bird: true });
+test('locked DSH refreshes evaluation reports independently of question clicks and settings', { timeout: 120_000 }, async (t) => {
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
   const fixture = await birdFixture(t, join(home, 'semantic-eval'));
   const config = join(home, 'semantic-evaluation.json');
   const { batchId, executionId } = await reportFixture(fixture, config);
@@ -2893,7 +2893,7 @@ test('locked DSH refreshes BIRD reports independently of question clicks and set
 });
 
 test('locked DSH opens a managed execution, refreshes published scores and protects owner details', { timeout: 210_000 }, async (t) => {
-  const { home, start } = await hostFixture(t, { bird: true });
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
   const options = await birdFixture(t, join(home, 'semantic-eval'));
   const config = join(home, 'semantic-evaluation.json');
   const { run: path, batchId, executionId } = await reportFixture(options, config, '验收批次');
@@ -3099,7 +3099,7 @@ test('locked DSH round plan previews once, replays a lost receipt, pauses and co
   const dir = join(f.dbRoot, 'db0', 'database_description');
   await mkdir(dir);
   await writeFile(join(dir, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,synthetic,,');
-  const { start, model, runRoot } = await managedBirdHost(t, f, dataset, { simpleNative: true, nativeOnly: true });
+  const { start, model, runRoot } = await managedEvaluationHost(t, f, dataset, { simpleNative: true, nativeOnly: true });
   const host = start(0);
   const browser = await launch();
   const url = await host.ready;

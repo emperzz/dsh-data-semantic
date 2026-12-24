@@ -1,14 +1,14 @@
-# bird-web-evaluation Specification
+# evaluation-web Specification
 
 ## Purpose
 
-让 DSH 实例所有者在语义工作台生成冻结批次，按策略执行 BIRD 评测，从整轮策略表现和同题变化进入批次，核对逐题差异与答题证据，并独立重评。
+让 DSH 实例所有者在语义工作台生成冻结批次，按策略执行 SQL 评测，从整轮策略表现和同题变化进入批次，核对逐题差异与答题证据，并独立重评。
 
 ## Requirements
 
-### Requirement: Display current BIRD progress and question diagnostics
+### Requirement: Display current evaluation progress and question diagnostics
 
-工作台 SHALL 按 BIRD 批次的逐题判定汇总，显示计划数、已发布数、有 EX 数、未完成数和基础设施失败数。三项准确率 SHALL 显示分子和分母，分母为零时显示不可用。选库准确率以有已发布评分的题目为分母，以选中目标库的题目为分子。选对库后的 SQL 准确率以选对库且 EX 可用的题目为分母。端到端准确率以所有 EX 可用的题目为分母。两个 SQL 指标的分子均为对应集合中 EX 为 1 的题目。操作者 SHALL 能按目标库、难度、判定和失败原因筛选，展开题干、预测与目标库、预测与参考 SQL、尝试、诊断及已有用量。可用的答题过程 SHALL 从 DSH 会话记录加载。
+工作台 SHALL 按评测批次的逐题判定汇总，显示计划数、已发布数、有 EX 数、未完成数和基础设施失败数。三项准确率 SHALL 显示分子和分母，分母为零时显示不可用。选库准确率以有已发布评分的题目为分母，以选中目标库的题目为分子。选对库后的 SQL 准确率以选对库且 EX 可用的题目为分母。端到端准确率以所有 EX 可用的题目为分母。两个 SQL 指标的分子均为对应集合中 EX 为 1 的题目。操作者 SHALL 能按目标库、难度、判定和失败原因筛选，展开题干、预测与目标库、预测与参考 SQL、尝试、诊断及已有用量。可用的答题过程 SHALL 从 DSH 会话记录加载。
 
 #### Scenario: Observe progress while a batch runs
 
@@ -34,13 +34,13 @@
 - **THEN** 「评测批次」显示各工作台批次的创建时间和批次短号，操作者可选回较早的批次
 - **AND** 页面显示所选批次的统计和逐题详情，查看过程不会触发模型请求或重新判分
 
-### Requirement: Configure BIRD evaluation from the workbench
+### Requirement: Configure evaluation from the workbench
 
-仅 BIRD Dev 评测工作台 SHALL 在评测未配置时显示「评测设置」。只有 DSH 实例所有者 SHALL 能读取和保存设置。所有者 SHALL 能查看受管 BIRD Dev 就绪情况，并通过宿主 DSH 模型目录选取已配置的模型。宿主和 Worker MUST 从本检出的受管目录解析题集、候选库与说明，不采纳历史路径。宿主 MUST 在保存前校验题集、库覆盖和所选模型路由，并显示题数和候选库数。设置接口 MUST 仅接收模型选项的标识，响应不得披露凭据值，保存过程不得调用模型。
+仅独立评测工作台 SHALL 在评测未配置时显示「评测设置」。只有 DSH 实例所有者 SHALL 能读取和保存设置。所有者 SHALL 能查看当前受管数据集的就绪情况，并通过宿主 DSH 模型目录选取已配置的模型。宿主和 Worker MUST 从本检出的受管目录解析题集、候选库与说明，不采纳历史路径。宿主 MUST 在保存前校验题集、库覆盖和所选模型路由，并显示题数和候选库数。设置接口 MUST 仅接收模型选项的标识，响应不得披露凭据值，保存过程不得调用模型。
 
 #### Scenario: Configure a fresh instance through the browser
 
-- **WHEN** 所有者在尚无登记文件的评测实例中使用已就绪的受管 BIRD Dev 并选择可解析的 DSH 模型
+- **WHEN** 所有者在尚无登记文件的评测实例中使用已就绪的受管数据集 并选择可解析的 DSH 模型
 - **THEN** 保存显示题数和库数，运行模型页面立即出现相应选择，且宿主重启后仍可读取
 - **AND** 此时上游模型请求数为零
 
@@ -70,7 +70,7 @@
 - **WHEN** 正式工作台启动时存在旧登记、环境变量覆盖或历史任务
 - **THEN** 显示评测环境和数据集管理入口，不提供批次、报告和设置的读写服务，不创建评测后台或恢复旧任务，保留历史文件
 
-### Requirement: Preview and create a fixed BIRD batch
+### Requirement: Preview and create a fixed batch
 
 工作台 SHALL 让所有者从已登记的数据集和模型选择有序题号。在创建前 SHALL 展示题数和可发现候选库数，冻结后 SHALL 允许零执行，选择策略并准备执行后才可单独启动模型。创建与验证 MUST 不请求模型。批次操作接口 MUST NOT 接收宿主路径、模型接口地址、镜像或凭据。
 
@@ -86,7 +86,7 @@
 - **THEN** 宿主报告可理解的错误，且不会产生可启动的无效批次或请求模型
 - **AND** 浏览已有结果仍可用
 
-### Requirement: Run managed BIRD batches independently of the browser
+### Requirement: Run managed batches independently of the browser
 
 宿主 SHALL 持久受理启动、暂停与继续操作。已受理运行 SHALL 脱离浏览器连接，在题目边界响应暂停。每个执行的写入 MUST 满足单写者约束。重复命令及并发请求 MUST 不导致额外写者或重复发布评分。每题 MUST 沿用既有受限 DSH 答题与评分契约。
 
@@ -140,7 +140,7 @@
 
 ### Requirement: Reuse versioned database snapshots across workbench batches
 
-工作台宿主 SHALL 按候选库内容在评测运行目录内发布版本化的只读快照。同一版本的管理批次 SHALL 引用同一套已发布的 11 个候选库。宿主 MUST 校验源数据及共享版本，确保并发请求、重试和宿主重启均使用完整发布的快照。浏览器 SHALL 继续通过登记选项创建批次。
+工作台宿主 SHALL 按候选库内容在评测运行目录内发布版本化的只读快照。同一数据集、同一版本的受管批次 SHALL 引用同一套已发布的完整候选库快照。宿主 MUST 校验源数据及共享版本，确保并发请求、重试和宿主重启均使用完整发布的快照。浏览器 SHALL 继续通过登记选项创建批次。
 
 #### Scenario: Share unchanged databases between batches
 
@@ -160,7 +160,7 @@
 - **THEN** 重试后只发布一个完整版本，批次仅在快照可校验时进入可启动状态
 - **AND** 预检与快照准备阶段不请求模型
 
-### Requirement: Manually run a randomly sampled batch for a BIRD evaluation round
+### Requirement: Manually run a randomly sampled batch for an evaluation round
 
 工作台 SHALL 让实例所有者为数据集和模型设置每批题数，手动确认抽样生成批次。轮次 SHALL 与题集内容、数据库快照及模型配置的组合绑定。宿主 SHALL 每轮随机排列固定题号集合，按顺序从尚未分配的题目取样。预检 SHALL 显示预计抽样题数及本轮可分配数。抽样确认 MUST 仅冻结批次，不创建执行或授权答题。
 
@@ -212,7 +212,7 @@
 - **THEN** 后续读取轮次进度或成绩时 SHALL 按需复核未成功核对的执行，补记缺少的 EX，目录、进度和报告一致
 - **AND** 不要求再重启或答题，不改写已有预测和评分，不反复扫描已成功核对的历史执行
 
-### Requirement: Native DSH model routes for BIRD evaluation
+### Requirement: Native DSH model routes for evaluation
 
 工作台 SHALL 从宿主 DSH 的模型目录提供可选择的模型。新登记使用 DSH 提供商和模型引用。策略执行 MUST 记录解析后的调用控制与答题镜像，并通过宿主 DSH 模型服务执行调用。答题容器 MUST 保持受限会话和只读候选库，模型凭据 MUST 留在宿主。宿主 SHALL 启动答题容器并处理 DSH 原生模型流。worker MUST 按题请求答题，在收到最终证据后持久化与评分。独立 CLI 提供题干导出、候选库发现、离线评分、逐题查询与重评。
 
@@ -237,7 +237,7 @@
 - **WHEN** 操作者尝试用原来的供应商地址、密钥或协议提交模型运行
 - **THEN** 工作台仅接受已配置的 DSH 模型引用，离线评分、查询和重评可独立运行
 
-### Requirement: Review the native DSH answer history for a BIRD attempt
+### Requirement: Review the native DSH answer history for an attempt
 
 工作台 SHALL 将容器生成的 DSH 会话交给宿主 DSH 存储和归档，按答题尝试关联会话。工作台 SHALL 允许所有者打开原生 DSH「对话」和「轨迹」查看会话，评测查看入口不提供输入框。缺少可用会话时 SHALL 显示未记录。会话查看不改变预测、评分、补评分和答题隔离。
 
@@ -258,7 +258,7 @@
 - **THEN** 服务不返回该会话内容，已有合法批次的逐题结果仍可读取
 - **AND** 可读取的会话只返回允许的消息及评测工具内容，日志路径、凭据和传输正文留在宿主
 
-### Requirement: Refresh visible BIRD evaluation data independently
+### Requirement: Refresh visible evaluation data independently
 
 工作台 SHALL 独立刷新批次列表、所选范围的报告与当前展开的题目详情。工作台 SHALL 仅在评测内容可见时轮询。仍有相关工作在准备、排队、执行或请求暂停时，工作台 SHALL 更新进度并在工作结束后显示最终结果。已完成的报告及对应题目详情 SHALL 停止自动刷新。操作者仍可手动刷新列表、报告和已展开的详情。
 
@@ -321,7 +321,7 @@
 - **WHEN** 运行模型页正在读取抽样进度，宿主暂时无法解析所选模型，随后恢复
 - **THEN** 页面自动重试并恢复抽样进度和预检入口，不要求操作者重新选择模型
 
-### Requirement: Read BIRD batch reports without blocking the host
+### Requirement: Read batch reports without blocking the host
 
 工作台 SHALL 在 DSH 宿主主线程之外执行单批报告的整批文件检查、读取、解析和报告生成。单批报告 SHALL 保护所有者权限，核验来源并按现行口径返回批次与策略执行信息，不返回旧批次 origin 字段。报告服务临时故障 SHALL 返回安全的 503，来源真实不可用时 SHALL 返回 422 或在总览中隔离不可读的单侧。
 
@@ -369,7 +369,7 @@
 
 ### Requirement: Preview and run text strategy B on a frozen batch or round
 
-工作台 SHALL 在单批和整轮提供 B 执行预检，说明可按需查阅原生说明且随题提供本题非空 evidence，展示资料版本、库表列覆盖与诊断，以及拟运行条件，已选择 A 时可对照其条件。所有者 SHALL 可确认有效版本并显式执行。预检、准备及查看资料 MUST 不调用模型。
+工作台 SHALL 在单批和整轮提供 B 执行预检，说明可按需查阅原生说明，仅 BIRD Dev 随题提供本题非空 evidence，展示资料版本、库表列覆盖与诊断，以及拟运行条件，已选择 A 时可对照其条件。所有者 SHALL 可确认有效版本并显式执行。预检、准备及查看资料 MUST 不调用模型。
 
 #### Scenario: Run only B on a sampled batch
 
@@ -397,7 +397,7 @@
 - **WHEN** 两组的同口径结果包含双方均正确题与单侧正确题，部分 token 或耗时缺失
 - **THEN** 总览保留全部分配题的两侧表现、退化与改善；双方均正确子集按指标仅用双侧均有记录的同一批题比较，并标注各指标的有效题数
 
-### Requirement: Open a BIRD batch at its strategy overview
+### Requirement: Open a batch at its strategy overview
 
 「查看结果」选中批次 SHALL 默认显示批次、所属轮次（如有）、题数、数据集、模型、评分口径和策略来源。A 基础工具、B 额外文本资料和 C 本地 Semantic 知识 SHALL 并列展示状态、已判分与计划题数、选库准确率、选对库后的 SQL 准确率、端到端 EX、可获得的用量。每项准确率 SHALL 可查分子分母，成本包含重试并逐项列有效题数。不得把缺失数据、无有效判分或未知来源解释为错误答案、零成本或零准确率。
 
@@ -425,7 +425,7 @@
 - **THEN** 批次总览、单执行报告、题目详情和重评均拒绝返回成绩，说明冻结题单无法核验。整轮总览排除该批，成绩和对照不计入该批的任何一侧。直接按作业查询的重评及其成绩摘要也不得绕过检查。不得受理新的重评
 - **AND** 结果目录按受影响的来源标记不可用，缓存完成时间不能跳过核验。无关批次和其他轮次可读。恢复原题单后，同一读取器刷新即恢复，不需要原始数据集、在线模型、重新评分或重启
 
-### Requirement: Drill down from a batch to its BIRD answer evidence
+### Requirement: Drill down from a batch to its answer evidence
 
 总览 SHALL 支持进入单策略逐题记录、全部配对、四种配对结果与不可比原因，逐题核对两侧 SQL、判定、用量、实际说明、尝试与原生会话。控制和重评 SHALL 标明实际执行。浏览 MUST 只使用经过所有者授权的受检报告和所选题目详情，不请求模型、不写历史文件、不在宿主主线程逐题扫描整个批次。
 
@@ -448,7 +448,7 @@
 - **THEN** 宿主返回不披露内部错误的 503，页面标记上次数据已过时并保留同一范围的筛选和展开，刷新恢复。真实来源缺失或校验失败时拒绝继续展示该来源成绩
 - **AND** 401 或 403 清空受保护的报告、详情、回放与操作。重新获得授权后只按当前范围重新读取
 
-### Requirement: Show BIRD strategy results across round batches
+### Requirement: Show strategy results across round batches
 
 「查看结果」与「离线重评」SHALL 共用批次范围选择，默认整轮。「查看结果」SHALL 按轮选择，显示题集、模型、轮次标识、评分口径、范围、分配和可核验冻结题数，直接并列显示 A 基础工具、B 额外文本资料和 C 本地 Semantic 知识的状态、正式覆盖、三项准确率、用量。每个策略的完整成绩 MUST 由同一轮预定题集每题恰一个该策略的正式 EX 组成。未运行、未分配、待答题、待评分、基础设施故障、不可读取和无有效分母必须可辨。不得合并不同策略填空。
 
@@ -519,7 +519,7 @@
 - **THEN** 整轮仅汇总各批对应策略最近成功的一次，展示题集覆盖和已重评明细
 - **AND** 选择批次可查看该批各次重评记录，离线重评保留当前判定和原预测
 
-### Requirement: Browse managed BIRD batches in the configured evaluation store
+### Requirement: Browse managed batches in the configured evaluation store
 
 「语义工作台 → 评测」 SHALL 仅从当前管理目录读取冻结批次和所属执行，以稳定的批次 ID 和执行 ID 定位。列表和详情 MUST 受 DSH 所有者认证保护。浏览器不得提供报告路径。读取不改变批次或发起答题、评分和重评。
 
@@ -588,7 +588,7 @@
 - **THEN** 宿主 MUST 保留执行 ID 和策略占用，标明受阻并拒绝重复创建，恢复原目录后同一执行可显式继续，重启本身不发起答题
 - **AND** 若能确认中断发生在执行目录发布前，该策略仍可重新准备
 
-### Requirement: Compare matched BIRD questions across frozen batches of one round
+### Requirement: Compare matched questions across frozen batches of one round
 
 工作台 SHALL 仅在同一轮同一冻结题单内按题号匹配所选两侧，再跨批汇总。不得跨轮次、题集版本、抽样模型配置或数据库快照拼接成绩。比较 SHALL 沿用所选方向，默认 B 相对 A，分别列出各自有效题和双方可比题的正确率、覆盖、四种结果及不可比原因，明确条件差异、混合或未知版本。净变化为仅观察侧对数减仅基准侧对数后除以可比题数，以百分点展示，零可比时不可用。
 
@@ -609,7 +609,7 @@
 - **WHEN** 仍有未分配题、未冻结批次、未测策略、执行中断、暂停或不可读
 - **THEN** 总题数、可比数、四种结果和各类缺口可核对，缺口不计错题或零费用，未分配不捏造题号，可定位缺失策略对应的批次
 
-### Requirement: Navigate from round results to authorized BIRD evidence
+### Requirement: Navigate from round results to authorized evidence
 
 整轮总览 SHALL 显示各批次的覆盖、成绩与缺少的策略。操作者 SHALL 能按策略、差异或不可比原因进入相应批次与题目，核对两侧判定、SQL、用量、说明、尝试与 DSH 会话。仅使用当前明确目标进行控制与重试。
 
@@ -626,7 +626,7 @@
 - **THEN** 整轮文件扫描与投影在宿主主线程外进行，相同上下文的重叠读取共享工作，不为比较重复扫描同一执行。分类和口径使用已读摘要，展开只取目标题详情
 - **AND** 临时服务故障标明同范围上次数据过时。来源失效移除受影响成绩。401 或 403 清除受保护的报告、详情、回放及操作，授权恢复后重新读取
 
-### Requirement: Analyze matched BIRD results by group
+### Requirement: Analyze matched results by group
 
 整轮与批次 SHALL 在同题差异中按目标库、难度、题目有无 evidence、指定策略的当前正式失败原因分组。每个维度 MUST 覆盖所选范围一次。只在同一冻结批次按题号配对后累计，组内明示口径、方向、可比与总数、改善、退化、不可比、双方可比正确数及净变化。净变化以可比数为分母。用量 SHALL 逐项仅取同口径双方都对且两侧完整的样本，显示有效数、合计和观察侧减基准侧的差值。
 
@@ -649,7 +649,7 @@
 - **AND** 已保存预测的答题尝试号断档或类型不符时，不能把剩余记录当完整成本。
 - **AND** 提示分组仅描述观察结果，不把整体策略差异单独归因于提示或说明。改变配对口径不改写诊断证据
 
-### Requirement: Navigate from grouped BIRD comparisons to authorized evidence
+### Requirement: Navigate from grouped comparisons to authorized evidence
 
 工作台 SHALL 复用同一批受检摘要，在组内按配对结果或不可比原因下钻。按批次、策略执行和题号加载当前展开的可用证据。浏览 MUST 不新增模型调用、判分、控制或批量详情读取。
 
@@ -665,7 +665,7 @@
 - **AND** 展开题的任一侧详情临时失败时，只标记该侧上次证据过时。单批唯一可读执行失效后保留分组返回入口，清除旧展开，刷新恢复不能自动重新取证
 - **AND** 批次列表已确认父题单不可用时，不展示旧批次成绩或证据。经评测设置进入运行页沿用同一切屏规则，不把旧题展开到其他执行
 
-### Requirement: Drive BIRD selection and reporting from built-in strategies
+### Requirement: Drive selection and reporting from built-in strategies
 
 工作台 SHALL 以同一组内置策略确定可选项、顺序、预检要求、执行身份、正式进度、统计与下钻。比较方向 MUST 由明确的策略对确定。仅内置 A、B、C，按声明顺序以较早一侧为基准。未知策略和不符合策略要求的凭单 MUST 拒绝。
 
@@ -679,7 +679,7 @@
 - **WHEN** 请求原生说明预检、确认执行或准备已受理的执行
 - **THEN** 原生说明预检只允许明确指定 B，知识预检只允许 C，缺少策略或指定 D 时拒绝。凭单、确认和准备的策略须一致，旧凭单缺少策略时要求重新预检，不发布执行或请求答题
 
-### Requirement: Keep refreshed BIRD reports consistent with verified evidence
+### Requirement: Keep refreshed reports consistent with verified evidence
 
 工作台 SHALL 区分主动刷新的新观测与此前的在途读取。同一观测下等价的重叠读取 MUST 继续共享。已确认失效的来源 SHALL 立即退出总览、分组、统计、证据、回放和相关操作。更早的读取不得重新启用该来源。
 
@@ -700,7 +700,7 @@
 - **WHEN** 整轮、单批、执行报告或题目已确认某执行失效，先前读取的目录或其他范围报告仍在途中
 - **THEN** 返回原范围必须重新核验，迟到的目录不得回填已失效的完成时间。未取得新的有效报告前不提供该执行的继续或重评操作，其他来源和未冻结批次的准备恢复不受影响
 
-### Requirement: Verify the entire execution before serving one BIRD question
+### Requirement: Verify the entire execution before serving one question
 
 单题查询 MUST 遵从总览的执行级来源和判分完整性核验。整批检查 SHALL 在报告 worker 中完成，详情只投影和返回请求的那一题。不得依赖先前是否打开过总览。
 
@@ -710,7 +710,7 @@
 - **THEN** 该执行的本题和相邻题都不能取得详情，另一策略可读，恢复后同一读取器可重新取得目标题。合法的当前 EX 为空而原版有效的记录仍可读
 - **AND** 准备中或准备失败的执行即使已有磁盘记录也不提供报告、对照或证据
 
-### Requirement: Keep BIRD group coverage available without readable summaries
+### Requirement: Keep group coverage available without readable summaries
 
 进入整轮或冻结批次 SHALL 可直接选择分组，即使没有执行或没有可读摘要。相关预检失败信息不得误指另一策略。
 
@@ -720,7 +720,7 @@
 - **THEN** 保留未运行或来源故障提示和可核实的冻结题号。按实际范围列出缺口，不虚构题目、分数、判分分母、净变化或成本。选择分组不发起额外请求或操作
 - **AND** 抽样批次的分配凭据失效时，零执行总览也不得提供冻结题号或策略创建入口。准备中的批次按未冻结列示
 
-### Requirement: Lead BIRD overviews with the matched conclusion
+### Requirement: Lead overviews with the matched conclusion
 
 整轮与单批总览 SHALL 在独立成绩前标明所选范围、对照方向、配对口径、可比题数与总数、双方可比正确率及分子分母、改善、退化、净改善题数与百分点。独立正式成绩始终使用当前 EX。无可比题不得给出虚构的变化或成本。
 
@@ -734,7 +734,7 @@
 - **WHEN** 只读到单侧或尚未运行，或从分组进入批次后返回
 - **THEN** 显示可核实的成绩、缺口与适用入口。桌面和窄屏均可查看结论，保留适用的来源、筛选、口径、分组及展开目标
 
-### Requirement: Explain average and incremental BIRD usage
+### Requirement: Explain average and incremental usage
 
 工作台 SHALL 按策略逐项给出输入、输出 token和耗时的含重试合计、每题平均和有效样本量。每净新增一道正确题的额外 token SHALL 使用全部可比题两侧输入与输出的合计差除以净改善题数，方向与对照一致。双方均正确的成本仍逐项取双侧完整样本。
 
@@ -748,7 +748,7 @@
 - **WHEN** 缺少任一可比题的任一侧输入或输出、无可比题、净改善为零或为负
 - **THEN** 不显示额外 token 数值，说明不适用或缺失原因。某项无有效样本时不展示零均值
 
-### Requirement: Identify BIRD sources consistently across screens
+### Requirement: Identify sources consistently across screens
 
 运行、历史、结果、批次及重评 SHALL 对同一对象使用一致的短标识和可核对的题数、已有时间。重评作业和策略执行来源必须可区分，选择与操作依旧按完整标识绑定。
 
@@ -763,7 +763,7 @@
 - **THEN** 无论运行页没有批次还是记着别的批次，仍回到原轮、分组、口径和分类，只在重新核实题目归属后展开。浏览不发起控制请求
 - **AND** 明确选择批次或执行、创建或进入计划后以新选择为准。已撤销的来源和失效授权不能恢复旧证据或回放
 
-### Requirement: Preview explicit BIRD strategies on frozen round batches
+### Requirement: Preview explicit strategies on frozen round batches
 
 所有者 SHALL 可在所选抽样轮次或全量固定范围，预检一个或多个内置策略。预检 MUST 不分配题目、不新建批次、执行或调用答题模型。页面 SHALL 标明轮次、模型、策略、批次、已有成绩、待答和待评分数、跳过与阻塞原因，以及适用的 B 原生说明版本、库表列覆盖和本题提示规则或 C 的 Semantic 版本与各类文档数。预检不得接收路径、凭据或替代模型。
 
@@ -778,7 +778,7 @@
 - **THEN** 仅对已冻结可核实的目标提供创建、启动或显式继续，区分已有预测与待答题。已完成或运行中的作业跳过，来源损坏或不可重试的作业受阻，无可执行项时不能确认
 - **AND** 可以只选 C 首跑或同时选多个策略。一个策略受阻不会改为另一个策略
 
-### Requirement: Admit one durable BIRD round plan within its confirmed scope
+### Requirement: Admit one durable round plan within its confirmed scope
 
 宿主 MUST 绑定有时效的预检、轮次、策略、批次、执行修订、已保存工作和运行契约。所有者显式确认后，按冻结分配和内置策略顺序在现有单写者队列受理。准备失败、可重试失败、暂停和中断必须额外明确选择才可继续。已保存预测只能补评分，已完成题不能再次答题。
 
@@ -844,7 +844,7 @@
 
 ### Requirement: Schedule and compare Semantic strategy C
 
-BIRD Dev 评测工作台 SHALL 提供单批和整轮 C 预检、确认、暂停、继续、重评和与 A、B 的同题对照。资料凭单、模型、镜像和策略 MUST 一致，沿用单策略唯一性、显式确认、回执与题间恢复边界。
+独立评测工作台 SHALL 提供单批和整轮 C 预检、确认、暂停、继续、重评和与 A、B 的同题对照。资料凭单、模型、镜像和策略 MUST 一致，沿用单策略唯一性、显式确认、回执与题间恢复边界。
 
 #### Scenario: Preview and confirm C
 
@@ -859,7 +859,7 @@ BIRD Dev 评测工作台 SHALL 提供单批和整轮 C 预检、确认、暂停�
 #### Scenario: 原始数据基线和追加 C
 
 - **WHEN** 本环境知识为空或 C 绑定缺失、错绑、不可核实
-- **THEN** A、B 仍能在完整 11 库上按各自资料契约运行，不读取知识。单批及整轮新增 C 均受阻，MUST NOT 回退至其他目录
+- **THEN** A、B 仍能在该数据集的全部候选库上按各自资料契约运行，不读取知识。单批及整轮新增 C 均受阻，MUST NOT 回退至其他目录
 - **AND** 本环境发布知识后可以向同一冻结批次追加 C，确认时核验版本，已有 C 的恢复、重评与同题比较使用原冻结资料
 
 ### Requirement: 在 KaggleDBQA 实例完成工作台评测

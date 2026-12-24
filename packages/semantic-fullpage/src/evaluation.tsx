@@ -503,7 +503,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const roundQuery = screen === 'regrade' ? regradeReport : roundReport;
   const selectedRound = screen === 'regrade' ? round : scope;
 
-  const title = dataset === 'bird-dev' ? 'BIRD 评测' : datasetLabels[dataset] + ' 评测';
+  const title = datasetLabels[dataset] + ' 评测';
   return <section className="sw-page sw-evaluation" aria-label={title}>
     <header className="sw-page-title sw-eval-action-bar">
       <h2>{title}</h2>

@@ -21,7 +21,7 @@ export const runtime = globalThis as typeof globalThis & {
     enter(dataset: DatasetId): Promise<EvaluationEntry>;
     stop(dataset: DatasetId, revision: string): Promise<void>;
   };
-  semanticBird?: { id: string; port?: number };
+  semanticEvaluation?: { id: string; port?: number };
 };
 
 function contains(dir: string, path: string) {
@@ -61,7 +61,7 @@ export function checkLocalPath(path: string) {
   }
 }
 
-export function checkBirdHome(home: string) {
+export function checkEvaluationHome(home: string) {
   checkLocalPath(home);
   checkLocalPath(join(home, marker));
   if (!lstatSync(join(home, marker), { throwIfNoEntry: false })?.isFile()) {

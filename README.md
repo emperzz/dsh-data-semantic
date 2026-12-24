@@ -4,7 +4,7 @@ DSH 语义工作台把表结构、字段含义、指标口径和业务规则放�
 
 项目处于开发阶段，以 DeepSeek Harness（DSH）插件运行。**无需配置模型即可建档、查看历史和只读查询 SQLite。** 需要助手问答或提交提案时，再在 DSH 中配置模型。
 
-[本地启动](#本地开发) · [上手示例](#保存第一张领域卡) · [使用指南](docs/workbench.md) · [SQL 评测](#bird-评测) · [开发与 Agent 索引](docs/development.md) · [验证命令](#验证)
+[本地启动](#本地开发) · [上手示例](#保存第一张领域卡) · [使用指南](docs/workbench.md) · [SQL 评测](#sql-评测) · [开发与 Agent 索引](docs/development.md) · [验证命令](#验证)
 
 ## 本地开发
 
@@ -46,7 +46,7 @@ npm run dev
 | 给表建档并统一字段和指标口径 | 从[手工建档](docs/workbench.md#手工建档)开始，先定义字段或指标，再绑定到资产列。 |
 | 让助手查证、补充知识 | [新建 Semantic 会话](docs/workbench.md#让助手提案)，先确认已有定义和证据，再提出要改的内容。 |
 | 审批提案或处理冲突 | 在[变更](docs/workbench.md#审阅与恢复)核对差异、证据和发布状态，按原记录继续中断的操作。 |
-| 比较模型生成 SQL 的效果 | [运行 BIRD Dev 或 KaggleDBQA 批次](docs/bird-evaluation.md#先跑一道题)，或直接[给已有 SQL 评分](docs/bird-evaluation.md#给已有-sql-评分)。 |
+| 比较模型生成 SQL 的效果 | [运行 BIRD Dev 或 KaggleDBQA 批次](docs/evaluation.md#先跑一道题)，或直接[给已有 SQL 评分](docs/evaluation.md#给已有-sql-评分)。 |
 
 ## 实例与数据
 
@@ -58,7 +58,7 @@ npm run dev
 | 知识文档与变更记录 | `<home>/knowledge/` | `SEMANTIC_CATALOG_ROOT` |
 | 工作台技能和 SQLite 数据源配置 | `<home>/semantic-skills/`、`<home>/semantic-sqlite-source.json` | 跟随实例目录 |
 
-正式工作台忽略旧评测登记文件和 `SEMANTIC_EVAL_CONFIG`，不激活评测后台。可从「评测」[进入独立的评测环境](#bird-评测)。
+正式工作台忽略旧评测登记文件和 `SEMANTIC_EVAL_CONFIG`，不激活评测后台。可从「评测」[进入独立的评测环境](#sql-评测)。
 
 **试用或验收正式工作台时**，在新 PowerShell 终端执行以下命令，确保新实例使用自己的知识目录。
 
@@ -79,7 +79,7 @@ npm run dev -- --port 0
 | 全页布局、业务页签、会话草稿 | [semantic-fullpage](packages/semantic-fullpage/src/workbench-panel.tsx) |
 | DSH 工具注册、宿主接口、审阅组件 | [semantic-plugin](packages/semantic-plugin/src/host.ts) |
 | 知识契约、校验、存储和审批、SQLite | [semantic-core](packages/semantic-core/src/index.ts) |
-| BIRD 答题、评分、快照和报告 | [semantic-eval](packages/semantic-eval/src/) |
+| SQL 答题、评分、快照和报告 | [semantic-eval](packages/semantic-eval/src/) |
 
 修改插件或页面源码后，执行 `npm run build` 并重启宿主。遇到 `Missing semantic workbench build` 时也先检查构建是否成功。需要检查原生 profile 时，可[直接用 DSH 启动](#直接用-dsh-启动)。
 
@@ -89,17 +89,17 @@ npm run dev -- --port 0
 
 | 回归范围 | 命令 | 覆盖内容 |
 | --- | --- | --- |
-| 日常快测 | `npm test` 或 `npm run test:fast` | 契约、目录、指标、审阅差异、助手上下文、技能、来源权限、样式注入及 BIRD 报告分组计算 |
+| 日常快测 | `npm test` 或 `npm run test:fast` | 契约、目录、指标、审阅差异、助手上下文、技能、来源权限、样式注入及评测报告分组计算 |
 | 核心 | `npm run test:core` | 快测中的知识、助手和样式检查，另含 SQLite 只读查询、取消与文件边界 |
 | 存储与审批 | `npm run test:storage` | 写入、并发、证据、审批、重试和完整中断恢复矩阵 |
 | 宿主 | `npm run test:host` | DSH 装配、端口冲突、重启、接口与会话权限 |
-| BIRD | `npm run test:bird` | 离线评分、报告、作业、Worker 和恢复。耗时较长，默认跳过整轮规模验收 |
-| 浏览器 | `npm run test:browser` | 全部 Playwright 文件，含 BIRD 页面 |
-| 完整回归 | `npm run test:all` | 依次运行核心、存储、宿主、BIRD、浏览器，规模验收按需开启。每组末尾显示耗时，失败即停 |
+| 评测 | `npm run test:eval` | 离线评分、报告、作业、Worker 和恢复。耗时较长，默认跳过整轮规模验收 |
+| 浏览器 | `npm run test:browser` | 全部 Playwright 文件，含评测页面 |
+| 完整回归 | `npm run test:all` | 依次运行核心、存储、宿主、评测、浏览器，规模验收按需开启。每组末尾显示耗时，失败即停 |
 
-快测从核心和 BIRD 中选取文件，完整回归不会重复跑快测。**所有入口默认关闭 Docker**，需要时[显式开启容器验收](#容器验收)。
+快测从核心组和评测组中选取文件，完整回归不会重复跑快测。**所有入口默认关闭 Docker**，需要时[显式开启容器验收](#容器验收)。
 
-新增测试放在 `tests/` 下。`*.browser.mjs`、`bird-*.test.mjs` 和 `semantic-eval*.test.mjs` 自动收录，其余 `*.test.mjs` 在[分组清单](scripts/run-tests.mjs)中指定一组。漏分或重复分组会在启动时失败。
+新增测试放在 `tests/` 下。`*.browser.mjs` 和 `semantic-eval*.test.mjs` 自动收录，其余 `*.test.mjs` 在[分组清单](scripts/run-tests.mjs)中指定一组。漏分或重复分组会在启动时失败。
 
 ### 定向回归
 
@@ -108,14 +108,14 @@ npm run dev -- --port 0
 ```sh
 node --test tests/semantic-source-access.test.mjs
 node --test --test-name-pattern="resumes a partially|diverged published" tests/asset-dependency-import.test.mjs
-npm run test:bird -- --test-name-pattern="round plan binds only"
+npm run test:eval -- --test-name-pattern="round plan binds only"
 ```
 
-只检查 BIRD 分组计算可运行 `node --test tests/bird-evaluation-groups.test.mjs`。BIRD 组和完整回归默认检查 1,534 个题号的分配与计数，用 13 题验证整轮补跑。改动调度、存储或容量相关逻辑时，可在新 PowerShell 终端单独验收 1,534 题落盘补跑。该用例使用合成成绩，确认计划后立即暂停，答题调用次数为零。开关也适用于 BIRD 组和完整回归。
+只检查评测报告分组计算可运行 `node --test tests/semantic-eval-groups.test.mjs`。评测组和完整回归默认检查 1,534 个题号的分配与计数，用 13 题验证整轮补跑。改动调度、存储或容量相关逻辑时，可在新 PowerShell 终端单独验收 1,534 题落盘补跑。该用例使用合成成绩，确认计划后立即暂停，答题调用次数为零。开关也适用于 评测组和完整回归。
 
 ```powershell
-$env:BIRD_TEST_SCALE = '1'
-node --test --test-name-pattern="round plan on 1534" tests/bird-evaluation-rounds.test.mjs
+$env:EVAL_TEST_SCALE = '1'
+node --test --test-name-pattern="round plan on 1534" tests/semantic-eval-rounds.test.mjs
 ```
 
 ### 其他检查
@@ -146,15 +146,13 @@ npx playwright install chromium
 npm run test:browser
 ```
 
-<a name="bird-评测"></a>
-
-## BIRD Dev 与 KaggleDBQA 评测
+## SQL 评测
 
 完成[安装与构建](#本地开发)后，只需启动一次 `npm run dev`。使用终端给出的本机地址登录。在已有的正式工作台中可以直接从第 1 步开始。
 
-1. 打开「语义工作台 → 评测」。选择 BIRD Dev 或 [KaggleDBQA](docs/bird-evaluation.md#kaggledbqa-的题目与评分)。首次使用时点对应数据集的「下载」，等到「已就绪」。已经就绪可以直接进入。浏览和刷新列表不会下载或启动评测进程。
+1. 打开「语义工作台 → 评测」。选择 BIRD Dev 或 [KaggleDBQA](docs/evaluation.md#kaggledbqa-的题目与评分)。首次使用时点对应数据集的「下载」，等到「已就绪」。已经就绪可以直接进入。浏览和刷新列表不会下载或启动评测进程。
 2. 点「进入」，浏览器会在新标签页打开独立的 DSH 工作台。首次进入会创建环境并选择空闲端口。按提示完成 DSH 首次访问，核对顶部的数据集名称。未配置模型时，若再次出现「开始使用」，仍可选择「稍后配置」。如果浏览器拦截了弹窗，允许本机页面打开新标签后再试。
-3. 在新页[选择维护范围](docs/bird-evaluation.md#在评测环境维护知识)，或点「评测」查看批次、运行评测。首次答题前在该实例单独配置并[选择评测模型](docs/bird-evaluation.md#先跑一道题)。进入和重开本身不调用模型。
+3. 在新页[选择维护范围](docs/evaluation.md#在评测环境维护知识)，或点「评测」查看批次、运行评测。首次答题前在该实例单独配置并[选择评测模型](docs/evaluation.md#先跑一道题)。进入和重开本身不调用模型。
 4. 切回正式页可继续原会话。点「再次进入」复用运行中的环境。**关闭标签页或退出正式宿主后，独立的评测进程和作业仍会运行。** 重启正式工作台后可重新进入。
 5. 需要关闭评测进程时，先暂停答题并等待当前题和后台作业收尾，再在正式页点「停止」并确认。下次进入仍可使用原知识、设置、会话和批次。
 
@@ -173,66 +171,60 @@ KaggleDBQA 的题集和数据库分站提供。若 `databases.zip` 下载失败�
 
 两套数据固定存放于当前检出的 `.semantic-evaluations/datasets/`，子目录依次为 `bird-dev/`、`kaggledbqa/`，每套的 SQLite 均在各自的 `databases/` 中。题目、答案及原始文档均不应放入模型工作区。请勿在运行时修改受管文件。下载中间文件位于同级隐藏的 `.<数据集 ID>.partial/`。修复成功后异常旧目录保留为 `<数据集 ID>.previous-<随机 ID>`。空间估算不含旧目录、答题快照和 Docker 卷。
 
-升级旧实例时请先停止旧宿主，安装依赖并重新构建。工作台忽略原先登记的题集和候选库路径，不自动迁移历史知识、会话或批次。受管资源就绪后重新选择维护范围。
+升级前请用旧版本停止正在运行的评测实例，再安装依赖、重新构建并重启正式宿主。本机控制接口已更名，旧版与新版宿主不能混用。工作台忽略原先登记的题集和候选库路径，不自动迁移历史知识、会话或批次。受管资源就绪后重新选择维护范围。
 
 ### 命令行管理同一环境
 
-命令行默认使用 BIRD Dev。管理 KaggleDBQA 时，在同一命令后加 `--dataset kaggledbqa`，例如 `npm run bird -- start --dataset kaggledbqa` 和 `npm run bird -- stop --dataset kaggledbqa`。只运行 `npm run bird` 会按需创建并自动选端口。需要分开创建与启动时运行以下命令。
+命令行默认使用 BIRD Dev。管理 KaggleDBQA 时，在同一命令后加 `--dataset kaggledbqa`，例如 `npm run eval -- start --dataset kaggledbqa` 和 `npm run eval -- stop --dataset kaggledbqa`。只运行 `npm run eval` 会按需创建并自动选端口。需要分开创建与启动时运行以下命令。
 
 ```sh
-npm run bird -- create
-npm run bird -- start
+npm run eval -- create
+npm run eval -- start
 ```
 
-需要指定端口时运行 `npm run bird -- start --port 3090`。打开终端输出的完整 `dsh web:` 地址，或从正式工作台点「再次进入」。不要分享带有认证参数的地址。已运行的环境会拒绝重复启动。
+需要指定端口时运行 `npm run eval -- start --port 3090`。打开终端输出的完整 `dsh web:` 地址，或从正式工作台点「再次进入」。不要分享带有认证参数的地址。已运行的环境会拒绝重复启动。
 
-运行 `npm run bird -- stop` 可停止从 Web 或命令行启动的实例，作业未结束时会提示先暂停或等待。命令行前台运行时也可以在作业结束后按 Ctrl+C。
+运行 `npm run eval -- stop` 可停止从 Web 或命令行启动的实例，作业未结束时会提示先暂停或等待。命令行前台运行时也可以在作业结束后按 Ctrl+C。
 
-每个检出目录的两套默认环境分别位于 `.semantic-evaluations/bird-dev/` 和 `.semantic-evaluations/kaggledbqa/`。各自独立存放实例内容，登记文件为 `semantic-evaluation.json`，运行目录为 `semantic-eval/`。启动器不沿用正式路径覆盖、模型密钥、会话或自动审批。详见[维护与资料边界](docs/bird-evaluation.md#在评测环境维护知识)和[运行目录与备份](docs/bird-evaluation.md#运行目录与备份)。
+每个检出目录的两套默认环境分别位于 `.semantic-evaluations/bird-dev/` 和 `.semantic-evaluations/kaggledbqa/`。各自独立存放实例内容，登记文件为 `semantic-evaluation.json`，运行目录为 `semantic-eval/`。启动器不沿用正式路径覆盖、模型密钥、会话或自动审批。详见[维护与资料边界](docs/evaluation.md#在评测环境维护知识)和[运行目录与备份](docs/evaluation.md#运行目录与备份)。
 
 <a name="用受限-dsh-headless-答一道题"></a>
 
-<a name="从工作台运行和重评-bird-批次"></a>
-
 ### 从工作台运行和重评批次
 
-两套数据集共用下列镜像。
+两套数据集共用下列镜像。新执行使用 `dsh-semantic-eval` 镜像名。升级时请保留旧标签和镜像，未完成的执行会按原标签和镜像 ID 续跑。
 
 仅在需要让模型答题或验证容器时准备镜像。Docker CLI 和 Linux 引擎均需 26.0 或更高版本，以支持[命名卷子路径](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)。Windows 可用 Docker Desktop 的 Linux 容器模式。
 
 ```sh
-docker build -t dsh-semantic-eval-bird:0.2.2-rc.5-native-v3 -f packages/semantic-eval/headless/Dockerfile .
+docker build -t dsh-semantic-eval:0.2.2-rc.5-native-v3 -f packages/semantic-eval/headless/Dockerfile .
 ```
-
-<a name="运行-bird-批次并查看-dashboard"></a>
 
 使用 C 时，另外构建支持绑定与依赖展开的 Semantic 答题镜像。复用上一步的基础镜像。下面这一步不需要实例知识或网络。旧版 C 执行无法换用新指令续答。
 
 ```sh
-docker build --network=none --pull=false -t dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v4 -f packages/semantic-eval/headless/Dockerfile.semantic .
+docker build --network=none --pull=false -t dsh-semantic-eval:0.2.2-rc.5-semantic-v4 -f packages/semantic-eval/headless/Dockerfile.semantic .
 ```
 
-在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/bird-evaluation.md#先跑一道题)，再[用 B 对照额外文本资料](docs/bird-evaluation.md#在已有批次对照额外文本资料)、[用 C 查本地 Semantic 知识](docs/bird-evaluation.md#使用本地-semantic-知识)或[安排整轮策略](docs/bird-evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。
-
-<a name="在工作台浏览-bird-批次"></a>
+在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/evaluation.md#先跑一道题)，再[用 B 对照额外文本资料](docs/evaluation.md#在已有批次对照额外文本资料)、[用 C 查本地 Semantic 知识](docs/evaluation.md#使用本地-semantic-知识)或[安排整轮策略](docs/evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。
 
 ### 在工作台浏览评测批次
 
-从「评测 → 查看结果」进入[整轮或单批结果](docs/bird-evaluation.md#在工作台浏览-bird-批次)，按[分组与逐题证据](docs/bird-evaluation.md#从同题差异定位改善和退化)定位改善与退化。也可用命令行[查询单题或重评批次](docs/bird-evaluation.md#查询单题或重评批次)。
+从「评测 → 查看结果」进入[整轮或单批结果](docs/evaluation.md#在工作台浏览评测批次)，按[分组与逐题证据](docs/evaluation.md#从同题差异定位改善和退化)定位改善与退化。也可用命令行[查询单题或重评批次](docs/evaluation.md#查询单题或重评批次)。
 
 ### 离线重评与备份
 
-已有预测可以[离线评分或重评](docs/bird-evaluation.md#离线重评)，无需调用模型。运行 `node packages/semantic-eval/src/cli.ts --help` 查看离线命令。本次策略调整不兼容旧评测运行目录。升级前请[备份登记文件和整个运行目录](docs/bird-evaluation.md#运行目录与备份)。
+已有预测可以[离线评分或重评](docs/evaluation.md#离线重评)，无需调用模型。运行 `node packages/semantic-eval/src/cli.ts --help` 查看离线命令。升级前请[核对策略格式并备份登记文件和运行目录](docs/evaluation.md#运行目录与备份)。
 
 ### 容器验收
 
-构建工作台和上面的两个镜像后，在装有 Chrome 的新 PowerShell 终端运行。用例使用临时目录和本地合成模型。只有 `BIRD_TEST_CONTAINER=1` 才会检查镜像并启用容器，镜像不可读时测试失败。此开关也适用于完整回归。关闭时仍验证设置保存与重启。
+构建工作台和上面的两个镜像后，在装有 Chrome 的新 PowerShell 终端运行。用例使用临时目录和本地合成模型。只有 `EVAL_TEST_CONTAINER=1` 才会检查镜像并启用容器，镜像不可读时测试失败。此开关也适用于完整回归。关闭时仍验证设置保存与重启。
 
 ```powershell
 $env:SEMANTIC_BROWSER_CHANNEL = 'chrome'
-$env:BIRD_TEST_CONTAINER = '1'
-node --test --test-name-pattern="recovery cleans only the container" tests/bird-evaluation-jobs.test.mjs
-node --test tests/bird-docker-snapshot.test.mjs tests/bird-evaluation.browser.mjs
+$env:EVAL_TEST_CONTAINER = '1'
+node --test --test-name-pattern="recovery cleans only the container" tests/semantic-eval-jobs.test.mjs
+node --test tests/semantic-eval-docker-snapshot.test.mjs tests/semantic-eval.browser.mjs
 ```
 
 需要截图时，将相应变量设为独立输出目录。`SEMANTIC_SUMMARY_EVIDENCE_DIR` 用于同题结论，`SEMANTIC_PLAN_EVIDENCE_DIR` 用于执行计划，`SEMANTIC_GROUP_EVIDENCE_DIR` 用于分组，`SEMANTIC_B_EVIDENCE_DIR` 用于题目提示对照。

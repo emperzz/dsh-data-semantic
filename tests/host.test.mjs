@@ -20,12 +20,12 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import * as workbench from '../packages/semantic-plugin/lib/host.js';
 import { atomic, branded, brand, city, combined, condition, derived, group, id, ratio, resultAsset, seedMetrics, urban } from './support/metric-discovery.mjs';
-import { birdFixture, installFixture, publishFixture } from './support/bird-evaluation-fixture.mjs';
-import { createBirdHome } from '../scripts/bird.mjs';
+import { birdFixture, installFixture, publishFixture } from './support/evaluation-fixture.mjs';
+import { createEvaluationHome } from '../scripts/evaluation.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 import { isAssetEdit } from '../packages/semantic-core/src/changes/asset-update.ts';
 
-test('only the owner can add BIRD settings while preserving an existing registry', async (t) => {
+test('only the owner can add evaluation settings while preserving an existing registry', async (t) => {
   const { connection, shared, mount, root, home } = await setup(t, true);
   const fixture = await birdFixture(t);
   const previous = await birdFixture(t);
@@ -215,9 +215,9 @@ test('the owner can preview and settle document maintenance through the DSH conn
   assert.deepEqual(await (await write({ id })).json(), audit);
 });
 
-async function setup(t, bird = false) {
+async function setup(t, isEvaluation = false) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'semantic-plugin-')));
-  const home = bird ? createBirdHome(join(base, 'bird-dev')) : base;
+  const home = isEvaluation ? createEvaluationHome(join(base, 'bird-dev')) : base;
   const previous = process.env.DSH_HOME;
   process.env.DSH_HOME = home;
   const catalogRoot = join(home, 'knowledge');
@@ -236,7 +236,7 @@ async function setup(t, bird = false) {
   const shared = connection.createSharedFetchHandler('/api');
   return {
     catalogRoot, home, connection, root, shared, tools: root.get('tools'),
-    mount: (options = {}) => root.plugin(workbench, { catalogRoot, ...(bird && { environment: 'bird-dev' }), ...options }),
+    mount: (options = {}) => root.plugin(workbench, { catalogRoot, ...(isEvaluation && { environment: 'bird-dev' }), ...options }),
   };
 }
 

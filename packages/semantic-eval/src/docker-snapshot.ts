@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { isRecord } from './bird.ts';
+import { isRecord } from './inputs.ts';
 import type { AnswerContainerIdentity } from './container.ts';
 import { snapshotVersion, validSnapshotVersion, type SnapshotFile } from './snapshot.ts';
 
@@ -150,7 +150,7 @@ export async function prepareDockerSnapshot(source: string, files: readonly Snap
       !isRecord(volume.Labels) || volume.Labels[label] !== version) {
     throw new Error('Docker snapshot volume ownership mismatch');
   }
-  const worker = 'bird-snapshot-' + randomUUID();
+  const worker = 'eval-snapshot-' + randomUUID();
   const expected = { version, files: files.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 }))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0) };
   let status;

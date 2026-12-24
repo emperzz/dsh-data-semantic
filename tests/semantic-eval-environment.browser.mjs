@@ -9,13 +9,13 @@ import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import * as jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { runBatch } from '../packages/semantic-eval/src/batch.ts';
-import { birdFixture, fixtureAnswer, installFixture, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, fixtureAnswer, installFixture, reportFixture } from './support/evaluation-fixture.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
 test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlement without leaking private files',
   { timeout: 180_000 }, async t => {
-    const { home, start } = await hostFixture(t, { bird: true });
+    const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
     const f = await birdFixture(t);
     await writeFile(f.dataset, JSON.stringify([{ question_id: 37, db_id: 'db0', question: 'PRIVATE_QUESTION',
       SQL: 'SELECT value AS SECRET_GOLD FROM sample', evidence: 'PRIVATE_EVIDENCE', difficulty: 'simple' }]));
@@ -149,7 +149,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
   });
 
 test('the owner can replay an archived attempt but DSH cannot reuse it for maintenance', { timeout: 180_000 }, async t => {
-  const { home, start } = await hostFixture(t, { bird: true });
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
   const root = join(home, 'semantic-eval');
   const f = await birdFixture(t, root);
   const { run, batchId } = await reportFixture(f, join(home, 'semantic-evaluation.json'));
@@ -195,7 +195,7 @@ test('the owner can replay an archived attempt but DSH cannot reuse it for maint
   await page.goto(url.origin);
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '评测', exact: true }).click();
-  const view = page.getByRole('region', { name: 'BIRD 评测' });
+  const view = page.getByRole('region', { name: 'BIRD Dev 评测' });
   await view.getByLabel('评测批次', { exact: true }).selectOption(batchId);
   await view.getByRole('button', { name: '查看 A 逐题结果' }).click();
   await view.getByRole('button', { name: '#37', exact: true }).click();

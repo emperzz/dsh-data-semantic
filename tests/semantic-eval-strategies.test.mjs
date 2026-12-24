@@ -13,8 +13,8 @@ import { KnowledgeStore } from 'dsh-semantic-core';
 import { seedDocument } from './support/seed-document.mjs';
 import { installKaggle } from './support/kaggle-fixture.mjs';
 import { kaggleDatabases } from '../packages/semantic-eval/src/dataset.ts';
-import { birdFixture, fixtureAnswer, publishFixture } from './support/bird-evaluation-fixture.mjs';
-import { fixture, frozen, nativeTicket, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand } from './support/bird-job-fixture.mjs';
+import { birdFixture, fixtureAnswer, publishFixture } from './support/evaluation-fixture.mjs';
+import { fixture, frozen, nativeTicket, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand } from './support/evaluation-job-fixture.mjs';
 
 test('P0 sampled strategies reject changed DSH settings before publication and answering, but fixed batches use the current route', async t => {
   let maxTokens = 512;
@@ -116,7 +116,7 @@ test('KaggleDBQA preserves the full round, compares C with A and B and regrades 
   await writeFile(file, JSON.stringify({ version: 1, models: [{ ...model, id: pair.modelId, label: 'Fixture' }] }));
   const inputs = [];
   const start = () => new EvaluationJobs(file, home, {
-    catalogRoot, worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
+    catalogRoot, worker: new URL('./support/evaluation-worker.mjs', import.meta.url),
     dshModels: {
       prepare: async model => ({ model }),
       async answer(input) {
@@ -805,7 +805,7 @@ test('adding B to a sampled batch preserves frozen inputs and grades across rest
   const snapshot = () => Promise.all(paths.map(path => readFile(path)));
   const before = await snapshot();
   await jobs.close();
-  const args = ['tests/support/bird-extension.mjs', f.file, batchId, roundId, a];
+  const args = ['tests/support/evaluation-extension.mjs', f.file, batchId, roundId, a];
   await promisify(execFile)(process.execPath, args);
   assert.deepEqual(await snapshot(), before);
   const restarted = await f.restart();
@@ -830,7 +830,7 @@ test('fixed plan verifies drift at native DSH dispatch without preparing the fir
   const dispatch = models.answer.bind(models);
   models.answer = (...args) => { answers++; return dispatch(...args); };
   const jobs = new EvaluationJobs(f.file, f.directory, {
-    dshModels: models, worker: new URL('./support/bird-evaluation-worker.mjs', import.meta.url),
+    dshModels: models, worker: new URL('./support/evaluation-worker.mjs', import.meta.url),
   });
   try {
     await jobs.ready;

@@ -1,5 +1,5 @@
 import type { ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm';
-import { isRecord } from './bird.ts';
+import { isRecord } from './inputs.ts';
 import { semanticToolNames } from '../headless/semantic-material.ts';
 import { strategies, type Strategy } from './strategies.ts';
 

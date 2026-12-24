@@ -148,12 +148,12 @@ async function start(config) {
   });
   relay.listen(0, '127.0.0.1');
   await once(relay, 'listening');
-  const patch = '/state/bird-patch.yml';
+  const patch = '/state/evaluation-patch.yml';
   await writeFile(patch, JSON.stringify(profile(config, relay.address().port)), { flag: 'wx' });
   const child = spawn(process.execPath, ['/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js', 'headless', '--patch', patch, '--json', '-'], {
     cwd: work,
     env: { PATH: process.env.PATH, HOME: home, DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1',
-      BIRD_QUERY_REF_KEY: config.queryRefKey,
+      EVAL_QUERY_REF_KEY: config.queryRefKey,
       // The native loader can load the trusted image binaries in place without an executable temp directory.
       NARB_DISABLE_NATIVE_CACHE: '1' },
     stdio: ['pipe', 'pipe', 'pipe'],

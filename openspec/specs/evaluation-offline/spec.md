@@ -1,18 +1,16 @@
-# bird-offline-evaluation Specification
+# evaluation-offline Specification
 
 ## Purpose
 
-评估 BIRD Dev 的开放选库与 SQL 执行准确率，支持独立离线评分和基于冻结题单的策略执行，保留可查询、可重评的逐题记录。
+评估各数据集的开放选库与 SQL 执行准确率，支持独立离线评分和基于冻结题单的策略执行，保留可查询、可重评的逐题记录。
 
 ## Requirements
 
-<a name="requirement-read-only-bird-batch-dashboard"></a>
+批次准确率的分子、分母及零分母显示规则见[工作台报告指标](../evaluation-web/spec.md#requirement-display-current-evaluation-progress-and-question-diagnostics)。
 
-批次准确率的分子、分母及零分母显示规则见[工作台报告指标](../bird-web-evaluation/spec.md#requirement-display-current-bird-progress-and-question-diagnostics)。
+### Requirement: Dataset inputs and database discovery
 
-### Requirement: BIRD Dev inputs and database discovery
-
-评测器 SHALL 读取 BIRD Dev JSON 数组，校验题目标识唯一并保留原顺序。默认导出的答题输入 SHALL 每项仅含 `question`。`question_id`、`db_id`、`SQL`、`evidence`、`difficulty` SHALL 保存在独立的私有评分元数据中。导入题集时缺失或 null 的 evidence SHALL 视为空字符串。数据库 SHALL 由领域层递归发现。相对路径 `<db_id>/<db_id>.sqlite` 映射到对应 BIRD `db_id`，评分以发现 ID 为提交标识。
+评测器 SHALL 校验题目标识唯一并保留数据集规定的顺序。默认导出的答题输入 SHALL 每项仅含 `question`。`question_id`、`db_id`、`SQL`、`evidence`、`difficulty` SHALL 保存在独立的私有评分元数据中。BIRD Dev 输入为 JSON 数组，缺失或 null 的 evidence SHALL 视为空字符串。KaggleDBQA 的题号、来源和划分见[完整题集与私有评分](#requirement-kaggledbqa-完整题集与私有评分)。数据库 SHALL 由领域层递归发现。相对路径 `<db_id>/<db_id>.sqlite` 映射到对应的 `db_id`，评分以发现 ID 为提交标识。
 
 #### Scenario: Prepare original Dev rows for an answerer
 
@@ -21,7 +19,7 @@
 
 #### Scenario: Select from discovered databases
 
-- **WHEN** 数据库根目录含多个符合 BIRD 布局的 SQLite 文件
+- **WHEN** 数据库根目录含多个按上述路径存放的 SQLite 文件
 - **THEN** 操作者能获取每个文件的领域发现 ID 和路径，评分器记录确定的 ID 与 `db_id` 映射
 
 ### Requirement: Final submission and database selection
@@ -38,7 +36,7 @@
 - **WHEN** 提交包含弃答、无效条目或缺题
 - **THEN** 每道题具有可区分的状态，且对应 `ex: 0`
 
-### Requirement: Full BIRD execution accuracy
+### Requirement: Full execution accuracy
 
 选库正确时评分器 SHALL 复用 SQLite 领域层的只读执行边界，在同一连接和同一稳定快照上执行预测与参考 SQL。原版 BIRD EX SHALL 遵循原版 BIRD Dev 的完整结果行集合相等语义。行顺序、重复次数与列别名不参与比较，列位置、空值、文本、BLOB 和精确数值参与比较，其中相等的整数和浮点数视为同值。原版 EX 按结果等价性记录为一或零。新版当前判定按列映射规则产生。交互查询的预览截断 MUST NOT 用于任一判分。
 
@@ -76,7 +74,7 @@
 
 #### Scenario: Regrade without original input files
 
-- **WHEN** 原始预测文件或原始 `dev.json` 已移除，已保存运行和数据库快照仍可读取
+- **WHEN** 原始预测文件或原始题集 已移除，已保存运行和数据库快照仍可读取
 - **THEN** 操作者能从保存的记录离线重评，并查询新旧运行的同一道题
 
 #### Scenario: Reject a mismatched database mapping
@@ -86,7 +84,7 @@
 
 ### Requirement: Single-question restricted DSH run
 
-工作台 SHALL 为批次执行中的每个 `question_id` 运行新的 DSH headless 会话，通过 DSH 宿主模型运行时调用模型。会话 MUST 只收到本策略固定版本的答题指令和单条用户消息。A、C 仅获原始题干。B 仅可在该题题干后附上冻结的本题非空 evidence。题号、目标库标识、参考 SQL、难度、其他题目以及 A、C 的 evidence 字段 MUST 留在答题进程之外。完整 BIRD Dev 运行 SHALL 提供全部 11 个候选数据库快照。A 的模型请求 MUST 仅声明 `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` 和 `submit_answer`。三种策略的 get_sqlite_schema SHALL 支持正式工具的可选 table 参数，只返回 SQLite 结构。B SHALL 仅增加普通 read，凭固定索引读取绑定的候选库文档，文件读取范围限于该只读目录。提示词 MUST 说明如何发现库、查看结构、执行最终查询并提交，要求最终 SQL 只输出题目所问字段和指标。执行 SHALL 使用对应策略的现行指令契约。
+工作台 SHALL 为批次执行中的每个 `question_id` 运行新的 DSH headless 会话，通过 DSH 宿主模型运行时调用模型。会话 MUST 只收到本策略固定版本的答题指令和单条用户消息。A、C 仅获原始题干。仅在 BIRD Dev 中，B 可在题干后附上冻结的本题非空 evidence。题号、目标库标识、参考 SQL、难度、其他题目以及 A、C 的 evidence 字段 MUST 留在答题进程之外。完整 BIRD Dev 运行 SHALL 提供全部 11 个候选数据库快照。A 的模型请求 MUST 仅声明 `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` 和 `submit_answer`。三种策略的 get_sqlite_schema SHALL 支持正式工具的可选 table 参数，只返回 SQLite 结构。B SHALL 仅增加普通 read，凭固定索引读取绑定的候选库文档，文件读取范围限于该只读目录。提示词 MUST 说明如何发现库、查看结构、执行最终查询并提交，要求最终 SQL 只输出题目所问字段和指标。执行 SHALL 使用对应策略的现行指令契约。
 
 #### Scenario: Answer with open database selection
 
@@ -196,7 +194,7 @@
 - **WHEN** 宿主在检查中或重试等待期间取消当前请求
 - **THEN** 答题器终止检查，且不会启动下一次检查或模型调用
 
-### Requirement: Resume BIRD answers and published grades
+### Requirement: Resume answers and published grades
 
 每次执行 SHALL 串行处理所选题并记录每次尝试的起止、阶段、结果和故障原因。同一执行 MUST 只有一个写进程。存在已发布的预测时，恢复 SHALL 优先补评分且不得重调模型。已有完整评分的题目 SHALL 跳过且只统计一次。宿主或模型故障 SHALL 记录为基础设施失败。操作者 SHALL 能在题目边界停止并从同一执行恢复。
 
@@ -256,14 +254,14 @@
 - **THEN** 旧执行继续使用冻结内容，新建执行可以使用新版本。确认前变化要求重新预检，并发或中断不发布半成品
 - **AND** 已绑定版本缺失或损坏时启动或继续报告诊断且不调用模型，不回退到实时文件或 A
 
-### Requirement: Freeze BIRD batch inputs in the shared snapshot store
+### Requirement: Freeze batch inputs in the shared snapshot store
 
-工作台 SHALL 按非空、唯一且有序的有效题号清单创建固定批次。批次 SHALL 保存所选题的操作者元数据、登记模型配对以及完整 11 库快照的可校验绑定。工作台新计划 MUST 可在没有执行、策略指令、答题镜像及逐题尝试时发布。执行计划 SHALL 绑定解析后的模型调用控制、指令原文与版本、答题镜像标识及评分版本。批次计划 SHALL 含候选库的数据库映射和文件指纹，并引用宿主发布的不可变共享版本。答题、SQL 验证、评分、续跑和离线重评 MUST 使用批次绑定的同一快照版本。续跑 SHALL 核对当前运行契约，逐题记录实际评分版本。每次答题 MUST 复用既有受限单题契约，启动独立 DSH 会话。批次凭据和报告文件 MUST 留在答题环境之外。
+工作台 SHALL 按非空、唯一且有序的有效题号清单创建固定批次。批次 SHALL 保存所选题的操作者元数据、登记模型配对以及该数据集完整候选库快照的可校验绑定。工作台新计划 MUST 可在没有执行、策略指令、答题镜像及逐题尝试时发布。执行计划 SHALL 绑定解析后的模型调用控制、指令原文与版本、答题镜像标识及评分版本。批次计划 SHALL 含候选库的数据库映射和文件指纹，并引用宿主发布的不可变共享版本。答题、SQL 验证、评分、续跑和离线重评 MUST 使用批次绑定的同一快照版本。续跑 SHALL 核对当前运行契约，逐题记录实际评分版本。每次答题 MUST 复用既有受限单题契约，启动独立 DSH 会话。批次凭据和报告文件 MUST 留在答题环境之外。
 
 #### Scenario: Plan a fixed selection across databases
 
 - **WHEN** 操作者以两个不同目标库的有效题号创建批次
-- **THEN** 计划保留提交顺序和每一道题的目标库，两题共用一份可校验的 11 库快照，纯计划不得单独答题
+- **THEN** 计划保留提交顺序和每一道题的目标库，两题共用一份可校验的完整候选库快照，纯计划不得单独答题
 
 #### Scenario: Reject an invalid or changed batch input
 
@@ -296,7 +294,7 @@
 - **THEN** 只补该执行的判分，跳过该执行已完成题，其他执行的尝试和得分不参与恢复
 - **AND** 绑定快照或运行契约不可验证时显示具体诊断，暂停新的模型调用
 
-### Requirement: Resolve an explicit built-in BIRD execution contract
+### Requirement: Resolve an explicit built-in execution contract
 
 准备执行 MUST 以显式选定的内置策略解析指令版本、允许工具和资料要求，并将实际策略绑定到冻结题单和独立执行。不能仅凭资料是否存在推断策略。读取和续跑 SHALL 核对策略对应的资料与运行契约，只支持 A 基础工具、B 额外文本资料和 C 本地 Semantic 知识。
 
@@ -315,7 +313,7 @@
 - **WHEN** 直接读取旧格式的冻结题单或执行，包括同名但输入不同的 B 或 C
 - **THEN** 不接入现行成绩、不续跑或重评，不改写旧文件
 
-### Requirement: Preserve saved BIRD work when a prediction is unavailable
+### Requirement: Preserve saved work when a prediction is unavailable
 
 评测器 SHALL 在有正式评分、已有评分尝试或答题尝试已进入评分阶段时保护对应预测。若该预测已无法读取，MUST 阻止再次答题，提示修复原记录。
 
@@ -406,7 +404,7 @@ C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve
 
 - **WHEN** 对固定版本第 42、137、148 题使用参考 SQL 自校验
 - **THEN** KaggleDBQA 的提交验证、评分与重评使用同一有界大结果预算，完整执行时得到 EX 1，不截断或跳过题目
-- **AND** 预算写入运行契约，超限沿用已有阶段诊断，BIRD 和交互式 SQLite 查询的上限保持不变
+- **AND** 预算写入运行契约，超限沿用已有阶段诊断，BIRD Dev 和交互式 SQLite 查询的上限保持不变
 
 ### Requirement: KaggleDBQA 原生说明与知识边界
 

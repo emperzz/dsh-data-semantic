@@ -2,7 +2,7 @@
 
 继续 2026-12-18 的学校库与金融库实验时，先读[跨电脑续测手册](semantic-lab-handoff.md)。手册包含原会话恢复、盲测验收和 BIRD 九题对照步骤。
 
-按问题找[宿主与会话](#宿主与会话)、[知识建模](#知识建模)、[提案与审批](#提案与审批)或 [BIRD 评测](#bird-评测)。表格第一列链接到现行规格，后两列给出代码入口和针对性测试。协作流程见 [AGENTS.md](../AGENTS.md)，运行和验收命令见 [README](../README.md#验证)。
+按问题找[宿主与会话](#宿主与会话)、[知识建模](#知识建模)、[提案与审批](#提案与审批)或 [SQL 评测](#sql-评测)。表格第一列链接到现行规格，后两列给出代码入口和针对性测试。协作流程见 [AGENTS.md](../AGENTS.md)，运行和验收命令见 [README](../README.md#验证)。
 
 ## 从用户操作追到代码
 
@@ -58,27 +58,27 @@
 | [挂载下游](../openspec/specs/audited-lineage-attachment/spec.md) | [血缘写入](../packages/semantic-core/src/catalog/store-lineage.ts)、[预览与确认](../packages/semantic-fullpage/src/lineage-attachment.tsx) | [挂载](../tests/audited-lineage-attachment.test.mjs)、[历史和恢复](../tests/audited-lineage-attachment.browser.mjs) |
 | [删除与改名](../openspec/specs/reference-safe-delete-and-rename/spec.md) | [引用保护](../packages/semantic-core/src/catalog/store-maintenance.ts)、[阻断提示](../packages/semantic-fullpage/src/document-maintenance.tsx) | [引用保护](../tests/reference-safe-maintenance.test.mjs)、[页面确认](../tests/document-maintenance.browser.mjs) |
 
-## BIRD 评测
+## SQL 评测
 
-[受管数据集](../README.md#下载评测数据集)的入口为[下载任务](../packages/semantic-plugin/src/dataset-download.ts)、[解包与内容检查](../packages/semantic-plugin/src/dataset-install.ts)和[清单及路径解析](../packages/semantic-plugin/src/evaluation-datasets.ts)。对应[传输、发布及重试测试](../tests/bird-datasets.test.mjs)。
+[受管数据集](../README.md#下载评测数据集)的入口为[下载任务](../packages/semantic-plugin/src/dataset-download.ts)、[解包与内容检查](../packages/semantic-plugin/src/dataset-install.ts)和[清单及路径解析](../packages/semantic-plugin/src/evaluation-datasets.ts)。对应[传输、发布及重试测试](../tests/semantic-eval-datasets.test.mjs)。
 
-默认环境的创建、进程和停止入口见 [bird.mjs](../scripts/bird.mjs) 和 [bird-host.mjs](../scripts/bird-host.mjs)。装配见 [BIRD 预设](../scripts/bird.patch.yml)，身份与来源检查见 [环境路径](../packages/semantic-plugin/src/evaluation-environment.ts) 和 [Agent 权限](../packages/semantic-plugin/src/evaluation-access.ts)。对应[实例测试](../tests/bird-environment.test.mjs)和[锁版 DSH 浏览器验收](../tests/bird-environment.browser.mjs)。
+默认环境的创建、进程和停止入口见 [evaluation.mjs](../scripts/evaluation.mjs) 和 [evaluation-host.mjs](../scripts/evaluation-host.mjs)。装配见 [评测预设](../scripts/evaluation.patch.yml)，身份与来源检查见 [环境路径](../packages/semantic-plugin/src/evaluation-environment.ts) 和 [Agent 权限](../packages/semantic-plugin/src/evaluation-access.ts)。对应[实例测试](../tests/semantic-eval-environment.test.mjs)和[锁版 DSH 浏览器验收](../tests/semantic-eval-environment.browser.mjs)。
 
-[正式页环境列表](../packages/semantic-fullpage/src/evaluation-environments.tsx)和[本机认证、停止控制](../packages/semantic-plugin/src/evaluation-launcher.ts)对应[评测环境规格](../openspec/specs/evaluation-environment/spec.md)。用[启动器测试](../tests/bird-launcher.test.mjs)查进程与权限，用[跨标签验收](../tests/bird-launcher.browser.mjs)查会话和重开。两者通过 [launcherFixture](../tests/support/dev-host.mjs) 复制启动脚本到临时检出目录，单改正式实例路径仍会指向原检出的评测目录。
+[正式页环境列表](../packages/semantic-fullpage/src/evaluation-environments.tsx)和[本机认证、停止控制](../packages/semantic-plugin/src/evaluation-launcher.ts)对应[评测环境规格](../openspec/specs/evaluation-environment/spec.md)。用[启动器测试](../tests/semantic-eval-launcher.test.mjs)查进程与权限，用[跨标签验收](../tests/semantic-eval-launcher.browser.mjs)查会话和重开。两者通过 [launcherFixture](../tests/support/dev-host.mjs) 复制启动脚本到临时检出目录，单改正式实例路径仍会指向原检出的评测目录。
 
-复现页面操作看[评测指南](bird-evaluation.md)。先区分问题出现在[工作台调度与展示](../openspec/specs/bird-web-evaluation/spec.md)，还是[数据、答题和判分](../openspec/specs/bird-offline-evaluation/spec.md)。工作台界面入口为 [evaluation.tsx](../packages/semantic-fullpage/src/evaluation.tsx)，跨层类型在 [evaluation-api.ts](../packages/semantic-plugin/src/evaluation-api.ts)。从 `results` 选择来源后，单批和整轮分别读取 `overview`、`round-overview`，在 [evaluation-strategies.ts](../packages/semantic-fullpage/src/evaluation-strategies.ts) 汇总并对照。单执行报告、逐题证据和独立重评分别查 `report`、`question`、`result-regrade`。
+复现页面操作看[评测指南](evaluation.md)。先区分问题出现在[工作台调度与展示](../openspec/specs/evaluation-web/spec.md)，还是[数据、答题和判分](../openspec/specs/evaluation-offline/spec.md)。工作台界面入口为 [evaluation.tsx](../packages/semantic-fullpage/src/evaluation.tsx)，跨层类型在 [evaluation-api.ts](../packages/semantic-plugin/src/evaluation-api.ts)。从 `results` 选择来源后，单批和整轮分别读取 `overview`、`round-overview`，在 [evaluation-strategies.ts](../packages/semantic-fullpage/src/evaluation-strategies.ts) 汇总并对照。单执行报告、逐题证据和独立重评分别查 `report`、`question`、`result-regrade`。
 
 | 问题 | 实现入口 | 相邻测试 |
 | --- | --- | --- |
-| KaggleDBQA 题号、原始划分、维护说明与授权 | [题集](../packages/semantic-eval/src/dataset.ts)、[原生说明](../packages/semantic-eval/src/descriptions.ts)、[维护边界](../packages/semantic-plugin/src/evaluation-access.ts) | [数据与授权](../tests/bird-kaggledbqa.test.mjs)、[容器](../tests/bird-docker-snapshot.test.mjs) |
-| 保存设置、冻结题单、整轮计划或重启恢复 | [设置](../packages/semantic-plugin/src/evaluation-settings.ts)、[作业](../packages/semantic-plugin/src/evaluation-jobs.ts)、[控制库](../packages/semantic-plugin/src/evaluation-control.ts)、[计划](../packages/semantic-plugin/src/evaluation-plan.ts)、[执行 Worker](../packages/semantic-plugin/src/evaluation-worker-runtime.ts) | [作业与恢复](../tests/bird-evaluation-jobs.test.mjs)、[策略与资料](../tests/bird-evaluation-strategies.test.mjs)、[整轮计划](../tests/bird-evaluation-rounds.test.mjs)、[工作台](../tests/bird-evaluation.browser.mjs) |
-| 策略、题目提示、说明查阅或模型请求 | [策略定义](../packages/semantic-eval/src/strategies.ts)、[原生说明](../packages/semantic-eval/src/descriptions.ts)、[本地知识](../packages/semantic-eval/src/semantic.ts)、[模型请求](../packages/semantic-eval/src/model-gateway.ts)、[容器入口](../packages/semantic-eval/headless/runner.mjs) | [说明资料](../tests/bird-descriptions.test.mjs)、[知识资料](../tests/bird-semantic.test.mjs)、[受限答题](../tests/semantic-eval-headless.test.mjs) |
-| 库版本、挂载或 Docker 预检 | [宿主快照](../packages/semantic-eval/src/snapshot.ts)、[卷发布](../packages/semantic-eval/src/docker-snapshot.ts)、[镜像与容器](../packages/semantic-eval/src/container.ts) | [快照复用](../tests/bird-docker-snapshot.test.mjs) |
-| 预测、EX 判定、重评或导出 | [CLI](../packages/semantic-eval/src/cli.ts)、[批次记录](../packages/semantic-eval/src/batch.ts)、[评分](../packages/semantic-eval/src/run.ts)、[完整结果比较](../packages/semantic-core/src/sqlite/comparison.ts) | [评分](../tests/semantic-eval.test.mjs)、[批次](../tests/semantic-eval-batch.test.mjs) |
-| 单批与整轮数字不一致、刷新或同题分组 | [报告读取](../packages/semantic-plugin/src/evaluation-host.ts)、[报告 Worker](../packages/semantic-plugin/src/evaluation-report-worker.ts)、[配对计算](../packages/semantic-eval/src/report-comparison.ts)、[分组](../packages/semantic-fullpage/src/evaluation-groups.ts) | [报告](../tests/bird-evaluation-web.test.mjs)、[分组](../tests/bird-evaluation-groups.test.mjs) |
+| KaggleDBQA 题号、原始划分、维护说明与授权 | [题集](../packages/semantic-eval/src/dataset.ts)、[原生说明](../packages/semantic-eval/src/descriptions.ts)、[维护边界](../packages/semantic-plugin/src/evaluation-access.ts) | [数据与授权](../tests/semantic-eval-kaggledbqa.test.mjs)、[容器](../tests/semantic-eval-docker-snapshot.test.mjs) |
+| 保存设置、冻结题单、整轮计划或重启恢复 | [设置](../packages/semantic-plugin/src/evaluation-settings.ts)、[作业](../packages/semantic-plugin/src/evaluation-jobs.ts)、[控制库](../packages/semantic-plugin/src/evaluation-control.ts)、[计划](../packages/semantic-plugin/src/evaluation-plan.ts)、[执行 Worker](../packages/semantic-plugin/src/evaluation-worker-runtime.ts) | [作业与恢复](../tests/semantic-eval-jobs.test.mjs)、[策略与资料](../tests/semantic-eval-strategies.test.mjs)、[整轮计划](../tests/semantic-eval-rounds.test.mjs)、[工作台](../tests/semantic-eval.browser.mjs) |
+| 策略、题目提示、说明查阅或模型请求 | [策略定义](../packages/semantic-eval/src/strategies.ts)、[原生说明](../packages/semantic-eval/src/descriptions.ts)、[本地知识](../packages/semantic-eval/src/semantic.ts)、[模型请求](../packages/semantic-eval/src/model-gateway.ts)、[容器入口](../packages/semantic-eval/headless/runner.mjs) | [说明资料](../tests/semantic-eval-descriptions.test.mjs)、[知识资料](../tests/semantic-eval-semantic.test.mjs)、[受限答题](../tests/semantic-eval-headless.test.mjs) |
+| 库版本、挂载或 Docker 预检 | [宿主快照](../packages/semantic-eval/src/snapshot.ts)、[卷发布](../packages/semantic-eval/src/docker-snapshot.ts)、[镜像与容器](../packages/semantic-eval/src/container.ts) | [快照复用](../tests/semantic-eval-docker-snapshot.test.mjs) |
+| 预测、EX 判定、重评或导出 | [CLI](../packages/semantic-eval/src/cli.ts)、[评分输入和提交](../packages/semantic-eval/src/inputs.ts)、[批次记录](../packages/semantic-eval/src/batch.ts)、[评分](../packages/semantic-eval/src/run.ts)、[完整结果比较](../packages/semantic-core/src/sqlite/comparison.ts) | [评分](../tests/semantic-eval.test.mjs)、[批次](../tests/semantic-eval-batch.test.mjs) |
+| 单批与整轮数字不一致、刷新或同题分组 | [报告读取](../packages/semantic-plugin/src/evaluation-host.ts)、[报告 Worker](../packages/semantic-plugin/src/evaluation-report-worker.ts)、[配对计算](../packages/semantic-eval/src/report-comparison.ts)、[分组](../packages/semantic-fullpage/src/evaluation-groups.ts) | [报告](../tests/semantic-eval-web.test.mjs)、[分组](../tests/semantic-eval-groups.test.mjs) |
 
 ## 复现与历史依据
 
-- 需要空实例、模型调用或合成数据时，可复用[临时宿主](../tests/support/dev-host.mjs)、[合成提案模型](../tests/support/proposal-model.mjs)、[订单样例](../tests/support/orders-fixture.mjs)、[SQLite 样例](../tests/support/sqlite-fixture.mjs)和 [BIRD 样例](../tests/support/bird-evaluation-fixture.mjs)。
-- 追溯跨阶段决定时，查[知识契约兼容审查](legacy-contract-compat-review.md)、[工作台迁移路线](workbench-visual-roadmap.md)或 [BIRD 开发交接](bird-web-evaluation-roadmap.md)。对应阶段的设计和验收证据保留在[归档](../openspec/changes/archive/)。
+- 需要空实例、模型调用或合成数据时，可复用[临时宿主](../tests/support/dev-host.mjs)、[合成提案模型](../tests/support/proposal-model.mjs)、[订单样例](../tests/support/orders-fixture.mjs)、[SQLite 样例](../tests/support/sqlite-fixture.mjs)、[BIRD Dev 样例](../tests/support/evaluation-fixture.mjs)和 [KaggleDBQA 样例](../tests/support/kaggle-fixture.mjs)。
+- 追溯跨阶段决定时，查[知识契约兼容审查](legacy-contract-compat-review.md)、[工作台迁移路线](workbench-visual-roadmap.md)或 [评测开发交接](evaluation-roadmap.md)。对应阶段的设计和验收证据保留在[归档](../openspec/changes/archive/)。
 - 评估 Semantic 自主维护时，查[第二阶段知识工具与数据理解](semantic-stage-two-acceptance.md)和[第三阶段全库自主构建](semantic-stage-three-acceptance.md)的同题对照、实际变更与未通过案例。

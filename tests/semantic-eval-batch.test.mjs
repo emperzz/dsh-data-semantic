@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { SQLiteSources } from 'dsh-semantic-core';
 import { createBatch, batchSnapshotDirectory, readPlan, readBatch, regradeBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
-import { createTestExecution } from './support/bird-evaluation-fixture.mjs';
+import { createTestExecution } from './support/evaluation-fixture.mjs';
 import { prompt } from '../packages/semantic-eval/src/model-gateway.ts';
 import { showResult } from '../packages/semantic-eval/src/run.ts';
 
@@ -16,7 +16,7 @@ const model = { protocol: 'dsh', provider: 'fixture-provider', name: 'fixture' }
 const image = { tag: 'fixture-image', id: 'sha256:' + 'a'.repeat(64) };
 
 async function fixture(t, ids = [37, 1]) {
-  const directory = await mkdtemp(join(tmpdir(), 'bird-batch-'));
+  const directory = await mkdtemp(join(tmpdir(), 'eval-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const dbRoot = join(directory, 'source');
   for (let index = 0; index < 11; index++) {

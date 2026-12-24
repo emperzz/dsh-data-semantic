@@ -1,4 +1,4 @@
-import { isRecord, submission } from './bird.ts';
+import { isRecord, submission } from './inputs.ts';
 import { queryReference } from '../headless/query-reference.ts';
 type ToolArguments = { database_id?: string; sql?: string; max_rows?: number };
 type ObservedCall = { name: string; call_id: string; status?: string; arguments?: unknown };

@@ -3,15 +3,15 @@ import { cp, mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { birdEnvironment, createBirdHome } from '../../scripts/bird.mjs';
+import { evaluationEnvironment, createEvaluationHome } from '../../scripts/evaluation.mjs';
 
 // Deliver the same event as Ctrl+C through a pipe, including on Windows where
 // ChildProcess.kill('SIGINT') terminates Node without running its handlers.
 const shutdown = "process.stdin.resume(); process.stdin.once('end', () => process.emit('SIGINT'));";
 
-export async function hostFixture(t, { bird = false } = {}) {
+export async function hostFixture(t, { dataset } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'semantic-workbench-')));
-  const home = bird ? createBirdHome(join(root, 'bird-dev')) : root;
+  const home = dataset ? createEvaluationHome(join(root, dataset)) : root;
   const instances = [];
   t.after(async () => {
     await Promise.allSettled(instances.map((instance) => instance.stop()));
@@ -20,14 +20,14 @@ export async function hostFixture(t, { bird = false } = {}) {
   return {
     home,
     start: (port, environment) => {
-      const instance = startHost(home, port, environment, bird);
+      const instance = startHost(home, port, environment, Boolean(dataset));
       instances.push(instance);
       return instance;
     },
   };
 }
 
-// Changing only SEMANTIC_DSH_HOME would still target the developer's BIRD
+// Changing only SEMANTIC_DSH_HOME would still target the developer's evaluation
 // environment. Run copies of the actual launchers against the pinned build.
 export async function launcherFixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'semantic-launcher-')));
@@ -39,13 +39,13 @@ export async function launcherFixture(t) {
     await cp(join(import.meta.dirname, '../..', name), join(root, name), { recursive: true });
   }
   await symlink(join(import.meta.dirname, '../../node_modules'), join(root, 'node_modules'), 'junction');
-  const cli = await import(pathToFileURL(join(root, 'scripts/bird.mjs')).href);
+  const cli = await import(pathToFileURL(join(root, 'scripts/evaluation.mjs')).href);
   const home = join(root, '.semantic-evaluations/bird-dev');
-  if (cli.birdHome !== home) throw new Error('Invalid isolated BIRD home');
+  if (cli.defaultEvaluationHome !== home) throw new Error('Invalid isolated default evaluation home');
   t.after(async () => {
     await Promise.allSettled(instances.map(instance => instance.stop()));
-    await cli.stopBird();
-    await cli.stopBird(join(root, '.semantic-evaluations/kaggledbqa'));
+    await cli.stopEvaluation();
+    await cli.stopEvaluation(join(root, '.semantic-evaluations/kaggledbqa'));
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   return { root, formal, home, cli, start(environment) {
@@ -55,17 +55,17 @@ export async function launcherFixture(t) {
   } };
 }
 
-export function startHost(home, port = 0, environment = {}, bird = false, checkout) {
-  const env = bird ? birdEnvironment(home) : { ...process.env, SEMANTIC_DSH_HOME: home };
-  if (!bird) for (const name of Object.keys(env)) {
+export function startHost(home, port = 0, environment = {}, isEvaluation = false, checkout) {
+  const env = isEvaluation ? evaluationEnvironment(home) : { ...process.env, SEMANTIC_DSH_HOME: home };
+  if (!isEvaluation) for (const name of Object.keys(env)) {
     if (/^(DEEPSEEK_|OPENAI_|ANTHROPIC_|GEMINI_|DSH_)|_API_KEY$|^SEMANTIC_(CATALOG_ROOT|EVAL_CONFIG)$/iu.test(name)) delete env[name];
   }
   Object.assign(env, environment);
 
   const child = spawn(process.execPath, [
     '--import', `data:text/javascript,${encodeURIComponent(shutdown)}`,
-    bird ? join(import.meta.dirname, '../../scripts/bird-host.mjs') : 'scripts/dev.mjs', '--port', String(port),
-  ], { env, cwd: bird ? home : checkout, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    isEvaluation ? join(import.meta.dirname, '../../scripts/evaluation-host.mjs') : 'scripts/dev.mjs', '--port', String(port),
+  ], { env, cwd: isEvaluation ? home : checkout, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let output = '';
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');

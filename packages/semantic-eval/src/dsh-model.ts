@@ -1,5 +1,5 @@
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm/types';
-import { isRecord } from './bird.ts';
+import { isRecord } from './inputs.ts';
 import { answerContract, type DshModelDescriptor } from './model-gateway.ts';
 
 export type DshModelRequest = Pick<GenerateOptions, 'messages' | 'tools' | 'sessionId'>;

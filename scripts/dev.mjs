@@ -3,7 +3,7 @@ import { access, link, mkdir, readFile, realpath, symlink, unlink, writeFile } f
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { checkBirdHome, checkFormalPaths, runtime } from '../packages/semantic-plugin/src/evaluation-environment.ts';
+import { checkEvaluationHome, checkFormalPaths, runtime } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const host = '127.0.0.1';
@@ -67,7 +67,7 @@ export async function runWorkbench(evaluation = false) {
 
   const home = evaluation ? process.cwd() : resolve(root, process.env.SEMANTIC_DSH_HOME || '.dsh');
   const catalog = evaluation ? join(home, 'knowledge') : resolve(root, process.env.SEMANTIC_CATALOG_ROOT || join(home, 'knowledge'));
-  if (evaluation) process.env.SEMANTIC_EVAL_DATASET = checkBirdHome(home);
+  if (evaluation) process.env.SEMANTIC_EVAL_DATASET = checkEvaluationHome(home);
   else checkFormalPaths(home, catalog, join(root, '.semantic-evaluations', 'datasets'));
   process.env.DSH_HOME = home;
   process.env.SEMANTIC_CATALOG_ROOT = catalog;
@@ -87,12 +87,12 @@ export async function runWorkbench(evaluation = false) {
       }
     }
     await prepareProfile(home, evaluation);
-    args = ['--profile', profile, '--patch', join(root, 'scripts', evaluation ? 'bird.patch.yml' : 'dev.patch.yml')];
+    args = ['--profile', profile, '--patch', join(root, 'scripts', evaluation ? 'evaluation.patch.yml' : 'dev.patch.yml')];
     if (values['dump-config']) {
       args.push('--dump-config');
     } else {
       args.push('--host', host, '--port', String(port), '--no-open');
-      if (!evaluation) runtime.semanticLauncher = (await import('./bird.mjs')).launcher;
+      if (!evaluation) runtime.semanticLauncher = (await import('./evaluation.mjs')).launcher;
     }
   }
 

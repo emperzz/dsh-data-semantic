@@ -1,6 +1,6 @@
 import type { readBatch } from './batch.ts';
 import { scorer } from './run.ts';
-import { isRecord } from './bird.ts';
+import { isRecord } from './inputs.ts';
 
 type Item = ReturnType<typeof readBatch>['items'][number];
 type Databases = ReturnType<typeof readBatch>['plan']['snapshot'];

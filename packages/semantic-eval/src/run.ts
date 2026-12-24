@@ -4,7 +4,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import {
   publishText, SQLiteSources, largeComparisonLimits, sqliteComparisonLimits, sqliteDiscoveryPath, sqliteLimits, type SQLiteComparisonStage, type SQLiteSource, type ValidatedPrediction,
 } from 'dsh-semantic-core';
-import { isRecord, parseJson, parsePredictions, readText, scoringQuestions, submission, type ScoringQuestion } from './bird.ts';
+import { isRecord, parseJson, parsePredictions, readText, scoringQuestions, submission, type ScoringQuestion } from './inputs.ts';
 
 export const scorer = {
   version: 'bird-column-projection-ex-v1' as const,
@@ -31,7 +31,7 @@ type Outcome = { status: 'correct'; ex: 1 } |
   { status: 'prediction_sql_error' | 'reference_sql_error' | 'timeout' | 'resource_limit' | 'infrastructure_error';
     ex: 0 | null; stage: SQLiteComparisonStage; message: string };
 
-export function birdId(path: string): string | null {
+function databaseIdFromPath(path: string): string | null {
   const [directory, filename, ...rest] = path.split('/');
   return !rest.length && directory && filename === `${directory}.sqlite` ? directory : null;
 }
@@ -49,7 +49,7 @@ export async function discoverDatabases(root: string): Promise<Discovery> {
   return await withSQLite(async (sources) => {
     const { path: db_root } = sources.configure({ kind: 'directory', path: resolve(root) });
     const { databases, warning } = await sources.list();
-    return { db_root, databases: databases.map(({ id, path }) => ({ database_id: id, path, db_id: birdId(path) })),
+    return { db_root, databases: databases.map(({ id, path }) => ({ database_id: id, path, db_id: databaseIdFromPath(path) })),
       ...(warning && { discovery_warning: warning }) };
   });
 }
@@ -79,7 +79,7 @@ function infrastructureError(message: string): Outcome {
 
 async function executeRun(input: RunInput, predictions: Record<string, unknown>, validated?: ValidatedPrediction) {
   const discovered = new Map(input.databases.map((database) => [database.database_id, database]));
-  const byBirdId = new Map(input.databases.filter(({ db_id }) => db_id !== null).map((database) => [database.db_id, database]));
+  const byDatabaseId = new Map(input.databases.filter(({ db_id }) => db_id !== null).map((database) => [database.db_id, database]));
   return await withSQLite(async (sources) => {
     let sourceError: string | undefined;
     try {
@@ -96,7 +96,7 @@ async function executeRun(input: RunInput, predictions: Record<string, unknown>,
       const answer = submission(raw);
       const selectedId = answer && 'database_id' in answer ? answer.database_id : null;
       const selected = selectedId === null ? undefined : discovered.get(selectedId);
-      const target = byBirdId.get(db_id);
+      const target = byDatabaseId.get(db_id);
       let outcome: Outcome;
       let birdEx: 0 | 1 | undefined;
       if (missing) outcome = { status: 'missing_submission', ex: 0 };
@@ -179,8 +179,8 @@ export async function regradeRun(from: string, directory: string) {
       throw new Error('评分运行清单的数据库映射无效。');
     }
     const { database_id, path } = database;
-    const db_id = birdId(path);
-    if (database.db_id !== db_id) throw new Error('评分运行清单的 BIRD 数据库 ID 与路径不匹配。');
+    const db_id = databaseIdFromPath(path);
+    if (database.db_id !== db_id) throw new Error('评分运行清单的数据库 ID 与路径不匹配。');
     ids.add(database_id);
     paths.add(path);
     return { database_id, path, db_id };

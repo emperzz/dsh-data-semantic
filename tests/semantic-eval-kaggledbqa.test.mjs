@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { SQLiteSources } from 'dsh-semantic-core';
-import { createBirdHome } from '../scripts/bird.mjs';
+import { createEvaluationHome } from '../scripts/evaluation.mjs';
 import { readDataset, kaggleDatabases } from '../packages/semantic-eval/src/dataset.ts';
 import { inspectRoundSource, verifyBatchSource } from '../packages/semantic-eval/src/batch.ts';
 import { kaggleDocumentation } from '../packages/semantic-eval/src/descriptions.ts';
 import { managedDataset } from '../packages/semantic-plugin/src/evaluation-datasets.ts';
-import { birdSourceScope } from '../packages/semantic-plugin/src/evaluation-access.ts';
+import { evaluationSourceScope } from '../packages/semantic-plugin/src/evaluation-access.ts';
 import { documentsAuthorized } from '../packages/semantic-plugin/src/maintenance-documents.ts';
 import { sqliteRequest, sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
 import { installKaggle } from './support/kaggle-fixture.mjs';
@@ -17,7 +17,7 @@ import { installKaggle } from './support/kaggle-fixture.mjs';
 async function kaggleFixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'semantic-kaggle-')));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
-  const home = createBirdHome(join(root, 'kaggledbqa'));
+  const home = createEvaluationHome(join(root, 'kaggledbqa'));
   return { home, ...await installKaggle(home) };
 }
 
@@ -74,7 +74,7 @@ test('KaggleDBQA filters descriptions by physical table and never lends a state 
 
 test('KaggleDBQA maintenance obtains only the granted schema and filtered documentation and loses access on replacement', async t => {
   const { home, dbRoot } = await kaggleFixture(t);
-  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, birdSourceScope(home));
+  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, evaluationSourceScope(home));
   const tools = sqliteTools(sqlite, { workbench: true });
   const schema = tools.find(tool => tool.name === 'get_sqlite_schema');
   const read = id => schema.execute({ database_id: id, table: 'sample' },

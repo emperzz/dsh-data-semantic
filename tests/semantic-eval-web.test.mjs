@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
-import { birdFixture, createTestExecution, fixtureAnswer, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, createTestExecution, fixtureAnswer, reportFixture } from './support/evaluation-fixture.mjs';
 
 const { BatchReportReader, EvaluationReader } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
 const url = 'http://localhost/api/semantic-workbench.evaluation?';
@@ -136,7 +136,7 @@ test('a temporary worker rejection returns a safe 503 and does not hide a later 
     const failed = await get(query);
     assert.equal(failed.status, 503);
     assert.equal(failed.headers.get('cache-control'), 'no-store');
-    assert.doesNotMatch(await failed.text(), /SENTINEL|bird-web-/);
+    assert.doesNotMatch(await failed.text(), /SENTINEL|eval-web-/);
     reports.read = read;
     assert.equal((await get(query)).status, 200);
   }
@@ -234,7 +234,7 @@ test('refresh observes new records while one earlier read is held, with sharing 
   };
   const reader = new EvaluationReader(config, jobs, reports);
   const round = (id) => reader.fetch(new Request(url + 'view=round-overview&resultId=' + batchId,
-    { headers: { 'X-BIRD-Observation': id } })).then(reply => reply.json());
+    { headers: { 'X-Evaluation-Observation': id } })).then(reply => reply.json());
   const before = crypto.randomUUID(), after = crypto.randomUUID();
   const first = round(before), duplicate = round(before);
   try {

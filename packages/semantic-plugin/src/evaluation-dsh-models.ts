@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type SettingsRuntime from '@deepseek-ai/dsh-settings';
-import { isRecord } from '../../semantic-eval/src/bird.ts';
+import { isRecord } from '../../semantic-eval/src/inputs.ts';
 import type { LlmRuntime, PreparedLlmCall } from '@deepseek-ai/dsh-llm';
 import type { StreamChunk } from '@deepseek-ai/dsh-llm/types';
 import { answerInContainer, retireAnswerContainer, type AnswerContainerIdentity, type AnswerSession } from '../../semantic-eval/src/container.ts';

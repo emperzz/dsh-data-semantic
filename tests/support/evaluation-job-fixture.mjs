@@ -8,7 +8,7 @@ import { readPlan } from '../../packages/semantic-eval/src/batch.ts';
 import { isMainThread } from 'node:worker_threads';
 import { EvaluationJobs } from '../../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { EvaluationReader, readBatchReport } from '../../packages/semantic-plugin/src/evaluation-host.ts';
-import { birdFixture, installFixture, publishFixture } from './bird-evaluation-fixture.mjs';
+import { birdFixture, installFixture, publishFixture } from './evaluation-fixture.mjs';
 
 export async function fixture(t, synthetic = false, prepareModel = model => model, observeAnswer) {
   let jobs;
@@ -63,7 +63,7 @@ export async function fixture(t, synthetic = false, prepareModel = model => mode
     await jobs?.close();
     jobs = new EvaluationJobs(file, source.directory, {
       dshModels, catalogRoot,
-      ...(synthetic && { worker: new URL('./bird-evaluation-worker.mjs', import.meta.url) }),
+      ...(synthetic && { worker: new URL('./evaluation-worker.mjs', import.meta.url) }),
     });
     await jobs.ready;
     return jobs;
@@ -127,7 +127,7 @@ export async function settled(jobs, jobId) {
 }
 
 // Exercise the real report reader on disk. Worker sharing and failures are
-// covered separately in bird-evaluation-web and the shared round report test.
+// covered separately in semantic-eval-web and the shared round report test.
 export const inlineReports = { read: async input => readBatchReport(input) };
 
 export function executionApi(f, jobs = f.jobs) {

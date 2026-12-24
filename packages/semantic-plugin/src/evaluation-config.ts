@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize, parse, relative } from 'node:path';
-import { isRecord, parseJson } from '../../semantic-eval/src/bird.ts';
+import { isRecord, parseJson } from '../../semantic-eval/src/inputs.ts';
 import { EvaluationError } from './evaluation-control.ts';
 import { managedDataset } from './evaluation-datasets.ts';
 import { dshModel, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';

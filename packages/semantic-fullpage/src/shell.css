@@ -73,7 +73,7 @@
 }
 .sw-top h1 { font-size: var(--sw-text-lg); font-weight: 600; margin: 0 auto 0 0; }
 .sw-environment { font-size: var(--sw-text-xs); white-space: nowrap; }
-.sw-environment[data-bird] { font-weight: 600; color: var(--sw-accent); }
+.sw-environment[data-evaluation] { font-weight: 600; color: var(--sw-accent); }
 .sw-session-error { position: absolute; top: 48px; right: 12px; z-index: 5; padding: 8px; background: var(--sw-bg); }
 @media (max-width: 480px) {
   .sw-top { gap: 4px; }

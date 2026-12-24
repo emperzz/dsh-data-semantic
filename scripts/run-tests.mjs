@@ -17,14 +17,14 @@ const groups = {
     'metric-proposal-review', 'reference-safe-maintenance', 'proposal-duplicates',
   ),
   host: unit('dev', 'host'),
-  bird: globSync('{bird-*,semantic-eval*}.test.mjs', { cwd: 'tests' }),
+  eval: globSync('semantic-eval*.test.mjs', { cwd: 'tests' }),
   browser: globSync('*.browser.mjs', { cwd: 'tests' }),
 };
 assert.deepEqual(Object.values(groups).flat().sort(), globSync('*.{test,browser}.mjs', { cwd: 'tests' }).sort(),
   'Assign each test file to exactly one group in scripts/run-tests.mjs');
 
 const [target, ...options] = process.argv.slice(2);
-const suites = { ...groups, fast: [...quick, 'bird-evaluation-groups.test.mjs'] };
+const suites = { ...groups, fast: [...quick, 'semantic-eval-groups.test.mjs'] };
 const parallel = availableParallelism() >= 8;
 const concurrency = { browser: parallel ? 3 : 2, fast: parallel ? 6 : 4, core: parallel ? 6 : 4 };
 for (const name of target === 'all' ? Object.keys(groups) : [target]) {

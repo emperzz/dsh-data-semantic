@@ -22,15 +22,15 @@ export type DatasetStatus = DatasetProgress & {
   id: DatasetId; label: string; version: string; source: string; license: string;
   bytes: number; space: number; summary: string;
 };
-export const birdControlPath = '/semantic-bird';
-export const birdNonce = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+export const evaluationControlPath = '/semantic-evaluation';
+export const evaluationNonce = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 export type EvaluationEnvironment = {
   id: DatasetId; label: string;
   state: 'stopped' | 'starting' | 'running' | 'stopping' | 'failed';
   revision?: string; message?: string;
 };
 export type EvaluationEntry = { port: number; ticket: string };
-export const observationHeader = 'X-BIRD-Observation';
+export const observationHeader = 'X-Evaluation-Observation';
 export const evaluationSettingsPath = 'api/semantic-workbench.evaluation-settings';
 export type EvaluationSettings = {
   revision: string;

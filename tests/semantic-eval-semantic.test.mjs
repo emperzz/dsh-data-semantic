@@ -7,7 +7,7 @@ import { createBatch, createExecution, planDigest, readBatch, readPlan, regradeB
 import { inspectSemantic, publishSemantic } from '../packages/semantic-eval/src/semantic.ts';
 import { materialBinding } from '../packages/semantic-eval/src/material.ts';
 import { answerContract, answerMessage, strategyPrompt } from '../packages/semantic-eval/src/model-gateway.ts';
-import { birdFixture, fixtureAnswer } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, fixtureAnswer } from './support/evaluation-fixture.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
 const card = { id: '01K00000000000000000000002', title: 'sample', summary: '统计范围', status: 'active',

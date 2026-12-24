@@ -7,11 +7,11 @@ import { EvaluationJobs } from '../../packages/semantic-plugin/src/evaluation-jo
 import { EvaluationReader } from '../../packages/semantic-plugin/src/evaluation-host.ts';
 import { roundStrategies, batchStrategies } from '../../packages/semantic-fullpage/src/evaluation-strategies.ts';
 import { groupAnalysis } from '../../packages/semantic-fullpage/src/evaluation-groups.ts';
-import { fixtureAnswer } from './bird-evaluation-fixture.mjs';
+import { fixtureAnswer } from './evaluation-fixture.mjs';
 
 const [file, batchId, resultId, left] = process.argv.slice(2);
 const calls = [];
-const options = { worker: new URL('./bird-evaluation-worker.mjs', import.meta.url),
+const options = { worker: new URL('./evaluation-worker.mjs', import.meta.url),
   dshModels: { async prepare(model) { return { model }; }, async answer(input) {
     calls.push(input);
     return fixtureAnswer(input, { database: input.question.endsWith('37') ? 'db0/db0.sqlite' : 'db1/db1.sqlite' });

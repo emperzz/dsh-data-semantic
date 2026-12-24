@@ -159,7 +159,7 @@ function WorkbenchFrame({ environment, renderSlot, usePanelInfo, useStore, actio
         {narrow && <Button ref={navTrigger} type="button" size="sm" variant="outline" aria-expanded={drawerOpen}
           aria-controls="sw-sidebar" onClick={toggleSidebar}>导航</Button>}
         <h1>语义工作台</h1>
-        <span className="sw-environment" data-bird={isDatasetId(mode) || undefined}>
+        <span className="sw-environment" data-evaluation={isDatasetId(mode) || undefined}>
           {isDatasetId(mode) ? datasetLabels[mode] + ' 评测' : mode === 'formal' ? '正式环境' : '环境未确认'}
         </span>
         {workbenchVisible && <Button type="button" size="sm" variant="outline" disabled={creating === 'pending'}

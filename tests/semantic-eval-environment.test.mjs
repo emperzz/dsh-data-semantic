@@ -5,10 +5,10 @@ import { link, mkdir, readFile, symlink, unlink, writeFile } from 'node:fs/promi
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { KnowledgeStore, SQLiteSources, sqliteDiscoveryId } from 'dsh-semantic-core';
-import { birdEnvironment, createBirdHome, stopBird } from '../scripts/bird.mjs';
-import { assertFormalPath, checkBirdHome, marker } from '../packages/semantic-plugin/src/evaluation-environment.ts';
-import { birdSourceScope } from '../packages/semantic-plugin/src/evaluation-access.ts';
-import { birdFixture, installFixture } from './support/bird-evaluation-fixture.mjs';
+import { evaluationEnvironment, createEvaluationHome, stopEvaluation } from '../scripts/evaluation.mjs';
+import { assertFormalPath, checkEvaluationHome, marker } from '../packages/semantic-plugin/src/evaluation-environment.ts';
+import { evaluationSourceScope } from '../packages/semantic-plugin/src/evaluation-access.ts';
+import { birdFixture, installFixture } from './support/evaluation-fixture.mjs';
 import { hostFixture, launcherFixture } from './support/dev-host.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
@@ -19,7 +19,7 @@ async function login(url) {
   return (path, init) => fetch(new URL('/api/semantic-workbench.' + path, url), { ...init, headers: { cookie, ...init?.headers } });
 }
 
-test('formal DSH ignores the registered BIRD store including a configured override', { timeout: 120_000 }, async t => {
+test('formal DSH ignores the registered evaluation store including a configured override', { timeout: 120_000 }, async t => {
   const { home, start } = await hostFixture(t);
   const config = join(home, 'semantic-evaluation.json');
   await writeFile(config, '{"version":1}');
@@ -32,8 +32,8 @@ test('formal DSH ignores the registered BIRD store including a configured overri
   assert.equal(existsSync(join(home, 'semantic-eval')), false);
 });
 
-test('a single BIRD host keeps owner settings and knowledge across stop, reopen and interruption', { timeout: 240_000 }, async t => {
-  const { home, start } = await hostFixture(t, { bird: true });
+test('a single evaluation host keeps owner settings and knowledge across stop, reopen and interruption', { timeout: 240_000 }, async t => {
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
   const instance = start();
   const url = await instance.ready;
   const request = await login(url);
@@ -54,7 +54,7 @@ test('a single BIRD host keeps owner settings and knowledge across stop, reopen 
   const enable = await request('auto-review-policy', { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scope: { enabled: true }, version: policy.version }) });
   assert.equal(enable.status, 200);
-  await stopBird(home);
+  await stopEvaluation(home);
   assert.equal((await instance.exited).code, 130);
   const reopened = start(Number(url.port));
   const get = await login(await reopened.ready);
@@ -67,31 +67,31 @@ test('a single BIRD host keeps owner settings and knowledge across stop, reopen 
 });
 
 test('reopening rejects a foreign identity, unmarked directories and linked state', async t => {
-  const { home } = await hostFixture(t, { bird: true });
-  const env = birdEnvironment(home);
+  const { home } = await hostFixture(t, { dataset: 'bird-dev' });
+  const env = evaluationEnvironment(home);
   assert.deepEqual(Object.keys(env).filter(name => /^(SEMANTIC_|OPENAI_|DEEPSEEK_|DSH_(?!HOME))|_API_KEY$/iu.test(name)), []);
-  assert.equal(createBirdHome(home), home);
+  assert.equal(createEvaluationHome(home), home);
   assert.throws(() => assertFormalPath(join(home, 'knowledge')), /评测/u);
   const other = join(dirname(home), 'other');
   await mkdir(other);
-  assert.throws(() => createBirdHome(other));
+  assert.throws(() => createEvaluationHome(other));
   await writeFile(join(other, marker), await readFile(join(home, marker)));
-  assert.throws(() => checkBirdHome(other), /不符/u);
+  assert.throws(() => checkEvaluationHome(other), /不符/u);
   await symlink(other, join(home, 'knowledge'), 'junction');
-  assert.throws(() => createBirdHome(home), /链接/u);
+  assert.throws(() => createEvaluationHome(home), /链接/u);
 });
 
-test('BIRD rejects a shared DSH home-level configuration before loading the host', async t => {
-  const { home } = await hostFixture(t, { bird: true });
+test('evaluation host rejects a shared DSH home-level configuration before loading the host', async t => {
+  const { home } = await hostFixture(t, { dataset: 'bird-dev' });
   const patch = join(dirname(home), 'cordis.patch.yml');
   await writeFile(patch, '[]');
   await link(patch, join(home, 'cordis.patch.yml'));
-  assert.throws(() => createBirdHome(home), /链接/u);
+  assert.throws(() => createEvaluationHome(home), /链接/u);
 });
 
-test('formal startup refuses a profile junction into BIRD before writing the manifest', async t => {
+test('formal startup refuses a profile junction into an evaluation home before writing the manifest', async t => {
   const { root, formal, home, cli } = await launcherFixture(t);
-  cli.createBirdHome();
+  cli.createEvaluationHome();
   await mkdir(formal);
   const profiles = join(home, 'profiles');
   await mkdir(profiles);
@@ -106,10 +106,10 @@ test('formal startup refuses a profile junction into BIRD before writing the man
 });
 
 test('SQLite authorization follows the candidate layout on discovery, direct IDs and source changes', async t => {
-  const { home } = await hostFixture(t, { bird: true });
+  const { home } = await hostFixture(t, { dataset: 'bird-dev' });
   const f = await birdFixture(t);
   const registry = join(home, 'semantic-evaluation.json');
-  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, birdSourceScope(home));
+  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, evaluationSourceScope(home));
   const old = { kind: 'directory', path: f.dbRoot };
   await writeFile(registry, JSON.stringify({ version: 1, datasets: [
     { id: 'dev', label: 'BIRD Dev', datasetFile: f.dataset, dbRoot: f.dbRoot },
@@ -141,10 +141,10 @@ test('SQLite authorization follows the candidate layout on discovery, direct IDs
 });
 
 test('a newly added SQLite backup cannot silently expand the registered eleven maintenance candidates', async t => {
-  const { home } = await hostFixture(t, { bird: true });
+  const { home } = await hostFixture(t, { dataset: 'bird-dev' });
   const f = await birdFixture(t);
   await installFixture(home, f);
-  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, birdSourceScope(home));
+  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, evaluationSourceScope(home));
   const source = sqlite.configure({ kind: 'directory', path: f.dbRoot });
   assert.equal((await sqlite.list()).databases.length, 11);
   const backup = join(f.dbRoot, 'backup', 'backup.sqlite');

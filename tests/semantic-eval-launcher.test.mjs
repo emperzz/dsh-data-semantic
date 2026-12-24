@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
-import { birdFixture, reportFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, reportFixture } from './support/evaluation-fixture.mjs';
 import { launcherFixture } from './support/dev-host.mjs';
 
 const path = '/api/semantic-workbench.evaluation-environments';
@@ -29,7 +29,7 @@ async function owner(instance) {
   } };
 }
 
-test('owner enters one BIRD host concurrently, reconnects after formal shutdown and stops only that generation',
+test('owner enters one evaluation host concurrently, reconnects after formal shutdown and stops only that generation',
   { timeout: 240_000 }, async t => {
     const { start, home, cli } = await launcherFixture(t);
     const formal = start({ DEEPSEEK_API_KEY: 'DO_NOT_COPY_THIS', SEMANTIC_EVAL_CONFIG: 'ignored' });
@@ -64,14 +64,14 @@ test('owner enters one BIRD host concurrently, reconnects after formal shutdown 
     assert.deepEqual(Object.keys(running).sort(), ['id', 'label', 'revision', 'state']);
     assert.deepEqual(JSON.parse(await readFile(join(home, '.running'))), { id: running.revision, port: first.port });
     const origin = 'http://127.0.0.1:' + first.port;
-    const authURL = origin + '/semantic-bird?ticket=' + first.ticket;
+    const authURL = origin + '/semantic-evaluation?ticket=' + first.ticket;
     const auth = await fetch(authURL, { redirect: 'manual' });
     assert.equal(auth.status, 303);
     assert.equal(auth.headers.get('location'), './');
     const cookie = auth.headers.getSetCookie()[0].split(';')[0];
     assert.equal((await fetch(authURL, { redirect: 'manual' })).status, 403);
-    assert.equal((await fetch(origin + '/semantic-bird', { method: 'POST', headers: {
-      'x-bird-instance': running.revision, 'x-bird-action': 'stop', 'x-bird-challenge': crypto.randomUUID(),
+    assert.equal((await fetch(origin + '/semantic-evaluation', { method: 'POST', headers: {
+      'x-evaluation-instance': running.revision, 'x-evaluation-action': 'stop', 'x-evaluation-challenge': crypto.randomUUID(),
     } })).status, 403);
     const bird = suffix => fetch(origin + '/api/semantic-workbench.' + suffix, { headers: { cookie } });
     assert.equal((await bird('evaluation-environments')).status, 404);
@@ -86,7 +86,7 @@ test('owner enters one BIRD host concurrently, reconnects after formal shutdown 
     const stop = { id: 'bird-dev', action: 'stop', revision: running.revision };
     assert.equal((await next.request({ ...stop, revision: crypto.randomUUID() })).status, 409);
     assert.ok((await bird('assets')).ok);
-    await cli.stopBird();
+    await cli.stopEvaluation();
     assert.equal((await next.status()).state, 'stopped');
   });
 
@@ -98,7 +98,7 @@ test('a CLI launch recovers from port conflict, rejects stale controls and prote
     await once(listener, 'listening');
     t.after(() => listener.close());
     const { port } = listener.address();
-    const occupied = cli.startBird(String(port), 'ignore');
+    const occupied = cli.startEvaluation(String(port), 'ignore');
     assert.notEqual((await once(occupied, 'exit'))[0], 0);
     const { status, request } = await owner(start());
     assert.equal((await status()).state, 'stopped');
@@ -114,7 +114,7 @@ test('a CLI launch recovers from port conflict, rejects stale controls and prote
     assert.equal((await status()).state, 'stopped');
     const f = await birdFixture(t, join(home, 'semantic-eval'));
     const { executionId } = await reportFixture(f, join(home, 'semantic-evaluation.json'));
-    const child = cli.startBird('0', 'ignore');
+    const child = cli.startEvaluation('0', 'ignore');
     const exited = once(child, 'exit');
     await t.waitFor(async () => assert.equal((await status()).state, 'running'), { timeout: 75_000, interval: 300 });
     const marker = join(home, '.running');
@@ -137,7 +137,7 @@ test('a CLI launch recovers from port conflict, rejects stale controls and prote
       const refusal = await request(stop);
       assert.equal(refusal.status, 409);
       assert.match((await refusal.json()).message, /暂停/u);
-      await assert.rejects(cli.stopBird(), /暂停/u);
+      await assert.rejects(cli.stopEvaluation(), /暂停/u);
       assert.equal((await status()).state, 'running');
     } finally {
       control.updateJob(job.id, 'paused');

@@ -24,14 +24,14 @@ import { proposalBatchTool } from './proposal-batch-tool.ts';
 import { defaultSkillIds, ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
 import { managedSkillsPath } from './skill-api.ts';
 import { isDatasetId, type DatasetId, environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
-import { checkBirdHome, checkFormalPaths } from './evaluation-environment.ts';
-import { registerBirdControl, registerEnvironmentList } from './evaluation-launcher.ts';
-import { birdSourceScope, builderTools, restrictEvaluationAgents } from './evaluation-access.ts';
+import { checkEvaluationHome, checkFormalPaths } from './evaluation-environment.ts';
+import { registerEvaluationControl, registerEnvironmentList } from './evaluation-launcher.ts';
+import { evaluationSourceScope, builderTools, restrictEvaluationAgents } from './evaluation-access.ts';
 import { restoreDocuments } from './maintenance-documents.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
 import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { EvaluationJobs } from './evaluation-jobs.ts';
-import { BirdEvaluationSettings } from './evaluation-settings.ts';
+import { EvaluationSettingsService } from './evaluation-settings.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { instanceSummary } from './instance-summary.ts';
 import { sqlitePath } from './sqlite-api.ts';
@@ -595,9 +595,9 @@ function registerEvaluation(ctx: Context, home: string, catalogRoot: string, sch
     await startup?.catch(() => {});
     await evaluationJobs?.close();
   });
-  const settings = new BirdEvaluationSettings(registry, home, dshModels, activateEvaluation);
+  const settings = new EvaluationSettingsService(registry, home, dshModels, activateEvaluation);
   let writes = 0;
-  registerBirdControl(ctx, home, () => {
+  registerEvaluationControl(ctx, home, () => {
     if (stopping || startup || writes || evaluationJobs?.busy) return false;
     stopping = true;
     return true;
@@ -621,10 +621,10 @@ export function apply(ctx: Context, config: Config): void {
   if (typeof config?.catalogRoot !== 'string' || !isAbsolute(config.catalogRoot)) {
     throw new Error('semantic-workbench requires an absolute catalogRoot');
   }
-  const bird = isDatasetId(config.environment);
-  const home = bird ? realpathSync.native(resolveDshHome()) : resolveDshHome();
-  if (bird) {
-    if (checkBirdHome(home) !== config.environment || join(home, 'knowledge') !== config.catalogRoot) {
+  const isEvaluation = isDatasetId(config.environment);
+  const home = isEvaluation ? realpathSync.native(resolveDshHome()) : resolveDshHome();
+  if (isEvaluation) {
+    if (checkEvaluationHome(home) !== config.environment || join(home, 'knowledge') !== config.catalogRoot) {
       throw new Error('数据集或知识目录与评测实例不匹配。');
     }
   } else checkFormalPaths(home, config.catalogRoot);
@@ -633,21 +633,21 @@ export function apply(ctx: Context, config: Config): void {
   const sqliteWorker = new URL('./sqlite-worker.js', import.meta.url);
   ctx.connection.fetch.register({
     path: '/' + environmentPath, methods: ['GET'], requestBody: 'buffered',
-    fetch: async () => json({ environment: bird ? config.environment : 'formal' }),
+    fetch: async () => json({ environment: isEvaluation ? config.environment : 'formal' }),
   });
-  if (bird) {
+  if (isEvaluation) {
     restrictEvaluationAgents(ctx, home);
     registerEvaluation(ctx, home, store.catalogRoot, schemaDir, sqliteWorker);
   } else registerEnvironmentList(ctx);
-  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), sqliteWorker, bird ? birdSourceScope(home) : undefined);
-  if (bird) void restoreDocuments(home, sqlite).catch(error => console.warn('维护资料准备失败', error.message));
+  const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), sqliteWorker, isEvaluation ? evaluationSourceScope(home) : undefined);
+  if (isEvaluation) void restoreDocuments(home, sqlite).catch(error => console.warn('维护资料准备失败', error.message));
   ctx.connection.fetch.register({
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
-    fetch: (request) => sqliteRequest(request, sqlite, bird ? home : undefined),
+    fetch: (request) => sqliteRequest(request, sqlite, isEvaluation ? home : undefined),
   });
   ctx.provide('semanticInstance', {
     changeSummary: maintenanceSummaryTool(store, () => ctx.get('sessionQuery')),
-    bird, summary: instanceSummary(store.catalogRoot, store, sqlite), builderTools, batches: new Map(),
+    isEvaluation, summary: instanceSummary(store.catalogRoot, store, sqlite), builderTools, batches: new Map(),
   });
   const sqliteDefinitions = sqliteTools(sqlite, { workbench: true });
   for (const tool of sqliteDefinitions) ctx.tools.register(tool);

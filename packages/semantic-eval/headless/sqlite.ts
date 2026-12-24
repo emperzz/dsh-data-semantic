@@ -5,12 +5,12 @@ import { sqliteTools } from '../../semantic-plugin/src/sqlite-host.ts';
 import { queryReference } from './query-reference.ts';
 import { loadDescriptions, writeDocuments, type DescriptionBinding } from './descriptions.ts';
 
-export const name = 'bird-sqlite';
+export const name = 'eval-sqlite';
 export const inject = ['tools', 'systemPrompt'];
 
 export function apply(ctx: Context, config: { descriptions?: DescriptionBinding; prompt: string }) {
-  const key = process.env.BIRD_QUERY_REF_KEY;
-  if (!key) throw new Error('Missing BIRD query reference key');
+  const key = process.env.EVAL_QUERY_REF_KEY;
+  if (!key) throw new Error('Missing evaluation query reference key');
   const sources = new SQLiteSources('/state/home/sqlite-source.json');
   sources.configure({ kind: 'directory', path: '/databases' });
   const successful = new Map<string, string>();

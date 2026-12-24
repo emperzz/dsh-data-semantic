@@ -63,7 +63,7 @@ export function restrictEvaluationAgents(ctx: Context, home: string) {
 }
 
 // Re-check the published inventory on every authorization, including direct IDs.
-export function birdSourceScope(home: string) {
+export function evaluationSourceScope(home: string) {
   return (source: SQLiteSource) => {
     const denied = new SQLiteSourceError(422, '请先在正式工作台下载数据集，再选择受管候选库。');
     try {

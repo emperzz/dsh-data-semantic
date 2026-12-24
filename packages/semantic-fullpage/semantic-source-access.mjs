@@ -200,7 +200,7 @@ export function apply(ctx, { workspaceOnly = false } = {}) {
     }
     // DSH labels a delegated prompt as user input. It must not nominate
     // external files for approval or convey the parent's attachment grants.
-    if (workspaceOnly || ctx.root.get('semanticInstance')?.bird) return decision;
+    if (workspaceOnly || ctx.root.get('semanticInstance')?.isEvaluation) return decision;
     for (const message of messages) {
       if (message.source.kind !== 'user') continue;
       for (const block of message.content) {

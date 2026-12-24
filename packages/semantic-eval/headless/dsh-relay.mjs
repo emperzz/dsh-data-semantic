@@ -2,7 +2,7 @@ import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 
-export const name = 'bird-dsh-relay';
+export const name = 'eval-dsh-relay';
 export const inject = ['llm'];
 
 export function apply(ctx, { port, provider, model, contextWindow, retryPolicy }) {
@@ -20,7 +20,7 @@ export function apply(ctx, { port, provider, model, contextWindow, retryPolicy }
         method: 'POST', body: JSON.stringify({ provider, model, messages, tools, sessionId }),
         headers: { 'content-type': 'application/json' }, signal, redirect: 'error',
       });
-      if (!response.ok || !response.body) throw new Error('BIRD DSH relay failed');
+      if (!response.ok || !response.body) throw new Error('Evaluation DSH relay failed');
       const input = Readable.fromWeb(response.body);
       try {
         for await (const line of createInterface({ input, crlfDelay: Infinity })) yield JSON.parse(line);

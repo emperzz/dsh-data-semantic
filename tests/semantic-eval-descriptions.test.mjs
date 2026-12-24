@@ -7,10 +7,10 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { createBatch, createExecution, planDigest, readPlan, runBatch, regradeBatch } from '../packages/semantic-eval/src/batch.ts';
 import { inspectDescriptions, publishDescriptions, descriptionBinding } from '../packages/semantic-eval/src/descriptions.ts';
-import { birdFixture, fixtureAnswer, installFixture } from './support/bird-evaluation-fixture.mjs';
+import { birdFixture, fixtureAnswer, installFixture } from './support/evaluation-fixture.mjs';
 import { loadDescriptions } from '../packages/semantic-eval/headless/descriptions.ts';
 import { documentFilter } from '../packages/semantic-eval/src/document-filter.ts';
-import { createBirdHome } from '../scripts/bird.mjs';
+import { createEvaluationHome } from '../scripts/evaluation.mjs';
 import { SQLiteSources } from 'dsh-semantic-core';
 import { sqliteRequest } from '../packages/semantic-plugin/src/sqlite-host.ts';
 import { restoreDocuments } from '../packages/semantic-plugin/src/maintenance-documents.ts';
@@ -29,7 +29,7 @@ test('release documents exclude question text, hints and gold SQL while retainin
 test('configuring BIRD publishes a complete authorized document directory and preserves owner files', async t => {
   const f = await birdFixture(t);
   await csv(f.dbRoot, 'db0', 'sample', header + '\nvalue,,Business definition,,commonsense evidence: private evidence');
-  const home = createBirdHome(join(f.directory, 'bird-dev'));
+  const home = createEvaluationHome(join(f.directory, 'bird-dev'));
   await installFixture(home, f);
   const sources = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
   const configure = candidate => sqliteRequest(new Request('http://localhost/', {

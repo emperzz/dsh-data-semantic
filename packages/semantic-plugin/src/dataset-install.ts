@@ -7,7 +7,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 import { openPromise } from 'yauzl';
-import { loadDataset, parseJson, readText } from '../../semantic-eval/src/bird.ts';
+import { parseJson, readText } from '../../semantic-eval/src/inputs.ts';
 import { kaggleDatabases, kaggleExamples, kaggleTest, readDataset } from '../../semantic-eval/src/dataset.ts';
 import { candidateDatabases } from '../../semantic-eval/src/snapshot.ts';
 import type { DatasetId } from './evaluation-api.ts';
@@ -91,7 +91,7 @@ async function bird(archive: string, out: string) {
   });
   requireValid(files === 11 + 75);
   await unlink(nested);
-  const { questions } = loadDataset(join(out, 'dev.json'));
+  const { questions } = readDataset(join(out, 'dev.json'));
   requireValid(questions.length === 1534);
   const root = join(out, 'databases');
   const { databases } = await candidateDatabases(root, [...new Set(questions.map(q => q.db_id))]);

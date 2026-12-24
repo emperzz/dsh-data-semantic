@@ -14,8 +14,8 @@ import { EvaluationReader } from '../packages/semantic-plugin/src/evaluation-hos
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
 import { EvaluationRounds, roundScope } from '../packages/semantic-plugin/src/evaluation-rounds.ts';
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
-import { birdFixture, fixtureAnswer, publishFixture } from './support/bird-evaluation-fixture.mjs';
-import { fixture, frozen, nativeTicket, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi } from './support/bird-job-fixture.mjs';
+import { birdFixture, fixtureAnswer, publishFixture } from './support/evaluation-fixture.mjs';
+import { fixture, frozen, nativeTicket, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi } from './support/evaluation-job-fixture.mjs';
 
 test('a snapshot preflight timeout blocks the batch with a specific message and allows resume', async t => {
   const f = await fixture(t, true);
@@ -426,7 +426,7 @@ test('preflight rejects invalid questions, changed datasets, library files and m
   const initial = await preview();
   assert.equal(initial.planned, 2);
   assert.equal(initial.candidateDatabases, 11);
-  assert.doesNotMatch(JSON.stringify(initial), /model\.invalid|dev\.json|UNSET_BIRD_FIXTURE_KEY/u);
+  assert.doesNotMatch(JSON.stringify(initial), /model\.invalid|dev\.json|UNSET_EVAL_FIXTURE_KEY/u);
   const expectStale = (id) => assert.throws(() => jobs.create(id, randomUUID()), { code: 'preview_stale' });
   await writeFile(dataset, (await readFile(dataset, 'utf8')) + '\n');
   expectStale(initial.previewId);
@@ -762,7 +762,7 @@ test('resume scores a saved prediction with no usable model credential or contai
 });
 
 test('recovery cleans only the container matching the persisted daemon and ownership label', {
-  skip: process.env.BIRD_TEST_CONTAINER !== '1',
+  skip: process.env.EVAL_TEST_CONTAINER !== '1',
 }, async (t) => {
   const image = await localAnswerImage();
   const identity = await identifyAnswerContainer(image.id);

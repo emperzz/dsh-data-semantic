@@ -97,7 +97,7 @@ export function completeSampledExecutions(runRoot) {
 }
 
 export async function birdFixture(t, runRoot) {
-  const base = await mkdtemp(join(await realpath(tmpdir()), 'bird-web-'));
+  const base = await mkdtemp(join(await realpath(tmpdir()), 'eval-web-'));
   t.after(() => rm(base, { recursive: true, force: true }));
   const directory = runRoot ?? base;
   const dbRoot = join(base, 'source');
