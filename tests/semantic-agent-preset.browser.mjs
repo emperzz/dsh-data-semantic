@@ -171,6 +171,9 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(context, /当前语义实例。SQLite 未配置.*字段=1/u);
   const identity = JSON.stringify(first.system);
   assert.match(identity, /list_knowledge.*database.*expand=bindings.*expand=dependencies.*不绕查知识文件/u);
+  assert.match(identity, /not_found.*缺失.*error.*读取失败.*无新线索.*替代定义/u);
+  assert.match(identity, /少量多库更新.*直接办.*串行调用 maintain_semantic_batch/u);
+  assert.match(identity, /只读对象不算回查变更/u);
   assert.match(identity, /普通更新默认直接提交补丁.*创建和联合建档先预检.*更新按需预检.*candidate_ref/u);
   for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答和只读任务不写入',
     'create_goal', '简单单项维护不主动建目标', '自动续轮不继承', '全库', '按需加载',
@@ -361,7 +364,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
     if (blocks.some(block => block.text === '无回执')) return call('empty', 'maintain_semantic_batch', { scope: '仅盘点剩余范围' });
     if (last?.tool_use_id === 'semantic-empty') {
       reports.push(value());
-      return call('totals', 'summarize_semantic_changes', {});
+      return call('totals', 'summarize_semantic_changes', { view: 'all' });
     }
     if (last?.tool_use_id === 'semantic-totals') {
       summary = value();
@@ -402,6 +405,9 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.match(JSON.stringify(result('local')), /BATCH_DOCUMENT_TEXT/u);
   assert.match(JSON.stringify(result('skills')), /verification/u);
   assert.match(JSON.stringify(children[0].system), /普通更新默认直接提交补丁.*创建和联合建档先预检.*candidate_ref/u);
+  const handoff = children[0].messages.flatMap(m => m.content).find(b => b.text?.includes('维护订单行号')).text;
+  assert.equal(handoff.match(/<skill_content name="semantic-build">/gu)?.length, 1);
+  assert.match(handoff, /维护订单行号[\s\S]*<skill_content[\s\S]*details_omitted[\s\S]*view=all/u);
   assert.match(JSON.stringify(result('schema')), /line_no/u);
   assert.match(JSON.stringify(result('existing')), /前导零/u);
   assert.match(JSON.stringify(result('pending')), /待审/u);

@@ -6,9 +6,9 @@ description: 核对 SQLite 声明、粒度、空值、分布和关联，按需�
 
 先看已有证据。库表、快照和查询范围相同且结果仍有效就复用，不逐轮、逐列重查。来源、版本或条件变化只重核受影响的部分。物理声明看结构，数据规律查快照，只有业务方能回答的问题停止扩查。
 
-用 list_sqlite_databases 核对配置、warning 和相对路径。多库同名且不能定位时先澄清。单表调用 get_sqlite_schema 如 `{"database_id":"发现返回的 id","table":"daily_readings"}`，表或视图原名区分大小写。发现表名或盘点整库时省略 table，一次取全库结构并复用。结果不全只补查所需缺项。
+需要定位库时用 list_sqlite_databases 核对配置、warning 和相对路径。建设子会话仅用交接的发现 ID，缺失交回主会话。多库同名且不能定位时先澄清。单表调用 get_sqlite_schema 如 `{"database_id":"发现返回的 id","table":"daily_readings"}`，表或视图原名区分大小写。发现表名或盘点整库时省略 table，一次取全库结构并复用。结果不全只补查所需缺项。
 
-核对列名与声明类型，按 primaryKeyPosition 排完整主键，按 foreignKeys 逐组对齐列。普通表的空列表表示本表未声明外键，业务关联仍未知。视图解析失败时说明局限。用 search_knowledge 找同名资产，get_knowledge 读来源与绑定。
+核对列名与声明类型，按 primaryKeyPosition 排完整主键，按 foreignKeys 逐组对齐列。普通表的空列表表示本表未声明外键，业务关联仍未知。视图解析失败时说明局限。用 get_knowledge 核对来源与绑定，复用已读完整定义。未知 ID 时用 search_knowledge 定位。
 
 ## 哪种结果会推翻结论？
 

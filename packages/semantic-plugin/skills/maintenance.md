@@ -9,7 +9,7 @@ description: 维护、补齐、登记单表时加载。核实表、粒度和逐�
 ### 先核对目标和现状
 
 - 已知资产 ID 直接读，否则用 search_knowledge 按表名或全名定位。多库同名且无唯一引用或指定库，列出候选库和关键差别，先问目标库，不按列猜选，不预检或提交。
-- 用 get_knowledge 传资产 id 和 expand=bindings 读来源、表或视图以及各列绑定的完整定义，按 via 对照列。需核对指标输入时用 expand=dependencies。truncated 为真时同条件传 next_cursor 给 cursor，失效从首页重查。核对 unresolved，too_large 改用 id 单读，缺失或失败不算已覆盖。
+- 用 get_knowledge 传资产 id 和 expand=bindings，按 via 对照列，复用完整定义。核对指标输入用 expand=dependencies。truncated 时同条件传 next_cursor 给 cursor，失效从首页重查。核对 unresolved，仅 too_large 改用 id 单读。精确 ID 的 not_found 表示缺失，error 保留未知。无新线索停止重读或重搜，有依据可在授权内核对替代定义。
 - 用 list_pending_changes 传 status=open 查资产与依赖，包括未知 ID 的同类新定义和联合包。按相关 ID 用 get_knowledge_change 核对成员和意图。等价待审报原记录，遇到 applying、分页或失败按 semantic-proposal-tools 核实。不能把待审或待结算当已发布依赖。
 
 ### 只补查影响决定的证据

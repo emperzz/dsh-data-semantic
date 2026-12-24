@@ -15,13 +15,14 @@ const object = { type: 'object', additionalProperties: true } as const;
 const definition = { ...object, description: 'For create, omit id to allocate one. Use a string array for aliases.' } as const;
 const settlement = ' Check applying_changes by ID with get_knowledge_change. Do not resubmit.';
 const continuation = ' While truncated, pass next_cursor as cursor with the same inputs. Restart without cursor if stale. unresolved counts problems across all pages.';
+const unresolvedHint = 'not_found 已确认该 ID 当前缺失，error 按诊断保留未知。无新线索就停止核对该 ID，不再查目录、搜索或历史。维护仍查开放变更。仅 too_large 改用 id 单读。';
 
 function pageSummary({ total, items, unresolved, truncated }: {
   total: number; items: unknown[]; unresolved: number; truncated: boolean;
 }) {
   return `本页 ${items.length} 项，范围内共 ${total} 项。` +
     (truncated ? '还有后页，请用 next_cursor 继续查询。' : '') +
-    (unresolved ? `全范围有 ${unresolved} 项未解决。保留可读项。not_found 表示缺失，error 或 diagnostics 按诊断报告，勿反复检索或绕查文件。too_large 用 id 单读，待结算按变更核实。` : '');
+    (unresolved ? `全范围有 ${unresolved} 项未解决。保留可读项，待结算按变更核实。${unresolvedHint}` : '');
 }
 
 function diagnostic(item: CatalogDiagnostic) {
@@ -130,7 +131,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ kind, ...page }, exec) => knowledgeReceipt(store.listKnowledge(kind, { ...page, sessionId: exec.agent!.session.id })),
       pageSummary, { search: true }),
     readTool('search_knowledge', '检索已登记知识',
-      'Search one term. Batch field names and aliases with resolve_knowledge_fields. Exact is a search hit only. Before maintenance check list_pending_changes with status=open even if empty.' + settlement,
+      'Search one term. Use get_knowledge for known IDs. Batch field names and aliases with resolve_knowledge_fields. Exact is a hit only. Check status=open before maintenance.' + settlement,
       { kind: requiredKind, query, limit },
       ({ kind, query, limit }) => store.searchKnowledge(kind, query, limit),
       ({ matches, truncated }) => matches.length ? [
@@ -142,10 +143,10 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         }),
       ].join('\n') : '未找到匹配的已发布知识。', { search: true }),
     readTool('get_knowledge', '读取已登记定义',
-      'Read by kind and id or 1–20 distinct ids. To follow references use expand directly. Its pages include roots and deduplicated dependencies with via locations. Reuse complete ok documents while current. Check not_found, error and too_large (read id without expand).' + continuation + settlement,
+      'Read by kind and id or 1–20 distinct ids. expand includes roots and dependencies with via. Reuse current ok documents. not_found/KNOWLEDGE_NOT_FOUND means missing, error means unknown. No repeat lookup without new evidence. Only too_large needs id without expand.' + continuation + settlement,
       { kind: requiredKind, id, ids: { type: 'array', items: { type: 'string' } },
         expand: { type: 'string', enum: ['bindings', 'dependencies'],
-          description: 'bindings: asset columns to fields and metrics. dependencies: from assets or metrics, also follow all metric parents, formulas, filters and calculation inputs.' },
+          description: 'bindings only for kind=asset (columns to fields and metrics). dependencies for asset or metric (also parents, formulas, filters and inputs). Omit for field and domain.' },
         limit: { type: 'integer', description: 'Only with expand. Page size 1–50, default 50.' }, cursor },
       ({ kind, id, ids, expand, limit, cursor }, exec) => {
         if ((id === undefined) === (ids === undefined)) throw new RangeError('Use exactly one of id or ids');
@@ -157,11 +158,14 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         const batch = expand === undefined ? store.getPublishedKnowledgeBatch(kind, targets)
           : store.expandKnowledge(kind, targets, expand, { limit, cursor, sessionId: exec.agent!.session.id });
         return knowledgeReceipt(batch);
-      }, result => 'scope' in result ? pageSummary(result)
-        : 'items' in result ? `已读取 ${result.items.filter(item => item.status === 'ok').length}/${result.items.length} 份定义。`
-        : `已读取 ${result.id}。`),
+      }, result => {
+        if ('scope' in result) return pageSummary(result);
+        if (!('items' in result)) return `已读取 ${result.id}。`;
+        const count = result.items.filter(item => item.status === 'ok').length;
+        return `已读取 ${count}/${result.items.length} 份定义。` + (count < result.items.length ? unresolvedHint : '');
+      }),
     readTool('resolve_knowledge_fields', '批量解析字段',
-      'Batch 1–20 field queries in order. Exact means a search hit only. Compare get_knowledge(ids), binding notes and source evidence before reuse.' + settlement,
+      'Batch 1–20 field queries in order. Exact is a hit only. Compare full definitions, bindings and evidence before reuse.' + settlement,
       { queries: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         key: { type: 'string', required: true, description: 'Unique correlation key.' }, query,
         limit: { type: 'integer', description: 'Candidates per query from 1 to 10. Defaults to 5.' },
@@ -169,7 +173,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ queries }) => store.resolveKnowledgeFields(queries),
       ({ items }) => items.map(({ key, status }) => `${key} · ${fieldStatus[status]}`).join('\n'), { search: true }),
     readTool('list_knowledge_history', '查询知识对象变更历史',
-      'Trace one object across sessions, newest first. Pass next_cursor as cursor while truncated. Use get_knowledge_change by change ID for full evidence. Evidence belongs to the whole change, including joint imports. Do not submit query_ref from another session.',
+      'Trace provenance or recover changes, newest first. Skip for reconfirming not_found. Pass next_cursor while truncated. get_knowledge_change gives evidence for the whole change, including joint imports. Never submit query_ref across sessions.',
       { kind: requiredKind, document_id: { ...id, required: true }, limit, cursor },
       ({ kind, document_id, limit, cursor }) => store.listKnowledgeHistory(kind, document_id, limit, cursor),
       ({ changes, total, truncated }) => `变更历史，本页 ${changes.length} 条，共 ${total} 条。` +
@@ -186,8 +190,10 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         (truncated ? '还有后页，请用 next_cursor 继续查询或缩小范围。' : '') +
         (changes.some(item => item.status === 'applying') ? '存在待结算变更，请用 get_knowledge_change 核对原记录。' : ''), { search: true }),
     readTool('get_knowledge_change', '读取变更详情',
-      'Use id for full detail. Or ids (1–50 distinct) with view=verify for ordered checks of decisions and current documents. Only applied + verified=true confirms a match. For too_large, detail_required, edits or unexpected differences read id and get_knowledge. Only the owner can resume applying.',
-      { id, ids: { type: 'array', items: { type: 'string' } }, view: { type: 'string', enum: ['verify'] } },
+      'Use 26-character change IDs. Exclude batch and object IDs. Pass id alone for detail or ids with view=verify for decisions and current documents. Reuse current applied + verified=true. Only the owner can resume applying.',
+      { id: { type: 'string', description: 'One change ID.' },
+        ids: { type: 'array', items: { type: 'string' }, description: '1–50 distinct change IDs. Requires view=verify.' },
+        view: { type: 'string', enum: ['verify'] } },
       ({ id, ids, view }) => {
         if (id === undefined && ids && view === 'verify') return { items: boundedChecks(store.verifyKnowledgeChanges(ids)) };
         if (id === undefined || ids !== undefined || view !== undefined) throw new RangeError('Use id alone or ids with view=verify');

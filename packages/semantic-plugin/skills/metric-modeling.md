@@ -8,7 +8,7 @@ description: 解释或维护指标，核实去重键、筛选、公式和依赖�
 
 盘点指标用 list_knowledge 传 kind=metric。核对已有口径用 get_knowledge 传指标 id 或 ids 和 expand=dependencies，按 via 中的来源和路径检查父指标、公式、原子输入、窗口和筛选，无需逐层抄 ID。truncated 为真时同条件传 next_cursor 给 cursor，失效从首页重查。核对 unresolved，too_large 改用 id 单读，缺失、错误或待结算时不能确认完整口径。
 
-1. 维护先查 list_pending_changes（status=open，含联合包与依赖），用 get_knowledge_change 核实相关 ID，等价待审报原记录。用 search_knowledge 分别检索业务名、别名、来源资产、逻辑字段和相关规则，get_knowledge 读定义与绑定，沿来源和公式逐层读到原子。
+1. 维护先查 list_pending_changes（status=open，含联合包与依赖），用 get_knowledge_change 核实相关 ID，等价待审报原记录。复用已展开的定义，核对来源、绑定和公式直到原子。需要定位才用 search_knowledge 查业务名、别名、来源资产、字段或规则。缺失或错误无新线索不重查。
 2. 原始读数、金额是 Field。只有已证实的计算结果列才绑定 metric_id。逐个输入核对来源表、粒度、统计对象、去重键、单位、时间字段、窗口和筛选与聚合的顺序。合并前核对范围是否重叠，明确缺值对计算的影响，不默认补零或把相加当去重。有库时按需合查键重复、各输入非空数和实际筛选值。列名、少量样本或文本键不同都不能证明业务规则。
 3. 例如同一设备一天多条读数，count_rows 统计行，count_distinct 按已确认的设备逻辑键去重。按文本去重只说明键数。复用字段或指标不证明结果表的加工来源，无直接依据省略 upstream。按业务实体筛选还需确认多行状态不一致时的归属。若依据不足或现有契约无法表达关键规则，说明缺口，先处理独立项。
 

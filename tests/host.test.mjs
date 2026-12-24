@@ -450,8 +450,10 @@ test('DSH reads known IDs once per directory and distinguishes missing, invalid 
   seedDocument(catalogRoot, 'asset', discoveryAsset);
   await writeFile(join(catalogRoot, 'fields', broken + '.YAML'), 'id: [\n');
   const scans = countChangeScans(t, catalogRoot);
-  const result = await read({ kind: 'field', ids: [missing, field, broken] });
+  const args = { kind: 'field', ids: [missing, field, broken] };
+  const result = await read(args);
   assert.deepEqual(result.items.map(({ id, status }) => [id, status]), [[missing, 'not_found'], [field, 'ok'], [broken, 'error']]);
+  assert.match(tools.get('get_knowledge').output.render(args, result)[0].text, /not_found.*缺失.*error.*无新线索.*历史/u);
   assert.deepEqual(result.items[1].document, discoveryField);
   assert.equal(result.items[2].diagnostics[0].code, 'CATALOG_YAML');
   assert.equal(result.items[2].diagnostics[0].source, broken + '.YAML');
@@ -1585,7 +1587,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   const ctx = {
     semanticInstance, agentPresets: { composedPreset: () => 'semantic' },
     tools: { register: definition => { tool = definition; }, executable: (...args) => tools.executable(...args) },
-    skills: { get: async () => enabled && { provider: 'semantic-workbench-managed-skills',
+    skills: { get: async name => enabled && { name, provider: 'semantic-workbench-managed-skills',
       invocation: { modelInvocable: true }, content: '当前实例的构建要求' } },
     subagents: {
       resolveMaxDepth: () => 2,

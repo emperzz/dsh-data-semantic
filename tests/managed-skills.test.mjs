@@ -79,9 +79,9 @@ test('build review rejects general delegation, unavailable skills, partial outpu
   });
   await assert.rejects(run({ scope: '订单库', agentPreset: 'standard' }), /只能附加/u);
   await assert.rejects(run(), /未启用或不可用/u);
-  skill = { provider: 'semantic-workbench-managed-skills', content: '自定义复核要求', invocation: { modelInvocable: true } };
+  skill = { name: 'semantic-review', provider: 'semantic-workbench-managed-skills', content: '自定义复核要求', invocation: { modelInvocable: true } };
   start = ({ prompt }) => {
-    assert.match(prompt[0].text, /自定义复核要求/u);
+    assert.match(prompt[0].text, /订单库[\s\S]*<skill_content name="semantic-review">[\s\S]*自定义复核要求[\s\S]*<\/skill_content>/u);
     return { result: Promise.resolve({ stopReason: 'max-tokens', output: [{ type: 'text', text: '部分发现' }] }) };
   };
   await assert.rejects(run(), /未完成.*max-tokens/u);
@@ -233,6 +233,21 @@ test('batch reports distinguish accepted writes, unresolved lookups, loss of ver
   const document = { type: 'field', id: '01K00000000000000000000002' };
   const check = { id, verified: true, read: 'ok', status: 'applied', document };
   const lookup = 'get_knowledge_change';
+  const firstFailure = run(emit => {
+    emit(lookup, null, { id });
+    return done;
+  });
+  assert.deepEqual(firstFailure.changes, []);
+  assert.deepEqual(firstFailure.checks, [{ id, read: 'error', verified: false }]);
+  assert.equal(firstFailure.failed_calls, 1);
+  const incomplete = run(emit => {
+    emit(lookup, { items: [check] }, { ids: [id], view: 'verify' });
+    emit(lookup, { items: [{ ...check, id: document.id }] }, { ids: [id, document.id], view: 'verify' });
+    return done;
+  });
+  assert.equal(incomplete.unknown, 1);
+  assert.equal(incomplete.needs_recheck, true);
+  assert.deepEqual(incomplete.checks.map(item => [item.id, item.verified]), [[id, false], [document.id, true]]);
   const dependency = run(emit => {
     emit(lookup, { items: [{ ...check, status: 'pending', verified: false }] });
     return done;
@@ -272,9 +287,28 @@ test('batch reports distinguish accepted writes, unresolved lookups, loss of ver
   assert.ok(!interrupted.notes && !JSON.stringify(interrupted).includes('RAW_TEXT'));
   const missing = run(() => ({ stopReason: 'completed' }));
   assert.equal(missing.needs_recheck, true);
-  const claims = run(() => ({ ...done, structured: { ...structured, coverage: '所有对象已发布' } }));
-  assert.equal(claims.needs_recheck, true);
-  assert.deepEqual(claims.changes, []);
+  const reuse = run(() => ({ ...done, structured: { ...structured, reused: '订单号' } }));
+  assert.equal(reuse.needs_recheck, false);
+  assert.equal(reuse.coverage, 'not_assessed');
+  assert.deepEqual(reuse.changes, []);
+  const lostId = run(emit => {
+    emit('submit_proposal_batch', { items: [{ status: 'automatic-applied', document }] });
+    return done;
+  });
+  assert.equal(lostId.needs_recheck, true);
+  assert.equal(lostId.unknown, 1);
+  const missingRows = run(emit => {
+    emit('submit_proposal_batch', { items: [] }, { entries: [{ key: 'payment' }] });
+    return done;
+  });
+  assert.equal(missingRows.unknown, 1);
+  assert.equal(missingRows.needs_recheck, true);
+  const unchecked = run(emit => {
+    emit('submit_field_proposal', { id, status: 'applied', document_id: document.id }, { operation: 'update' });
+    return done;
+  });
+  assert.equal(unchecked.needs_recheck, true);
+  assert.equal(unchecked.changes[0].verified, false);
   const partial = run(emit => {
     emit('submit_asset_import', { status: 'automatic-applied', id, asset_id: 'sales.orders',
       verification: { ...check, approved: [{ type: 'asset', id: 'sales.orders' }, document] } });
@@ -297,5 +331,17 @@ test('batch reports distinguish accepted writes, unresolved lookups, loss of ver
     return done;
   });
   assert.deepEqual(many.changes.map(item => item.id), ids);
-  assert.ok(many.truncated && Buffer.byteLength(JSON.stringify(many)) <= 8192);
+  assert.ok(many.details_omitted && !many.truncated && many.needs_recheck);
+  assert.ok(Buffer.byteLength(JSON.stringify(many)) <= 8192);
+  const verified = run(emit => {
+    emit('submit_proposal_batch', { items: ids.map(changeId => ({
+      changeId, operation: 'update', document: { type: 'field', id: changeId },
+      status: 'automatic-applied', verification: { ...check, id: changeId },
+    })) });
+    return done;
+  });
+  assert.deepEqual(verified.changes.map(item => item.id), ids);
+  assert.ok(verified.changes.every(item => item.verified && item.status === 'applied'));
+  assert.ok(verified.details_omitted && !verified.truncated && !verified.needs_recheck);
+  assert.ok(Buffer.byteLength(JSON.stringify(verified)) <= 8192);
 });

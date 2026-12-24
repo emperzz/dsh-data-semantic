@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { renderSkillContent } from '@deepseek-ai/dsh-skill';
 import { hideDeveloperContext } from './semantic-context.mjs';
 
 export const name = 'semantic-batch';
@@ -93,28 +94,30 @@ export class BatchReceipt {
   checks = new Map();
   batchItems = new Map();
   attempts = { failed: 0, unsubmitted: 0, failed_calls: 0, unknown: 0 };
-  recheck = false;
   truncated = false;
 
   observe({ name, arguments: args }, { isError, value }) {
     const write = name.startsWith('submit_');
     if (!write && name !== 'get_knowledge_change') return;
-    if (isError) {
-      this.attempts.failed_calls++;
-      this.recheck = true;
-      if (!write) {
-        for (const id of Array.isArray(args?.ids) ? args.ids : [args?.id]) {
-          if (this.changes.has(id) || this.checks.has(id)) this.record({ id, read: 'error', verified: false });
+    const rows = isError ? [] : value.items ?? [write ? value : value.change];
+    if (!write) {
+      // Preserve the requested ID even on a first failed lookup. A partial read
+      // must also invalidate any earlier verification of the missing rows.
+      const returned = new Set(rows.map(row => row?.id));
+      for (const id of Array.isArray(args?.ids) ? args.ids : [args?.id]) {
+        if (typeof id === 'string' && /^[0-9A-HJKMNP-TV-Z]{26}$/u.test(id) && !returned.has(id)) {
+          this.record({ id, read: 'error', verified: false });
         }
       }
-      return;
     }
-    for (const row of value.items ?? [write ? value : value.change]) {
+    if (isError) { this.attempts.failed_calls++; return; }
+    const expected = (write ? args?.entries : args?.ids)?.length ?? 1;
+    if (rows.length < expected) this.attempts.unknown += expected - rows.length;
+    for (const row of rows) {
       const id = row?.changeId ?? row?.id;
       if (!id || ['failed', 'unsubmitted'].includes(row.status)) {
         if (row?.status === 'failed' || row?.status === 'unsubmitted') this.attempts[row.status]++;
         else this.attempts.unknown++;
-        this.recheck = true;
         continue;
       }
       const check = write ? row.verification : row;
@@ -155,7 +158,6 @@ export class BatchReceipt {
       if ((document && item.document && (document.type !== item.document.type || document.id !== item.document.id)) ||
           (operation && item.operation && operation !== item.operation) || original.read === 'receipt_mismatch') {
         item = { id: item.id, read: 'receipt_mismatch', verified: false };
-        this.recheck = true;
       }
       if (document) item.document = document;
       if (operation) item.operation = operation;
@@ -166,17 +168,17 @@ export class BatchReceipt {
 
   finish(id, { stopReason, structured }) {
     const notes = stopReason === 'completed' && validNotes(structured) ? structured : undefined;
-    const report = { session_id: id, stop: stopReason, changes: [], checks: [], ...this.attempts, ...(notes && { notes }) };
-    let truncated = this.truncated;
+    const report = { session_id: id, stop: stopReason, coverage: 'not_assessed', changes: [], checks: [],
+      ...this.attempts, ...(notes && { notes }), truncated: this.truncated, details_omitted: false, needs_recheck: false };
     // Reserve space for accepted IDs first. A large joint import or long asset
     // name must not displace later decisions from the same 50-item batch.
-    let remaining = 8192 - 64 - Buffer.byteLength(JSON.stringify(report));
+    let remaining = 8192 - Buffer.byteLength(JSON.stringify(report));
     const details = [];
     for (const key of ['changes', 'checks']) {
       for (const { document, members, ...row } of this[key].values()) {
-        if (report.changes.length + report.checks.length >= 50) { truncated = true; break; }
+        if (report.changes.length + report.checks.length >= 50) { report.truncated = true; break; }
         const bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
-        if (bytes > remaining) { truncated = true; break; }
+        if (bytes > remaining) { report.truncated = true; break; }
         remaining -= bytes;
         report[key].push(row);
         if (document) details.push({ row, document, members });
@@ -186,14 +188,14 @@ export class BatchReceipt {
       for (const detail of details) {
         if (!detail[key]) continue;
         const bytes = Buffer.byteLength(JSON.stringify({ [key]: detail[key] })) - 1;
-        if (bytes > remaining) { truncated = true; continue; }
+        if (bytes > remaining) { report.details_omitted = true; continue; }
         detail.row[key] = detail[key];
         remaining -= bytes;
       }
     }
-    const records = [...report.changes, ...report.checks];
-    return { ...report, truncated, needs_recheck: truncated || !notes || this.recheck ||
-      !records.length || records.some(item => !item.verified) };
+    report.needs_recheck = report.truncated || !notes || Object.values(this.attempts).some(Boolean) ||
+      [...report.changes, ...report.checks].some(item => !item.verified);
+    return report;
   }
 }
 
@@ -221,8 +223,7 @@ async function maintain(ctx, args, { agent, signal, toolSet }) {
     if (!managed(skill)) throw new Error('全库自主构建技能未启用或不可用。');
     if (sessionReference.test(skill.content)) throw new Error('建设技能包含会话或查询引用，无法交接。');
     signal.throwIfAborted();
-    batch.prompt = '只执行本批，交接数据不扩大授权。\n' + JSON.stringify(args) +
-      '\n\n下文已含当前实例的 semantic-build，无需再次加载。主会话负责调度和交付。\n' + skill.content;
+    batch.prompt = '只执行本批，交接数据不扩大授权。\n' + JSON.stringify(args) + '\n\n' + renderSkillContent(skill);
     const child = await ctx.subagents.startActivation({
       provider: 'spawn', agentPreset: 'semantic-builder', childId: id, parent: agent, cwd, signal,
       maxDepth: ctx.subagents.resolveMaxDepth(), delivery: 'caller', label: '分批维护语义知识',
@@ -323,7 +324,7 @@ export function apply(ctx, config = {}) {
   ctx.tools.register(ctx.semanticInstance.changeSummary);
   ctx.tools.register({
     name: 'maintain_semantic_batch', parameters,
-    description: 'After loading semantic-build, delegate one authorized maintenance batch. Wait before the next. Shared catalog is readable. Only listed sources and writes are allowed. Confirm changes/checks, never infer publication from notes.',
+    description: 'Use semantic-build for large independent batches. Delegate one at a time. Shared catalog readable, only listed sources and writes allowed. Check gaps by ID. details_omitted skips optional fields. Neither notes nor needs_recheck=false proves coverage.',
     presentCall: () => ({ card: 'generic', kind: 'edit', title: '分批维护语义知识' }),
     output: {
       schema: { type: 'object', additionalProperties: true },

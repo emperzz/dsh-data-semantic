@@ -94,7 +94,7 @@ function scope(view: SessionObservation, exec: ToolRunContext) {
   return { parent, sessions, ids, writes, conflicts, receipt_issues, truncated };
 }
 
-function summarize(store: KnowledgeStore, selection: ReturnType<typeof scope>, limit: number, cursor?: string) {
+function summarize(store: KnowledgeStore, selection: ReturnType<typeof scope>, view: 'issues' | 'all', limit: number, cursor?: string) {
   const { parent, sessions, ids, writes, conflicts, receipt_issues } = selection;
   const { items, incomplete } = store.verifySessionChanges(sessions, [...ids]);
   const submitted = { total: 0, create: 0, update: 0, published: 0, pending: 0, applying: 0, closed: 0, unverified: 0 };
@@ -121,8 +121,10 @@ function summarize(store: KnowledgeStore, selection: ReturnType<typeof scope>, l
     }
     if (!expected) missing_receipts++;
     // A builder can run out of room before it can report a known conflict.
-    const issue = conflicts.has(id) ? 'receipt_mismatch' :
-      !expected && session && selection.truncated.has(session) ? 'receipt_truncated' : undefined;
+    let issue = conflicts.has(id) ? 'receipt_mismatch' : undefined;
+    if (!issue && !expected && session && session !== parent) {
+      issue = selection.truncated.has(session) ? 'receipt_truncated' : 'receipt_missing';
+    }
     const verified = item.verified && !issue;
     submitted.total++;
     submitted[operation]++;
@@ -144,37 +146,48 @@ function summarize(store: KnowledgeStore, selection: ReturnType<typeof scope>, l
       ...(expected ? { first_receipt_turn: expected.turn } : { receipt_missing: true }),
       ...(joint.length && { members: joint }) };
   });
-  const { offset, token } = pageCursor(rows, [parent, receipt_issues, incomplete], cursor, row => row);
+  const issues = rows.filter(row => !row.verified || 'receipt_missing' in row);
+  const visible = view === 'all' ? rows : issues;
+  // Offsets count visible rows. Even a hidden publication changes the whole-session totals.
+  const { offset, token } = pageCursor(rows, [parent, view, receipt_issues, incomplete], cursor, row => row);
   const end = offset + limit;
-  const details = rows.slice(offset, end).map(row => Buffer.byteLength(JSON.stringify(row)) <= 1024 ? row :
-    { id: row.id, source: row.source, status: row.status, verified: row.verified, ...(row.read && { read: row.read }), detail_required: true });
+  const details = visible.slice(offset, end).map(row => {
+    if (Buffer.byteLength(JSON.stringify(row)) <= 1024) return row;
+    const { document, members, ...result }: typeof row & { members?: unknown } = row;
+    return { ...result, detail_required: true };
+  });
   return { scope: 'current_session', coverage: 'not_assessed', submitted, checks, unknown,
     objects: { distinct: objects.size, joint_members: members.size, published: published.size },
     receipt_issues: { ...receipt_issues, mismatched: conflicts.size }, missing_receipts, catalog_incomplete: !!incomplete,
-    total: rows.length, items: details, truncated: end < rows.length, next_cursor: end < rows.length ? token(end) : null };
+    total: rows.length, issues: issues.length, view, items: details,
+    truncated: end < visible.length, next_cursor: end < visible.length ? token(end) : null };
 }
 
 const schema = { type: 'object', additionalProperties: true } as const;
 export function maintenanceSummaryTool(store: KnowledgeStore, sessions: QueryEvidenceHost['sessions']) {
   return defineTool({
     name: 'summarize_semantic_changes',
-    description: 'Recheck writes across this session and its Builder batches. Counts span all pages and turns. Checks are separate. Failed receipts include replay. First receipt turn may be later than acceptance. For receipt_mismatch or receipt_truncated, publication_verified checks only the approved snapshot. No coverage inference. Follow next_cursor, read detail_required by change ID.',
-    parameters: { limit: { type: 'integer', description: '1–50 changes, default 20.' }, cursor: { type: 'string' } },
+    description: 'Recheck this session and its Builders across turns. Counts cover all pages. Assess task coverage separately. Checks exclude writes. Failures include replay. publication_verified checks only the approved snapshot. Page within the same view, restart if stale.',
+    parameters: {
+      view: { type: 'string', enum: ['issues', 'all'], description: 'Default issues: unverified or missing receipts. Use all for full itemization.' },
+      limit: { type: 'integer', description: '1–50, default 50.' }, cursor: { type: 'string' },
+    },
     presentCall: () => ({ card: 'generic', kind: 'read', title: '核实本会话维护变更' }),
     output: { schema, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-    async execute({ limit = 20, cursor, ...extra }, exec) {
-      if (Object.keys(extra).length || !Number.isInteger(limit) || limit < 1 || limit > 50) {
-        throw new ToolArgsError(['仅支持 limit（1–50）和 cursor。']);
+    async execute({ view = 'issues', limit = 50, cursor, ...extra }, exec) {
+      if (Object.keys(extra).length || (view !== 'issues' && view !== 'all') ||
+          !Number.isInteger(limit) || limit < 1 || limit > 50) {
+        throw new ToolArgsError(['仅支持 view（issues 或 all）、limit（1–50）和 cursor。']);
       }
       if (exec.agent?.session.header?.origin === 'subagent') throw new Error('仅限 Semantic 主会话汇总维护变更。');
       const id = exec.agent?.session.id;
-      const view = id && await sessions()?.observeSession(id, { projectionMode: 'none', signal: exec.signal });
-      if (!view) throw new Error('本会话记录不可用，不能确认变更范围。请核对原变更和开放项。');
+      const history = id && await sessions()?.observeSession(id, { projectionMode: 'none', signal: exec.signal });
+      if (!history) throw new Error('本会话记录不可用，不能确认变更范围。请核对原变更和开放项。');
       let selection;
-      try { selection = scope(view, exec); }
-      finally { view[Symbol.dispose](); }
+      try { selection = scope(history, exec); }
+      finally { history[Symbol.dispose](); }
       exec.signal.throwIfAborted();
-      return summarize(store, selection, limit, cursor) as InferValue<typeof schema>;
+      return summarize(store, selection, view, limit, cursor) as InferValue<typeof schema>;
     },
   });
 }

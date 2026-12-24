@@ -90,6 +90,9 @@ test('session summary separates reads, retries, failures and writes, verifies cu
   const before = await summarize();
   assert.equal(before.total, 0);
   assert.equal(before.coverage, 'not_assessed');
+  assert.equal(before.view, 'issues');
+  assert.equal(before.issues, 0);
+  await assert.rejects(summarize({ view: 'pending' }), /view/u);
   await assert.rejects(summarize({ session_id: 'another' }), /limit/u);
   const other = store.submitKnowledgeProposal({ kind: 'field', documentId: order, operation: 'update',
     before: { description: store.get('field', order).description }, proposal: { description: 'other' }, rationale: 'PRIVATE_REASON', proposer: 'assistant', dshSessionId: 'other' });
@@ -103,6 +106,7 @@ test('session summary separates reads, retries, failures and writes, verifies cu
   await track('get_knowledge_change', { ids: [other.id, created], view: 'verify' });
   const page = await summarize({ limit: 1 });
   assert.equal(page.total, 2);
+  assert.equal(page.issues, 2);
   assert.equal(page.checks, 1);
   assert.equal(page.items[0].source, 'check');
   assert.equal(page.submitted.total, 1);
@@ -113,28 +117,46 @@ test('session summary separates reads, retries, failures and writes, verifies cu
   assert.equal(tail.items[0].id, created);
   assert.equal(tail.items[0].first_receipt_turn, 1);
   assert.equal(tail.truncated, false);
+  await assert.rejects(summarize({ view: 'all', cursor: page.next_cursor }), /stale cursor/u);
   assert.doesNotMatch(JSON.stringify([page, tail]), /PRIVATE_REASON|proposal|evidence/u);
-  store.reviewKnowledgeProposal('field', created, { by: 'owner' }, 'approved');
-  await assert.rejects(summarize({ cursor: page.next_cursor }), /stale cursor/u);
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  // A new verified submission changes the totals without adding an issue.
   const changed = await track('submit_field_proposal', { operation: 'update', field_id: payment,
     before: { description: store.get('field', payment).description }, proposal: { description: '下单时的状态' }, rationale });
+  await assert.rejects(summarize({ cursor: page.next_cursor }), /stale cursor/u);
+  const pending = await summarize({ limit: 1 });
+  store.reviewKnowledgeProposal('field', created, { by: 'owner' }, 'approved');
+  await assert.rejects(summarize({ cursor: pending.next_cursor }), /stale cursor/u);
   let report = await summarize();
   assert.deepEqual(report.submitted, { total: 2, create: 1, update: 1, published: 2, pending: 0, applying: 0, closed: 0, unverified: 0 });
   assert.equal(report.objects.published, 2);
   assert.equal(report.missing_receipts, 0);
+  assert.equal(report.issues, 1);
+  assert.deepEqual(report.items.map(row => row.id), [other.id]);
+  assert.equal(report.next_cursor, null);
+  const full = await summarize({ view: 'all', limit: 2 });
+  assert.equal(full.total, 3);
+  assert.equal(full.issues, 1);
+  assert.deepEqual(full.items.map(row => row.id), [other.id, created]);
+  const rest = await summarize({ view: 'all', cursor: full.next_cursor });
+  assert.deepEqual(rest.items.map(row => row.id), [changed.id]);
+  assert.deepEqual(rest.submitted, report.submitted);
   const update = store.get('change', changed.id);
   const file = join(root, 'changes', update.id + '.yaml');
   writeFileSync(file, JSON.stringify({ ...update, status: 'applying' }));
   report = await summarize();
   assert.equal(report.submitted.applying, 1);
   assert.equal(report.submitted.published, 1);
+  const issues = await summarize({ limit: 1 });
+  assert.equal(issues.issues, 2);
+  assert.equal((await summarize({ cursor: issues.next_cursor })).items[0].status, 'applying');
   const lock = join(root, '.write-lock');
   mkdirSync(lock);
   try {
     report = await summarize();
     assert.equal(report.catalog_incomplete, true);
     assert.equal(report.unknown, 3);
+    assert.equal(report.issues, 3);
     assert.equal(report.submitted.published, 0);
   } finally { rmdirSync(lock); }
   unlinkSync(file);
@@ -144,6 +166,25 @@ test('session summary separates reads, retries, failures and writes, verifies cu
   assert.equal(host.released, host.observations);
   host.sessions = () => undefined;
   await assert.rejects(summarize(), /会话记录不可用/u);
+});
+
+test('oversized summary rows keep association conflicts separate from publication checks', async t => {
+  const { store, wrongBinding, track, summarize, view } = await queryFixture(t);
+  const fields = Array.from({ length: 20 }, (_, i) => ({
+    id: '01K1' + String(i).padStart(22, '0'), name: 'attribute_' + i, semantic_type: 'text',
+  }));
+  const asset = { ...wrongBinding, columns: fields.map(({ id, name }) => ({ name, field_id: id, data_type: 'TEXT' })) };
+  const pack = await track('submit_asset_import', { asset, fields, metrics: [], rationale });
+  store.reviewAssetImport(pack.id, 'approve', { by: 'owner' });
+  view.events.at(-1).data.meta.changes[0].read = 'receipt_mismatch';
+  const { items: [row], submitted } = await summarize();
+  assert.equal(row.id, pack.id);
+  assert.equal(row.detail_required, true);
+  assert.equal(row.members, undefined);
+  assert.equal(row.read, 'receipt_mismatch');
+  assert.equal(row.publication_verified, true);
+  assert.equal(row.verified, false);
+  assert.equal(submitted.unverified, 1);
 });
 
 test('summary flags lost and truncated Builder receipts without attributing unlinked sessions', async t => {
@@ -176,6 +217,12 @@ test('summary flags lost and truncated Builder receipts without attributing unli
   assert.equal(recovered.receipt_issues.truncated_batches, 1);
   assert.equal(recovered.receipt_issues.incomplete_batches, 1);
   assert.ok(!JSON.stringify(recovered).includes('PRIVATE'));
+  // A missing ID cannot be promoted to a verified handoff just because the snapshot matches.
+  result.data.message.content[0].text = JSON.stringify({ ...receipt, truncated: false, unknown: 1 });
+  const missing = await summarize();
+  assert.equal(missing.items[0].read, 'receipt_missing');
+  assert.equal(missing.items[0].publication_verified, true);
+  assert.equal(missing.submitted.published, 0);
   result.data.meta = 'another';
   const invalid = await summarize();
   assert.equal(invalid.total, 0);
@@ -195,7 +242,8 @@ test('owner replacements retain session provenance but do not count as assistant
   assert.equal(report.submitted.closed, 1);
   assert.equal(report.submitted.published, 0);
   assert.equal(report.checks, 1);
-  assert.equal(report.items.find(row => row.id === next.id).source, 'check');
+  assert.deepEqual(report.items.map(row => row.id), [first.id]);
+  assert.equal((await summarize({ view: 'all' })).items.find(row => row.id === next.id).source, 'check');
 });
 
 test('session summary counts import members, handles lost receipts and excludes inherited and mismatched events', async t => {
@@ -220,6 +268,9 @@ test('session summary counts import members, handles lost receipts and excludes 
   report = await summarize();
   assert.equal(report.submitted.published, 1);
   assert.equal(report.objects.published, 2);
+  assert.deepEqual(report.items, []);
+  assert.equal(report.truncated, false);
+  assert.deepEqual((await summarize({ view: 'all' })).items[0].members, [{ type: 'field', id: field.id }]);
   receipt.data.meta.changes[0].document.id = 'unrelated';
   report = await summarize();
   assert.equal(report.unknown, 1);
@@ -229,6 +280,7 @@ test('session summary counts import members, handles lost receipts and excludes 
   assert.equal(report.receipt_issues.unknown, 1);
   assert.equal(report.missing_receipts, 1);
   assert.equal(report.items[0].id, pack.id);
+  assert.equal(report.items[0].receipt_missing, true);
   assert.equal(report.items[0].verified, true);
 });
 

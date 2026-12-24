@@ -137,7 +137,9 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     assert.match(result('published-inventory'), /sample_value/u);
     const summary = JSON.parse(model.results.find(block => block.tool_use_id === 'semantic-changes').content[0].text);
     assert.equal(summary.submitted.published, 1);
-    assert.equal(summary.items[0].id, change.id);
+    assert.equal(summary.total, 1);
+    assert.equal(summary.issues, 0);
+    assert.deepEqual(summary.items, []);
     assert.equal(summary.checks, 0);
     assert.ok([...children, ...builders].every(b => !b.tools.some(tool => tool.name === 'summarize_semantic_changes')));
     for (const request of requests) {
