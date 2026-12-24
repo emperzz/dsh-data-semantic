@@ -273,7 +273,7 @@ test('C preflight binds the instance catalog, rejects stale or crossed tickets a
   const run = jobs.batchPath(exec.id);
   const plan = readPlan(run);
   assert.equal(plan.execution.material_version, preview.version);
-  assert.equal(plan.prompt.version, 'bird-sqlite-v6-semantic-v1');
+  assert.equal(plan.prompt.version, 'bird-sqlite-v6-semantic-v2');
   const file = join(runRoot, 'semantic', preview.version, 'material.json');
   assert.match(await readFile(file, 'utf8'), /第二版/);
   await update('第三版');

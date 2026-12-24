@@ -170,6 +170,9 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.ok(context.includes('查找材料限当前工作区'));
   assert.match(context, /当前语义实例。SQLite 未配置.*字段=1/u);
   const identity = JSON.stringify(first.system);
+  assert.match(identity, /业务问答.*适用的已发布定义.*粒度.*单位.*明细.*汇总/u);
+  assert.match(identity, /仅对.*缺口.*推断.*冲突.*中立澄清/u);
+  assert.match(identity, /一次未命中.*resolve_knowledge_fields/u);
   assert.match(identity, /list_knowledge.*database.*expand=bindings.*expand=dependencies.*不绕查知识文件/u);
   assert.match(identity, /not_found.*缺失.*error.*读取失败.*无新线索.*替代定义/u);
   assert.match(identity, /少量多库更新.*直接办.*串行调用 maintain_semantic_batch/u);
@@ -408,6 +411,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   const handoff = children[0].messages.flatMap(m => m.content).find(b => b.text?.includes('维护订单行号')).text;
   assert.equal(handoff.match(/<skill_content name="semantic-build">/gu)?.length, 1);
   assert.match(handoff, /维护订单行号[\s\S]*<skill_content[\s\S]*details_omitted[\s\S]*view=all/u);
+  assert.match(handoff, /业务用语.*缩写.*限定/u);
   assert.match(JSON.stringify(result('schema')), /line_no/u);
   assert.match(JSON.stringify(result('existing')), /前导零/u);
   assert.match(JSON.stringify(result('pending')), /待审/u);

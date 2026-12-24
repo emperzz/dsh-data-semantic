@@ -42,6 +42,8 @@ test('bundled skills use stable native names and respect disabled instance overr
   }
   const metric = catalog.find(({ locator }) => locator === 'metric-modeling');
   assert.match((await provider.get(metric, {})).content, /editing_id/u);
+  const field = await provider.get(catalog.find(({ locator }) => locator === 'field-modeling'));
+  assert.match(field.content, /业务用语.*aliases.*缩写.*限定/u);
   const proposal = await provider.get(catalog.find(({ locator }) => locator === 'proposal-tools'));
   assert.match(proposal.content, /普通更新默认直接提交[\s\S]*创建先预检[\s\S]*已预检用引用/u);
   assert.match(proposal.content, /可混合直接更新.*原 key.*candidate_ref/u);

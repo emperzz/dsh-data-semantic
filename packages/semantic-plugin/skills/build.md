@@ -23,7 +23,7 @@ description: 整库、主题或材料的整体建设与纠错。确认已有知�
 1. 核对已发布知识和 list_pending_changes 的 status=open 相关页，含联合成员。相关待审和待结算依赖用 get_knowledge_change 按原 ID 核实后交接。已知对象 ID 直接 get_knowledge，同类可传 ids。核对列用资产 expand=bindings，追计算用 expand=dependencies，按 via 看绑定和引用。ok 已含完整定义，未变化不另读。查词用 search_knowledge，需要列全才用 list_knowledge 按 kind 盘点，指定库资产传逻辑库名 database，字段、指标、领域卡全局共享。
 2. 盘点和展开按 scope、total、unresolved 核对范围，truncated 时同条件传 next_cursor 给 cursor，失效从首页重查。too_large 用 id 单读。精确 ID 的 not_found 表示缺失，error 按诊断保留未知。无新线索停止重复读或搜该对象，有新证据再在授权内核对替代定义。
 3. 有库按 semantic-source-profiling 核实真实结构及必要数据。整库 get_sqlite_schema 省略 table，复用已查结果。材料按 semantic-source-library 核实出处、版本与例外。完整 DDL 或字典可独立支持建档，只有业务说明时推进有依据的定义。缺结构不造资产，缺规则不猜口径。
-4. 表和字段按 semantic-maintenance 核对表或视图、全部列、粒度和绑定。即使目录为空也按 semantic-field-modeling 合看同表和跨表相关列，再逐列判断共享与同名异义。指标、规则按需用 semantic-metric-modeling、semantic-domain-knowledge。已有定义满足就复用。不为润色、可选标记或快照变化写入。只有确证违规或出错才记 known_issues。
+4. 表和字段按 semantic-maintenance 核对表或视图、全部列、粒度和绑定。即使目录为空也按 semantic-field-modeling 合看同表和跨表相关列，再逐列判断共享与同名异义。指标、规则按需用 semantic-metric-modeling、semantic-domain-knowledge。采用实际业务用语，在名称、aliases 或描述中保留来源中便于识别的术语、缩写和限定。已有定义满足就复用。不为润色、可选标记或快照变化写入。只有确证违规或出错才记 known_issues。
 5. 对照来源核实候选、条件和例外，反例涉及的其他对象一并检查。保留正确知识，核心缺证或冲突只暂停相关项。共享定义只提一次，待审或待结算保留原 ID，不引用、不重提。按 semantic-asset-maintenance 选资产路径，新表和专用新字段整包办理，缺共享依赖就整项暂缓。
 6. 提案时按 semantic-proposal-tools 办理。已查证且依赖满足的普通更新直接提交，创建先预检。用本执行会话的 query_ref、candidate_ref，逐项核实回执。
 7. 建设子会话用 structured_output 结束。简报覆盖、复用、依赖和未决，四项合计限 2 KiB。程序附变更 ID 与状态，不抄回执或引用。

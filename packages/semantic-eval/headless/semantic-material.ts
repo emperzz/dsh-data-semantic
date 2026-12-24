@@ -4,9 +4,9 @@ import type { DescriptionBinding } from './descriptions.ts';
 
 export const semanticMount = '/bird-semantic.json';
 export const semanticTools = {
-  search_knowledge: 'Search published definitions by kind and one term such as physical table or column name, alias or keyword. Verify hits with get_knowledge.',
-  get_knowledge: 'Read a published definition by kind and id, or use ids for 1–20 distinct IDs of the same kind. Retry too_large items individually.',
-  resolve_knowledge_fields: 'Resolve 1–20 field terms with unique keys. Check candidate definitions and physical bindings.',
+  search_knowledge: 'Find published candidates by kind and one table name, business term or alias. Verify hits with get_knowledge.',
+  get_knowledge: 'Read by kind and id or 1–20 distinct ids. For asset columns use expand=bindings. For asset or metric calculations use expand=dependencies. Follow via, pass next_cursor as cursor if truncated. Read too_large by id alone.',
+  resolve_knowledge_fields: 'Batch 1–20 column names or business terms with unique keys. Verify field definitions and column roles even for exact hits.',
   match_metric: 'Match a derived metric scope. Pass parent_metric_ids and optional where in draft. Returns identical and broader registered scopes.',
 };
 export const semanticToolNames = Object.keys(semanticTools);

@@ -2,5 +2,5 @@ FROM dsh-semantic-eval-bird:0.2.2-rc.5-native-v3
 WORKDIR /runtime
 COPY packages/semantic-core/src packages/semantic-core/src
 COPY packages/semantic-core/schema packages/semantic-core/schema
-COPY packages/semantic-plugin/src/knowledge-discovery-tools.ts packages/semantic-plugin/src/proposal-input.ts packages/semantic-plugin/src/proposal-tool-parameters.ts packages/semantic-plugin/src/
+COPY packages/semantic-plugin/src/knowledge-discovery-tools.ts packages/semantic-plugin/src/candidate-reference.ts packages/semantic-plugin/src/proposal-input.ts packages/semantic-plugin/src/proposal-tool-parameters.ts packages/semantic-plugin/src/
 COPY packages/semantic-eval/headless/runner.mjs packages/semantic-eval/headless/profile.mjs packages/semantic-eval/headless/semantic*.ts packages/semantic-eval/headless/

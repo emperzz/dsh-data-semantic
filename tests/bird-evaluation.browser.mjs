@@ -50,7 +50,10 @@ async function controlledBirdModel(questions, { outputLimit, truncateId, compare
       if (semantic) {
         assert.deepEqual(names, ['get_knowledge', 'get_sqlite_schema', 'list_sqlite_databases', 'match_metric',
           'query_sqlite', 'resolve_knowledge_fields', 'search_knowledge', 'submit_answer']);
-        assert.match(messages[0].content, /search_knowledge, get_knowledge/);
+        assert.match(messages[0].content, /use applicable published definitions/iu);
+        const read = tools.find(t => t.function.name === 'get_knowledge').function;
+        assert.match(read.description, /bindings.*dependencies/u);
+        assert.deepEqual(read.parameters.properties.expand.enum, ['bindings', 'dependencies']);
         assert.equal(messages[1].content, questions[0].question);
         assert.doesNotMatch(raw, /dev\.json|LIVE_EDIT|OPERATOR_ONLY|ONLY_IN_CSV/);
       } else assert.deepEqual(names, ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite',
@@ -99,23 +102,36 @@ async function controlledBirdModel(questions, { outputLimit, truncateId, compare
           const text = messages.at(-1).content;
           return JSON.parse(text.slice(text.indexOf('\n{') + 1));
         };
-        const queryStep = semantic ? 5 : scopes.length + (tryDocumentRef ? 2 : 1);
+        const queryStep = semantic ? 6 : scopes.length + (tryDocumentRef ? 2 : 1);
         if (semantic && step === 1) delta = tool('search_knowledge', { kind: 'asset', query: 'sample' });
         else if (semantic && step === 2) {
           const hit = knowledgeResult().matches[0];
           assert.equal(hit.id, 'db0.sample');
-          delta = tool('get_knowledge', { kind: hit.kind, ids: [hit.id] });
+          delta = tool('get_knowledge', { kind: hit.kind, ids: [hit.id], expand: 'bindings' });
         } else if (semantic && step === 3) {
-          const read = knowledgeResult().items[0];
-          assert.equal(read.document.columns[0].notes, 'SEMANTIC_ONLY');
-          delta = tool('resolve_knowledge_fields', { queries: [{ key: 'v', query: 'value' }] });
+          const [asset, field] = knowledgeResult().items;
+          assert.equal(asset.document.columns[0].notes, 'SEMANTIC_ONLY');
+          assert.deepEqual(field.via, [{ asset_id: asset.id, column: 'value' }]);
+          assert.ok(field.document.aliases.includes('结算点数'));
+          delta = tool('resolve_knowledge_fields', { queries: [{ key: 'v', query: 'NSP' }] });
         } else if (semantic && step === 4) {
-          assert.equal(knowledgeResult().items[0].status, 'exact');
+          const [resolved] = knowledgeResult().items;
+          assert.equal(resolved.status, 'exact');
+          assert.equal(resolved.candidates[0].bindings[0].column, 'value');
           delta = tool('match_metric', { draft: { parent_metric_ids: [atomic.id], where: branded.where } });
+        } else if (semantic && step === 5) {
+          const [hit] = knowledgeResult().identical;
+          assert.equal(hit.id, branded.id);
+          delta = tool('get_knowledge', { kind: 'metric', id: hit.id, expand: 'dependencies' });
         } else if (step <= scopes.length) delta = tool('read', { file_path: scopes[step - 1] });
         else if (step < queryStep) delta = tool('submit_answer', { query_ref: 'synthetic-' + scopes.length });
         else if (step === queryStep) {
-          if (semantic) assert.equal(knowledgeResult().identical[0].id, branded.id);
+          if (semantic) {
+            const { items, unresolved } = knowledgeResult();
+            assert.equal(unresolved, 0);
+            assert.deepEqual(items.find(item => item.id === atomic.id).document.calculation, atomic.calculation);
+            assert.equal(items.find(item => item.id === branded.where.conditions[0].field_id).document.name, 'brand');
+          }
           if (tryDocumentRef) assert.match(messages.at(-1).content, /successful query_ref/);
           delta = tool('query_sqlite', { database_id: id(db), sql });
         } else if (step === queryStep + 1) {
@@ -428,7 +444,8 @@ test('locked DSH strategy C consults the isolated frozen Semantic catalog and sc
   const { start, model, runRoot, catalogRoot } = await managedBirdHost(t, f, questions, { semantic: true });
   new KnowledgeStore(catalogRoot);
   seedMetrics(catalogRoot, [atomic, branded]);
-  const field = { id: '01K00000000000000000000003', name: 'value', semantic_type: 'identifier' };
+  const field = { id: '01K00000000000000000000003', name: 'net_settlement_points',
+    aliases: ['结算点数', 'NSP'], semantic_type: 'measure' };
   seedDocument(catalogRoot, 'field', field);
   seedDocument(catalogRoot, 'asset', { id: 'db0.sample', database: 'db0', table_name: 'sample', kind: 'table',
     source_system: 'sqlite', columns: [{ name: 'value', data_type: 'int', field_id: field.id, notes: 'SEMANTIC_ONLY' }] });
@@ -474,6 +491,7 @@ test('locked DSH strategy C consults the isolated frozen Semantic catalog and sc
     const executionId = await view.getByLabel('评测执行', { exact: true }).inputValue();
     const run = join(runRoot, 'batches', executionId);
     const plan = readPlan(run);
+    assert.equal(plan.image.tag, semanticAnswerImage);
     const material = await readFile(join(runRoot, 'semantic', plan.execution.material_version, 'material.json'), 'utf8');
     assert.doesNotMatch(material, /OPERATOR_ONLY|dev\.json|changes/);
     const [asset] = await readdir(join(catalogRoot, 'assets'));
@@ -494,7 +512,7 @@ test('locked DSH strategy C consults the isolated frozen Semantic catalog and sc
     await button('查看 C 逐题结果').click();
     await view.getByRole('button', { name: /#37/ }).first().click();
     await view.getByText('题目 #37', { exact: true }).first().waitFor();
-    assert.equal(model.counts.get(37), 7);
+    assert.equal(model.counts.get(37), 8);
   } finally {
     await browser.close();
     await host.stop();
@@ -708,7 +726,8 @@ test('locked DSH samples B first then A, compares both sessions and restores the
       assert.equal(await target.inputValue(), 'db0');
     } finally { release.resolve(); }
     await page.unrouteAll({ behavior: 'wait' });
-    await view.getByText(/原生说明 · 0 次调用/).first().waitFor();
+    const hint = view.getByText(questions[0].evidence, { exact: true });
+    await hint.waitFor();
     await button('刷新评测').click();
     await button('返回批次总览').click();
     await button('查看 B 逐题结果').click();
@@ -716,7 +735,8 @@ test('locked DSH samples B first then A, compares both sessions and restores the
     assert.equal(await target.inputValue(), 'db0');
     await button('A 逐题结果').click();
     await view.getByText(/策略 A · exec-/).waitFor();
-    assert.equal(await view.getByText(/原生说明 · 0 次调用/).count(), 0);
+    await view.getByRole('heading', { name: '题目 #37' }).waitFor();
+    assert.equal(await hint.count(), 0);
     const guest = await browser.newContext();
     const endpoint = new URL(api, url);
     for (const query of ['view=overview&batchId=' + batchId, 'view=executions&batchId=' + batchId,

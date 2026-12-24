@@ -4,6 +4,7 @@
 !packages/semantic-core/src/**
 !packages/semantic-core/schema/**
 !packages/semantic-plugin/src/knowledge-discovery-tools.ts
+!packages/semantic-plugin/src/candidate-reference.ts
 !packages/semantic-plugin/src/proposal-input.ts
 !packages/semantic-plugin/src/proposal-tool-parameters.ts
 !packages/semantic-eval/headless/runner.mjs

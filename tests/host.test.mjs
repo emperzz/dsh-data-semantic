@@ -761,7 +761,7 @@ test('DSH contract views derive modeling rules, local constraints and examples f
   await assert.rejects(read('asset', { path: '/id', view: 'full' }), /path/u);
 });
 
-test('DSH advertises string field codes for single, batch and joint proposals and allows clearing a list', async t => {
+test('DSH advertises string field codes and alias lists in proposal parameters and allows clearing a list', async t => {
   const { tools, mount } = await setup(t);
   await mount().await();
   const ajv = new Ajv2020({ strict: false });
@@ -792,6 +792,15 @@ test('DSH advertises string field codes for single, batch and joint proposals an
     assert.ok(check({ enum_values: [{ value: '0' }] }));
     assert.equal(check({ enum_values: [{ value: 0 }] }), false);
   }
+  for (const tool of [single, params('submit_metric_proposal'), params('submit_domain_proposal'), preflight, items, batch]) {
+    for (const input of [tool.proposal, tool.before]) {
+      const check = ajv.compile(input);
+      assert.ok(check({ aliases: ['预计到达时间', 'ETA'] }));
+      assert.ok(check({ aliases: null }));
+      assert.equal(check({ aliases: { item: ['ETA'] } }), false);
+    }
+  }
+  assert.equal(params('submit_asset_update').proposal.properties?.aliases, undefined);
 });
 
 test('DSH contract and candidate tools reuse proposal rules without writing even under automatic approval', async (t) => {

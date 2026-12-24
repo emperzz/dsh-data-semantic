@@ -18,6 +18,8 @@ export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation
     : { operation: draft.operation, documentId: draft.target, before: draft.before, proposal: normalize(draft.proposal as JsonObject) };
 }
 
+const aliasList = { type: 'array', items: { type: 'string' } } as const;
+const aliasPatch: JsonSchemaNode = { oneOf: [aliasList, { type: 'null' }] };
 const enumValues: JsonSchemaNode = {
   type: 'array', items: {
     type: 'object', additionalProperties: false, required: ['value'],
@@ -34,6 +36,10 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
   const properties = structuredClone(tool.parameters.properties) as Record<string, JsonSchemaNode>;
   const { field, proposal, fields, entries } = properties;
   const patch: JsonSchemaNode = { oneOf: [enumValues, { type: 'null' }] };
+  if (proposal && (field || properties.domain || properties.metric)) {
+    (proposal.properties ??= {}).aliases = aliasPatch;
+    (properties.before.properties ??= {}).aliases = aliasPatch;
+  }
   if (field) (field.properties ??= {}).enum_values = enumValues;
   if (field && proposal) (proposal.properties ??= {}).enum_values = patch;
   if (fields?.items) (fields.items.properties ??= {}).enum_values = enumValues;
@@ -41,7 +47,7 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
     const item = entries.items.properties;
     item.kind = { type: 'string', enum: [...CHANGE_DOCUMENT_TYPES] };
     item.operation = { type: 'string', enum: ['create', 'update'] };
-    item.before = beforeParameter;
+    item.before = { ...beforeParameter, properties: { aliases: aliasPatch } };
     if (tool.name === 'submit_proposal_batch') {
       entries.items.required = ['key', 'rationale'];
       for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = { type: 'string' };
@@ -52,7 +58,7 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
       entries.items.required = ['key', 'kind', 'operation'];
     }
     item.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
-    item.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch } };
+    item.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch, aliases: aliasPatch } };
   }
   return {
     ...tool, parameters: { ...tool.parameters, properties },
@@ -86,7 +92,7 @@ export function normalizeFieldCodes(document: JsonObject): JsonObject {
 const aliases = {
   description: 'Use an array of strings, even for one alias.',
   oneOf: [
-    { type: 'array', items: { type: 'string' } },
+    aliasList,
     { type: 'object', additionalProperties: false, properties: { item: { type: 'string', required: true } } },
   ],
 } as const;

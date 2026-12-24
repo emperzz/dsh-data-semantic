@@ -15,7 +15,7 @@ import { descriptionMount } from '../headless/descriptions.ts';
 import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
 
 export const dshAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-native-v3';
-export const semanticAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v3';
+export const semanticAnswerImage = 'dsh-semantic-eval-bird:0.2.2-rc.5-semantic-v4';
 const timeoutMs = 300_000;
 const maxRequests = 24;
 const maxSessionBytes = 16 * 1024 * 1024;

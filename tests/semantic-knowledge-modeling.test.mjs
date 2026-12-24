@@ -50,6 +50,29 @@ test('field tools preserve code text and normalize safe integers on create and l
   assert.ok(validateCatalog(root).ok);
 });
 
+test('an alias update preserves the definition and resolves business terms and the physical column together', async t => {
+  const { home } = await hostFixture(t);
+  const { store, order } = ordersFixture(home);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const exec = { agent: { session: { id: 'terms' } }, signal: new AbortController().signal };
+  const submit = knowledgeProposalTool(store, 'field');
+  const original = store.get('field', order);
+  const aliases = ['销售订单号', 'SO Number'];
+  const send = (value, before) => submit.execute({ operation: 'update', field_id: order, proposal: { aliases: value }, before,
+    rationale: '补充业务检索词', evidence: [{ source: 'user', detail: '销售订单号也称 SO Number' }] }, exec);
+  await assert.rejects(send(aliases, {}), /before/u);
+  await assert.rejects(send({ item: aliases }, { aliases: null }), /aliases/u);
+  assert.deepEqual(store.list('change'), []);
+  await send(aliases, { aliases: null });
+  assert.deepEqual(store.get('field', order), { ...original, aliases });
+  const resolve = knowledgeDiscoveryTools(store).find(tool => tool.name === 'resolve_knowledge_fields');
+  const { items } = await resolve.execute({ queries: [...aliases, 'order_id'].map(query => ({ key: query, query })) }, exec);
+  for (const { candidates } of items) {
+    assert.equal(candidates[0].id, order);
+    assert.equal(candidates[0].bindings[0].assetId, 'sales.orders');
+  }
+});
+
 test('invalid and duplicate field codes keep their diagnostic paths and cannot be proposed', async t => {
   const { home } = await hostFixture(t);
   const { store } = ordersFixture(home);

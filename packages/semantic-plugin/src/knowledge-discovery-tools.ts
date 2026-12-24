@@ -126,12 +126,12 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         : identical.length ? `同口径指标 · ${identical.map(({ id }) => id).join('、')}`
         : parents.length ? `找到 ${parents.length} 个可证明的上级指标。` : '未找到同口径指标或可证明的上级。', { search: true }),
     readTool('list_knowledge', '盘点已登记知识',
-      'Inventory on-disk objects by kind without keywords. For one database use kind=asset with database. Summaries only. For definitions use get_knowledge.' + continuation + settlement,
+      'Inventory by kind. For one database use kind=asset with database. Summaries only. Prefer search_knowledge or get_knowledge for specific questions.' + continuation + settlement,
       { kind: requiredKind, database: { type: 'string', description: 'Assets only. Exact logical database name. Omit for all.' }, limit, cursor },
       ({ kind, ...page }, exec) => knowledgeReceipt(store.listKnowledge(kind, { ...page, sessionId: exec.agent!.session.id })),
       pageSummary, { search: true }),
     readTool('search_knowledge', '检索已登记知识',
-      'Search one term. Use get_knowledge for known IDs. Batch field names and aliases with resolve_knowledge_fields. Exact is a hit only. Check status=open before maintenance.' + settlement,
+      'Find candidates by table name or one business term. Verify scope with get_knowledge even for exact hits. Use resolve_knowledge_fields for columns. Check status=open before maintenance.' + settlement,
       { kind: requiredKind, query, limit },
       ({ kind, query, limit }) => store.searchKnowledge(kind, query, limit),
       ({ matches, truncated }) => matches.length ? [
@@ -141,9 +141,9 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
           const column = binding && (kind === 'asset' ? binding.column : `${binding.assetId}.${binding.column}`);
           return [id, matchReason[match.by], column].filter(Boolean).join(' · ');
         }),
-      ].join('\n') : '未找到匹配的已发布知识。', { search: true }),
+      ].join('\n') : '本次检索未找到匹配的已发布知识。可按已有表名、列绑定或来源术语核对，勿凭此断定无定义。', { search: true }),
     readTool('get_knowledge', '读取已登记定义',
-      'Read by kind and id or 1–20 distinct ids. expand includes roots and dependencies with via. Reuse current ok documents. not_found/KNOWLEDGE_NOT_FOUND means missing, error means unknown. No repeat lookup without new evidence. Only too_large needs id without expand.' + continuation + settlement,
+      'Read by kind and id or 1–20 distinct ids. Expanded ok items already contain full definitions. Follow via and reuse without rereading. not_found/KNOWLEDGE_NOT_FOUND means this ID is missing, error means unknown. Only too_large needs id without expand.' + continuation + settlement,
       { kind: requiredKind, id, ids: { type: 'array', items: { type: 'string' } },
         expand: { type: 'string', enum: ['bindings', 'dependencies'],
           description: 'bindings only for kind=asset (columns to fields and metrics). dependencies for asset or metric (also parents, formulas, filters and inputs). Omit for field and domain.' },
@@ -165,7 +165,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         return `已读取 ${count}/${result.items.length} 份定义。` + (count < result.items.length ? unresolvedHint : '');
       }),
     readTool('resolve_knowledge_fields', '批量解析字段',
-      'Batch 1–20 field queries in order. Exact is a hit only. Compare full definitions, bindings and evidence before reuse.' + settlement,
+      'Batch 1–20 column names, field names or aliases. Exact is a hit only. Verify the relevant asset, column role and full definition before reuse.' + settlement,
       { queries: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
         key: { type: 'string', required: true, description: 'Unique correlation key.' }, query,
         limit: { type: 'integer', description: 'Candidates per query from 1 to 10. Defaults to 5.' },

@@ -58,6 +58,16 @@ test('native DSH relay binds the route and accepts only the BIRD prompt, questio
   assert.throws(() => checkDshModelRequest(withDocs, route, 'session-1', question, true));
   assert.throws(() => checkDshModelRequest({ ...withDocs, tools: valid.tools }, route, 'session-1', question, true, b));
   const c = answerContract(strategyPrompt('C').version);
+  assert.equal(answerContract('bird-sqlite-v6-semantic-v1'), undefined);
+  assert.ok(c.prompt.startsWith(prompt + '\n'));
+  assert.match(c.prompt, /use applicable published definitions.*grain.*units/iu);
+  assert.match(c.prompt, /rules disagree.*submit_answer.*"abstain":true/u);
+  assert.deepEqual(c.toolNames, [...tools, 'get_knowledge', 'search_knowledge', 'resolve_knowledge_fields', 'match_metric'].sort());
+  const withKnowledge = { ...valid, messages: [{ role: 'system', content: text(c.prompt) }, valid.messages[1]],
+    tools: c.toolNames.map(name => ({ name, description: name, parameters: {} })) };
+  assert.doesNotThrow(() => checkDshModelRequest(withKnowledge, route, 'session-1', question, true, c));
+  assert.throws(() => checkDshModelRequest({ ...withKnowledge, tools: [...withKnowledge.tools,
+    { name: 'submit_field_proposal', description: 'write', parameters: {} }] }, route, 'session-1', question, false, c));
   const hint = 'Use the label\nfrom column x.';
   const expected = 'Question:\n' + question + '\n\nEvidence:\n' + hint;
   assert.equal(answerMessage(b, question, hint), expected);
