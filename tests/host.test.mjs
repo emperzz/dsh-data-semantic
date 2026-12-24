@@ -1629,11 +1629,13 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   assert.equal(denied('submit_proposal_batch', { entries: [update] }), undefined);
   assert.equal(denied('query_sqlite', { database_id: 'orders-db' }), undefined);
   assert.ok(denied('structured_output', { coverage: '订单', dependencies: '', unresolved: '', reused: 'q_' + '3'.repeat(12) }));
-  assert.ok(denied('query_sqlite', { database_id: 'other' }));
-  assert.ok(denied('submit_asset_update', { asset_id: order.id }));
+  assert.match(denied('query_sqlite', { database_id: 'orders' }).reason, /database_id.*完整/u);
+  assert.match(denied('submit_asset_update', { asset_id: order.id }).reason, /更新目标/u);
+  assert.match(denied('submit_domain_proposal', { operation: 'create' }).reason, /未授权创建.*domain/u);
   assert.ok(denied('submit_asset_creation', { asset: { ...order, id: 'sales.private' } }));
   for (const name of ['validate_knowledge_candidate', 'submit_asset_import']) {
-    assert.ok(denied(name, { asset: order, fields: [{}], metrics: [{ id: 'other' }] }));
+    assert.match(denied(name, { asset: order, fields: [{}] }).reason, /\/metrics.*\[\]/u);
+    assert.match(denied(name, { asset: order, fields: [{}], metrics: [{ id: 'other' }] }).reason, /未授权创建.*metric/u);
   }
   for (const name of ['validate_knowledge_candidate', 'submit_proposal_batch']) {
     assert.match(denied(name, { entries: [update, { ...update, field_id: 'other' }] }).reason, /超出建设批次范围/u);
@@ -1672,7 +1674,8 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   const { candidate_ref } = await invoke('validate_knowledge_candidate', pack);
   assert.match(candidate_ref, /^c_/u);
   assert.ok(denied('structured_output', { coverage: candidate_ref, dependencies: '', unresolved: '', reused: '' }));
-  scopeGrant.create = ['field', 'domain'];
+  scopeGrant.create = ['field', 'metric', 'domain'];
+  assert.equal(denied('submit_metric_proposal', { operation: 'create' }), undefined);
   const { items } = await invoke('validate_knowledge_candidate', { entries: [
     { key: 'field', kind: 'field', operation: 'create', field },
     { key: 'domain', kind: 'domain', operation: 'create', domain: { title: '订单', summary: '订单口径', status: 'active', body: '按行计' } },
@@ -1693,6 +1696,6 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   assert.ok(denied('submit_field_proposal', update));
   await assert.rejects(running, { name: 'AbortError' });
   assert.equal(semanticInstance.batches.size, 0);
-  assert.ok(denied('get_knowledge'));
+  assert.match(denied('get_knowledge').reason, /批次授权已失效/u);
   assert.ok(denied('list_knowledge'));
 });

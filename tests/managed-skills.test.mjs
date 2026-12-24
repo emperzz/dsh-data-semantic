@@ -49,7 +49,10 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(proposal.content, /可混合直接更新.*原 key.*candidate_ref/u);
   assert.match(proposal.content, /明确未受理.*路径[\s\S]*回执不明.*先查/u);
   const build = catalog.find(({ locator }) => locator === 'build');
-  assert.match((await provider.get(build)).content, /完成 Goal 前[^。]*review_semantic_build/u);
+  const buildGuide = (await provider.get(build)).content;
+  assert.match(buildGuide, /整体维护.*资产、字段、指标和领域卡.*证据/u);
+  assert.match(buildGuide, /create.*field.*metric.*domain.*专项/u);
+  assert.match(buildGuide, /完成 Goal 前[^。]*review_semantic_build/u);
   const review = catalog.find(({ locator }) => locator === 'review');
   assert.match(review.description, /语义知识复核.*纠错/u);
   assert.match((await provider.get(review, {})).content, /等价修正[^。]*不重复预检或提交/u);

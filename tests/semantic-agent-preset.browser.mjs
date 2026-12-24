@@ -404,7 +404,9 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.equal(change.dsh_session_id, first.session_id);
   assert.equal(change.evidence[0].query_ref, ownRef);
   assert.match(change.evidence[0].locator, /COUNT\(\*\)=3/u);
-  for (const key of ['wrong-db', 'wrong-file', 'outside']) assert.match(JSON.stringify(result(key)), /批次范围/u);
+  assert.match(JSON.stringify(result('wrong-db')), /database_id.*完整/u);
+  assert.match(JSON.stringify(result('wrong-file')), /批次的有效授权范围/u);
+  assert.match(JSON.stringify(result('outside')), /未授权创建.*domain/u);
   assert.match(JSON.stringify(result('local')), /BATCH_DOCUMENT_TEXT/u);
   assert.match(JSON.stringify(result('skills')), /verification/u);
   assert.match(JSON.stringify(children[0].system), /普通更新默认直接提交补丁.*创建和联合建档先预检.*candidate_ref/u);

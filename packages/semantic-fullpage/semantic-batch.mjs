@@ -27,7 +27,7 @@ const outputSchema = {
   description: 'All four notes together under 2 KiB. Summarize findings and gaps. Omit change IDs and statuses (attached automatically), session, query and candidate references.',
   properties: Object.fromEntries(noteFields.map(key => [key, { type: 'string' }])),
 };
-const denied = '超出建设批次范围或授权已结束。将缺口交回主会话。';
+const denied = '当前操作不在建设批次的有效授权范围内。将缺口交回主会话。';
 const sessionReference = /dsh-session:|q_[0-9]{12}|c_[0-9a-f]{24}/iu;
 
 function validate(args) {
@@ -50,6 +50,8 @@ function validate(args) {
 function allowsProposal(scope, name, args, invalid) {
   const createAsset = asset => !!asset?.id && (scope.asset_ids?.includes(asset.id) ||
     (scope.asset_databases?.includes(asset.database) && asset.id === asset.database + '.' + asset.table_name));
+  const create = (item, kind) => parameters.properties.create.items.enum.includes(kind) &&
+    (scope.create?.includes(kind) || invalid(item, `本批未授权创建 ${kind}，请将缺口交回主会话。`));
   const entry = (item, kind = item?.kind, operation = item?.operation) => {
     if (!item) return false;
     if (operation === undefined) return invalid(item, '/operation 缺少操作，请按授权指定 create 或 update。');
@@ -57,9 +59,10 @@ function allowsProposal(scope, name, args, invalid) {
       if (!['asset', 'field', 'metric', 'domain'].includes(kind)) return false;
       const id = item[kind + '_id'];
       if (typeof id !== 'string' || !id.trim()) return invalid(item, `/${kind}_id 缺少更新目标，请填写已获授权的目标 ID。`);
-      return scope.updates?.includes(kind + ':' + id);
+      return scope.updates?.includes(kind + ':' + id) ||
+        invalid(item, `/${kind}_id 更新目标超出建设批次范围，请将缺口交回主会话。`);
     }
-    return operation === 'create' && (kind === 'asset' ? createAsset(item.asset) : scope.create?.includes(kind));
+    return operation === 'create' && (kind === 'asset' ? createAsset(item.asset) : create(item, kind));
   };
   // Only the host can expand references. It runs these guards again on
   // the resolved input (one entry at a time) before any new acceptance.
@@ -72,8 +75,9 @@ function allowsProposal(scope, name, args, invalid) {
       (name === 'submit_proposal_batch' && referenced(item)) || entry(item));
   }
   if (name === 'submit_asset_import' || (name === 'validate_knowledge_candidate' && (args.fields || args.metrics))) {
-    return createAsset(args.asset) && scope.create?.includes('field') &&
-      (args.metrics?.length === 0 || scope.create.includes('metric'));
+    if (!createAsset(args.asset) || !create(args, 'field')) return false;
+    if (args.metrics === undefined) return invalid(args, '/metrics 联合建档必须提供 metrics，无新指标时传 []。');
+    return args.metrics?.length === 0 || create(args, 'metric');
   }
   if (name === 'validate_knowledge_candidate') return entry(args);
   if (name === 'submit_asset_creation') return createAsset(args.asset);
@@ -288,7 +292,8 @@ function builder(ctx) {
   });
   ctx.tools.guard(({ agent, name, arguments: args, signal }) => {
     const batch = active(agent);
-    if (!batch || signal.aborted || !builderTools.has(name)) return denied;
+    if (!batch) return '建设批次授权已失效，请停止操作。';
+    if (signal.aborted || !builderTools.has(name)) return denied;
     if (name === 'structured_output') return validNotes(args) ? undefined : '请填写覆盖范围，四项合计限 2 KiB。精简到约 300 字，省略程序已附的变更 ID、状态，以及会话、查询和候选引用。';
     if (!batch.permitted(name)) return denied;
     const { scope } = batch;
@@ -297,7 +302,9 @@ function builder(ctx) {
       try { if (!lstatSync(join(batch.cwd, args.file_path)).isFile()) return denied; }
       catch { return denied; }
     }
-    if (['get_sqlite_schema', 'query_sqlite'].includes(name) && !scope.database_ids?.includes(args.database_id)) return denied;
+    if (['get_sqlite_schema', 'query_sqlite'].includes(name) && !scope.database_ids?.includes(args.database_id)) {
+      return 'database_id 不在本批授权范围，请使用交接中的完整数据库 ID。';
+    }
     if (name.startsWith('submit_') || name === 'validate_knowledge_candidate') {
       // Scope checks precede tool validation. Keep the whole request denied for incomplete targets.
       let reason = denied;
