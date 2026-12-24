@@ -16,7 +16,7 @@ interface KnowledgeProposalMetadata {
 
 export type KnowledgeProposalInput = KnowledgeProposalMetadata & (
   | { operation: "create"; document: unknown }
-  | { operation: "update"; documentId: string; proposal: unknown }
+  | { operation: "update"; documentId: string; proposal: unknown; before: unknown }
 );
 
 interface KnowledgeProposalFields extends ChangeRecord {

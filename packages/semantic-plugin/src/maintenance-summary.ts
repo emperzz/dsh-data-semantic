@@ -17,7 +17,9 @@ function scope(view: SessionObservation, exec: ToolRunContext) {
   if (!history) throw new Error('无法核实当前会话或调用，不能确认变更范围。');
   const parent = view.header.id;
   const sessions = new Set<string>([parent]);
+  const truncated = new Set<string>();
   const writes = new Map<string, Submission>();
+  const batchItems = new Map<string, string>();
   const conflicts = new Set<string>();
   const ids = new Set<string>();
   const receipt_issues = { failed: 0, unsubmitted: 0, failed_calls: 0, unknown: 0, incomplete_batches: 0, truncated_batches: 0 };
@@ -51,7 +53,10 @@ function scope(view: SessionObservation, exec: ToolRunContext) {
             !Array.isArray(receipt.checks)) throw new Error();
         session = id;
         sessions.add(session);
-        if (receipt.truncated) receipt_issues.truncated_batches++;
+        if (receipt.truncated) {
+          receipt_issues.truncated_batches++;
+          truncated.add(session);
+        }
         if (receipt.stop !== 'completed' || !receipt.notes) receipt_issues.incomplete_batches++;
         for (const row of receipt.checks) {
           if (changeId(row?.id)) ids.add(row.id);
@@ -67,6 +72,14 @@ function scope(view: SessionObservation, exec: ToolRunContext) {
         if (!changeId(row?.id)) { receipt_issues.unknown++; continue; }
         const { id, document, operation } = row;
         if (row.read === 'receipt_mismatch') conflicts.add(id);
+        if (!child && receipt.batch && row.key) {
+          const key = JSON.stringify([receipt.batch, row.key]);
+          const original = batchItems.get(key);
+          if (original && original !== id) {
+            conflicts.add(original);
+            conflicts.add(id);
+          } else batchItems.set(key, id);
+        }
         const target = document && document.type + ':' + document.id;
         ids.add(id);
         const previous = writes.get(id);
@@ -78,7 +91,7 @@ function scope(view: SessionObservation, exec: ToolRunContext) {
       receipt_issues.unknown++;
     }
   }
-  return { parent, sessions, ids, writes, conflicts, receipt_issues };
+  return { parent, sessions, ids, writes, conflicts, receipt_issues, truncated };
 }
 
 function summarize(store: KnowledgeStore, selection: ReturnType<typeof scope>, limit: number, cursor?: string) {
@@ -90,22 +103,27 @@ function summarize(store: KnowledgeStore, selection: ReturnType<typeof scope>, l
   const rows = items.map(item => {
     const { id, read } = item;
     const expected = writes.get(id);
-    if (!('targets' in item) || !item.targets || conflicts.has(id)) {
+    if (!('targets' in item) || !item.targets) {
       unknown++;
-      return { id, read, source: 'unknown', verified: false };
+      return { id, read: conflicts.has(id) ? 'receipt_mismatch' : read, source: 'unknown', verified: false };
     }
-    const { document, status, operation, verified, dsh_session_id: session } = item;
+    const { document, status, operation, dsh_session_id: session } = item;
     const target = document.type + ':' + document.id;
     if (expected && (!item.submitted || expected.session !== session || (expected.operation && operation !== expected.operation) ||
         (expected.target && expected.target !== target))) {
+      conflicts.add(id);
       unknown++;
-      return { id, read: 'receipt_mismatch', source: 'unknown', verified: false };
+      return { id, read: 'receipt_mismatch', source: 'unknown', verified: false, publication_verified: item.verified };
     }
     if (!item.submitted || operation === 'delete') {
       checks++;
-      return { id, source: 'check', status, verified, document, operation };
+      return { id, source: 'check', status, verified: item.verified, document, operation };
     }
     if (!expected) missing_receipts++;
+    // A builder can run out of room before it can report a known conflict.
+    const issue = conflicts.has(id) ? 'receipt_mismatch' :
+      !expected && session && selection.truncated.has(session) ? 'receipt_truncated' : undefined;
+    const verified = item.verified && !issue;
     submitted.total++;
     submitted[operation]++;
     if (status === 'pending' || status === 'applying') submitted[status]++;
@@ -122,16 +140,17 @@ function summarize(store: KnowledgeStore, selection: ReturnType<typeof scope>, l
       }
     }
     return { id, source: session === parent ? 'main' : 'builder', status, verified, document, operation,
+      ...(issue && { read: issue, publication_verified: item.verified }),
       ...(expected ? { first_receipt_turn: expected.turn } : { receipt_missing: true }),
       ...(joint.length && { members: joint }) };
   });
   const { offset, token } = pageCursor(rows, [parent, receipt_issues, incomplete], cursor, row => row);
   const end = offset + limit;
   const details = rows.slice(offset, end).map(row => Buffer.byteLength(JSON.stringify(row)) <= 1024 ? row :
-    { id: row.id, source: row.source, status: row.status, verified: row.verified, detail_required: true });
+    { id: row.id, source: row.source, status: row.status, verified: row.verified, ...(row.read && { read: row.read }), detail_required: true });
   return { scope: 'current_session', coverage: 'not_assessed', submitted, checks, unknown,
     objects: { distinct: objects.size, joint_members: members.size, published: published.size },
-    receipt_issues, missing_receipts, catalog_incomplete: !!incomplete,
+    receipt_issues: { ...receipt_issues, mismatched: conflicts.size }, missing_receipts, catalog_incomplete: !!incomplete,
     total: rows.length, items: details, truncated: end < rows.length, next_cursor: end < rows.length ? token(end) : null };
 }
 
@@ -139,7 +158,7 @@ const schema = { type: 'object', additionalProperties: true } as const;
 export function maintenanceSummaryTool(store: KnowledgeStore, sessions: QueryEvidenceHost['sessions']) {
   return defineTool({
     name: 'summarize_semantic_changes',
-    description: 'Recheck writes across this session and its Builder batches. Counts span all pages and turns. Checks are separate. Failed receipts include replay. First receipt turn may be later than acceptance. No coverage inference. Follow next_cursor, read detail_required by change ID.',
+    description: 'Recheck writes across this session and its Builder batches. Counts span all pages and turns. Checks are separate. Failed receipts include replay. First receipt turn may be later than acceptance. For receipt_mismatch or receipt_truncated, publication_verified checks only the approved snapshot. No coverage inference. Follow next_cursor, read detail_required by change ID.',
     parameters: { limit: { type: 'integer', description: '1–50 changes, default 20.' }, cursor: { type: 'string' } },
     presentCall: () => ({ card: 'generic', kind: 'read', title: '核实本会话维护变更' }),
     output: { schema, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },

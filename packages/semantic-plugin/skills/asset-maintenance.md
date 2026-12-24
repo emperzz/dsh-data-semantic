@@ -32,5 +32,5 @@ description: 表和列语义明确后，选择单项创建、联合建档或基�
 2. 只改已有列属性时，默认直接调 submit_asset_update，传 asset_id 和 column_patch，省略 proposal。每个列名与属性组合只写一次。
    - name 精确匹配原列，before 取已读原值。缺省用不带引号的 JSON null，字符串 "null" 表示文本。原值冲突时重读核对，不能改用完整列覆盖。
    - after 按证据填写。要求照录原文时，逐字核对指定文本，若材料用引号划定说明，只取引号内文字，外围解释放入 evidence。例 [{"name":"status","property":"notes","before":null,"after":"记录下单时的支付状态快照"}]。
-3. 普通更新直接传 asset_id 和只含变化顶层维度的 proposal，数组整体替换，移除可选维度用 null。新增、删除、重排或同时修改其他维度时，列变化用完整 proposal.columns，保留无关列及属性，省略 column_patch。来源缺列先核实是否删列。
+3. 普通更新直接传 asset_id 和只含变化顶层维度的 proposal 和同键原值 before，数组整体替换，移除可选维度用 null。新增、删除、重排或同时修改其他维度时，列变化用完整 proposal.columns，保留无关列及属性，省略 column_patch。来源缺列先核实是否删列。
 4. 按 semantic-proposal-tools 附理由和可用证据、按需预检并核实结果。冲突重读目标、开放变更及旧变更，重算差异，不覆盖并发修改。同会话同请求重试沿用 request_id 与原输入。只有明确替代本会话待审时才带 replaces 和新 request_id。核对基线、差异和证据后直接提交替代补丁。withdraw_asset_update 仅用于明确要求撤回的本会话待审资产更新，不能撤回联合创建。

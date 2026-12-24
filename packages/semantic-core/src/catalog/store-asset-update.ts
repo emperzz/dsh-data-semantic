@@ -20,7 +20,7 @@ import { noChange } from "./proposal-comparison.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, invalidMetadata, knowledgeYaml, openProposalConflict, requireText, requireUnoccupiedPath, storageError,
-  KnowledgeStorageError, type ProposalContext,
+  KnowledgeStorageError, requireUpdateBefore, type ProposalContext,
 } from "./store-shared.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
 
@@ -76,17 +76,20 @@ export class AssetUpdateStore {
     const source = this.#core.directory("change");
     const code = "ASSET_UPDATE_METADATA";
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset update proposal", code);
-    const { assetId, proposal: inline, proposer, rationale, evidence, dshSessionId, columnPatch: columns, requestId, replaces, replacementBase } =
+    const { assetId, proposal: inline, before, proposer, rationale, evidence, dshSessionId, columnPatch: columns, requestId, replaces, replacementBase } =
       this.#core.copy("change", input);
     requireText(assetId, source, "/asset_id", code);
     requireText(proposer, source, "/proposer", code);
     requireText(rationale, source, "/rationale", code);
     requireText(dshSessionId, source, "/dsh_session_id", code);
-    if (reference && (inline !== undefined || columns !== undefined)) {
+    if (reference && (inline !== undefined || columns !== undefined || before !== undefined)) {
       throw invalidMetadata(source, "/candidate_ref", "candidate_ref 不能混入正文或补丁，请核对原预检。", "CANDIDATE_REFERENCE");
     }
     if (!reference && !isPlainObject(inline) && (inline !== undefined || columns === undefined)) {
       throw invalidMetadata(source, "/proposal", "请传资产更新补丁 proposal，或使用 column_patch 定向修改已有列属性。", code);
+    }
+    if (before !== undefined && columns !== undefined) {
+      throw invalidMetadata(source, "/before", "定向列更新只在 column_patch 各项填写 before。", code);
     }
     if (requestId !== undefined) requireText(requestId, source, "/request_id", code);
     if (replaces !== undefined) {
@@ -104,6 +107,8 @@ export class AssetUpdateStore {
         if (previous.document.id !== assetId || previous.rationale !== rationale || previous.replaces !== replaces ||
             previous.candidate_ref !== reference?.ref ||
             (inline !== undefined && !isDeepStrictEqual(previous.proposal, inline)) ||
+            (!reference && !previous.column_patch && !owner &&
+              !isDeepStrictEqual(before, Object.fromEntries(Object.keys(previous.proposal).map(key => [key, previous.proposal_base[key] ?? null])))) ||
             !isDeepStrictEqual(previous.evidence?.map(item => {
               if (!item.query_ref) return item;
               const { locator, ...original } = item;
@@ -136,6 +141,9 @@ export class AssetUpdateStore {
       const open = updates.find((record) => record.id !== replaces &&
         record.document.id === assetId && (record.status === "pending" || record.status === "applying"));
       if (open) throw openProposalConflict(open, existing.source, "ASSET_UPDATE_PENDING");
+      if (columnPatch === undefined && proposal && !owner) {
+        requireUpdateBefore(existing.source, existing.document, proposal, resolved ? resolved.before : before);
+      }
       const now = this.#core.nextChangeTime(changes.entries);
       const record: AssetUpdateRecord = {
         id: reservedId ?? generateUlid(now), document: { type: "asset", id: assetId },

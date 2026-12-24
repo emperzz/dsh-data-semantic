@@ -295,8 +295,8 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   const query = { database_id, sql: 'SELECT COUNT(*) AS BATCH_RAW_SQL FROM orders' };
   const args = { scope: '维护订单行号', database_ids: [database_id], files: ['sales.md'], create: ['field'] };
   const parents = [], children = [], reports = [];
-  const patch = () => ({ asset_id: 'sales.orders', proposal: { columns: [
-    ...store.get('asset', 'sales.orders').columns, { name: 'line_no', data_type: 'INTEGER', field_id: candidate.id },
+  const patch = columns => ({ asset_id: 'sales.orders', before: { columns }, proposal: { columns: [
+    ...columns, { name: 'line_no', data_type: 'INTEGER', field_id: candidate.id },
   ] } });
   let next = 0, ownRef, candidate, accepted, candidateRef, summary;
   const model = await proposalModel(t, (blocks, body) => {
@@ -331,16 +331,18 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
         case 13: return call('summary', 'structured_output', { coverage: '行号', reused: order, dependencies: '订单',
           unresolved: 'MODEL_CLAIMS_PUBLISHED' });
         case 14: return call('prior', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
-        case 15: return call('bind', 'submit_asset_update', { ...patch(), rationale: '绑定已发布的订单行号',
+        case 15: return call('stale', 'submit_asset_update', { ...patch([]), rationale: '旧读数' });
+        case 16: return call('reread', 'get_knowledge', { kind: 'asset', id: 'sales.orders' });
+        case 17: return call('bind', 'submit_asset_update', { ...patch(value().document.columns), rationale: '绑定已发布的订单行号',
           evidence: [{ source: 'ddl', detail: '订单表行号为 INTEGER', locator: 'sales.orders.line_no' }] });
-        case 16: return call('cross', 'submit_field_proposal', { operation: 'create',
+        case 18: return call('cross', 'submit_field_proposal', { operation: 'create',
           field: { name: 'bad_ref', semantic_type: 'identifier' }, rationale: '跨会话',
           evidence: [{ source: 'query_log', query_ref: ownRef, detail: '跨会话' }] });
-        case 17: return call('other-child', 'submit_field_proposal', { operation: 'create',
+        case 19: return call('other-child', 'submit_field_proposal', { operation: 'create',
           candidate_ref: candidateRef, rationale: '前一个子会话' });
-        case 18: return call('done', 'structured_output', { coverage: '复查依赖', reused: candidate.id,
+        case 20: return call('done', 'structured_output', { coverage: '复查依赖', reused: candidate.id,
           dependencies: accepted, unresolved: '' });
-        case 19: return { answer: 'NO_STRUCTURED_OUTPUT' };
+        case 21: return { answer: 'NO_STRUCTURED_OUTPUT' };
       }
     }
     parents.push(body);
@@ -414,6 +416,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.equal(reports[1].checks[0].id, accepted);
   assert.equal(reports[1].checks[0].verified, true);
   assert.equal(reports[1].checks[0].status, 'applied');
+  assert.match(JSON.stringify(result('stale')), /UPDATE_BEFORE_CONFLICT/u);
   assert.match(JSON.stringify(result('other-child')), /CANDIDATE_REFERENCE/u);
   assert.equal(result('cross').is_error, true);
   assert.match(JSON.stringify(result('cross')), /QUERY_REFERENCE/u);

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProposalDiagnostic, ProposalWarning } from "../changes/proposal-batch.ts";
 import type { ChangeRecord } from "../changes/types.ts";
-import type { JsonObject } from "../document.ts";
+import { isPlainObject, type JsonObject } from "../document.ts";
 import { assetFileName } from "../fs/file-names.ts";
 import type { KnowledgeKind } from "../validation/candidate.ts";
 import { catalogDirectories, type CatalogBaseline, type CatalogEntry, type scanDocuments } from "./scan.ts";
@@ -164,6 +164,23 @@ export function invalidMetadata(source: string, path: string, message: string, c
   return new KnowledgeStorageError([{
     kind: "change", source, path, code, message,
   }]);
+}
+
+// Compare only the dimensions this patch replaces. The full live document
+// remains the approval baseline, including unrelated intervening changes.
+export function requireUpdateBefore(source: string, base: JsonObject, proposal: JsonObject, before: unknown) {
+  if (!isPlainObject(before)) {
+    throw invalidMetadata(source, "/before", "普通更新须按 proposal 的每个顶层键填写读取原值 before，缺省用 JSON null。", "UPDATE_BEFORE_REQUIRED");
+  }
+  for (const key of new Set([...Object.keys(proposal), ...Object.keys(before)])) {
+    const path = "/before/" + key.replace(/~/gu, "~0").replace(/\//gu, "~1");
+    if (!Object.hasOwn(before, key) || !Object.hasOwn(proposal, key)) {
+      throw invalidMetadata(source, path, "before 须与 proposal 的顶层键完全相同，原值缺省用 JSON null。", "UPDATE_BEFORE_KEYS");
+    }
+    if (!isDeepStrictEqual(before[key], Object.hasOwn(base, key) ? base[key] : null)) {
+      throw invalidMetadata(source, path, "与当前原值不符，请用 get_knowledge 重读目标，保留并发修改并重算补丁。", "UPDATE_BEFORE_CONFLICT");
+    }
+  }
 }
 
 export function proposalDiagnostics(error: unknown): ProposalDiagnostic[] {

@@ -269,11 +269,11 @@ test('real DSH tools submit metric creation and update for full-page workbench r
       evidence: [{ source: 'documentation', locator: 'invoices.md' }],
     },
     'update-metric': {
-      operation: 'update', metric_id: baseline.id, proposal: { description: 'Count all orders' },
+      operation: 'update', metric_id: baseline.id, before: { description: baseline.description ?? null }, proposal: { description: 'Count all orders' },
       rationale: 'Clarify the definition', evidence: [{ source: 'user', locator: '本次会话用户说明' }],
     },
     'decline-metric': {
-      operation: 'update', metric_id: unrelated.id, proposal: { description: 'Count all returns' },
+      operation: 'update', metric_id: unrelated.id, before: { description: unrelated.description ?? null }, proposal: { description: 'Count all returns' },
       rationale: 'Clarify returns',
     },
     'resume-metric': {

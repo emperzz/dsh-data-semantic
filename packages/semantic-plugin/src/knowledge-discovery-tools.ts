@@ -3,7 +3,7 @@ import { defineTool, ToolArgsError, type InferArgs, type InferValue, type Parame
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
 import { preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withProposalSchema } from './proposal-input.ts';
 import { referencedReceipt } from './candidate-reference.ts';
-import { boundedChecks, columnPatchParameter } from './proposal-tool-parameters.ts';
+import { beforeParameter, boundedChecks, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
 const requiredKind = { ...kind, required: true } as const;
@@ -203,7 +203,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`),
     withProposalSchema(readTool('validate_knowledge_candidate', '预检知识候选',
-      'Read-only. Preflight creates and joint imports. Submit verified ordinary updates directly unless inspecting the projection. Single or each independent entry requires kind + operation. For create put the document under its kind. For update send *_id and proposal or asset column_patch. Joint import only: asset + fields + metrics, with real IDs or unique @labels for new members and their bindings. Check warnings, IDs and bindings, then submit the same-session candidate_ref with rationale and evidence. Never split an import.',
+      'Read-only. Preflight creates and joint imports. Submit verified ordinary updates directly unless inspecting the projection. Single or each independent entry requires kind + operation. For create put the document under its kind. For update send *_id and proposal + before or asset column_patch. Joint import only: asset + fields + metrics, with real IDs or unique @labels for new members and their bindings. Check warnings, IDs and bindings, then submit the same-session candidate_ref with rationale and evidence. Never split an import.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
@@ -212,7 +212,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         field: definition, domain: definition, metric: definition,
         asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
-        column_patch: columnPatchParameter,
+        before: beforeParameter, column_patch: columnPatchParameter,
         entries: { type: 'array', description: '1–50 independent items with unique key and single-check parameters. Published dependencies only. No other top-level arguments except include_candidate.',
           items: { ...object, properties: { key: { type: 'string', required: true } } } },
         include_candidate: { type: 'boolean', description: 'Optional full projection for inspection. Omit for references, assigned IDs, warnings and diagnostics.' },
@@ -224,8 +224,9 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
           if (extra.length) throw new ToolArgsError(extra.map(key =>
             `/${key} 与批量预检混用。顶层只传 entries 和可选的 include_candidate，各项单独给 key、kind 和 operation。联合包须整包另行预检。`));
           const candidates = entries.map(entry => prepareEntry(entry, newDefinition));
-          return { items: store.validateKnowledgeProposalBatch(candidates, include_candidate).items.map(({ key, ...item }, i) =>
-            referencedReceipt(exec, 'batch', entries[i], candidates[i], { key, ...preflightReceipt(item) })) };
+          const batch = store.validateKnowledgeProposalBatch(candidates, include_candidate);
+          return { items: compactBatchDiagnostics(batch.items.map(({ key, ...item }, i) =>
+            referencedReceipt(exec, 'batch', entries[i], candidates[i], { key, ...preflightReceipt(item) }))) };
         }
         const { fields, metrics, ...single } = input;
         if (fields !== undefined || metrics !== undefined) {

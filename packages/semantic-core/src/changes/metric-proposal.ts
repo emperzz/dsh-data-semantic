@@ -11,7 +11,7 @@ interface MetricProposalMetadata {
 
 export type MetricProposalInput = MetricProposalMetadata & (
   | { operation: "create"; metric: unknown }
-  | { operation: "update"; metricId: string; proposal: unknown }
+  | { operation: "update"; metricId: string; proposal: unknown; before: unknown }
 );
 
 interface MetricProposalFields extends ChangeRecord {

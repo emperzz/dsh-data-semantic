@@ -2,6 +2,7 @@ import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import type { ChangeDocumentType } from "../changes/types.ts";
 import type { CatalogEntry } from "./scan.ts";
 import { KnowledgeStorageError } from "./store-shared.ts";
+import { readDiagnostics } from "./read-diagnostics.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 
 export const discoveryLimit = { search: 50, fields: 20, fieldCandidates: 10, ids: 20, documentBytes: 32 * 1024 } as const;
@@ -76,7 +77,7 @@ export function inventoryRows(kind: ChangeDocumentType, entries: readonly Catalo
   if (issues.size) {
     const readable = new Set(entries.filter(entry => entry.schemaValid).map(entry => entry.source));
     if (diagnostics.some(item => item.path === "/id" || !readable.has(item.source))) {
-      throw new KnowledgeStorageError(diagnostics);
+      throw new KnowledgeStorageError(readDiagnostics(diagnostics));
     }
   }
   return entries.filter(({ document }) => database === undefined || document.database === database)

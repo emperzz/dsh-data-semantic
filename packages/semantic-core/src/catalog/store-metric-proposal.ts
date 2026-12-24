@@ -14,7 +14,7 @@ import { asString, isPlainObject } from "../document.ts";
 import type { CatalogEntry } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, publishedTarget, requireText,
+  asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, publishedTarget, requireText, requireUpdateBefore,
   requireUnoccupiedPath, reviewYaml, storageError,
   type ProposalContext,
 } from "./store-shared.ts";
@@ -61,8 +61,9 @@ export class MetricProposalStore {
       if (operation === "create" && existing) {
         throw storageError("metric", existing.source, "METRIC_PROPOSAL_TARGET_EXISTS", publishedTarget(id));
       }
-      if (operation === "update" && !existing) {
-        throw storageError("metric", source, "METRIC_PROPOSAL_TARGET_MISSING", `Metric "${id}" does not exist`);
+      if (operation === "update") {
+        if (!existing) throw storageError("metric", source, "METRIC_PROPOSAL_TARGET_MISSING", `Metric "${id}" does not exist`);
+        requireUpdateBefore(existing.source, existing.document, proposal, draft.before);
       }
       const now = this.#core.nextChangeTime(changes.entries);
       const common = {

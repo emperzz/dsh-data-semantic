@@ -135,8 +135,8 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
     { name: 'source_id', data_type: 'bigint', field_id: field.id },
   ] };
   const model = await proposalModel(t, {
-    'submit-first-update': { asset_id: asset.id, proposal, rationale: 'Original evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }] },
-    'submit-fresh-update': { asset_id: asset.id, proposal, rationale: 'Refreshed evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }] },
+    'submit-first-update': { asset_id: asset.id, before: { description: null, columns: asset.columns }, proposal, rationale: 'Original evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }] },
+    'submit-fresh-update': { asset_id: asset.id, before: { description: null, columns: updated.columns }, proposal, rationale: 'Refreshed evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }] },
   }, 'submit_asset_update');
   const environment = {
     SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key',

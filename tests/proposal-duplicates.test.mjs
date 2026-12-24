@@ -41,15 +41,15 @@ function setup(t, automatic = false) {
 test('original request replays, a fresh key cannot leave a second pending asset update', async t => {
   const { store, root, run } = setup(t, true);
   const proposal = { description: '按订单号和行号区分明细' };
-  const input = { asset_id, proposal, rationale, evidence, request_id: 'first' };
+  const input = { asset_id, before: { description: null }, proposal, rationale, evidence, request_id: 'first' };
   const first = await run('submit_asset_update', input);
   assert.equal(first.status, 'automatic-applied');
   const file = join(root, 'changes', first.id + '.yaml');
   const original = readFileSync(file);
   assert.deepEqual(await run('submit_asset_update', input), first);
   await assert.rejects(run('submit_asset_update', { ...input, rationale: 'other' }), /ASSET_UPDATE_REQUEST_CONFLICT/);
-  const check = await run(preview, { kind: 'asset', operation: 'update', asset_id, proposal });
-  const next = await run('submit_asset_update', { ...input, request_id: 'next' }).catch(error => error.message);
+  const check = await run(preview, { kind: 'asset', operation: 'update', asset_id, before: proposal, proposal });
+  const next = await run('submit_asset_update', { ...input, before: proposal, request_id: 'next' }).catch(error => error.message);
   assert.deepEqual([check.ok, store.list('change').length], [false, 1], JSON.stringify({ check, next }));
   assert.match(next, /ASSET_UPDATE_NO_CHANGE/);
   assert.equal(check.diagnostics[0].code, 'ASSET_UPDATE_NO_CHANGE');
@@ -106,11 +106,11 @@ test('all update types and targeted columns reject unchanged snapshots in previe
   seedDocument(root, 'domain', { ...domain, id: id(5) });
   const { columns } = store.get('asset', asset_id);
   const entries = [
-    { kind: 'asset', asset_id, proposal: { description: null } },
+    { kind: 'asset', asset_id, before: { description: null }, proposal: { description: null } },
     { kind: 'asset', asset_id, proposal: { columns }, column_patch: [{ name: 'status', property: 'notes', before: null, after: null }] },
-    { kind: 'field', field_id: id(2), proposal: { name: 'order_id' } },
-    { kind: 'domain', domain_id: id(5), proposal: { body: domain.body } },
-    { kind: 'metric', metric_id: atomic.id, proposal: { calculation: atomic.calculation } },
+    { kind: 'field', field_id: id(2), before: { name: 'order_id' }, proposal: { name: 'order_id' } },
+    { kind: 'domain', domain_id: id(5), before: { body: domain.body }, proposal: { body: domain.body } },
+    { kind: 'metric', metric_id: atomic.id, before: { calculation: atomic.calculation }, proposal: { calculation: atomic.calculation } },
   ].map((item, index) => ({ ...item, key: String(index), operation: 'update' }));
   const checked = await run(preview, { entries });
   const result = await run('submit_proposal_batch', { batch_key: 'nothing', entries: entries.map(item => ({ ...item, rationale })) });
@@ -262,14 +262,14 @@ test('warnings are stable, top three only and visible on preflight, automatic su
   assert.deepEqual(new KnowledgeStore(root).getProposalBatch(batch.id), { ...batch, items: [stored] });
   assert.deepEqual(await run('submit_proposal_batch', input), batch);
   assert.equal(store.list('change').length, 2);
-  const changed = await run(preview, { kind: 'domain', operation: 'update', domain_id: id(10), proposal: { body: description } });
+  const changed = await run(preview, { kind: 'domain', operation: 'update', domain_id: id(10), before: { body: next.domain.body }, proposal: { body: description } });
   assert.ok(changed.ok && !changed.warnings?.length);
 });
 
 test('pending update candidates participate in exact and approximate creation checks, rejected ones disappear', async t => {
   const { run, store, root } = setup(t);
   seedDocument(root, 'domain', { ...domain, id: id(1) });
-  const pending = await run('submit_domain_proposal', { operation: 'update', domain_id: id(1), proposal: { body: description }, rationale });
+  const pending = await run('submit_domain_proposal', { operation: 'update', domain_id: id(1), before: { body: domain.body }, proposal: { body: description }, rationale });
   const entry = { kind: 'domain', operation: 'create', domain: { ...domain, body: description } };
   const exact = await run(preview, entry);
   assert.equal(exact.ok, false);
@@ -409,9 +409,9 @@ test('a pending column patch uses current business text after an unrelated live 
 
 test('batch preview locates identical updates by target and complete candidate', async t => {
   const { run } = setup(t);
-  const entry = { kind: 'asset', operation: 'update', asset_id, proposal: { description } };
+  const entry = { kind: 'asset', operation: 'update', asset_id, before: { description: null }, proposal: { description } };
   const result = await run(preview, { entries: [{ ...entry, key: 'first' },
-    { ...entry, key: 'second', proposal: { description, display_name: null } }] });
+    { ...entry, key: 'second', before: { description: null, display_name: null }, proposal: { description, display_name: null } }] });
   assert.deepEqual(result.items.map(item => item.ok), [true, false]);
   assert.match(result.items[1].diagnostics[0].message, /first/);
 });

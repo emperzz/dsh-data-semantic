@@ -46,7 +46,9 @@ const hasCode = (code, path) => (error) => error.diagnostics?.some((item) =>
   item.code === code && (path === undefined || basename(path) === basename(item.source) || path === item.path)) === true;
 
 function submit(store, proposal = { description: "Assistant description" }) {
-  return store.submitAssetUpdate({ ...metadata, proposal });
+  const current = store.get("asset", asset.id);
+  const before = Object.fromEntries(Object.keys(proposal).map(key => [key, current[key] ?? null]));
+  return store.submitAssetUpdate({ ...metadata, before, proposal });
 }
 
 function submitColumn(store) {
@@ -208,7 +210,7 @@ test("only the originating session or owner can withdraw or replace a pending as
   const wrong = { sessionId: "other", by: "assistant" };
   const actor = { sessionId: metadata.dshSessionId, by: "assistant" };
   assert.throws(() => store.withdrawAssetUpdate(pending.id, wrong), hasCode("ASSET_UPDATE_AUTHORIZATION"));
-  const replacement = { ...metadata, proposal: { description: "Replacement" }, replaces: pending.id, requestId: "replacement-1" };
+  const replacement = { ...metadata, before: { description: asset.description }, proposal: { description: "Replacement" }, replaces: pending.id, requestId: "replacement-1" };
   assert.throws(() => store.submitAssetUpdate({ ...replacement, dshSessionId: wrong.sessionId }),
     hasCode("ASSET_UPDATE_AUTHORIZATION"));
   const bytes = readFileSync(changePath(pending.id));
@@ -424,7 +426,7 @@ for (const published of [false, true]) {
     const { root, store, changePath } = catalog(t);
     const pending = submit(store);
     const bytes = readFileSync(changePath(pending.id));
-    const input = { ...metadata, replaces: pending.id, proposal: { description: "Replacement" }, requestId: "atomic-replacement" };
+    const input = { ...metadata, replaces: pending.id, before: { description: asset.description }, proposal: { description: "Replacement" }, requestId: "atomic-replacement" };
     const script = `
       import fs from "node:fs";
       import { syncBuiltinESMExports } from "node:module";

@@ -37,14 +37,15 @@ test('field tools preserve code text and normalize safe integers on create and l
   assert.deepEqual(store.get('change', receipt.id).evidence, evidence);
   assert.deepEqual(field, original);
 
-  const update = proposal => ({ operation: 'update', field_id: id, proposal });
-  const edit = update({ enum_values: [{ value: 0 }, { value: 1 }, { value: '01' }] });
+  const update = (proposal, before) => ({ operation: 'update', field_id: id, before, proposal });
+  const edit = update({ enum_values: [{ value: 0 }, { value: 1 }, { value: '01' }] }, { enum_values: created.candidate.enum_values });
   const revised = await check(edit);
   assert.deepEqual(revised.candidate.enum_values, [{ value: '0' }, { value: '1' }, { value: '01' }]);
   const changed = await send(edit);
   assert.deepEqual(store.get('change', changed.id).proposal, { enum_values: revised.candidate.enum_values });
   assert.deepEqual(store.get('field', id), revised.candidate);
-  await send(update({ semantic_type: 'dimension', enum_values: null }));
+  await send(update({ semantic_type: 'dimension', enum_values: null },
+    { semantic_type: revised.candidate.semantic_type, enum_values: revised.candidate.enum_values }));
   assert.equal('enum_values' in store.get('field', id), false);
   assert.ok(validateCatalog(root).ok);
 });
@@ -134,7 +135,7 @@ test('metric creation keeps the preflight scope, distinguishes detail counts and
   seedDocument(root, 'metric', refunded);
   assert.equal((await match(refunded, paid.where, paidId)).status, 'unresolved');
   const cycle = await run('validate_knowledge_candidate', { kind: 'metric', operation: 'update', metric_id: paidId,
-    proposal: { parent_metric_ids: [refunded.id] } });
+    before: { parent_metric_ids: paid.parent_metric_ids }, proposal: { parent_metric_ids: [refunded.id] } });
   assert.ok(cycle.diagnostics.some(({ code }) => code === 'METRIC_DEPENDENCY_CYCLE'));
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
   const approved = await run('submit_metric_proposal', { operation: 'create', metric: (await preview(rate)).candidate,
@@ -185,7 +186,7 @@ test('a single text alias survives metric preflight, resubmission and approval w
   assert.deepEqual(record.evidence, evidence);
   assert.deepEqual(record.apply.after, expected);
   assert.deepEqual(store.get('metric', id), expected);
-  await assert.rejects(tool.execute({ operation: 'update', metric_id: id, proposal: { aliases: metric.aliases },
+  await assert.rejects(tool.execute({ operation: 'update', metric_id: id, before: { aliases: expected.aliases }, proposal: { aliases: metric.aliases },
     rationale: '补充别名' }, context), /aliases/u);
   const next = { ...metric, name: '指定订单数', aliases: ['0012', '12'], where: group(condition({ id: order }, '0012')) };
   const direct = await tool.execute({ ...args, metric: next }, context);

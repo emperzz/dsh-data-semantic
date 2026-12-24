@@ -52,7 +52,8 @@ function catalog(t) {
 }
 
 function update(store, proposal = removeDescription) {
-  return store.submitMetricProposal({ ...metadata, operation: "update", metricId: atomic.id, proposal });
+  const before = Object.fromEntries(Object.keys(proposal).map(key => [key, atomic[key] ?? null]));
+  return store.submitMetricProposal({ ...metadata, operation: "update", metricId: atomic.id, before, proposal });
 }
 
 function create(store, metric = composite) {
@@ -157,7 +158,7 @@ test("reports a stale update or unavailable dependency and keeps records pending
 test("can reject an update after the target disappears, preserving its baseline", (t) => {
   const { root, store } = catalog(t);
   const pending = store.submitMetricProposal({
-    ...metadata, operation: "update", metricId: extra.id, proposal: { name: "Other order count" },
+    ...metadata, operation: "update", metricId: extra.id, before: { name: extra.name }, proposal: { name: "Other order count" },
   });
   rmSync(join(root, "metrics", extra.id + ".yaml"));
   assert.throws(() => store.approveMetricProposal(pending.id, review), hasCode("METRIC_PROPOSAL_BASE_CONFLICT"));

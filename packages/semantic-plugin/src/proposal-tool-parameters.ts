@@ -6,6 +6,11 @@ export const rationaleParameter = {
   type: 'string', required: true, description: 'Non-blank reason and impact of this change.',
 } as const;
 
+export const beforeParameter = {
+  type: 'object', additionalProperties: true,
+  description: 'Required with ordinary proposal updates. Same keys as proposal, exact old values from get_knowledge (JSON null if absent). On conflict reread and recompute. Omit for column_patch and candidate_ref.',
+} as const;
+
 const columnValue = { required: true, oneOf: [{ type: 'null' }, { type: 'boolean' }, { type: 'string' }] } as const;
 
 export const columnPatchParameter = {
@@ -49,7 +54,8 @@ export function warningLines(warnings?: { code: string; message: string }[]) {
 
 // Reserve space for every fallback before adding variable-size evidence and members.
 export function boundedChecks({ items }: ReturnType<KnowledgeStore['verifyKnowledgeChanges']>) {
-  const fallback = items.map(({ id }) => ({ id, verified: false, read: 'too_large', detail_required: true }));
+  const fallback = items.map(({ id, read }) => ({ id, verified: false,
+    read: read === 'receipt_mismatch' ? read : 'too_large', detail_required: true }));
   const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
   let remaining = 64 * 1024 - 256 - bytes({ items: fallback });
   return items.map((item, index) => {
@@ -62,6 +68,13 @@ export function boundedChecks({ items }: ReturnType<KnowledgeStore['verifyKnowle
 
 export function verificationLines(verification?: Record<string, unknown>) {
   return verification ? [`verification ${JSON.stringify(verification)}`] : [];
+}
+
+// Only a confirmed mismatch survives later readback. Busy and unavailable
+// results can still be checked against the catalog on the next turn.
+export function changeMeta(id: string, document: { type: string; id: string }, operation: string,
+  verification?: Record<string, unknown>) {
+  return { id, document, operation, ...(verification?.read === 'receipt_mismatch' && { read: verification.read }) };
 }
 
 export const proposalReceiptProperties = {
@@ -95,6 +108,22 @@ export function proposalReceipt(store: KnowledgeStore, sessionId: string, record
       diagnostics: diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')),
     } : {}),
   };
+}
+
+// Keep the first copy of a shared directory failure in this receipt. Keep the
+// key and failure on every affected item, including partial batches.
+export function compactBatchDiagnostics<T extends { diagnostics: ProposalDiagnostic[] }>(items: T[]) {
+  const first = new Map<string, number>();
+  return items.map((item, index) => {
+    if (!item.diagnostics.length) return item;
+    return { ...item, diagnostics: item.diagnostics.map(issue => {
+      if (issue.code !== 'CATALOG_UNVERIFIED') return issue;
+      const position = first.get(issue.message);
+      if (position) return { ...issue, message: '目录未核实，详见本批第 ' + position + ' 项。' };
+      first.set(issue.message, index + 1);
+      return issue;
+    }) };
+  });
 }
 
 export function proposalToolError(error: unknown) {

@@ -75,7 +75,7 @@ export function proposalPayload(kind: ChangeDocumentType, operation: unknown, pa
   if (operation !== "create" && operation !== "update") {
     throw invalid("/operation", `${operation === undefined ? "缺少" : "无效的"} operation。新建用 create 和完整 ${kind}，更新用 update、${id} 和 ${patch}。`);
   }
-  const allowed = operation === "create" ? [kind] : [id, "proposal", ...(kind === "asset" ? ["column_patch"] : [])];
+  const allowed = operation === "create" ? [kind] : [id, "proposal", "before", ...(kind === "asset" ? ["column_patch"] : [])];
   const extra = Object.keys(payload).find(key => !allowed.includes(key));
   if (extra !== undefined) {
     const expected = operation === "create" ? `create 只传完整 ${kind}` : `update 需要 ${id} 和 ${patch}`;
@@ -92,7 +92,7 @@ export function proposalPayload(kind: ChangeDocumentType, operation: unknown, pa
   if (!isPlainObject(proposal) && (proposal !== undefined || column_patch === undefined)) {
     throw invalid("/proposal", `update 需要只含改动维度的对象补丁 ${patch}。`);
   }
-  return { operation, target, proposal, column_patch } as const;
+  return { operation, target, proposal, column_patch, before: payload.before } as const;
 }
 
 export interface BatchDependencies {
@@ -370,9 +370,9 @@ export class ProposalBatchStore {
       if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation: draft.operation, metric: draft.document }, context);
       return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, ...draft }, context);
     }
-    const { target, proposal, column_patch } = draft;
-    if (kind === "asset") return this.#deps.updates.submitAssetUpdate({ ...args, assetId: target, proposal, columnPatch: column_patch }, undefined, context);
-    if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation: draft.operation, metricId: target, proposal }, context);
-    return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation: draft.operation, documentId: target, proposal }, context);
+    const { target, proposal, column_patch, before } = draft;
+    if (kind === "asset") return this.#deps.updates.submitAssetUpdate({ ...args, assetId: target, proposal, before, columnPatch: column_patch }, undefined, context);
+    if (kind === "metric") return this.#deps.metrics.submitMetricProposal({ ...args, operation: draft.operation, metricId: target, proposal, before }, context);
+    return this.#deps.knowledge.submitKnowledgeProposal({ ...args, kind, operation: draft.operation, documentId: target, proposal, before }, context);
   }
 }

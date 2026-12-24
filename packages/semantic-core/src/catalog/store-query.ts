@@ -27,6 +27,7 @@ import { expandedRows, knowledgePage, type Expansion, type KnowledgePageQuery } 
 import { changePage, changeTargets, openChangePage, type OpenChangeQuery } from "./open-changes.ts";
 import { changeCandidate } from "./proposal-comparison.ts";
 import { verifyPublications, type SubmissionCheck } from "./publication-verification.ts";
+import { readDiagnostics } from "./read-diagnostics.ts";
 import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
 import type { AssetImportStore } from "./store-asset-import.ts";
@@ -346,7 +347,7 @@ export class KnowledgeQueryStore {
     if (documentId !== undefined && !documentId.trim()) throw new RangeError("document_id must be non-blank");
     const { entries, diagnostics } = this.#discoveryCatalog("change");
     const errors = diagnostics.filter((item) => !isUnsettled(item));
-    if (errors.length) throw new KnowledgeStorageError(errors);
+    if (errors.length) throw new KnowledgeStorageError(readDiagnostics(errors));
     const changes = (entries.get("change") ?? []).map(entry => {
       const change = asChange(entry);
       this.#validateApplyingSnapshot(entry, change);
@@ -439,7 +440,7 @@ export class KnowledgeQueryStore {
   #publishedKnowledgeSearch(kind: ChangeDocumentType) {
     const hasBindings = kind === "asset" || kind === "field";
     const { entries, diagnostics } = this.#discoveryCatalog(kind, undefined, hasBindings);
-    if (diagnostics.length) throw new KnowledgeStorageError(diagnostics);
+    if (diagnostics.length) throw new KnowledgeStorageError(readDiagnostics(diagnostics));
     const of = (type: KnowledgeKind) => (entries.get(type) ?? []).filter(({ schemaValid }) => schemaValid);
     return createKnowledgeSearch(kind, of(kind), hasBindings ? of("asset") : [], kind === "asset" ? of("field") : []);
   }

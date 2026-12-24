@@ -12,6 +12,7 @@ import type { KnowledgeKind } from "../validation/candidate.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import { checkCatalogDocument } from "./checks.ts";
+import { readDiagnostics } from "./read-diagnostics.ts";
 import { catalogDirectories, scanDocuments, type CatalogBaseline, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import { requireDirectory } from "./store-shared.ts";
 import type { CatalogDiagnostic, CatalogReport } from "./types.ts";
@@ -72,10 +73,14 @@ export function inspectCatalog(catalogRoot: string, bundle?: SchemaBundle, {
   const contract = bundle ?? getSchemaBundle();
   function scan(kind: KnowledgeKind) {
     if (discovery && !baseline) requireDirectory(join(root, catalogDirectories[kind]), kind);
-    const result = scanDocuments(root, kind, contract, writes.filter((write) => write.kind === kind),
+    const projected = writes.filter((write) => write.kind === kind);
+    const result = scanDocuments(root, kind, contract, projected,
       removal?.kind === kind ? removal.fileName : undefined, baseline?.get(kind));
     counts[kind] = result.total;
-    diagnostics.push(...result.diagnostics);
+    // When projecting a candidate, only untouched directories have purely
+    // pre-existing scan errors. Keep all projected and cross-document issues.
+    const shared = writes.length && !projected.length && removal?.kind !== kind;
+    diagnostics.push(...(shared ? readDiagnostics(result.diagnostics) : result.diagnostics));
     onScan?.(kind, result.entries, result.byId);
     return result;
   }

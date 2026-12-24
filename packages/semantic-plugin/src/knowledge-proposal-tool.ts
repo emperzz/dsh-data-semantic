@@ -2,7 +2,7 @@ import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { PROPOSAL_KEYS, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
 import { candidateParameter, createProperties, definitionPayload, withProposalSchema } from './proposal-input.ts';
-import { evidenceParameter, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { beforeParameter, evidenceParameter, changeMeta, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 import { fieldVocabulary } from './field-metadata.ts';
 
@@ -21,7 +21,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
   const idParameter = { type: 'string', description: `For update, the existing ${label} ID.` } as const;
   return withProposalSchema(defineTool({
     name,
-    description: `Update a ${label} directly with operation=update, ${documentId} and proposal. Preflight creates and check warnings. If preflighted, use candidate_ref instead of content.`,
+    description: `Update a ${label} directly with operation=update, ${documentId} and proposal + before. Preflight creates and check warnings. If preflighted, use candidate_ref instead of content.`,
     parameters: {
       operation: { type: 'string', required: true, enum: ['create', 'update'] },
       ...({ [kind]: documentParameter } as Partial<Record<KnowledgeProposalKind, typeof documentParameter>>),
@@ -30,6 +30,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
         type: 'object', additionalProperties: true,
         description: `For update, supply top-level changes only. Use null to remove optional fields. Omit id. Allowed keys: ${proposalKeys.join(', ')}.`,
       },
+      before: beforeParameter,
       candidate_ref: candidateParameter,
       rationale: rationaleParameter,
       evidence: evidenceParameter,
@@ -44,7 +45,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
         },
       },
       presentationMeta: (args, value) => ({
-        changes: [{ id: value.id, document: { type: kind, id: value.document_id }, operation: args.operation }],
+        changes: [changeMeta(value.id, { type: kind, id: value.document_id }, args.operation, value.verification)],
       }),
       render: (_args, value) => [{
         type: 'text', text: [`Proposal ${value.id} for ${value.document_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),

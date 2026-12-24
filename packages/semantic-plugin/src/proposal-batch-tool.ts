@@ -3,7 +3,7 @@ import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { batchTarget } from '../../semantic-core/src/catalog/store-batch.ts';
 import { normalizeAliases, prepareEntry, withProposalSchema } from './proposal-input.ts';
-import { boundedChecks, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
+import { boundedChecks, changeMeta, compactBatchDiagnostics, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
@@ -14,7 +14,7 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
       batch_key: { type: 'string', required: true, description: 'Stable batch key scoped to this session.' },
       entries: {
         type: 'array', required: true,
-        description: '1–50 items. Direct update: key, kind, operation="update", matching *_id and proposal or asset column_patch. Preflighted: original key and candidate_ref from entries only. Both need rationale and available evidence. Use {source:"query_log",query_ref,detail} from the matching same-session query (q_ + 12 digits), omit locator.',
+        description: '1–50 items. Direct update: key, kind, operation="update", matching *_id and proposal + before or asset column_patch. Preflighted: original key and candidate_ref from entries only. Both need rationale and available evidence. Use {source:"query_log",query_ref,detail} from the matching same-session query (q_ + 12 digits), omit locator.',
         items: {
           type: 'object', additionalProperties: true,
           properties: { key: { type: 'string', required: true, description: 'Unique stable item key within the batch.' } },
@@ -55,9 +55,10 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
           },
         },
       },
-      presentationMeta: (_args, { items }) => ({
-        changes: items.flatMap(({ changeId, document, operation }) =>
-          changeId && document && operation ? [{ id: changeId, document, operation }] : []),
+      presentationMeta: (_args, { id, items }) => ({
+        batch: id,
+        changes: items.flatMap(({ changeId, key, document, operation, verification }) =>
+          changeId && document && operation ? [{ key, ...changeMeta(changeId, document, operation, verification) }] : []),
         failed: items.filter(item => item.status === 'failed').length,
         unsubmitted: items.filter(item => item.status === 'unsubmitted').length,
       }),
@@ -97,21 +98,31 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
         const batch = store.submitProposalBatch(session, batch_key,
           entries.map(entry => entry.candidate_ref === undefined ? prepareEntry(entry, normalizeAliases) : entry), queryEvidence, expand);
         const expected = new Map<string, ReturnType<typeof batchTarget>>();
-        for (const { status, changeId, key } of batch.items) {
-          if (status === 'automatic-applied' && changeId) {
-            const input = inputs.get(key)!;
-            // Replays skip acceptance. A lost event must not manufacture a verified target.
-            if (input.candidate_ref !== undefined && !targets.has(key)) {
-              try { expand(input); } catch { /* keep the original decision, mark unverified */ }
-            }
-            expected.set(changeId, expected.has(changeId) ? {} : targets.get(key) ?? batchTarget(input));
+        const seen = new Set<string>();
+        const mismatched = new Set<string>();
+        for (const { status, changeId, key, document, operation } of batch.items) {
+          if (!changeId) continue;
+          const input = inputs.get(key)!;
+          // Replays skip acceptance. A missing event is not proof of a conflicting target.
+          if (input.candidate_ref !== undefined && !targets.has(key)) {
+            try { expand(input); } catch { /* no confirmed request target */ }
           }
+          const target = targets.get(key) ?? batchTarget(input);
+          if (seen.has(changeId) || (target.document && (target.document.type !== document?.type ||
+              target.document.id !== document.id || target.operation !== operation))) mismatched.add(changeId);
+          seen.add(changeId);
+          if (status === 'automatic-applied' && target.document) expected.set(changeId, target);
         }
-        if (!expected.size) return batch;
-        const checks = boundedChecks(store.verifyKnowledgeChanges([...expected.keys()], { sessionId: session, expected }));
+        for (const id of mismatched) expected.delete(id);
+        const checks = expected.size ? boundedChecks(store.verifyKnowledgeChanges([...expected.keys()], { sessionId: session, expected })) : [];
         const byId = new Map(checks.map(item => [item.id, item]));
-        return { ...batch, items: batch.items.map(item => {
-          const verification = item.changeId && byId.get(item.changeId);
+        return { ...batch, items: compactBatchDiagnostics(batch.items).map(item => {
+          const id = item.changeId;
+          if (!id) return item;
+          if (mismatched.has(id)) return { ...item, verification: { id, verified: false, read: 'receipt_mismatch',
+            diagnostics: [{ code: 'RECEIPT_MISMATCH', message: '批次条目与变更 ID 或目标错配，请核对原请求和变更详情。' }] } };
+          const verification = byId.get(id) ?? (item.status === 'automatic-applied' &&
+            { id, verified: false, read: 'receipt_unavailable', detail_required: true });
           return verification ? { ...item, verification } : item;
         }) };
       } catch (error) {

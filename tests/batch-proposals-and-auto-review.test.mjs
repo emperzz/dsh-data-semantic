@@ -17,7 +17,7 @@ const asset = {
 };
 const field = { id: '01K00000000000000000000003', name: 'order_id', semantic_type: 'identifier' };
 const update = { key: 'orders', kind: 'asset', operation: 'update', asset_id: asset.id,
-  rationale: 'Confirmed by owner', proposal: { description: 'Order facts' } };
+  rationale: 'Confirmed by owner', before: { description: null }, proposal: { description: 'Order facts' } };
 const creation = { key: 'field', kind: 'field', operation: 'create', field, rationale: 'Document ID' };
 const enabled = { enabled: true };
 
@@ -33,7 +33,7 @@ function setup(t) {
 test('batch binds the session, stable keys and input across restarts and retries only failed items', (t) => {
   const { root, store } = setup(t);
   const open = store.submitAssetUpdate({ assetId: asset.id, dshSessionId: session, proposer: 'assistant',
-    proposal: { description: 'Other request' }, rationale: 'Other request' });
+    before: { description: null }, proposal: { description: 'Other request' }, rationale: 'Other request' });
   const invalid = { ...update, key: 'invalid', review: { by: 'owner' } };
   const first = store.submitProposalBatch(session, 'batch-1', [creation, update, invalid]);
   assert.deepEqual(first.items.map(({ status, retryable }) => [status, retryable]),
@@ -84,11 +84,11 @@ test('owner policy is opt-in, approves creations and updates globally, and prese
   assert.deepEqual(applied.apply.before, asset);
   assert.equal(applied.apply.after.description, update.proposal.description);
   const outside = store.submitProposalBatch(session, 'outside-dimension', [
-    { ...update, proposal: { description: 'More facts', display_name: 'Orders' } },
+    { ...update, before: { description: update.proposal.description, display_name: null }, proposal: { description: 'More facts', display_name: 'Orders' } },
   ]);
   assert.equal(outside.items[0].status, 'automatic-applied');
   store.saveAutoReviewPolicy({ ...enabled, enabled: false }, policy.version, { by: 'owner', owner: true });
-  const stopped = store.submitProposalBatch(session, 'stopped', [{ ...update, proposal: { description: 'New order facts' } }]);
+  const stopped = store.submitProposalBatch(session, 'stopped', [{ ...update, before: { description: 'More facts' }, proposal: { description: 'New order facts' } }]);
   assert.equal(stopped.items[0].status, 'pending', JSON.stringify(stopped.items));
   assert.equal(store.getProposalBatch(result.id).items[0].status, 'automatic-applied');
   assert.equal(store.getAssetUpdate(applied.id).review.policy.version, policy.version);
@@ -114,7 +114,7 @@ test('scoped settings cannot enable or overwrite the global policy', (t) => {
 
 test('a new assistant replacement is reviewed without re-evaluating the replaced proposal', (t) => {
   const { store } = setup(t);
-  const input = { assetId: asset.id, dshSessionId: session, proposal: update.proposal, rationale: update.rationale };
+  const input = { assetId: asset.id, dshSessionId: session, before: { description: null }, proposal: update.proposal, rationale: update.rationale };
   const { record: prior } = store.submitAssistantAssetUpdate(input);
   store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
   const replacement = { ...input, requestId: 'replacement', replaces: prior.id, proposal: { description: 'Corrected order facts' } };
@@ -136,7 +136,7 @@ test('automatic review stops if the published proposal changed after submission'
     }
   });
   const result = store.submitAssistantAssetUpdate({ assetId: asset.id, dshSessionId: session,
-    proposal: update.proposal, rationale: update.rationale });
+    before: { description: null }, proposal: update.proposal, rationale: update.rationale });
   assert.equal(result.diagnostics[0].code, 'AUTO_REVIEW_CONFLICT');
   assert.equal(result.record.status, 'pending');
   assert.equal(result.record.rationale, 'Edited externally');
@@ -146,7 +146,7 @@ test('automatic review stops if the published proposal changed after submission'
 test('failed automatic publication returns the stored intent and retries keep its decision', (t) => {
   const { store } = setup(t);
   store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
-  const input = { assetId: asset.id, dshSessionId: session, requestId: 'intent', proposal: update.proposal, rationale: update.rationale };
+  const input = { assetId: asset.id, dshSessionId: session, requestId: 'intent', before: { description: null }, proposal: update.proposal, rationale: update.rationale };
   const publish = CatalogCore.prototype.publish;
   const intercept = t.mock.method(CatalogCore.prototype, 'publish', function (write, operation) {
     if (write.kind === 'asset') throw new Error('publication interrupted');
@@ -229,7 +229,7 @@ test('targeted columns apply, no-ops are refused and previously accepted proposa
   assert.deepEqual(store.submitProposalBatch(session, 'previously-accepted', [update]), before);
   store.approveAssetUpdate(before.items[0].changeId, { by: 'owner' });
   assert.throws(() => store.submitAssistantAssetUpdate({ dshSessionId: session, assetId: asset.id,
-    rationale: update.rationale, proposal: update.proposal, requestId: 'no-op' }),
+    rationale: update.rationale, before: { description: update.proposal.description }, proposal: update.proposal, requestId: 'no-op' }),
     error => error.diagnostics[0].code === 'ASSET_UPDATE_NO_CHANGE');
   assert.equal(store.list('change').length, 1);
   const targeted = store.submitAssistantAssetUpdate({ dshSessionId: session, assetId: asset.id,

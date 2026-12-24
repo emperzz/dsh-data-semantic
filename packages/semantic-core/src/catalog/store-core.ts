@@ -13,6 +13,7 @@ import { formatCatalogYaml } from "../fs/yaml-format.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import { ProposalComparison } from "./proposal-comparison.ts";
+import { readDiagnostics } from "./read-diagnostics.ts";
 import { catalogDirectories, scanDocuments, type CatalogBaseline, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import {
   asChange, codeOf, invalidMetadata, knowledgeKinds, knowledgeYaml, publishedTarget, requireDirectory, requireText,
@@ -79,7 +80,7 @@ export class CatalogCore {
   }
 
   requireReadable(kind: KnowledgeKind, scan: ReturnType<typeof scanDocuments>) {
-    if (scan.diagnostics.length) throw new KnowledgeStorageError(scan.diagnostics);
+    if (scan.diagnostics.length) throw new KnowledgeStorageError(readDiagnostics(scan.diagnostics));
     for (const [id, matches] of scan.byId) {
       if (matches.length > 1) throw this.duplicate(kind, id, matches);
     }

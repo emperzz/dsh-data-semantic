@@ -3,7 +3,7 @@ import { CHANGE_DOCUMENT_TYPES, generateUlid } from 'dsh-semantic-core';
 import { proposalPayload } from '../../semantic-core/src/catalog/store-batch.ts';
 import { parseColumnPatch } from '../../semantic-core/src/changes/column-patch.ts';
 import { isPlainObject, type JsonObject } from '../../semantic-core/src/document.ts';
-import { columnPatchParameter } from './proposal-tool-parameters.ts';
+import { beforeParameter, columnPatchParameter } from './proposal-tool-parameters.ts';
 
 export const candidateParameter = {
   type: 'string',
@@ -15,7 +15,7 @@ export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation
   const normalize = (doc: JsonObject) => kind === 'field' ? normalizeFieldCodes(doc) : doc;
   return draft.operation === 'create'
     ? { operation: draft.operation, document: newDefinition(normalize(draft.document)) }
-    : { operation: draft.operation, documentId: draft.target, proposal: normalize(draft.proposal as JsonObject) };
+    : { operation: draft.operation, documentId: draft.target, before: draft.before, proposal: normalize(draft.proposal as JsonObject) };
 }
 
 const enumValues: JsonSchemaNode = {
@@ -41,6 +41,7 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
     const item = entries.items.properties;
     item.kind = { type: 'string', enum: [...CHANGE_DOCUMENT_TYPES] };
     item.operation = { type: 'string', enum: ['create', 'update'] };
+    item.before = beforeParameter;
     if (tool.name === 'submit_proposal_batch') {
       entries.items.required = ['key', 'rationale'];
       for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = { type: 'string' };

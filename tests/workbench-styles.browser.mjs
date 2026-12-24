@@ -163,7 +163,7 @@ test('the full-page workbench follows the DSH theme beside the native session', 
   seedDocument(catalogRoot, 'asset', asset);
   const model = await proposalModel(t, {
     'submit-update': {
-      asset_id: asset.id, proposal: {
+      asset_id: asset.id, before: { description: asset.description, usage_notes: asset.usage_notes ?? null, columns: asset.columns }, proposal: {
         description: null, usage_notes: ['Use for order counts'], columns: [
           { ...asset.columns[0], notes: 'Verified column note' },
           { ...asset.columns[1], nullable: false },

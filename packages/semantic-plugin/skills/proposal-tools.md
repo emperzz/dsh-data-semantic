@@ -16,11 +16,12 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 
 ## 选择提交方式
 
+- 普通更新直接提交和按需预检都要在 proposal 旁传同键的 before，逐项复制 get_knowledge 完整定义中对应的原值，缺省用 JSON null。首次加别名时可传 `"before":{"aliases":null},"proposal":{"aliases":["支付结果"]}`。数组和对象按整体核对。原值冲突先重读目标及开放变更，保留并发修改、重算差异，旧引用不能复用。用 candidate_ref 时不另传 before。
 - **普通更新默认直接提交**。核实授权、证据、差异和已发布依赖后，多项独立更新优先一次 submit_proposal_batch。只有一项时，submit_field_proposal、submit_metric_proposal、submit_domain_proposal 传 operation=update、对应 *_id 和只含变化维度的 proposal。submit_asset_update 传 asset_id 和 proposal，定向修改已有列属性改用 column_patch，每项写齐 name、property、before、after，原值缺省用 JSON null，见 semantic-asset-maintenance。单项提交不传 kind，资产单项也不传 operation。
 - **创建先预检**。validate_knowledge_candidate 只读。单项给 kind（asset、field、metric、domain）、operation=create 和同名键下的完整文档。新字段、领域卡和指标可省略 id。含新字段的新资产按 semantic-asset-maintenance 整包预检，不拆分。更新需看规范化结果时才预检，传 kind、operation=update、目标和补丁，include_candidate=true 返回全文。
 - **已预检用引用**。先核实 warnings、正式 ID、绑定、去重键、筛选值和原值。成功预检不预留 ID。单项提交用本执行会话 candidate_ref 代替正文或补丁，保留 operation 和目标规则。submit_asset_creation 用单项引用，submit_asset_import 用整包引用。实质修改重新预检。不借用父子会话引用。
 - **独立批次**。仅将需预检的独立项放入预检 entries，顶层另可带 include_candidate。每项须有唯一 key、kind、operation 和单项预检参数。不得依赖同批未发布对象。
-  - submit_proposal_batch 顶层只传 batch_key 和 entries（1–50 项）。可混合直接更新和已核实的预检项。直接更新带 key、kind、operation=update、目标和补丁。引用项只传批量预检原 key 和对应 candidate_ref，不传 kind、operation 或正文，不能借用单项引用。两种项都要另附理由和可用证据。未通过预检或相似提示未核实的创建不随批试投。
+  - submit_proposal_batch 顶层只传 batch_key 和 entries（1–50 项）。可混合直接更新和已核实的预检项。直接更新带 key、kind、operation=update、目标和补丁（普通补丁带 before）。引用项只传批量预检原 key 和对应 candidate_ref，不传 kind、operation 或正文，不能借用单项引用。两种项都要另附理由和可用证据。未通过预检或相似提示未核实的创建不随批试投。
 
 ## 理由与证据
 
@@ -34,6 +35,7 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 ## 处理回执
 
 - 明确未受理的参数错误按 key 和路径核对原输入，保留有效理由和证据再纠正。预检错误纠正后重新预检。重复同错就停，不猜值、不换工具试投。
+- receipt_mismatch 表示提交关联冲突。核对原请求与变更详情，报告未核实。即使 publication_verified=true 也只能证明落盘一致。目录未核实按诊断报告缺口，请所有者核对，勿绕查或改写知识文件。
 - 部分成功逐项核对。修正输入用新批键，仅提交仍需处理的项。回执不明、引用失效或重试先查原请求、开放变更、历史和原决定。只对可重试故障在同会话用原批键和全部原始条目重放。引用失效且确认未受理，仍有必要时在本会话重新查证和预检。
 - 按单项 id 或批次各成功项 changeId 对照 verification.id。自动应用且 verified=true 表示程序已按本会话、目标、决定和批准快照核实落盘，approved 给出可用的主体和成员 ID。复用已核实候选，无需重复查变更或重读全部对象。预检检查契约，发布验证检查落盘一致，语义纠错仍需按原问题和正确用法定向验证。
 - 续轮、超时、未决、缺少核实或出现异常时，用 get_knowledge_change 传 view=verify 和 ids（1–50 个不同变更 ID），按顺序核对 id、目标、dsh_session_id、理由和 evidence。pending 待审，applying 待结算，均未发布。applied 按 review.automatic 区分自动与人工。拒绝、撤回、替代和诊断照实报告。

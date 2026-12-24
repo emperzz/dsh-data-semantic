@@ -25,7 +25,7 @@ description: 解释或维护指标，核实去重键、筛选、公式和依赖�
 - 联合建档按 semantic-asset-maintenance 整包预检。新成员用正式 ID 或包内唯一的 @短名，计算、父指标、筛选、窗口和公式中沿用对应标识。已发布对象只用正式 ID，提交用整包 candidate_ref。
 - 仅来源已发布、可解析的派生草稿调用 match_metric。draft 只含 parent_metric_ids 和可选 where，编辑另传顶层 editing_id 排除自身与下游。条件或来源改变后重查。原子与复合用定义和依赖逐项比较。
 - ready 时核对 effective 与 identical，同字段同类型 IN 按集合比较，换序不能另建。业务一致复用原 ID。parents 仅表示可证明的上级，逐项核对 inherited 和 binding 中剩余条件。只有安全绑定、有效范围等价且用户确认才调整父级。无 binding、无命中或 unresolved 不推定等价或不等价，不强行改写。
-- 沿每条引用检查缺失、自引和间接循环。待审依赖不能用于独立提交。只在用户明确要求维护且有实质差异时按 semantic-proposal-tools 办理。独立创建预检用 operation=create，metric 包含 name、type 和对应结构。更新用 metric_id 和不含身份字段的顶层 proposal，切换类型时清理互斥项。
+- 沿每条引用检查缺失、自引和间接循环。待审依赖不能用于独立提交。只在用户明确要求维护且有实质差异时按 semantic-proposal-tools 办理。独立创建预检用 operation=create，metric 包含 name、type 和对应结构。更新用 metric_id 和不含身份字段的顶层 proposal 及同键原值 before，切换类型时清理互斥项。
 
 aliases、parent_metric_ids、conditions、literals、operands、evidence 即使只有一项也用数组，不能包成 item 对象。
 

@@ -22,17 +22,21 @@ test('the locked DSH workbench reports mixed proposal batches, controls automati
         database: 'analytics', source_system: 'mysql', ...(name === 'outside' && { description }),
         columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] });
     }
-    const entry = (key, name, description = 'Confirmed source facts') => ({ key, kind: 'asset', operation: 'update',
-      asset_id: `analytics.${name}`, proposal: { description }, rationale: 'Verified source' });
-    const blocked = store.submitAssetUpdate({ assetId: 'analytics.blocked', proposal: { description: 'Previously proposed text' },
+    const entry = (key, name, description = 'Confirmed source facts', before = { description: null }) => ({
+      key, kind: 'asset', operation: 'update', asset_id: `analytics.${name}`, before, proposal: { description }, rationale: 'Verified source',
+    });
+    const matching = entry('matching', 'orders');
+    const blocked = store.submitAssetUpdate({ assetId: 'analytics.blocked', before: { description: null }, proposal: { description: 'Previously proposed text' },
       proposer: 'assistant', dshSessionId: 'synthetic-session', rationale: 'Independent open proposal' });
     const model = await proposalModel(t, {
       'disabled-policy': { batch_key: 'disabled-policy', entries: [entry('disabled', 'disabled')] },
-      'mixed-batch': { batch_key: 'mixed-batch', entries: [entry('matching', 'orders'),
+      'mixed-batch': { batch_key: 'mixed-batch', entries: [matching,
         { key: 'create', kind: 'asset', operation: 'create', rationale: 'Create a new asset',
           asset: { ...store.get('asset', 'analytics.outside'), id: 'analytics.new_asset', table_name: 'new_asset' } },
-        entry('conflict', 'blocked'), entry('invalid', 'orders', 'short')] },
-      'stopped-policy': { batch_key: 'stopped-policy', entries: [entry('after-disable', 'orders', 'New wording after stop')] },
+        entry('conflict', 'blocked'), entry('invalid', 'orders', 'short', matching.proposal)] },
+      'stopped-policy': { batch_key: 'stopped-policy', entries: [
+        entry('after-disable', 'orders', 'New wording after stop', matching.proposal),
+      ] },
     }, 'submit_proposal_batch');
     const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'synthetic-browser-key' });
     const url = await host.ready;

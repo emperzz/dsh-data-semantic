@@ -415,7 +415,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   assert.deepEqual(change.proposal, pending);
   assert.equal(change.status, 'pending');
   assert.equal(store.list('change').length, 1);
-  const update = await run('submit_asset_update', { asset_id: discoveryAsset.id, proposal: { description: 'Candidate description' }, rationale: 'Review first' });
+  const update = await run('submit_asset_update', { asset_id: discoveryAsset.id, before: { description: discoveryAsset.description ?? null }, proposal: { description: 'Candidate description' }, rationale: 'Review first' });
   await writeFile(join(catalogRoot, 'assets', assetFileName(discoveryAsset.kind, discoveryAsset.id)),
     stringify({ ...discoveryAsset, description: 'Later catalog edit' }));
   const lock = join(catalogRoot, '.write-lock');
@@ -828,10 +828,10 @@ test('DSH contract and candidate tools reuse proposal rules without writing even
     { key: 'metric-create', kind: 'metric', operation: 'create', metric },
     { key: 'asset-update', kind: 'asset', operation: 'update', asset_id: discoveryAsset.id, proposal: { columns: [column] },
       column_patch: [{ name: column.name, property: 'notes', before: null, after: column.notes }] },
-    { key: 'field-update', kind: 'field', operation: 'update', field_id: discoveryField.id, proposal: { aliases: null } },
-    { key: 'domain-update', kind: 'domain', operation: 'update', domain_id: discoveryDomain.id, proposal: { summary: '补充摘要' } },
-    { key: 'metric-update', kind: 'metric', operation: 'update', metric_id: discoveryMetric.id, proposal: { description: '补充指标说明' } },
-    { key: 'immutable', kind: 'asset', operation: 'update', asset_id: discoveryAsset.id, proposal: { id: asset.id } },
+    { key: 'field-update', kind: 'field', operation: 'update', field_id: discoveryField.id, before: { aliases: discoveryField.aliases }, proposal: { aliases: null } },
+    { key: 'domain-update', kind: 'domain', operation: 'update', domain_id: discoveryDomain.id, before: { summary: discoveryDomain.summary }, proposal: { summary: '补充摘要' } },
+    { key: 'metric-update', kind: 'metric', operation: 'update', metric_id: discoveryMetric.id, before: { description: discoveryMetric.description ?? null }, proposal: { description: '补充指标说明' } },
+    { key: 'immutable', kind: 'asset', operation: 'update', asset_id: discoveryAsset.id, before: { id: discoveryAsset.id }, proposal: { id: asset.id } },
     { key: 'bad-column', kind: 'asset', operation: 'update', asset_id: discoveryAsset.id, proposal: { columns: [column] },
       column_patch: [{ name: column.name, property: 'notes', before: 'stale', after: column.notes }] },
   ];
@@ -1078,7 +1078,7 @@ test('the DSH owner controls global auto-review for both single and batch propos
   const metric = { id: '01K00000000000000000000002', name: 'Order count',
     type: 'atomic', calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } };
   const metricArgs = { operation: 'create', metric, rationale: 'Register metric' };
-  const assetArgs = { asset_id: asset.id, proposal: { description: 'Verified source facts' }, rationale: 'Verified source' };
+  const assetArgs = { asset_id: asset.id, before: { description: asset.description ?? null }, proposal: { description: 'Verified source facts' }, rationale: 'Verified source' };
   await assert.rejects(single.execute({ ...assetArgs, automatic: true }, exec), /automatic/u);
   const result = await single.execute({ ...assetArgs, request_id: 'standalone' }, exec);
   assert.equal(result.status, 'automatic-applied');
@@ -1110,7 +1110,7 @@ test('the DSH owner controls global auto-review for both single and batch propos
   const card = await domainTool.execute({ operation: 'create', domain, rationale: 'Document order definitions' }, exec);
   assert.equal(card.status, 'automatic-applied');
   const edited = await domainTool.execute({ operation: 'update', domain_id: domain.id,
-    proposal: { summary: 'Order and return context' }, rationale: 'Include returns' }, exec);
+    before: { summary: domain.summary }, proposal: { summary: 'Order and return context' }, rationale: 'Include returns' }, exec);
   assert.equal(edited.status, 'automatic-applied');
   for (const item of [result, standalone, created, card, edited]) {
     assert.equal(item.verification.verified, true);
@@ -1119,10 +1119,10 @@ test('the DSH owner controls global auto-review for both single and batch propos
   assert.equal(store.get('domain', domain.id).summary, 'Order and return context');
   const count = store.list('change').length;
   await assert.rejects(domainTool.execute({ operation: 'update', domain_id: domain.id,
-    proposal: { summary: 'Order and return context' }, rationale: 'Confirm current scope' }, exec), /DOMAIN_UPDATE_NO_CHANGE/u);
+    before: { summary: 'Order and return context' }, proposal: { summary: 'Order and return context' }, rationale: 'Confirm current scope' }, exec), /DOMAIN_UPDATE_NO_CHANGE/u);
   const unchanged = await batch.execute({ batch_key: 'no-op-metric', entries: [
     { key: 'same', kind: 'metric', operation: 'update', metric_id: metric.id,
-      proposal: { name: metric.name }, rationale: 'Confirm metric name' },
+      before: { name: metric.name }, proposal: { name: metric.name }, rationale: 'Confirm metric name' },
   ] }, exec);
   assert.equal(unchanged.items[0].status, 'failed');
   assert.equal(unchanged.items[0].diagnostics[0].code, 'METRIC_UPDATE_NO_CHANGE');
@@ -1504,7 +1504,7 @@ test('asset update and manual edit bind the DSH session and owner separately', a
   seedDocument(catalogRoot, 'asset', asset);
   const tool = tools.get('submit_asset_update');
   assert.ok(tool);
-  const args = { asset_id: asset.id, proposal: { description: 'Assistant proposal' }, rationale: 'Verified orders' };
+  const args = { asset_id: asset.id, before: { description: asset.description ?? null }, proposal: { description: 'Assistant proposal' }, rationale: 'Verified orders' };
   const exec = { agent: { session: { id: 'update-session' } }, signal: new AbortController().signal };
   await assert.rejects(tool.execute(args, { ...exec, agent: undefined }), /session/u);
   await assert.rejects(tool.execute({ ...args, review: { outcome: 'approved' } }, exec), /review/u);
@@ -1545,7 +1545,7 @@ test('asset update and manual edit bind the DSH session and owner separately', a
   assert.equal((await stale.json()).diagnostics[0].code, 'ASSET_UPDATE_BASE_CONFLICT');
   assert.equal((await call('asset-updates', { id, decision: 'reject' })).status, 200);
   const targeted = await tool.execute({
-    ...args, proposal: { columns: [{ ...asset.columns[0], notes: 'DDL note' }] },
+    asset_id: asset.id, rationale: args.rationale, proposal: { columns: [{ ...asset.columns[0], notes: 'DDL note' }] },
     column_patch: [{ name: 'id', property: 'notes', before: null, after: 'DDL note' }], request_id: 'column-1',
   }, exec);
   assert.notEqual(targeted.id, id);

@@ -1801,6 +1801,13 @@ test('locked DSH switches one round or batch report for results and offline regr
     }
   } finally { await jobs.close(); }
 
+  // A broken live catalog must not block independent, already scored results or question details.
+  const catalog = new KnowledgeStore(join(home, 'knowledge'));
+  const change = catalog.submitKnowledgeProposal({ kind: 'field', operation: 'create',
+    document: { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' },
+    dshSessionId: 'fixture', proposer: 'assistant', rationale: '核对值' });
+  await writeFile(join(catalog.catalogRoot, 'changes', change.id + '.yaml'), JSON.stringify({ ...change,
+    evidence: [{ source: 'query_log', locator: 'query', query_ref: 'q_' + 'a'.repeat(24) }] }));
   const model = await proposalModel(t, {});
   const host = start(0, { DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' });
   const browser = await launch();
@@ -1808,6 +1815,9 @@ test('locked DSH switches one round or batch report for results and offline regr
     const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
     await page.clock.install();
     const view = await openEvaluation(page, await host.ready);
+    const changes = await page.request.get(new URL('/api/semantic-workbench.changes', await host.ready).href);
+    assert.equal(changes.status(), 500);
+    assert.match(await changes.text(), /query_ref/u);
     const chooseBatch = view.getByLabel('评测批次', { exact: true });
     const button = (name) => view.getByRole('button', { name, exact: true });
     const region = (name) => view.getByRole('region', { name, exact: true });

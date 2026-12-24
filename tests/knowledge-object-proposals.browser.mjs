@@ -28,7 +28,7 @@ test('locked DSH submits field and domain proposals in one session and reviews s
   const evidence = [{ source: 'documentation', locator: 'settlement.md#范围' },
     { source: 'user', locator: '会话澄清', detail: '只适用于已支付订单' }];
   const updatedBody = card.body + '\n\n结算由账务团队确认。';
-  const proposedUpdate = { operation: 'update', domain_id: card.id, proposal: { body: updatedBody }, evidence };
+  const proposedUpdate = { operation: 'update', domain_id: card.id, before: { body: card.body }, proposal: { body: updatedBody }, evidence };
   const model = await proposalModel(t, {
     'create-field': { operation: 'create', field, rationale: '字段记录订单状态' },
     'create-domain': { operation: 'create', domain: card, rationale: '登记订单结算知识', evidence },

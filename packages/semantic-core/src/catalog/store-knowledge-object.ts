@@ -14,7 +14,7 @@ import { isPlainObject, type JsonObject } from "../document.ts";
 import type { CatalogBaseline, CatalogEntry, CatalogWrite } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, fileNameFor, invalidMetadata, knowledgeYaml, openProposalConflict, publishedTarget,
+  asChange, assistant, fileNameFor, invalidMetadata, knowledgeYaml, openProposalConflict, publishedTarget, requireUpdateBefore,
   requireText, requireUnoccupiedPath, storageError,
   KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
@@ -64,8 +64,9 @@ export class KnowledgeObjectStore {
           (record.status === "pending" || record.status === "applying"));
       if (open) throw openProposalConflict(open, source, "KNOWLEDGE_PROPOSAL_PENDING");
       const existing = this.#core.read(kind, baseline).byId.get(target)?.[0];
-      if (operation === "update" && !existing) {
-        throw this.#knowledgeConflict(kind, "KNOWLEDGE_BASE_CONFLICT", "The proposal target does not exist");
+      if (operation === "update") {
+        if (!existing) throw this.#knowledgeConflict(kind, "KNOWLEDGE_BASE_CONFLICT", "The proposal target does not exist");
+        requireUpdateBefore(existing.source, existing.document, proposal, draft.before);
       }
       const now = this.#core.nextChangeTime(changes.entries);
       const common = {

@@ -91,6 +91,7 @@ function validNotes(notes) {
 export class BatchReceipt {
   changes = new Map();
   checks = new Map();
+  batchItems = new Map();
   attempts = { failed: 0, unsubmitted: 0, failed_calls: 0, unknown: 0 };
   recheck = false;
   truncated = false;
@@ -129,6 +130,16 @@ export class BatchReceipt {
       if (row.status === 'automatic-applied' || row.review?.automatic) item.automatic = true;
       if (verified && check.approved?.length > 1) {
         item.members = check.approved.slice(1).map(({ type, id }) => ({ type, id }));
+      }
+      if (write && value.id && row.key) {
+        // Keep key bindings private to this builder. Only the conflict travels to its parent.
+        const key = JSON.stringify([value.id, row.key]);
+        const previous = this.batchItems.get(key);
+        if (previous && previous !== id) {
+          this.record({ id: previous, read: 'receipt_mismatch', verified: false });
+          item.read = 'receipt_mismatch';
+          item.verified = false;
+        } else if (this.batchItems.size < 50) this.batchItems.set(key, id);
       }
       this.record(item, write);
     }

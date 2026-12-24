@@ -122,7 +122,7 @@ test("rename rechecks target occupation and pending locator paths at settlement"
     error.diagnostics?.some(({ code, relatedId }) => code === "MAINTENANCE_TARGET_OCCUPIED" && relatedId === target.id));
   const next = { ...request, target: { ...request.target, tableName: "archived_orders" } };
   const pending = store.submitAssetUpdate({ assetId: target.id, proposer: "assistant", rationale: "Declare upstream",
-    dshSessionId: "session", proposal: { upstream: [{ locator: "analytics.archived_orders" }] } });
+    dshSessionId: "session", before: { upstream: target.upstream ?? null }, proposal: { upstream: [{ locator: "analytics.archived_orders" }] } });
   assert.deepEqual(store.previewMaintenance(next).blockers.map(({ id, path }) => [id, path]),
     [[pending.id, "/proposal/upstream/0/locator"]]);
 });

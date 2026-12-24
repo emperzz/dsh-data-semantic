@@ -144,7 +144,8 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
       if (dsh_session_id !== submission.sessionId || !expected || !isDeepStrictEqual(document, expected.document) ||
           operation !== expected.operation || status !== "applied" || !review?.automatic ||
           (expected.record && !isDeepStrictEqual(record, expected.record))) {
-        return { ...summary, approved, diagnostics: [{ code: "RECEIPT_MISMATCH", message: "持久化变更与提交回执不符。" }] };
+        return { ...summary, read: "receipt_mismatch", approved,
+          diagnostics: [{ code: "RECEIPT_MISMATCH", message: "持久化变更与提交回执不符。" }] };
       }
       // No repeated rationale, evidence or policy metadata on the normal submission path.
       return { id, read: "ok", status, automatic: true, approved,

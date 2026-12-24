@@ -42,7 +42,7 @@ test("field proposals preserve evidence, enforce uniqueness and retain live asse
     after: { ...field, id: id(4) } }), (error) => error.diagnostics?.some(({ path }) => path === "/name"));
   seedDocument(root, "asset", asset);
   const update = store.submitKnowledgeProposal({ ...metadata, kind: "field", operation: "update",
-    documentId: field.id, proposal: { aliases: ["订单号"] } });
+    documentId: field.id, before: { aliases: null }, proposal: { aliases: ["订单号"] } });
   assert.deepEqual(update.proposal_base, field);
   const after = { ...field, description: "人工确认" };
   const edit = store.editKnowledgeObject({ kind: "field", id: id(102), documentId: field.id, by: "owner", before: field, after });
@@ -81,7 +81,7 @@ test("domain approval revalidates related cards and preserves unchanged files wh
   seedDocument(root, "domain", related);
   const create = store.reviewKnowledgeProposal("domain", pending.id, { by: "owner" }, "approved");
   const update = store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "update",
-    documentId: domain.id, proposal: { body: "更新说明", related_cards: null } });
+    documentId: domain.id, before: { body: domain.body, related_cards: [related.id] }, proposal: { body: "更新说明", related_cards: null } });
   assert.deepEqual(update.proposal_base, create.apply.after);
   const approved = store.reviewKnowledgeProposal("domain", update.id, { by: "owner" }, "approved");
   assert.deepEqual(approved.apply.after, { ...domain, body: "更新说明" });
@@ -94,7 +94,7 @@ test("manual metric edits validate dependency graphs and keep C4 proposals disti
   assert.deepEqual(store.editKnowledgeObject(edit).apply.after, metric);
   assert.equal(store.listWorkbenchChanges().filter(isMetricProposal).length, 0);
   const proposal = store.submitMetricProposal({ ...metadata, operation: "update", metricId: metric.id,
-    proposal: { description: "C4 description" } });
+    before: { description: null }, proposal: { description: "C4 description" } });
   const before = store.approveMetricProposal(proposal.id, { by: "owner" }).apply.after;
   const after = { ...before, name: "有效订单数" };
   const updated = store.editKnowledgeObject({ ...edit, id: id(102), before, after });
@@ -164,13 +164,13 @@ test("proposals are refused when the catalog already holds the same field name o
   assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "field", operation: "create",
     document: { ...field, id: id(5) } }), hasCode("FIELD_DUPLICATE_NAME", "/name"));
   assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "update",
-    documentId: domain.id, proposal: { related_cards: [domain.id] } }),
+    documentId: domain.id, before: { related_cards: null }, proposal: { related_cards: [domain.id] } }),
     hasCode("DOMAIN_SELF_REFERENCE", "/related_cards/0"));
   assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "update",
-    documentId: domain.id, proposal: { related_cards: [related.id, related.id] } }),
+    documentId: domain.id, before: { related_cards: null }, proposal: { related_cards: [related.id, related.id] } }),
     hasCode("DOMAIN_DUPLICATE_RELATED_CARD", "/related_cards/1"));
   assert.throws(() => store.submitKnowledgeProposal({ ...metadata, kind: "domain", operation: "update",
-    documentId: domain.id, proposal: { related_cards: [id(6)] } }),
+    documentId: domain.id, before: { related_cards: null }, proposal: { related_cards: [id(6)] } }),
     hasCode("DOMAIN_UNKNOWN_RELATED_CARD", "/related_cards/0"));
   assert.equal(store.listWorkbenchChanges().length, 0);
   assert.equal(validateCatalog(root).ok, true);
@@ -219,6 +219,7 @@ for (const [kind, action, stage, published] of [
     const edit = { kind, documentId: document.id, id: id(101), before: document, after, by: "owner" };
     const before = action === "approve" ? store.submitKnowledgeProposal({
       ...metadata, kind, operation: "update", documentId: document.id, proposal: changed,
+      before: Object.fromEntries(Object.keys(changed).map(key => [key, document[key] ?? null])),
     }) : edit;
     if (action === "approve") interruptStoreWrite(root, stage, "reviewKnowledgeProposal", kind, before.id, reviewer, "approved");
     else interruptStoreWrite(root, stage, "editKnowledgeObject", edit);

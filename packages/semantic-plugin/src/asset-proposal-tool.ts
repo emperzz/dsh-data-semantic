@@ -2,7 +2,7 @@ import { candidateParameter } from './proposal-input.ts';
 import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { assetReceiptSchema, evidenceParameter, proposalReceipt, verificationLines, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { assetReceiptSchema, evidenceParameter, changeMeta, proposalReceipt, verificationLines, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
@@ -40,7 +40,7 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
     output: {
       schema: assetReceiptSchema,
       presentationMeta: (_args, value) => ({
-        changes: [{ id: value.id, document: { type: 'asset', id: value.asset_id }, operation: 'create' }],
+        changes: [changeMeta(value.id, { type: 'asset', id: value.asset_id }, 'create', value.verification)],
       }),
       render: (_args, value) => [{
         type: 'text', text: [`Proposal ${value.id} for ${value.asset_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),

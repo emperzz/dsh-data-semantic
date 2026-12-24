@@ -44,7 +44,7 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
     table_name: 'orders', source_system: 'mysql', columns: [{ name: 'state', data_type: 'varchar', field_id: field.id }],
   });
   const model = await proposalModel(t, { 'review-order-state': {
-    operation: 'update', field_id: field.id, proposal: { description: '补充订单支付和结算状态。' },
+    operation: 'update', field_id: field.id, before: { description: field.description ?? null }, proposal: { description: '补充订单支付和结算状态。' },
     rationale: '核对字段含义', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }],
   } }, 'submit_field_proposal');
   const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL,
