@@ -239,7 +239,7 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 | `where.conditions` | 是 | 至少 1 项；每项是字段条件或另一个非空条件组 |
 | `condition.field_id` | 是 | 逻辑字段 ID；必须指向有效字段 |
 | `condition.operator` | 是 | `= \| <> \| > \| >= \| < \| <= \| IN \| IS NULL \| IS NOT NULL` |
-| `condition.value` | 按运算符 | 标量比较用 `{type: text \| number, literal}`。`IN` 用 `{type: text \| number, literals}`，其中 `literals` 是非空字符串列表。`IS NULL` 和 `IS NOT NULL` 省略。每个字面量须包含非空白字符，`number` 字面量须表示有限数值。 |
+| `condition.value` | 按运算符 | 标量比较用 `{type: text \| number, literal}`。`IN` 用 `{type: text \| number, literals}`，列表至少一项。`IS NULL` 和 `IS NOT NULL` 省略比较值。文本允许显式空字符串 `""`，其余字符串须包含非空白字符。`number` 字面量须表示有限数值。 |
 
 例如，`operator: IN` 搭配 `value: { type: text, literals: ["待审核", "已通过"] }`，匹配列表中的任一状态。
 

@@ -25,7 +25,8 @@ const calculation = (type: CalculationType = 'aggregate') => ({
   type, expression: { function_id: type === 'aggregate' ? 'count_rows' : METRIC_FUNCTIONS[type][0].id, operands: [] },
 });
 const expression = () => ({ function_id: 'abs', operands: [] });
-const condition = () => ({ field_id: '', operator: '=', value: { type: 'text', literal: '' } });
+// null keeps an unfinished draft invalid. An explicit empty string is a real text value.
+const condition = () => ({ field_id: '', operator: '=', value: { type: 'text', literal: null } });
 const filterGroup = () => ({ conjunction: 'AND', conditions: [condition()] });
 const metricRef = () => ({ kind: 'metric', metric_id: '' });
 const binaryFormula = () => ({ kind: 'binary', operator: '+', left: metricRef(), right: metricRef() });
@@ -301,14 +302,25 @@ function ConditionFields(props: Node & { fields?: Reference[] }) {
   const { values, update, path, fields } = props;
   const { text, select } = properties(props, path);
   const value = object(values.value);
-  const valueInput = properties({ values: value, update: (next) => update(put(values, 'value', next)) }, `${path}/value`);
+  const setValue = (next: Values) => update(put(values, 'value', next));
+  const valueInput = properties({ values: value, update: setValue }, `${path}/value`);
+  function literalInput(literal: unknown, key: string, change: (next: string | null) => void) {
+    return <>
+      <TextField label="筛选值" path={key} value={literal} description={literal == null ? '未填写' : undefined}
+        onChange={(input) => change(input || null)} />
+      {value.type === 'text' && <label className="sw-batch-row">
+        <input type="checkbox" checked={literal === ''} onChange={(event) => change(event.target.checked ? '' : null)} />
+        空字符串
+      </label>}
+    </>;
+  }
   function pickOperator(operator: string) {
     let nextValue: Values | undefined;
     if (operator === 'IN') {
-      nextValue = { type: value.type ?? 'text', literals: [value.literal ?? ''] };
+      nextValue = { type: value.type ?? 'text', literals: [value.literal ?? null] };
     } else if (conditionNeedsValue(operator as MetricFilterOperator)) {
       const literals = array(value.literals);
-      nextValue = { type: value.type ?? 'text', literal: value.literal ?? (literals.length === 1 ? literals[0] : '') };
+      nextValue = { type: value.type ?? 'text', literal: value.literal ?? (literals.length === 1 ? literals[0] : null) };
     }
     update({ ...put(values, 'value', nextValue), operator });
   }
@@ -318,9 +330,9 @@ function ConditionFields(props: Node & { fields?: Reference[] }) {
     {conditionNeedsValue(values.operator as MetricFilterOperator) && <>
       {valueInput.select('type', '字面量类型', valueTypes)}
       {values.operator === 'IN'
-        ? <Strings label="筛选值列表" itemLabel="筛选值" path={`${path}/value/literals`} values={value.literals}
-            onChange={(literals) => update(put(values, 'value', { ...value, literals }))} />
-        : valueInput.text('literal', '筛选值', { required: true })}
+        ? <Entries label="筛选值列表" itemLabel="筛选值" path={`${path}/value/literals`} items={array(value.literals)}
+            create={() => null} render={literalInput} onChange={(literals) => setValue({ ...value, literals })} />
+        : literalInput(value.literal, `${path}/value/literal`, (literal) => setValue({ ...value, literal }))}
     </>}
   </>;
 }

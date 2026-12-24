@@ -123,6 +123,7 @@ test("metric IN requires a nonempty typed list and validates each nested member"
   for (const [operator, value] of [
     ["IN", undefined], ["IN", { type: "text", literals: [] }], ["IN", { type: "text", literal: "A" }],
     ["IN", { type: "number", literals: [1] }], ["=", { type: "text", literals: ["A"] }],
+    ["=", { type: "text" }], ["=", { type: "text", literal: null }],
   ]) {
     const result = validateCandidate("metric", nested(operator, value));
     assert.ok(result.diagnostics.some(({ path }) => path.startsWith(valuePath)), JSON.stringify(result));
@@ -130,6 +131,7 @@ test("metric IN requires a nonempty typed list and validates each nested member"
 
   for (const [type, invalid, code] of [
     ["text", " ", "METRIC_VALUE_REQUIRED"], ["number", "1e309", "METRIC_INVALID_NUMBER"],
+    ["number", "", "METRIC_VALUE_REQUIRED"],
   ]) {
     const after = nested("IN", { type, literals: ["1", invalid] });
     assert.throws(() => store.editKnowledgeObject({ kind: "metric", id: fieldId, documentId: after.id, after, by: "owner" }), (error) =>
@@ -138,7 +140,7 @@ test("metric IN requires a nonempty typed list and validates each nested member"
   assert.equal(store.list("metric").length, 1);
 
   for (const [index, value] of [
-    { type: "text", literals: ["Pending, review", "O'Brien"] },
+    { type: "text", literals: ["Pending, review", "", "O'Brien"] },
     { type: "number", literals: ["1", "-2.5e1"] },
   ].entries()) {
     const doc = { ...nested("IN", value), id: `01K0000000000000000000000${index + 5}`, name: `Selected orders ${index}` };

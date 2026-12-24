@@ -70,6 +70,17 @@ test("discovery and publishing agree on equivalence across names, parent order a
   assert.deepEqual(match(store, branded).identical.map(({ id }) => id), [branded.id]);
 });
 
+test("an explicit empty text comparison survives publication and is distinct from a null check", (t) => {
+  const { store } = fixture(t, [atomic]);
+  const empty = derived(15, "Empty label", [atomic], group(condition(city, "")));
+  store.editKnowledgeObject({ kind: "metric", id: id(30), documentId: empty.id, after: empty, by: "owner" });
+  assert.deepEqual(store.get("metric", empty.id), empty);
+  assert.deepEqual(match(store, empty).identical.map(({ id }) => id), [empty.id]);
+  const nullMatch = match(store, { ...empty, where: group({ field_id: city.id, operator: "IS NULL" }) });
+  assert.equal(nullMatch.status, "ready");
+  assert.deepEqual(nullMatch.identical, []);
+});
+
 test("discovery and publishing compare metric IN values as a typed set", (t) => {
   const membership = (type, literals) => group({ field_id: city.id, operator: "IN", value: { type, literals } });
   const selected = derived(15, "Selected orders", [atomic], membership("number", ["1", "2"]));

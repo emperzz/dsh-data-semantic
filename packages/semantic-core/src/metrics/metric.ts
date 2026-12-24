@@ -323,6 +323,7 @@ export function validateMetricSemantics(
   }
   if (metric.type === "derived" && metric.where) {
     function checkLiteral(type: MetricFilterValueType, literal: string, path: string): void {
+      if (type === "text" && literal === "") return;
       if (!literal.trim()) {
         report("METRIC_VALUE_REQUIRED", path, "请输入比较值。");
       } else if (type === "number" && !isNumericLiteral(literal.trim())) {

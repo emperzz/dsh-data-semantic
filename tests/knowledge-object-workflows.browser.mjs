@@ -126,6 +126,12 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
   await newMetric.getByLabel('父指标', { exact: true }).fill('01K00000000000000000000099');
   await newMetric.getByRole('button', { name: '设置筛选条件', exact: true }).click();
   await newMetric.getByLabel('筛选字段', { exact: true }).fill(field.id);
+  const emptyText = newMetric.getByRole('checkbox', { name: '空字符串', exact: true });
+  assert.equal(await emptyText.count(), 1);
+  await newMetric.getByText('未填写', { exact: true }).waitFor();
+  await emptyText.check();
+  await newMetric.getByText('未填写', { exact: true }).waitFor({ state: 'detached' });
+  await emptyText.uncheck();
   await newMetric.getByLabel('筛选值', { exact: true }).fill('P');
   await newMetric.getByRole('button', { name: /^定位 \/parent_metric_ids/u }).first().click();
   await page.locator('input[data-field-path="/parent_metric_ids/0"]:focus').waitFor();
@@ -138,7 +144,11 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
   assert.equal(await values.first().inputValue(), 'P');
   await newMetric.getByRole('button', { name: '添加筛选值', exact: true }).click();
   await values.nth(1).fill("O'Brien, Inc.");
-  const preview = /IN \('P', 'O''Brien, Inc\.'\)/u;
+  await newMetric.getByRole('button', { name: '添加筛选值', exact: true }).click();
+  await newMetric.getByText('未填写', { exact: true }).waitFor();
+  await newMetric.getByRole('button', { name: /定位 .*literals\/2/u }).first().waitFor();
+  await emptyText.last().check();
+  const preview = /IN \('P', 'O''Brien, Inc\.', ''\)/u;
   await newMetric.getByText(preview).first().waitFor();
   await newMetric.getByText('结构和目录校验通过。', { exact: true }).waitFor();
   await newMetric.getByRole('navigation', { name: '编辑分组' }).getByRole('button', { name: '计算口径', exact: true }).click();
@@ -149,11 +159,20 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
   const derived = store.list('metric').find(({ name }) => name === '成交单量');
   assert.deepEqual(derived?.parent_metric_ids, [metric.id]);
   assert.deepEqual(derived?.where?.conditions, [
-    { field_id: field.id, operator: 'IN', value: { type: 'text', literals: ['P', "O'Brien, Inc."] } },
+    { field_id: field.id, operator: 'IN', value: { type: 'text', literals: ['P', "O'Brien, Inc.", ''] } },
   ]);
   const reopened = await edit('指标', derived.name, false);
   assert.deepEqual(await reopened.getByLabel('筛选值', { exact: true }).evaluateAll((inputs) => inputs.map((input) => input.value)),
-    ['P', "O'Brien, Inc."]);
+    ['P', "O'Brien, Inc.", '']);
+  assert.equal(await reopened.getByRole('checkbox', { name: '空字符串', exact: true }).last().isChecked(), true);
+  await reopened.getByLabel('字面量类型', { exact: true }).selectOption('number');
+  await reopened.getByRole('button', { name: /定位 .*literals\/2/u }).first().waitFor();
+  await reopened.getByLabel('字面量类型', { exact: true }).selectOption('text');
+  await reopened.getByLabel('运算符', { exact: true }).selectOption('=');
+  await reopened.getByText('未填写', { exact: true }).waitFor();
+  await reopened.getByLabel('筛选值', { exact: true }).fill('P');
+  await reopened.getByLabel('筛选值', { exact: true }).clear();
+  await reopened.getByRole('button', { name: /定位 .*value\/literal$/u }).first().waitFor();
   await reopened.getByRole('button', { name: '取消编辑', exact: true }).click();
 
   await open('字段');
