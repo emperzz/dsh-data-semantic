@@ -1,0 +1,13 @@
+id: 01K00000000000000000000012
+name: 含税金额（千元）
+type: atomic
+calculation:
+  type: row
+  expression:
+    function_id: divide
+    operands:
+      - function_id: multiply
+        operands:
+          - field_id: 01K00000000000000000000013
+          - { kind: number, value: "1.13" }
+      - { kind: number, value: "1000" }

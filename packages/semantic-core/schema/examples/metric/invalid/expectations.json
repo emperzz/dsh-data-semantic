@@ -3,6 +3,7 @@
   "duplicate-parent.yaml": "uniqueItems",
   "empty-filter-group.yaml": "minItems",
   "non-string-filter-literal.yaml": "type",
+  "non-string-row-constant.yaml": "type",
   "single-parent-without-filter.yaml": "required",
   "unknown-operand-property.yaml": "additionalProperties",
   "unknown-formula-node-property.yaml": "additionalProperties"

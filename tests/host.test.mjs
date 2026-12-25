@@ -756,12 +756,15 @@ test('DSH contract views derive modeling rules, local constraints and examples f
   const filter = await read('metric', { path: '/where' });
   assert.ok(filter.definitions['#/$defs/FilterCondition'].properties.operator.enum.includes('IN'));
   assert.ok(!JSON.stringify(filter).includes('Calculation'));
+  const calculation = await read('metric', { path: '/calculation' });
+  assert.equal(calculation.definitions['#/$defs/NumberLiteral'].properties.value.type, 'string');
+  assert.match(calculation.definitions['#/$defs/Operand'].description, /Aggregate and window.*fields only/u);
   await assert.rejects(read('metric', { path: '/where/conditions/0/operator' }), /parent.*full/u);
   await assert.rejects(read('field', { path: '/unknown' }), /path/u);
   await assert.rejects(read('asset', { path: '/id', view: 'full' }), /path/u);
 });
 
-test('DSH advertises field codes, alias lists and metric formulas in proposal parameters', async t => {
+test('DSH advertises field codes, alias lists and metric calculations and formulas in proposal parameters', async t => {
   const { tools, mount } = await setup(t);
   await mount().await();
   const ajv = new Ajv2020({ strict: false });
@@ -771,12 +774,14 @@ test('DSH advertises field codes, alias lists and metric formulas in proposal pa
   const batch = params('submit_proposal_batch').entries.items.properties;
   const items = preflight.entries.items.properties;
   const metric = params('submit_metric_proposal');
-  for (const input of [preflight.metric, items.metric, metric.metric, preflight.metrics.items,
+  for (const input of [preflight.metric, items.metric, batch.metric, metric.metric, preflight.metrics.items,
     params('submit_asset_import').metrics.items, preflight.proposal, items.proposal, metric.proposal, batch.proposal]) {
     assert.match(input.properties.formula.description, /two distinct.*\{"kind":"number","value":"\+100"\}/u);
+    assert.match(input.properties.calculation.description, /[Rr]ow.*\{"kind":"number","value":"\+100"\}.*[Aa]ggregate and window.*fields only/u);
   }
-  assert.ok(ajv.compile(metric.proposal)({ formula: null }));
+  assert.ok(ajv.compile(metric.proposal)({ formula: null, calculation: null }));
   assert.equal(single.proposal.properties.formula, undefined);
+  assert.equal(single.proposal.properties.calculation, undefined);
   for (const key of ['key', 'kind', 'operation']) assert.ok(preflight.entries.items.required.includes(key));
   for (const item of [items, batch]) {
     assert.deepEqual(item.operation.enum, ['create', 'update']);

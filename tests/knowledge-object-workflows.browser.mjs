@@ -5,8 +5,97 @@ import { test } from 'node:test';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
+import { grossThousands, netAmount } from './support/metric-discovery.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
+
+function capturePage(page) {
+  const directory = process.env.SEMANTIC_KNOWLEDGE_EVIDENCE_DIR;
+  return async (name) => {
+    if (!directory) return;
+    await mkdir(directory, { recursive: true });
+    await page.screenshot({ path: join(directory, `dsh-${name}.png`), animations: 'disabled' });
+  };
+}
+
+test('DSH preflights, edits and displays nested row constants without adding field references', { timeout: 120_000 }, async t => {
+  const { home, start } = await hostFixture(t);
+  const root = join(home, 'catalog');
+  const store = new KnowledgeStore(root);
+  seedDocument(root, 'field', netAmount);
+  const metric = grossThousands('+1.130');
+  const model = await proposalModel(t, { 'check-row': {
+    kind: 'metric', operation: 'create', metric, include_candidate: true,
+  } }, 'validate_knowledge_candidate');
+  const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'fixture' });
+  const page = await openWorkbenchPage(t, await host.ready, { timeout: 12_000 });
+  const capture = capturePage(page);
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  await button(page, 'New session').last().click();
+  const composer = page.locator('[data-composer-input][contenteditable="true"]').first();
+  await composer.fill('check-row');
+  await composer.press('Enter');
+  await page.getByText('Synthetic model turn finished.', { exact: true }).waitFor();
+  const receipt = model.results.find(item => item.tool_use_id === 'semantic-check-row');
+  assert.match(JSON.stringify(receipt.content), /预检通过.*\+1\.130/u);
+  await button(page.locator('.sw-native-sidebar'), '语义工作台').click();
+  await button(page, '收起会话').or(button(page, '展开会话')).waitFor();
+  if (await button(page, '收起会话').isVisible()) await button(page, '收起会话').click();
+  await button(page.getByRole('navigation', { name: '语义工作台导航' }), '指标').click();
+  await button(page, '新建指标').click();
+  const editor = page.getByRole('region', { name: '指标编辑', exact: true });
+  const input = name => editor.getByLabel(name, { exact: true });
+  const add = button(editor, '添加参数');
+  const select = input('参数类型');
+  const constants = input('数值常量');
+  await input('指标名').fill(metric.name);
+  for (const type of ['aggregate', 'window']) {
+    await input('计算类型').selectOption(type);
+    await input('计算函数').selectOption('sum');
+    await add.click();
+    await input('逻辑字段').waitFor();
+    assert.equal(await select.count(), 0);
+  }
+  await input('计算类型').selectOption('row');
+  await input('计算函数').selectOption('divide');
+  await add.click();
+  await add.click();
+  await select.last().selectOption('number');
+  await constants.fill('1000');
+  await select.first().selectOption('expression');
+  await input('计算函数').last().selectOption('multiply');
+  await add.last().click();
+  await input('逻辑字段').fill(netAmount.id);
+  await add.last().click();
+  await select.nth(2).selectOption('number');
+  const locateConstant = button(editor, '定位 /calculation/expression/operands/0/operands/1/value').first();
+  await locateConstant.waitFor();
+  await constants.first().fill('1e309');
+  await button(editor, '保存指标').click();
+  await locateConstant.click();
+  await constants.first().and(page.locator(':focus')).waitFor();
+  assert.deepEqual(store.list('change'), []);
+  const detail = page.getByRole('region', { name: '指标详情', exact: true });
+  for (const factor of ['+1.130', '1.15']) {
+    await constants.first().fill(factor);
+    const preview = '((net_amount * ' + factor + ') / 1000)';
+    await editor.getByText(preview, { exact: true }).waitFor();
+    await editor.getByText('结构和目录校验通过。', { exact: true }).waitFor();
+    if (factor === '+1.130') await capture('row-constant-editor');
+    await button(editor, '保存指标').click();
+    await detail.getByText('行级计算 · ' + preview, { exact: true }).waitFor();
+    await page.getByRole('table', { name: '指标列表' }).getByText(preview, { exact: true }).waitFor();
+    assert.deepEqual(await detail.getByRole('region', { name: '引用字段' }).locator('code').allTextContents(), [netAmount.id]);
+    const saved = store.list('metric');
+    assert.deepEqual(saved, [{ ...grossThousands(factor), id: saved[0].id }]);
+    if (factor === '+1.130') {
+      await capture('row-constant-catalog');
+      await button(detail, '编辑指标').click();
+      assert.equal(await constants.first().inputValue(), factor);
+      assert.equal(await constants.last().inputValue(), '1000');
+    }
+  }
+});
 
 test('DSH object navigation connects specialized forms, diagnostic locations and edit history', { timeout: 150_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
@@ -49,12 +138,8 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
   } }, 'submit_field_proposal');
   const host = start(0, { SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL,
     DEEPSEEK_API_KEY: 'semantic-object-browser-test-key' });
-  const evidencePath = process.env.SEMANTIC_KNOWLEDGE_EVIDENCE_DIR;
-  if (evidencePath) await mkdir(evidencePath, { recursive: true });
   const page = await openWorkbenchPage(t, await host.ready, { timeout: 7000, timezoneId: 'Asia/Shanghai' });
-  const capture = async (name) => {
-    if (evidencePath) await page.screenshot({ path: join(evidencePath, `dsh-${name}.png`), animations: 'disabled' });
-  };
+  const capture = capturePage(page);
   await page.getByRole('button', { name: 'New session', exact: true }).last().click();
   const native = page.locator('.sw-native-sidebar');
   await native.getByRole('button', { name: '语义工作台', exact: true }).click();

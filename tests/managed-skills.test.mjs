@@ -43,6 +43,9 @@ test('bundled skills use stable native names and respect disabled instance overr
   const metric = catalog.find(({ locator }) => locator === 'metric-modeling');
   const metricGuide = (await provider.get(metric)).content;
   assert.match(metricGuide, /editing_id/u);
+  assert.match(metricGuide, /row.*嵌套.*十进制字符串/u);
+  assert.match(metricGuide, /"function_id":"divide".*"kind":"number","value":"\+1000"/u);
+  assert.match(metricGuide, /aggregate.*window.*field_id/u);
   assert.match(metricGuide, /两个不同.*\{"kind":"number","value":"\+100"\}/u);
   assert.match(metricGuide, /百分比展示.*原比率/u);
   assert.match(metricGuide, /普通问答.*只读.*明示假设.*澄清/u);

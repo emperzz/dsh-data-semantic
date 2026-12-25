@@ -74,7 +74,8 @@ export interface MetricExpression {
   operands: MetricExpressionOperand[];
 }
 
-export type MetricExpressionOperand = { field_id: string } | MetricExpression;
+type MetricNumberLiteral = { kind: "number"; value: string };
+export type MetricExpressionOperand = { field_id: string } | MetricNumberLiteral | MetricExpression;
 
 type MetricFilterValueType = "text" | "number";
 
@@ -120,7 +121,7 @@ export const METRIC_FORMULA_OPERATORS = ["+", "-", "*", "/"] as const;
 export type MetricFormulaOperator = (typeof METRIC_FORMULA_OPERATORS)[number];
 export type MetricFormula =
   | { kind: "metric"; metric_id: string }
-  | { kind: "number"; value: string }
+  | MetricNumberLiteral
   | { kind: "binary"; operator: MetricFormulaOperator; left: MetricFormula; right: MetricFormula };
 
 export interface CompositeMetricDefinition extends MetricIdentity {
@@ -222,7 +223,7 @@ export function collectMetricFieldReferences(metric: MetricDefinition): MetricFi
       const operandPath = `${path}/operands/${index}`;
       if ("field_id" in operand) {
         references.push({ fieldId: operand.field_id, path: `${operandPath}/field_id` });
-      } else {
+      } else if ("function_id" in operand) {
         collectOperands(operand, operandPath);
       }
     }
@@ -256,6 +257,12 @@ export function validateMetricSemantics(
     errors.push({ code, path, message, ...(relatedId && { relatedId }) });
   };
 
+  function checkNumber(literal: MetricNumberLiteral, path: string): void {
+    if (!isNumericLiteral(literal.value)) {
+      report("METRIC_INVALID_NUMBER", path + "/value", "请输入有效数值。");
+    }
+  }
+
   function checkExpression(
     expression: MetricExpression,
     type: CalculationType,
@@ -282,10 +289,12 @@ export function validateMetricSemantics(
           report("METRIC_DUPLICATE_OPERAND", `${operandPath}/field_id`, "去重字段不能重复。");
         }
         seen.add(operand.field_id);
-      } else if (type === "row") {
-        checkExpression(operand, "row", operandPath);
-      } else {
+      } else if (type !== "row") {
         report("METRIC_INVALID_OPERAND", operandPath, "此函数的参数必须是逻辑字段。");
+      } else if ("kind" in operand) {
+        checkNumber(operand, operandPath);
+      } else {
+        checkExpression(operand, "row", operandPath);
       }
     }
   }
@@ -316,9 +325,7 @@ export function validateMetricSemantics(
       report("METRIC_FORMULA_INPUT_COUNT", "/formula", "复合指标至少需要引用 2 个不同的指标。");
     }
     visitFormulaLeaves(metric.formula, "/formula", (leaf, path) => {
-      if (leaf.kind === "number" && !isNumericLiteral(leaf.value)) {
-        report("METRIC_INVALID_NUMBER", `${path}/value`, "请输入有效数值。");
-      }
+      if (leaf.kind === "number") checkNumber(leaf, path);
     });
   }
   if (metric.type === "derived" && metric.where) {

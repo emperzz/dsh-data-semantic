@@ -13,7 +13,8 @@ import {
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
 import { assetEditStatus } from './asset-edit-history.tsx';
 import {
-  array, cardStatuses, KnowledgeMarkdown, newKnowledgeObject, object, objectLabels, objectName, objectTitles, type Values,
+  array, calculationPreview, cardStatuses, KnowledgeMarkdown, newKnowledgeObject, object, objectLabels, objectName, objectTitles,
+  type Reference, type Values,
 } from './knowledge-object-fields.tsx';
 import { KnowledgeObjectForm } from './knowledge-object-form.tsx';
 import { ObjectUsage } from './knowledge-object-usage.tsx';
@@ -48,12 +49,14 @@ function formulaLabel(formula: MetricFormula, names: Map<string, string>): strin
   return `(${formulaLabel(formula.left, names)} ${formula.operator} ${formulaLabel(formula.right, names)})`;
 }
 
-function metricSummary(document: Values, names: Map<string, string>) {
+function metricSummary(document: Values, names: Map<string, string>, fields?: Reference[]) {
   const metric = document as unknown as MetricDefinition;
   const dependencies = [...new Set(collectMetricReferences(metric).map(({ metricId }) => metricId))];
   if (metric.type === 'atomic') {
     const { type, expression } = metric.calculation;
-    return { definition: metricFunction(type, expression.function_id)?.label ?? expression.function_id, dependencies };
+    const definition = type === 'row' ? calculationPreview(object(document.calculation), type, fields)
+      : metricFunction(type, expression.function_id)?.label ?? expression.function_id;
+    return { definition, dependencies };
   }
   if (metric.type === 'composite') return { definition: formulaLabel(metric.formula, names), dependencies };
   return { definition: metric.where ? '父指标及筛选条件' : '父指标聚合', dependencies };
@@ -64,15 +67,15 @@ function referencedBy(kind: KnowledgeObjectKind, id: string, catalog: readonly K
     : kind === 'metric' && collectMetricReferences(document as unknown as MetricDefinition).some(({ metricId }) => metricId === id));
 }
 
-function RowCells({ kind, document, names, usageCount }: {
-  kind: KnowledgeObjectKind; document: Values; names: Map<string, string>; usageCount?: number;
+function RowCells({ kind, document, names, fields, usageCount }: {
+  kind: KnowledgeObjectKind; document: Values; names: Map<string, string>; fields?: Reference[]; usageCount?: number;
 }) {
   if (kind === 'domain') return <>
     <td><span className="sw-status" data-status={String(document.status)}>{displayClass(kind, document)}</span></td>
     <td>{asLabel(document.domain)}</td><td>{listText(document.tags)}</td><td>{asLabel(document.summary)}</td>
   </>;
   if (kind === 'metric') {
-    const { definition, dependencies } = metricSummary(document, names);
+    const { definition, dependencies } = metricSummary(document, names, fields);
     return <>
       <td><span className="sw-asset-kind">{displayClass(kind, document)}</span></td>
       <td>{definition}</td><td>{listText(dependencies.map((id) => names.get(id) ?? id))}</td><td>{asLabel(document.description)}</td>
@@ -111,6 +114,9 @@ export function KnowledgeObjectDirectory({
   const list = useWorkbenchQuery<KnowledgeObjectSummary[]>(url(kind), readRevision, undefined, true);
   const detail = useWorkbenchQuery<KnowledgeObjectDetail>(selected ? url(kind) : '', readRevision, selected);
   const available = list.data ?? [];
+  const needsFields = kind === 'metric' && (!!editor || available.some(({ document }) => object(document.calculation).type === 'row'));
+  const fieldList = useWorkbenchQuery<KnowledgeObjectSummary[]>(needsFields ? url('field') : '', readRevision);
+  const fields = fieldList.data?.map(({ document }) => ({ id: itemId(document), name: objectName('field', document), document }));
   const names = new Map(available.map(({ document }) => [itemId(document), objectName(kind, document)]));
   const needle = query.trim().toLocaleLowerCase();
   const visible = available.filter(({ document }) =>
@@ -218,7 +224,7 @@ export function KnowledgeObjectDirectory({
               return <tr key={id} data-selected={selected === id || undefined}>
                 <th scope="row"><button type="button" className="sw-change-link" aria-pressed={selected === id}
                   onClick={() => pick(id)}>{objectName(kind, document)}</button></th>
-                <RowCells kind={kind} document={document} names={names} usageCount={usage_count} />
+                <RowCells kind={kind} document={document} names={names} fields={fields} usageCount={usage_count} />
               </tr>;
             })}</tbody>
           </table>
@@ -226,7 +232,7 @@ export function KnowledgeObjectDirectory({
       </div>
       {editor && <section className="sw-asset-editor" aria-label={`${label}编辑`} hidden={!editing}>
         <ObjectEditor kind={kind} editor={editor} revision={readRevision} active={active && editing} busy={busy} setBusy={setBusy} onCancel={closeEditor}
-          onOpenMetric={openRelated}
+          fields={fields} onOpenMetric={openRelated}
           onReload={() => { closeEditor(); refresh(); }} onOpenChange={change} onOpenAsset={onOpenAsset}
           onSaved={(id) => { closeEditor(); pick(id); setMessage(`${label}已保存。`); refresh(); }} />
       </section>}
@@ -237,7 +243,7 @@ export function KnowledgeObjectDirectory({
             {detail.error && <WorkbenchEmpty title={`无法读取${label}详情。`} description={detail.error} error
               action="重试读取详情" onAction={refresh} />}
             {!current && !detail.error && <p role="status">正在读取{label}详情…</p>}
-            {current && <ObjectInspector kind={kind} detail={current} updatedAt={matches?.updated_at} titleRef={inspectorTitle}
+            {current && <ObjectInspector kind={kind} detail={current} updatedAt={matches?.updated_at} titleRef={inspectorTitle} fields={fields}
               names={names} incoming={referencedBy(kind, selected, available).map(({ document }) => itemId(document))} message={message}
               onEdit={viewingRelated ? undefined : () => setEditor(current)} onOpenChange={change} onOpenAsset={onOpenAsset} onPick={pick} onReload={refresh}
               onMaintained={(record) => { onSelect(''); refresh(); change(`document-maintenance:${record.id}`); }} />}
@@ -259,15 +265,15 @@ function ClassificationFilter({ label, current, values, onChange }: {
   </label>;
 }
 
-function ObjectEditor({ kind, editor, revision, active, busy, setBusy, onCancel, onReload, onSaved, onOpenChange, onOpenAsset, onOpenMetric }: {
+function ObjectEditor({ kind, editor, revision, fields, active, busy, setBusy, onCancel, onReload, onSaved, onOpenChange, onOpenAsset, onOpenMetric }: {
   kind: KnowledgeObjectKind; editor: KnowledgeObjectDetail | 'new'; revision: number;
+  fields?: Reference[];
   active: boolean; onOpenMetric: (id: string) => void;
   busy: boolean; setBusy: (value: boolean) => void; onCancel: () => void; onReload: () => void;
   onSaved: (id: string) => void; onOpenChange: (selection: ChangeSelection) => void; onOpenAsset: (id: string) => void;
 }) {
   const [loadRevision, retry] = useState(0);
   const draft = useWorkbenchQuery<{ editId: string; documentId: string }>(editor === 'new' ? `${url(kind)}&draft=1` : '', loadRevision);
-  const fields = useWorkbenchQuery<KnowledgeObjectSummary[]>(kind === 'metric' ? url('field') : '', revision);
   const metrics = useWorkbenchQuery<KnowledgeObjectSummary[]>(kind === 'metric' ? url('metric') : '', revision);
   const domains = useWorkbenchQuery<KnowledgeObjectSummary[]>(kind === 'domain' ? url('domain') : '', revision);
   const creating = editor === 'new';
@@ -288,16 +294,17 @@ function ObjectEditor({ kind, editor, revision, active, busy, setBusy, onCancel,
   const incoming = referencedBy(kind, documentId, (kind === 'domain' ? domains.data : metrics.data) ?? []);
   return <KnowledgeObjectForm key={editId} kind={kind} editId={editId} initial={initial} creating={creating}
     catalogRevision={revision} active={active} onOpenMetric={onOpenMetric}
-    references={{ fields: options(fields.data, 'field'), metrics: options(metrics.data, 'metric'),
+    references={{ fields, metrics: options(metrics.data, 'metric'),
       domains: options(domains.data, 'domain'), incoming: options(incoming, kind) }}
     busy={busy} setBusy={setBusy} onCancel={onCancel} onSaved={() => onSaved(documentId)} onReload={onReload} onOpenChange={onOpenChange}
     usage={creating || kind === 'domain' ? undefined : <ObjectUsage title={kind === 'field' ? '字段引用' : '结果列'}
       usage={editor.usage} onOpenAsset={onOpenAsset} />} />;
 }
 
-function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, message, onEdit, onOpenChange, onOpenAsset, onPick,
+function ObjectInspector({ kind, detail, updatedAt, titleRef, names, fields, incoming, message, onEdit, onOpenChange, onOpenAsset, onPick,
   onMaintained, onReload }: {
   kind: KnowledgeObjectKind; detail: KnowledgeObjectDetail; updatedAt?: string; titleRef: RefObject<HTMLHeadingElement>;
+  fields?: Reference[];
   names: Map<string, string>; incoming: string[]; message: string; onEdit?: () => void; onOpenChange: (selection: ChangeSelection) => void;
   onOpenAsset: (id: string) => void; onPick: (id: string) => void;
   onMaintained: (record: MaintenanceRecord) => void;
@@ -348,7 +355,7 @@ function ObjectInspector({ kind, detail, updatedAt, titleRef, names, incoming, m
       <ObjectLinks title="被其他卡片引用" ids={incoming} names={names} onPick={onPick} />
     </>}
     {kind === 'metric' && <>
-      <MetricDetails document={document} names={names} />
+      <MetricDetails document={document} names={names} fields={fields} />
       <ObjectUsage title="结果列" usage={detail.usage} onOpenAsset={onOpenAsset} />
       {detail.metricStructure && <MetricStructureView id={itemId(document)} structure={detail.metricStructure} onPick={onPick} />}
       {!detail.metricStructure && <ObjectLinks title="被其他指标引用" ids={incoming} names={names} onPick={onPick} />}
@@ -386,9 +393,9 @@ function ObjectLinks({ title, ids, names, onPick }: {
   </section>;
 }
 
-function MetricDetails({ document, names }: { document: Values; names: Map<string, string> }) {
-  const { definition } = metricSummary(document, names);
-  const fields = [...new Set(collectMetricFieldReferences(document as unknown as MetricDefinition).map(({ fieldId }) => fieldId))];
+function MetricDetails({ document, names, fields }: { document: Values; names: Map<string, string>; fields?: Reference[] }) {
+  const { definition } = metricSummary(document, names, fields);
+  const fieldIds = [...new Set(collectMetricFieldReferences(document as unknown as MetricDefinition).map(({ fieldId }) => fieldId))];
   const type = object(document.calculation).type as CalculationType | undefined;
   const source = document.type === 'atomic' ? document.calculation : document.type === 'derived' ? document.where : document.formula;
   return <>
@@ -400,8 +407,8 @@ function MetricDetails({ document, names }: { document: Values; names: Map<strin
         <pre className="sw-review-code" tabIndex={0}>{JSON.stringify(source, null, 2)}</pre>
       </details>}
     </section>
-    {!!fields.length && <section aria-label="引用字段"><h4>引用字段</h4>
-      <ul className="sw-knowledge-references">{fields.map((id) => <li key={id}><code>{id}</code></li>)}</ul>
+    {!!fieldIds.length && <section aria-label="引用字段"><h4>引用字段</h4>
+      <ul className="sw-knowledge-references">{fieldIds.map((id) => <li key={id}><code>{id}</code></li>)}</ul>
     </section>}
   </>;
 }

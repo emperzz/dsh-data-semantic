@@ -15,7 +15,7 @@ import { knowledgeProposalTool } from '../packages/semantic-plugin/src/knowledge
 import { metricProposalTool } from '../packages/semantic-plugin/src/metric-proposal-tool.ts';
 import { proposalBatchTool } from '../packages/semantic-plugin/src/proposal-batch-tool.ts';
 import { hostFixture } from './support/dev-host.mjs';
-import { atomic } from './support/metric-discovery.mjs';
+import { atomic, grossThousands, netAmount } from './support/metric-discovery.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
@@ -644,6 +644,35 @@ test('a wide joint reference reproduces all original bindings and runs current g
     expression: { function_id: 'count', operands: [{ field_id: local_ids['@f0'] }] } } }]);
   await assert.rejects(submit(), /PENDING|DUPLICATE|CONFLICT/u);
   assert.equal(store.list('change').length, 1);
+});
+
+test('row constant preflight diagnoses the exact value and a corrected reference publishes only the field dependency', async t => {
+  const { validate, run, track, store, root } = await queryFixture(t);
+  seedDocument(root, 'field', netAmount);
+  const draft = { kind: 'metric', operation: 'create', metric: grossThousands(1.13) };
+  const path = '/calculation/expression/operands/0/operands/1/value';
+  const bad = await validate(draft);
+  assert.equal(bad.candidate_ref, undefined);
+  assert.match(bad.diagnostics.find(d => d.code === 'type' && d.path === path).message,
+    /number 1\.13.*十进制字符串.*"value":"\+100"/u);
+  assert.deepEqual(draft.metric, grossThousands(1.13));
+  const submit = input => run('submit_metric_proposal', { operation: 'create', ...input,
+    rationale: '按约定换算含税千元', evidence: [{ source: 'user', detail: '净额乘以 1.13 再除以 1000' }] });
+  await assert.rejects(submit({ metric: draft.metric }), /operands\/1\/value/u);
+  assert.deepEqual(store.list('change'), []);
+
+  const corrected = grossThousands('+1.130');
+  const { candidate_ref, document } = await validate({ ...draft, metric: corrected });
+  const receipt = await submit({ candidate_ref });
+  assert.equal(receipt.status, 'pending');
+  assert.equal(store.get('metric', document.id), undefined);
+  store.approveMetricProposal(receipt.id, { by: 'owner' });
+  const after = { ...corrected, id: document.id };
+  assert.deepEqual(store.get('change', receipt.id).apply.after, after);
+  const { items } = await track('get_knowledge', { kind: 'metric', id: document.id, expand: 'dependencies' });
+  assert.deepEqual(items.map(item => item.document), [after, netAmount]);
+  assert.deepEqual(items[1].via, [{ metric_id: document.id, path: '/calculation/expression/operands/0/operands/0/field_id' }]);
+  assert.deepEqual(validateCatalog(root).diagnostics, []);
 });
 
 test('single references preserve asset, metric, domain and targeted update semantics', async t => {

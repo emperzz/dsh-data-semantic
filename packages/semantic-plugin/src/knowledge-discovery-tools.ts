@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec, type ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
-import { formulaConstantExample, preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withProposalSchema } from './proposal-input.ts';
+import { metricConstantExample, preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withProposalSchema } from './proposal-input.ts';
 import { referencedReceipt } from './candidate-reference.ts';
 import { beforeParameter, boundedChecks, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
 
@@ -96,8 +96,9 @@ function preflightReceipt({ diagnostics, ...result }: Preflight) {
   return { ...result, diagnostics: diagnostics.map(item => {
     const issue = diagnostic(item);
     if (item.kind === 'metric' && 'keyword' in item && item.keyword === 'type' && item.receivedType === 'number'
-      && /^\/formula(?:\/(?:left|right))*\/value$/u.test(item.instancePath)) {
-      issue.message = `收到 number ${item.received}，常量 value 应为十进制字符串。正数可显式写正号，例如 ${formulaConstantExample}。保留原值和完整公式。`;
+      && (/^\/formula(?:\/(?:left|right))*\/value$/u.test(item.instancePath)
+        || /^\/calculation\/expression(?:\/operands\/\d+)+\/value$/u.test(item.instancePath))) {
+      issue.message = `收到 number ${item.received}，常量 value 应为十进制字符串。正数可显式写正号，例如 ${metricConstantExample}。保留原值和完整计算结构。`;
     }
     return issue;
   }) };

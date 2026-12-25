@@ -267,6 +267,7 @@ test("the current metric examples form a catalog with usable asset bindings", as
   put("fields", field(1));
   put("fields", field(2, "region"));
   put("fields", field(3, "site"));
+  put("fields", { id: id(13), name: "net_amount", semantic_type: "measure" });
   const examples = fileURLToPath(new URL("../packages/semantic-core/schema/examples/metric/valid/", import.meta.url));
   for (const file of readdirSync(examples)) {
     put("metrics", parse(readFileSync(join(examples, file), "utf8")));
@@ -277,10 +278,37 @@ test("the current metric examples form a catalog with usable asset bindings", as
     { name: "order_delta", data_type: "decimal", metric_id: id(9) },
     { name: "site_orders", data_type: "bigint", metric_id: id(10) },
     { name: "site_rank", data_type: "bigint", metric_id: id(11) },
+    { name: "gross_thousands", data_type: "decimal", metric_id: id(12) },
   ] }));
 
   const report = validateCatalog(root);
   assert.equal(report.ok, true, JSON.stringify(report.diagnostics));
+});
+
+test("row constants keep nested field paths and cannot replace aggregate or window fields", async (t) => {
+  const { validateCandidate, validateCatalog } = await import("dsh-semantic-core");
+  const { root, put } = catalog(t);
+  const number = (value) => ({ kind: "number", value });
+  const calculation = (type, function_id, ...operands) => ({ type, expression: { function_id, operands } });
+  const row = (operand) => ({ ...atomic(4), calculation: calculation("row", "subtract", number("+2.00"),
+    { function_id: "add", operands: [operand, { field_id: id(1) }] }) });
+  const path = "/calculation/expression/operands/1/operands";
+  for (const invalid of [number(" "), number("0x10"), { kind: "number" }, { value: "2" },
+    { ...number("2"), field_id: id(1) }, { ...number("2"), function_id: "abs", operands: [] }]) {
+    const result = validateCandidate("metric", row(invalid));
+    assert.ok(result.diagnostics.some(d => d.path.startsWith(path + "/0")), JSON.stringify(invalid));
+  }
+
+  const source = put("metrics", row(number("-2.3e-4")));
+  expectRule(validateCatalog(root), { kind: "metric", source, code: "METRIC_UNKNOWN_FIELD", path: path + "/1/field_id" });
+  put("fields", { id: id(1), name: "amount", semantic_type: "measure" });
+  assert.deepEqual(validateCatalog(root).diagnostics, []);
+  put("metrics", row(number("1e309")));
+  expectRule(validateCatalog(root), { kind: "metric", source, code: "METRIC_INVALID_NUMBER", path: path + "/0/value" });
+  for (const type of ["aggregate", "window"]) {
+    put("metrics", { ...atomic(4), calculation: calculation(type, "sum", number("2")) });
+    expectRule(validateCatalog(root), { kind: "metric", source, code: "METRIC_INVALID_OPERAND", path: "/calculation/expression/operands/0" });
+  }
 });
 
 test("current metric formulas reference derived definitions and window errors use field paths", async (t) => {

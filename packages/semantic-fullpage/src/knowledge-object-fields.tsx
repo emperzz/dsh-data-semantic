@@ -25,6 +25,7 @@ const calculation = (type: CalculationType = 'aggregate') => ({
   type, expression: { function_id: type === 'aggregate' ? 'count_rows' : METRIC_FUNCTIONS[type][0].id, operands: [] },
 });
 const expression = () => ({ function_id: 'abs', operands: [] });
+const numberLiteral = () => ({ kind: 'number', value: '' });
 // null keeps an unfinished draft invalid. An explicit empty string is a real text value.
 const condition = () => ({ field_id: '', operator: '=', value: { type: 'text', literal: null } });
 const filterGroup = () => ({ conjunction: 'AND', conditions: [condition()] });
@@ -191,14 +192,17 @@ function ExpressionFields(props: Node & { fields?: Reference[]; type: Calculatio
       items={array(values.operands)} create={() => ({ field_id: '' })} onChange={(items) => update(put(values, 'operands', items))}
       render={(item, itemPath, change) => {
         const operand = object(item);
-        const isField = Object.hasOwn(operand, 'field_id');
-        const { text } = properties({ values: operand, update: change }, itemPath);
+        const kind = type !== 'row' || Object.hasOwn(operand, 'field_id') ? 'field'
+          : operand.kind === 'number' ? 'number' : 'expression';
         return <>
-          <SelectField label="参数类型" path={itemPath} value={isField ? 'field' : 'expression'}
-            options={{ field: '逻辑字段', expression: '行级表达式' }} empty={false}
-            onChange={(value) => change(value === 'field' ? { field_id: '' } : expression())} />
-          {isField ? text('field_id', '逻辑字段', { suggestions: fields, required: true })
-            : <ExpressionFields values={operand} update={change} path={itemPath} fields={fields} type="row" />}
+          {type === 'row' && <SelectField label="参数类型" path={itemPath} value={kind}
+            options={{ field: '逻辑字段', number: '数值常量', expression: '行级表达式' }} empty={false}
+            onChange={(value) => change(value === 'field' ? { field_id: '' } : value === 'number' ? numberLiteral() : expression())} />}
+          {kind === 'field' && <TextField label="逻辑字段" path={itemPath + '/field_id'} value={operand.field_id}
+            suggestions={fields} onChange={(field_id) => change({ field_id })} />}
+          {kind === 'number' && <TextField label="数值常量" path={itemPath + '/value'} value={operand.value}
+            onChange={(value) => change({ kind, value })} />}
+          {kind === 'expression' && <ExpressionFields values={operand} update={change} path={itemPath} fields={fields} type="row" />}
         </>;
       }} />
   </div>;
@@ -244,8 +248,9 @@ function expressionPreview(expression: Values, type: CalculationType, fields?: R
   if (fn.id === 'count_rows') return 'COUNT(*)';
   const args = array(expression.operands).map((value) => {
     const operand = object(value);
-    if (!Object.hasOwn(operand, 'field_id')) return expressionPreview(operand, 'row', fields);
-    return referenceName(operand.field_id, fields) || '字段';
+    if (Object.hasOwn(operand, 'field_id')) return referenceName(operand.field_id, fields) || '字段';
+    if (operand.kind === 'number') return String(operand.value || '数值');
+    return expressionPreview(operand, 'row', fields);
   });
   if (fn.operator) return `(${(args.length ? args : fn.parameters).join(` ${fn.operator} `)})`;
   return `${fn.sql}(${fn.distinct ? 'DISTINCT ' : ''}${args.join(', ')})`;
@@ -364,7 +369,7 @@ function FormulaFields(props: Node & { metrics?: Reference[]; label: string }) {
   return <fieldset className="sw-entry sw-knowledge-node" data-field-path={path} tabIndex={-1}>
     <legend>{label}</legend>
     {select('kind', '节点类型', { metric: '引用指标', number: '数值常量', binary: '四则运算' }, (kind) => {
-      update(kind === 'binary' ? binaryFormula() : kind === 'metric' ? metricRef() : { kind, value: '' });
+      update(kind === 'binary' ? binaryFormula() : kind === 'metric' ? metricRef() : numberLiteral());
     })}
     {values.kind === 'metric' && text('metric_id', '引用指标', { suggestions: metrics, required: true })}
     {values.kind === 'number' && text('value', '数值常量', { required: true })}

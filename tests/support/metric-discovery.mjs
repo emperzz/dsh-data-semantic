@@ -5,6 +5,13 @@ export const brand = { id: id(1), name: "brand", semantic_type: "dimension" };
 export const city = { ...brand, id: id(2), name: "city" };
 export const atomic = { id: id(10), name: "成交量", type: "atomic",
   calculation: { type: "aggregate", expression: { function_id: "count_rows", operands: [] } } };
+export const netAmount = { id: id(13), name: "net_amount", semantic_type: "measure" };
+export const grossThousands = (factor) => ({ name: "含税金额（千元）", type: "atomic", calculation: { type: "row", expression: {
+  function_id: "divide", operands: [
+    { function_id: "multiply", operands: [{ field_id: netAmount.id }, { kind: "number", value: factor }] },
+    { kind: "number", value: "1000" },
+  ],
+} } });
 export const condition = (field, literal) => ({ field_id: field.id, operator: "=", value: { type: "text", literal } });
 export const group = (...conditions) => ({ conjunction: "AND", conditions });
 export const derived = (number, name, parents, where) => ({

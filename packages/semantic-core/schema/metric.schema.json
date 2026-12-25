@@ -52,6 +52,15 @@
   ],
   "$defs": {
     "MetricId": { "$ref": "https://myceloom.local/schema/common.schema.json#/$defs/MetricId" },
+    "NumberLiteral": {
+      "type": "object",
+      "required": ["kind", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "number" },
+        "value": { "type": "string", "pattern": "^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$" }
+      }
+    },
     "Formula": {
       "type": "object",
       "required": ["kind"],
@@ -67,14 +76,7 @@
       },
       "else": {
         "if": { "properties": { "kind": { "const": "number" } }, "required": ["kind"] },
-        "then": {
-          "required": ["value"],
-          "additionalProperties": false,
-          "properties": {
-            "kind": {},
-            "value": { "type": "string", "pattern": "^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?$" }
-          }
-        },
+        "then": { "$ref": "#/$defs/NumberLiteral" },
         "else": {
           "required": ["operator", "left", "right"],
           "additionalProperties": false,
@@ -114,9 +116,14 @@
     },
     "Operand": {
       "type": "object",
+      "description": "Row functions accept fields, number literals and nested row expressions. Aggregate and window functions accept fields only.",
       "if": { "properties": { "field_id": true }, "required": ["field_id"] },
       "then": { "$ref": "#/$defs/FieldOperand" },
-      "else": { "$ref": "#/$defs/Expression" }
+      "else": {
+        "if": { "properties": { "kind": true }, "required": ["kind"] },
+        "then": { "$ref": "#/$defs/NumberLiteral" },
+        "else": { "$ref": "#/$defs/Expression" }
+      }
     },
     "FieldOperand": {
       "type": "object",

@@ -31,12 +31,16 @@ description: 回答指标问题、解读业务 SQL 或维护计算口径时加�
 
 用 get_knowledge_schema 读取 metric 概要，按需传 path 查 /calculation、/where 或 /formula 的嵌套约束。用 description 交代已确认的业务范围与单位，不增造顶层键。若同表多个角色共用一个 field_id，核实计算或筛选能否选中所需角色。列备注不能指定公式输入，无法区分时说明缺口，暂停相关指标。
 
-- atomic 用 calculation，核对 row、aggregate 或 window、函数和 operands，输入用 field_id。窗口核实分区、排序和方向。无 where、父级或公式。
+- atomic 用 calculation，无 where、父级或公式。aggregate 和 window 的参数只用 field_id。窗口核实分区、排序和方向。
+  - row 的 operands 可用逻辑字段、嵌套行级表达式和十进制字符串常量。四则运算按顺序传两个参数，函数为 add、subtract、multiply、divide。abs 只传一个参数。
+  - 例如明确要求逐行把米换成千米时，expression 用 `{"function_id":"divide","operands":[{"field_id":"已核实的字段ID"},{"kind":"number","value":"+1000"}]}`。
 - derived 以 parent_metric_ids 引用同一原子根的原子或派生指标。单父必须有本层 where，多父合并继承条件。筛选用逻辑字段，核对 AND、OR、类型和字面量。例如等值条件 {"field_id":"已核实的字段ID","operator":"=","value":{"type":"text","literal":"active"}}，IN 用同类型 literals。无 calculation 或 formula。
   - 仅在来源能区分且口径明确时才比较空字符串。将整个 draft 或 metric 参数作为完整的 JSON 对象传入，保留空字符串的双引号，例如 {"field_id":"已核实的字段ID","operator":"=","value":{"type":"text","literal":""}}。IN 的 literals 也可含 ""。判断 NULL 则用 IS NULL 或 IS NOT NULL，省略 value。
   - 若 literal 或列表成员报类型错误，检查实际参数。空对象 {}、漏填、空白字符和空数值都不能表示空字符串。按上述 JSON 纠正一次，仍失败就报告参数传递问题并停止该项，不改用其他值、字段或 NULL 判断，不据此认定契约不支持。
-- composite 用 formula 表达式树，无顶层筛选。binary 按运算顺序填写 operator、left、right。至少直接引用两个不同的 metric_id。常量用十进制字符串，正数可带正号，例如 `{"kind":"number","value":"+100"}`。若收到 number，保留完整候选，只纠正该值的写法。仍失败就报告，不另造公式试探。
+- composite 用 formula 表达式树，无顶层筛选。binary 按运算顺序填写 operator、left、right。至少直接引用两个不同的 metric_id。常量用十进制字符串，正数可带正号，例如 `{"kind":"number","value":"+100"}`。
   - 比率核实分子和分母的范围、粒度、单位与零分母处理。只要求百分比展示时保留原比率，在描述中说明展示换算。业务定义明确要求改变计算尺度时才把换算写入公式。
+
+行级或复合常量预检提示收到 number 时，保留完整候选，按错误路径只纠正 value 的写法。仍失败就报告，不另造公式试探。
 
 ## 派生查重与提交
 

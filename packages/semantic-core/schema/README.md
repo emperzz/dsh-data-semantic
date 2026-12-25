@@ -225,7 +225,7 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 |---|---|---|
 | `calculation.type` | 是 | `row \| aggregate \| window`；决定可用函数表 |
 | `calculation.expression.function_id` | 是 | 非空字符串；必须存在于该计算类型的函数表 |
-| `calculation.expression.operands` | 是 | 有序操作数；行级函数可嵌套表达式，聚合/窗口函数只接受 `{field_id}`；数量与去重由语义校验执行，顺序按提交保留 |
+| `calculation.expression.operands` | 是 | 行级函数接受 `{field_id}`、数值常量（如 `{kind: number, value: "1.13"}`）和嵌套行级表达式。聚合和窗口函数只接受 `{field_id}`。数量与去重由语义校验执行，顺序按提交保留 |
 | `calculation.window.partition_by` | 否 | 逻辑字段 ID 数组；同一窗口内不得重复 |
 | `calculation.window.order_by` | 否 | `{field_id, direction}`；`direction` 为 `ASC \| DESC`；排名与前后行取值函数要求提供 |
 
@@ -313,6 +313,7 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 - `examples/metric/valid/window-ranking.yaml`：窗口排名，覆盖分区与排序。
 - `examples/metric/valid/nested-where.yaml`：有序嵌套 WHERE。
 - `examples/metric/valid/nested-row.yaml`：嵌套行级表达式。
+- [逐行换算示例](examples/metric/valid/row-constants.yaml) 将金额乘以 1.13 再除以 1000。常量沿用公式的十进制字符串写法，不产生字段依赖。
 - `examples/metric/invalid/*.yaml`：每个只违反一条指标约束；预期失败关键字见 `expectations.json`。
 
 样例中的引用使用合成 ID。`validate:schema` 检查 ID 形状，`validate:catalog` 在显式目录中检查引用是否指向有效文档。指标正例可以与测试中的逻辑字段和资产组成关联目录。
