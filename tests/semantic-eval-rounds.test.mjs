@@ -200,6 +200,10 @@ test('round projections reject a changed allocation, input version or frozen par
     assert.equal(option.unavailable, true);
     assert.equal(option.completedAt, undefined);
     await get({ view: 'result-regrade', ...source }, 422);
+    await get({ view: 'regrade', jobId: job.jobId }, 422);
+    await post({ action: 'regrade', batchId: first.batchId, executionId: a }, 422);
+    await assert.rejects(jobs.previewMaterial(first.batchId, jobs.batchPath(first.batchId), 'C'),
+      { code: 'frozen_batch_unavailable' });
   };
   try {
     assert.equal((await whole()).comparison.paired, 1);

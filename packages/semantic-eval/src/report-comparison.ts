@@ -9,6 +9,20 @@ export function comparisonScore(row: Report['rows'][number], basis: ComparisonBa
 }
 
 type Rows = Pick<Report, 'rows'>;
+
+// An absent selection flag means no score was published. A published infrastructure
+// failure still has a selection result, even when it has no usable EX.
+export function formalAccuracy(rows: { selectedTarget?: boolean; ex: number | null }[]) {
+  const published = rows.filter(row => row.selectedTarget !== undefined);
+  const graded = published.filter(row => row.ex === 0 || row.ex === 1);
+  const selected = graded.filter(row => row.selectedTarget);
+  return {
+    selection: { numerator: published.filter(row => row.selectedTarget).length, denominator: published.length },
+    sql: { numerator: selected.filter(row => row.ex === 1).length, denominator: selected.length },
+    endToEnd: { numerator: graded.filter(row => row.ex === 1).length, denominator: graded.length },
+  };
+}
+
 export function reportTotals(report: Rows, basis: ComparisonBasis) {
   function cost(key: keyof Report['rows'][number]['cost']) {
     const values = report.rows.flatMap(row => row.cost[key] ?? []);
@@ -16,7 +30,7 @@ export function reportTotals(report: Rows, basis: ComparisonBasis) {
     return { count: values.length, total, average: total === null ? null : total / values.length };
   }
   const valid = report.rows.flatMap(row => comparisonScore(row, basis) ?? []);
-  return { overall: { numerator: valid.filter(Boolean).length, denominator: valid.length },
+  return { formal: formalAccuracy(report.rows), overall: { numerator: valid.filter(Boolean).length, denominator: valid.length },
     cost: { input: cost('input'), output: cost('output'), durationMs: cost('durationMs') } };
 }
 

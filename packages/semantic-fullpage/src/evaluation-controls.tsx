@@ -580,7 +580,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
       {offline.error && <p role="alert" className="sw-error">{offline.error}</p>}
       {!regrades.length && <p>暂无已发布的重评结果。</p>}
       {regraded?.error && <p role="alert" className="sw-error">{regraded.error}</p>}
-      {regraded?.value && <RegradeReport report={regraded.value} />}
+      {regraded?.value && <RegradeReport key={regraded.value.jobId} report={regraded.value} strategy={batch.conditions?.strategy} />}
     </div>}
   </section>;
 }

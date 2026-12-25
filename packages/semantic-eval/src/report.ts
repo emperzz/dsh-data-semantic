@@ -1,6 +1,8 @@
 import type { readBatch } from './batch.ts';
+import type { MaintenanceLabel } from './maintenance-split.ts';
 import { scorer } from './run.ts';
 import { isRecord } from './inputs.ts';
+import { formalAccuracy } from './report-comparison.ts';
 
 type Item = ReturnType<typeof readBatch>['items'][number];
 type Databases = ReturnType<typeof readBatch>['plan']['snapshot'];
@@ -8,17 +10,13 @@ type Databases = ReturnType<typeof readBatch>['plan']['snapshot'];
 type SummaryItem = { state: Item['state']; result?: Pick<NonNullable<Item['result']>, 'ex' | 'selected_db_id' | 'target_db_id'> };
 
 export function summarizeBatch(items: SummaryItem[]) {
-  const published = items.flatMap(({ result }) => result ? [result] : []);
-  const scored = published.filter(({ ex }) => ex === 0 || ex === 1);
-  const matchesTarget = ({ selected_db_id, target_db_id }: typeof published[number]) => selected_db_id === target_db_id;
-  const rightDatabase = scored.filter(matchesTarget);
+  const rates = formalAccuracy(items.flatMap(({ result }) => result ?
+    [{ selectedTarget: result.selected_db_id === result.target_db_id, ex: result.ex }] : []));
+  const graded = rates.endToEnd.denominator;
   const infrastructure = items.filter(({ state }) => state === 'infrastructure_failure').length;
   return {
-    planned: items.length, graded: scored.length, published: published.length,
-    incomplete: items.length - scored.length - infrastructure, infrastructure,
-    selection: { numerator: published.filter(matchesTarget).length, denominator: published.length },
-    sql: { numerator: rightDatabase.filter(({ ex }) => ex === 1).length, denominator: rightDatabase.length },
-    endToEnd: { numerator: scored.filter(({ ex }) => ex === 1).length, denominator: scored.length },
+    planned: items.length, graded, published: rates.selection.denominator,
+    incomplete: items.length - graded - infrastructure, infrastructure, ...rates,
   };
 }
 
@@ -45,6 +43,30 @@ export const outcomeLabels = {
 };
 
 export const publicStageLabels = { prediction: '预测 SQL', reference: '参考 SQL', infrastructure: '基础设施' };
+
+// Validate the formal result as a unit. The original comparison can already
+// have finished when the subsequent column projection fails.
+function consistentResult(result: Record<string, unknown>) {
+  switch (result.status) {
+    case 'correct': return result.ex === 1;
+    case 'missing_submission': case 'invalid_submission': case 'abstained':
+    case 'unknown_database': case 'wrong_database': case 'result_mismatch': return result.ex === 0;
+    case 'prediction_sql_error': return result.stage === 'prediction' && result.ex === 0;
+    case 'reference_sql_error': return result.stage === 'reference' && result.ex === null;
+    case 'infrastructure_error': return result.stage === 'infrastructure' && result.ex === null;
+    case 'timeout': case 'resource_limit':
+      return typeof result.stage === 'string' && Object.hasOwn(publicStageLabels, result.stage) && result.ex === (result.stage === 'prediction' ? 0 : null);
+    default: return false;
+  }
+}
+export function checkResult(result: Record<string, unknown> | undefined, question: { db_id: string }) {
+  if (result && (!consistentResult(result) ||
+      (result.bird_ex !== undefined && result.bird_ex !== 0 && result.bird_ex !== 1 && result.bird_ex !== null) ||
+      result.target_db_id !== question.db_id || ('stage' in result && (typeof result.stage !== 'string' || !Object.hasOwn(publicStageLabels, result.stage))))) {
+    throw new Error('Invalid result');
+  }
+}
+
 const knownCodes = new Set([
   ...Object.keys(snapshotCheckLabels),
   'answer_failed', 'score_failed', 'process_interrupted', 'sql_validation_failed', 'model_invalid_stream',
@@ -88,11 +110,13 @@ function predictedDatabase(item: Item, databases: Databases) {
   return databases.find(({ db_id }) => db_id !== null && db_id === selected)?.db_id ?? undefined;
 }
 
-export function projectReport(items: Item[], databases: Databases) {
+export function projectReport(items: Item[], databases: Databases, maintenance?: Map<number, MaintenanceLabel>) {
   return {
     summary: summarizeBatch(items),
     rows: items.map(item => ({
       questionId: item.question.question_id, targetDb: item.question.db_id, difficulty: item.question.difficulty,
+      maintenance: maintenance?.get(item.question.question_id),
+      selectedTarget: item.result && item.result.selected_db_id === item.result.target_db_id,
       ...(item.question.origin && { origin: item.question.origin }),
       hasEvidence: Boolean(item.question.evidence?.trim()),
       predictedDb: predictedDatabase(item, databases), state: item.state,

@@ -8,6 +8,7 @@ import { isRecord, parseJson, readText, scoringQuestions, submission, type Scori
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
 import { isStrategy, needsMaterial, usesSemantic, usesTextMaterials, type Strategy, type StrategyBinding } from './strategies.ts';
 import { materialBinding } from './material.ts';
+import { maintenanceIndex, type MaintenanceAssignment } from './maintenance-split.ts';
 import { scoreRun, scorer, scorerFor, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
 import { candidateDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion,
@@ -21,7 +22,7 @@ type BatchInputs = {
   snapshot_id: string;
   created_at: string;
   model: DshModelDescriptor;
-  source: { dataset: string; databases: string; kind?: 'kaggledbqa' };
+  source: { dataset: string; databases: string; kind?: 'kaggledbqa'; digest?: string };
   snapshot: SnapshotFingerprint;
   questions: Question[];
   dataset_total: number;
@@ -32,7 +33,7 @@ type RunPlan = BatchInputs & {
   image: Image;
   prompt: { version: string; text: string };
   scorer: typeof scorer;
-  execution: { batch_id: string; id: string; original_run: string; source_digest: string } & StrategyBinding;
+  execution: { batch_id: string; id: string; original_run: string; source_digest: string; maintenance_digest?: string } & StrategyBinding;
 };
 type Plan = RunPlan | (BatchInputs & { kind: 'batch'; execution?: never });
 type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
@@ -136,7 +137,8 @@ export async function createBatch(options: CreateOptions) {
   const snapshot = await publishSharedSnapshot(root, original, manifest, () => verifySourceInventory(options, binding));
   const plan: Plan = {
     format_version: batchFormat, snapshot_id: snapshot.id, created_at: new Date().toISOString(), model,
-    source: { dataset, databases: original.db_root, ...(source.kind === 'kaggledbqa' && { kind: source.kind }) }, questions: selected, snapshot: snapshot.manifest, dataset_total: source.total,
+    source: { dataset, digest: source.digest, databases: original.db_root, ...(source.kind === 'kaggledbqa' && { kind: source.kind }) },
+    questions: selected, snapshot: snapshot.manifest, dataset_total: source.total,
     ...(options.sampled && { sampled: true }), kind: 'batch',
   };
   const staging = mkdtempSync(join(parent, '.prepare-'));
@@ -185,9 +187,10 @@ export function executionIssue(plan: Plan) {
   if (JSON.stringify(plan.scorer) !== JSON.stringify(scorerFor(plan.source.kind === 'kaggledbqa'))) return '评分契约缺失或版本不受支持。';
 }
 
-export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, strategy, materialVersion }: {
+export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, strategy, materialVersion, maintenance }: {
   run: string; original: string; batchId: string; sourceDigest: string; model: DshModelDescriptor; image: Image;
   files?: BatchFiles; beforePublish?: (plan: Plan) => void | Promise<void>; strategy: Strategy; materialVersion?: string;
+  maintenance?: MaintenanceAssignment;
 }) {
   const binding = strategyBinding(strategy, materialVersion ?? null);
   if (!binding) throw new BatchExecutionError('runtime_mismatch', '策略或绑定资料无效。');
@@ -206,13 +209,18 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
     ...inputs, created_at: new Date().toISOString(), model: canonicalModel(model), image,
     prompt: strategyPrompt(strategy), scorer: scorerFor(source.source.kind === 'kaggledbqa'),
     execution: { batch_id: batchId, id: basename(run), original_run: original, source_digest: sourceDigest,
-      ...binding },
+      ...binding, ...(maintenance && { maintenance_digest: datasetDigest(JSON.stringify(maintenance)) }) },
   };
   checkedMaterial(run, plan);
   if (executionIssue(plan)) throw new BatchExecutionError('runtime_mismatch', '新增执行的运行契约无效。');
   const staging = mkdtempSync(join(dirname(run), '.prepare-'));
   try {
     initializeQuestions(staging, plan.questions);
+    if (maintenance) {
+      if (!usesSemantic(strategy)) throw new Error('仅 C 可绑定维护划分。');
+      maintenanceIndex(plan, maintenance);
+      writeJson(join(staging, 'maintenance.json'), maintenance);
+    }
     writeJson(join(staging, 'batch.json'), plan);
     verifyStable();
     if (planDigest(readPlan(original, files)) !== sourceDigest || existsSync(run)) throw new Error('执行发布条件已变化。');

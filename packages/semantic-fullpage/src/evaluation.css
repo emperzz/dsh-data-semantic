@@ -31,7 +31,7 @@
 .sw-eval-regrade-report { display: grid; gap: 12px; }
 .sw-eval-regrade-report .sw-eval-progress, .sw-eval-regrade-report .sw-eval-metrics { margin-bottom: 0; }
 .sw-eval-records header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
-.sw-eval-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.sw-eval-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
 .sw-eval-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 0.875rem; overflow-wrap: anywhere; }
 .sw-eval-table :is(td, th) { text-align: start; padding: 8px 5px; vertical-align: top; border-top: 1px solid var(--sw-border); }
 .sw-eval-table thead th { border-top: 0; }

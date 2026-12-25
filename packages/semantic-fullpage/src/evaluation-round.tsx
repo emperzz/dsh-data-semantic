@@ -91,7 +91,7 @@ function BatchBreakdown({ batch, index, filter, open, renderComparison, segment 
     </div>
     {parent.message && <p role="alert" className="sw-error">{parent.message}</p>}
     {!!questionIds.length && !leftBatch && !rightBatch &&
-      <small>已冻结题号 {questionIds.map(id => '#' + id).join('、')}</small>}
+      <small>已冻结题号 {(segment.unreported?.map(row => row.questionId) ?? questionIds).map(id => '#' + id).join('、')}</small>}
     {(leftBatch || rightBatch) && <Conditions a={leftBatch?.conditions} b={rightBatch?.conditions} />}
     {!!matches.length && filter !== undefined && renderComparison(segment)}
   </section>;

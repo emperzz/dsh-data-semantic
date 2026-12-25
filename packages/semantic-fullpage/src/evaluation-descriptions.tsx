@@ -40,6 +40,7 @@ export function SemanticCoverage({ counts, version }: SemanticPreview) {
   return <>
     <p>已发布知识 · 资产 {counts.asset} · 字段 {counts.field} · 指标 {counts.metric} · 领域卡 {counts.domain}</p>
     <small>知识版本 <code>{version}</code></small>
+    <small>新增 C 时，宿主同时冻结维护集划分和累计开放记录，供报告分组使用。已有 C 沿用原记录。</small>
     <p>每题只发送原题。模型可按需读取本实例全部已发布定义，不提供原生说明、题目提示或变更记录。请确认这些知识可向所选模型提供。</p>
   </>;
 }

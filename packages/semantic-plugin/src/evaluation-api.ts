@@ -86,6 +86,7 @@ export type EvaluationJob = {
 export type EvaluationRegrade = {
   jobId: string; batchId: string; executionId: string; rows: {
     questionId: number; ex: 0 | 1 | null; birdEx: 0 | 1 | null; scorerVersion: ScoringVersion; status: string; label: string;
+    maintenance?: EvaluationRow['maintenance']; selectedTarget: boolean;
   }[];
   counts: { planned: number; scorable: number; correct: number };
   summary: ReturnType<typeof summarizeBatch>;

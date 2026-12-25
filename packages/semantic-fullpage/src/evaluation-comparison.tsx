@@ -3,7 +3,7 @@ import { reportTotals, comparisonScore, type ComparisonBasis } from '../../seman
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { comparisonPairs, type ComparisonPair, strategies as definitions, strategyIds, type Strategy as StrategyId } from '../../semantic-eval/src/strategies.ts';
 import { type batchStrategies, type Drill } from './evaluation-strategies.ts';
-import { dimensions, inPairFilter, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
+import { dimensions, inPairFilter, maintenanceSummary, maintenanceText, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { states } from './evaluation-controls.tsx';
 import { batchLabel, shortId, timeLabel } from './evaluation-identity.ts';
 
@@ -35,9 +35,9 @@ export const rate = ({ numerator, denominator }: { numerator: number; denominato
   (denominator ? ratio(numerator, denominator) : '— 无有效题') + '（' + numerator + ' / ' + denominator + '）';
 type Entry = EvaluationOverview['entries'][number];
 type Pair = EvaluationComparison['rows'][number];
-export function Cost({ cost }: { cost: ReturnType<typeof reportTotals>['cost'] }) {
+export function Cost({ cost, strategy }: { cost: ReturnType<typeof reportTotals>['cost']; strategy?: StrategyId }) {
   return <details>
-    <summary>每题平均与累计用量</summary>
+    <summary>{strategy && strategy + ' · '}每题平均与累计用量</summary>
     <table className="sw-eval-table" aria-label="含重试的策略用量">
       <thead><tr><th>指标</th><th>每题平均</th><th>合计</th><th>有效题数</th></tr></thead>
       <tbody>{costKeys.map(key => {
@@ -100,7 +100,7 @@ function GroupTable({ pair, groups, selection, onSelect }: {
   const { left: baseline, right: candidate } = pair;
   const labels = pairLabels(pair);
   const metric = selection.metric ?? 'input';
-  if (!groups.some(group => group.segments.some(segment => segment.rows.length))) {
+  if (selection.dimension !== 'maintenance' && !groups.some(group => group.segments.some(segment => segment.rows.length))) {
     return <section className="sw-eval-groups" aria-label="分组对照">
       {groups.map(({ key, label, comparison }) => <button key={key} type="button" className="sw-eval-filter"
         onClick={() => onSelect({ ...selection, key }, 'unpaired')}>{label} · 不可比 {comparison.counts.unpaired}</button>)}
@@ -122,6 +122,9 @@ function GroupTable({ pair, groups, selection, onSelect }: {
     </div>
     {groups.map(({ key, label, comparison }) => {
       const { counts, paired, pairedCost, left, right } = comparison;
+      if (!paired && !counts.unpaired) return <div key={key} className="sw-eval-group-row" role="group" aria-label={label}>
+        <strong>{label}</strong><span>0 题 · 无样本</span>
+      </div>;
       const select = (filter = '') => onSelect({ ...selection, key }, filter);
       const link = (filter: 'rightOnly' | 'leftOnly' | 'unpaired') => counts[filter] ?
         <button type="button" className="sw-eval-group-link" onClick={() => select(filter)}
@@ -138,6 +141,37 @@ function GroupTable({ pair, groups, selection, onSelect }: {
       </div>;
     })}
   </section>;
+}
+
+function MaintenanceScope({ scope, selected }: { scope: Analysis; selected: boolean }) {
+  const { versions, assigned, exposed, missing } = maintenanceSummary(scope.segments);
+  const { pair, comparison } = scope;
+  const percents = [...new Set(versions.values())].sort((a, b) => a - b);
+  if (!versions.size && !missing) return <p>当前组没有可核实的题目，请返回分组核对冻结范围。</p>;
+  return <>
+    <div className="sw-eval-condition-note">
+      {versions.size > 0 && <>
+        <strong>{versions.size > 1 ? '混合范围 · ' + versions.size + ' 份划分或开放记录' : 'C 冻结范围'}
+          {' · 维护比例 ' + percents.map(n => n + '%').join('、')}</strong>
+        <p>按各批 C 冻结时的题号归属对照。未授权库也参与划分。曾开放表示维护端曾获授权，无法证明模型读过该题。</p>
+        {!!assigned && <small>维护集 {assigned} 题 · 曾开放 {exposed} 题 · 未开放 {assigned - exposed} 题</small>}
+      </>}
+      {!!missing && <p>归属不可用 {missing} 题。该范围缺少可核实的同批 C 划分，保留原有成绩。</p>}
+    </div>
+    {selected && scope.segments.some(segment => segment.rows.length > 0) && <>
+      <h4>组内正式成绩 · 当前 EX</h4>
+      <table className="sw-eval-table" aria-label="组内正式成绩">
+        <thead><tr><th>策略</th><th>选库准确率</th><th>选对库后的 SQL 准确率</th><th>端到端 EX</th></tr></thead>
+        <tbody>{(['left', 'right'] as const).map(side => {
+          const { formal } = comparison[side];
+          return <tr key={side}><th scope="row">{pair[side]}</th><td>{rate(formal.selection)}</td>
+            <td>{rate(formal.sql)}</td><td>{rate(formal.endToEnd)}</td></tr>;
+        })}</tbody>
+      </table>
+      {(['left', 'right'] as const).map(side =>
+        <Cost key={side} strategy={pair[side]} cost={comparison[side].cost} />)}
+    </>}
+  </>;
 }
 
 function IncrementalCost({ scope }: { scope: Analysis }) {
@@ -206,6 +240,7 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
     {paired > 0 && (baseline === 'B' || candidate === 'B') &&
       <small>B 可查阅原生说明，并接收本题的非空提示。策略间的差异无法单独归因于说明或提示。</small>}
     {selection.dimension === 'evidence' && <small>按题集是否提供非空 evidence 分组。仅 B 随题接收提示。</small>}
+    {selection.dimension === 'maintenance' && <MaintenanceScope scope={scope} selected={!!selected} />}
     {(selection.dimension === 'left' || selection.dimension === 'right') &&
       <small>分组依据是该策略的当前正式判定和运行状态，切换原版 EX 只改变同题比较。</small>}
     {selection.dimension && !selection.key && <GroupTable pair={pair} groups={groups} selection={selection} onSelect={onSelect} />}
@@ -296,10 +331,12 @@ export function Comparison({ report, basis, filter, expanded, onExpand, renderDe
       <thead><tr><th>题号</th><th>{baseline} · {definitions[baseline].name}</th><th>{candidate} · {definitions[candidate].name}</th><th>配对结果</th></tr></thead>
       <tbody>{visible.map(row => {
         const open = expanded === row.questionId;
+        const question = row.left ?? row.right;
         return <Fragment key={row.questionId}>
           <tr><th scope="row"><button className="sw-eval-expand" type="button" aria-expanded={open}
             onClick={() => onExpand(open ? undefined : row.questionId)}><span aria-hidden="true">{open ? '▾' : '▸'}</span> #{row.questionId}</button>
-            <small>{(row.left ?? row.right)?.targetDb} · {(row.left ?? row.right)?.difficulty}</small></th>
+            <small>{question.targetDb} · {question.origin?.split ?? question.difficulty}</small>
+            {question.maintenance && <small>{maintenanceText(question.maintenance)}</small>}</th>
             {(['left', 'right'] as const).map(key => {
               const item = row[key];
               if (!item) return <td key={key}>—</td>;

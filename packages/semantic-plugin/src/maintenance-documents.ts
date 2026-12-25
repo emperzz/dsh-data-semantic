@@ -7,7 +7,7 @@ import { datasetInput, readDataset } from '../../semantic-eval/src/dataset.ts';
 import { inspectDescriptions } from '../../semantic-eval/src/descriptions.ts';
 import { copiedText } from '../../semantic-eval/src/document-filter.ts';
 import { defaultMaintenancePercent, validMaintenancePercent } from '../../semantic-eval/src/maintenance-percent.ts';
-import { maintenanceAlgorithm, maintenanceSplit } from '../../semantic-eval/src/maintenance-split.ts';
+import { maintenanceAlgorithm, maintenanceSplit, type MaintenanceAssignment } from '../../semantic-eval/src/maintenance-split.ts';
 import { digest, documentFormat } from '../../semantic-eval/src/material.ts';
 import { managedDataset } from './evaluation-datasets.ts';
 import { checkLocalPath, workspace } from './evaluation-environment.ts';
@@ -66,25 +66,19 @@ function assignment(dataset: Dataset, saved: Authorization, percent: number) {
   return { input, split };
 }
 
-// For a future freeze: return only stable IDs and provenance, never prompts or scoring fields.
-export function maintenanceAssignment(home: string) {
+// Only stable IDs and provenance enter the ticket. Build the copy check from the
+// very same read, without retaining prompts or scoring fields in the assignment.
+export function maintenanceAssignment(home: string, screen?: (check: ReturnType<typeof copiedText>) => void): MaintenanceAssignment {
   const dataset = managedDataset(home);
   if (!dataset) throw changed();
   const saved = authorization(home);
-  return { ...assignment(dataset, saved, saved.percent).split, exposed: saved.exposed };
-}
-
-// The catalog spans all grants, even revoked ones. Screen on the host before a new C
-// publication. An already frozen execution never needs to reopen maintenance inputs.
-export function maintenanceCopies(home: string) {
-  const saved = authorization(home);
-  if (!saved.exposed.length) return;
-  const dataset = managedDataset(home);
-  if (!dataset) throw changed();
-  const { input } = assignment(dataset, saved, saved.percent);
-  const exposed = new Set(saved.exposed);
-  return copiedText(input.questions.flatMap((q, i) => [input.prompts[i].question, q.SQL]),
-    input.questions.filter(q => exposed.has(q.question_id)).map(q => q.evidence));
+  const { input, split } = assignment(dataset, saved, saved.percent);
+  if (screen && saved.exposed.length) {
+    const exposed = new Set(saved.exposed);
+    screen(copiedText(input.questions.flatMap((q, i) => [input.prompts[i].question, q.SQL]),
+      input.questions.filter(q => exposed.has(q.question_id)).map(q => q.evidence)));
+  }
+  return { ...split, exposed: saved.exposed };
 }
 
 export function maintenanceSummary(home: string, dataset?: Dataset): MaintenanceSummary {

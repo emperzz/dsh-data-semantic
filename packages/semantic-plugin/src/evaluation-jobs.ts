@@ -337,13 +337,13 @@ export class EvaluationJobs {
     return this.receipt(job);
   }
 
-  regradeResult(id: string) {
+  regradeResult(id: string, plan?: ReturnType<typeof readPlan>) {
     const control = this.store();
     const job = control.job(id);
     if (!job || job.action !== 'regrade') throw new EvaluationError('not_found', 404);
     if (job.state !== 'completed') throw new EvaluationError('conflict', 409);
     try {
-      return { ...readPublishedRegrade(control.root, job.id, job.batch_id, JSON.parse(job.input)), ...this.identity(job) };
+      return { ...readPublishedRegrade(control.root, job.id, job.batch_id, JSON.parse(job.input), plan), ...this.identity(job) };
     }
     catch { throw new EvaluationError('regrade_failed'); }
   }

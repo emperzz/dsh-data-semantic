@@ -8,7 +8,7 @@ import { activeJob, EvaluationControls, EvaluationError, evaluationRequest as re
   type EvaluationScreen } from './evaluation-controls.tsx';
 import { defaultPair, isStrategy, strategyIds, type ComparisonPair } from '../../semantic-eval/src/strategies.ts';
 import { BatchOverview, Comparison, ExecutionSelect, PairJudgment, Pairs } from './evaluation-comparison.tsx';
-import { analyze, batchSegment, groupAnalysis, inPairFilter, type GroupSelection, type Segment } from './evaluation-groups.ts';
+import { analyze, batchSegment, groupAnalysis, inPairFilter, maintenanceNames, maintenanceText, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { batchStrategies, roundStrategies, type Drill } from './evaluation-strategies.ts';
 import { RoundOverview } from './evaluation-round.tsx';
 import { batchLabel, requestId, roundLabel, roundTimes, scopeId, shortId, timeLabel } from './evaluation-identity.ts';
@@ -140,6 +140,8 @@ function useQuestion(batchId: string | undefined, id: number | undefined, execut
 const filters = {
   target: { label: '目标库', value: (row: EvaluationRow) => row.targetDb, text: (row: EvaluationRow) => row.targetDb },
   split: { label: '原始划分', value: (row: EvaluationRow) => row.origin?.split ?? '', text: (row: EvaluationRow) => row.origin?.split ?? '' },
+  maintenance: { label: '维护集归属', value: (row: EvaluationRow) => row.maintenance?.group ?? 'missing',
+    text: (row: EvaluationRow) => maintenanceNames[row.maintenance?.group ?? 'missing'] },
   difficulty: { label: '难度', value: (row: EvaluationRow) => row.difficulty, text: (row: EvaluationRow) => row.difficulty },
   verdict: { label: '判定', value: (row: EvaluationRow) => row.verdict ?? 'ungraded',
     text: (row: EvaluationRow) => verdicts[row.verdict ?? 'ungraded'] },
@@ -148,7 +150,7 @@ const filters = {
 };
 type Filter = keyof typeof filters;
 const filterKeys = Object.keys(filters) as Filter[];
-const emptyFilters = { target: '', split: '', difficulty: '', verdict: '', reason: '' };
+const emptyFilters = { target: '', split: '', maintenance: '', difficulty: '', verdict: '', reason: '' };
 type ReportNavigation = {
   pair: ComparisonPair; drill: Drill; criteria: typeof emptyFilters; pairFilter: string; group: GroupSelection;
   basis: EvaluationComparison['basis']; expanded?: number;
@@ -330,10 +332,13 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const otherExecution = activePair?.rightBatch;
   const lostSource = parentUnavailable || rejectedBatch || overviewQuery?.unavailable || roundReport?.unavailable;
   useEffect(() => {
-    if (drill === 'pairs' && (current || lostSource) && expanded !== undefined && !activePair) {
+    if (expanded === undefined) return;
+    const missingStrategy = isStrategy(drill) && (lostSource || single?.batch.availability === 'unavailable' || data?.[drill].unavailable);
+    if ((drill === 'pairs' && (current || lostSource) && !activePair) ||
+        (criteria.maintenance && (visibleReport || missingStrategy) && !expandedRow)) {
       setNavigation(previous => ({ ...previous, expanded: undefined }));
     }
-  }, [drill, current, expanded, activePair, lostSource]);
+  }, [drill, current, expanded, activePair, lostSource, criteria.maintenance, visibleReport, expandedRow, single, data]);
   const otherDetail = useQuestion(detailBatch, expanded, otherExecution, readActive, revision, access);
   const detailQuery = useQuestion(detailBatch, expanded, detailExecution, readActive, revision + detailRevision, access);
   const detail = detailQuery?.value;
@@ -620,7 +625,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
       {round && regradeReport?.value && 'allocations' in regradeReport.value &&
         <AllocationReport round={round} report={regradeReport.value} />}
       {screen === 'regrade' && round && regradeReport?.value && 'summary' in regradeReport.value &&
-        <RegradeReport report={regradeReport.value} round={round} />}
+        <RegradeReport key={resultValue(round)} report={regradeReport.value} round={round} />}
     </>}
     {overviewId && parent && overview && strategies && <BatchOverview parent={parent} overview={overview} strategies={strategies}
       drill={drill} onDrill={openDrill} panel={pairPanel} />}
@@ -628,7 +633,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     {((overviewId && !overview) || (batchParams && !report)) && !(reportError || listError) &&
       <p className="sw-loading" role="status">正在读取批次报告…</p>}
     {reportError && <p className="sw-error" role="alert">{(report || overview) && '上次数据已过时。'}{reportError}</p>}
-    {visibleReport && <Report report={visibleReport}
+    {visibleReport && <Report report={visibleReport} showMaintenance={screen === 'report'}
         onBatch={enterBatch} criteria={criteria}
         onFilter={criteria => updateNavigation({ criteria })} expanded={expanded} onExpand={expandQuestion} detail={detail} detailError={detailQuery?.error}
         retry={() => setDetailRevision((value) => value + 1)} onReplay={setReplaySession} />}
@@ -637,7 +642,8 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   </section>;
 }
 
-function Report({ report, onBatch, criteria, onFilter, expanded, onExpand, detail, detailError, retry, onReplay }: {
+function Report({ report, showMaintenance, onBatch, criteria, onFilter, expanded, onExpand, detail, detailError, retry, onReplay }: {
+  showMaintenance: boolean;
   report: EvaluationReport | EvaluationResultReport; onBatch: (id: string, drill: Drill) => void;
   criteria: typeof emptyFilters; onFilter: (criteria: typeof emptyFilters) => void;
   expanded?: number; onExpand: (id?: number) => void; detail?: EvaluationQuestion; detailError?: string; retry: () => void; onReplay: ReplayAction;
@@ -663,7 +669,7 @@ function Report({ report, onBatch, criteria, onFilter, expanded, onExpand, detai
       <header><h3>逐题记录</h3><p role="status">{visible.length} / {rows.length} 题</p></header>
       <div className="sw-eval-filters">
         {filterKeys.map((key) => {
-          if (key === (rows[0]?.origin ? 'difficulty' : 'split')) return null;
+          if (key === (rows[0]?.origin ? 'difficulty' : 'split') || (key === 'maintenance' && !showMaintenance)) return null;
           const filter = filters[key];
           const values = new Map(rows.flatMap((row) => filter.value(row) ? [[filter.value(row), filter.text(row)] as const] : []));
           if (criteria[key] && !values.has(criteria[key])) values.set(criteria[key], '当前筛选（无匹配）');
@@ -694,7 +700,7 @@ function Report({ report, onBatch, criteria, onFilter, expanded, onExpand, detai
                   </button>
                 </small>}</th>
                 <td><code>{row.targetDb}</code>{row.predictedDb && <small>预测 {row.predictedDb}</small>}</td>
-                <td>{row.origin?.split ?? row.difficulty}</td>
+                <td>{row.origin?.split ?? row.difficulty}{showMaintenance && <small>{maintenanceText(row.maintenance)}</small>}</td>
                 <td data-outcome={row.verdict ?? row.state}><span>{row.reason.label}</span>
                   <small>EX {row.ex ?? '—'}{row.ex !== row.birdEx && <> · 原版 BIRD EX {row.birdEx ?? '—'}</>}</small></td>
                 <td>{row.predictionSaved ? '已保存' : '未保存'}</td>

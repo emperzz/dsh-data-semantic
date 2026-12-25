@@ -8,10 +8,12 @@ type SingleRow = { questionId: number; outcome: 'unpaired'; reason: string } &
   ({ left: EvaluationRow; right?: never } | { left?: never; right: EvaluationRow });
 type AnalysisRow = Pair | SingleRow;
 // Keep the verified execution identities with the rows, even in a group spanning batches.
-// A gap with no readable rows carries only its size, never fabricated question IDs.
+// Keep only a count for gaps without a verified source of question IDs.
 export type Segment = {
   pair: ComparisonPair; batchId: string; leftBatch?: EvaluationBatch; rightBatch?: EvaluationBatch;
   rows: AnalysisRow[]; gap: string; omitted: number; unavailable?: Strategy[];
+  // With only C present, A/B still has no scores or evidence to display.
+  unreported?: Pick<EvaluationRow, 'questionId' | 'maintenance'>[];
 };
 
 function missingSide(id: Strategy, entry?: Entry) {
@@ -38,6 +40,7 @@ export function batchSegment(parent: EvaluationBatch,
   })) ?? [];
   const unavailable = [pair.left, pair.right].filter(id => entries[id]?.batch.availability === 'unavailable');
   return { pair, batchId: parent.batchId, gap, rows, unavailable, omitted: available ? 0 : parent.planned ?? 0,
+    unreported: available ? undefined : entries.C?.report?.rows.map(({ questionId, maintenance }) => ({ questionId, maintenance })),
     leftBatch: left?.report && left.batch, rightBatch: right?.report && right.batch };
 }
 
@@ -81,15 +84,43 @@ export type Analysis = ReturnType<typeof analyze>;
 
 export function dimensions({ left, right }: ComparisonPair) {
   return {
-    target: '目标库', difficulty: '难度', evidence: '题目提示（evidence）',
+    target: '目标库', difficulty: '难度', evidence: '题目提示（evidence）', maintenance: '维护集归属',
     left: left + ' 当前失败原因', right: right + ' 当前失败原因',
   };
 }
 export type Dimension = keyof ReturnType<typeof dimensions>;
 export type GroupSelection = { dimension: Dimension | ''; key?: string; metric?: keyof EvaluationRow['cost'] };
 
-function bucket(dimension: Dimension, segment: Segment, row?: AnalysisRow) {
+export const maintenanceNames = { maintenance: '维护集', holdout: '留出集', missing: '归属不可用' };
+
+export function maintenanceText(label: EvaluationRow['maintenance']) {
+  if (!label) return maintenanceNames.missing;
+  const grant = label.group === 'maintenance' ? (label.exposed ? ' · 曾开放' : ' · 未开放') : '';
+  return maintenanceNames[label.group] + grant + ' · 维护比例 ' + label.percent + '%';
+}
+
+export function maintenanceSummary(segments: Segment[]) {
+  const versions = new Map<string, number>();
+  let assigned = 0, exposed = 0, missing = 0;
+  for (const segment of segments) {
+    if (!segment.unreported) missing += segment.omitted;
+    for (const row of segment.unreported ?? segment.rows) {
+      const label = ('outcome' in row ? row.left ?? row.right : row).maintenance;
+      if (!label) { missing++; continue; }
+      versions.set(label.version, label.percent);
+      if (label.group === 'maintenance') assigned++;
+      if (label.exposed) exposed++;
+    }
+  }
+  return { versions, assigned, exposed, missing };
+}
+
+function bucket(dimension: Dimension, segment: Segment, row?: AnalysisRow, omitted?: EvaluationRow['maintenance']) {
   const item = row?.left ?? row?.right;
+  if (dimension === 'maintenance') {
+    const key = (item?.maintenance ?? omitted)?.group ?? 'missing';
+    return { key, label: maintenanceNames[key] };
+  }
   if (dimension === 'target' || dimension === 'difficulty' || dimension === 'evidence') {
     if (!item) return { key: 'missing', label: '无可读摘要' };
     if (dimension === 'evidence') return item.hasEvidence
@@ -109,23 +140,38 @@ function bucket(dimension: Dimension, segment: Segment, row?: AnalysisRow) {
 // Partition only after matching. Each segment is visited once and remains scoped to its own batch.
 export function groupAnalysis(scope: Analysis, dimension: Dimension | '') {
   const groups = new Map<string, { label: string; segments: Segment[] }>();
+  if (dimension === 'maintenance') {
+    for (const key of ['maintenance', 'holdout'] as const) groups.set(key, { label: maintenanceNames[key], segments: [] });
+  }
   if (dimension) for (const segment of scope.segments) {
     const parts = new Map<string, Segment>();
-    const part = (row?: AnalysisRow) => {
-      const { key, label } = bucket(dimension, segment, row);
+    const part = (row?: AnalysisRow, omitted?: EvaluationRow['maintenance']) => {
+      const { key, label } = bucket(dimension, segment, row, omitted);
       let slice = parts.get(key);
       if (!slice) {
-        slice = { ...segment, rows: [] };
+        slice = { ...segment, rows: [], ...(segment.unreported && { omitted: 0, unreported: [] }) };
         parts.set(key, slice);
         if (!groups.has(key)) groups.set(key, { label, segments: [] });
         groups.get(key)!.segments.push(slice);
       }
       return slice;
     };
-    if (segment.omitted) part();
+    if (segment.unreported) {
+      for (const item of segment.unreported) {
+        const slice = part(undefined, item.maintenance);
+        slice.omitted++;
+        slice.unreported!.push(item);
+      }
+    } else if (segment.omitted) part();
     for (const row of segment.rows) part(row).rows.push(row);
   }
-  return Array.from(groups, ([key, { label, segments }]) => ({
+  if (dimension === 'maintenance' && !groups.get('maintenance')!.segments.length && !groups.get('holdout')!.segments.length) {
+    groups.delete('maintenance');
+    groups.delete('holdout');
+  }
+  const result = Array.from(groups, ([key, { label, segments }]) => ({
     key, label, ...analyze(segments, scope.comparison.basis, scope.pair),
-  })).sort((a, b) => b.comparison.paired - a.comparison.paired || a.label.localeCompare(b.label, 'zh-CN'));
+  }));
+  return dimension === 'maintenance' ? result :
+    result.sort((a, b) => b.comparison.paired - a.comparison.paired || a.label.localeCompare(b.label, 'zh-CN'));
 }

@@ -11,6 +11,18 @@ export function batchStrategies(overview: Pick<EvaluationOverview, 'entries'>, b
     const matches = overview.entries.filter(({ batch }) => batch.conditions?.strategy === id);
     return matches.find(({ batch }) => batch.controlState !== 'prepare_failed') ?? matches.at(-1);
   });
+  // Derive labels only after revoked/unavailable executions have been removed.
+  // Never persist a C label in a cached A or B report.
+  const c = entries.C?.report;
+  if (c && c.rows.some(row => row.maintenance)) {
+    const byId = new Map(c.rows.map(row => [row.questionId, row.maintenance]));
+    for (const id of ['A', 'B'] as const) {
+      const entry = entries[id];
+      if (!entry?.report) continue;
+      const rows = entry.report.rows.map(row => ({ ...row, maintenance: byId.get(row.questionId) }));
+      entries[id] = { ...entry, report: { ...entry.report, rows } };
+    }
+  }
   const left = entries[pair.left], right = entries[pair.right];
   const comparison = left?.report && right?.report ? { ...compareReports(left.report, right.report, basis),
     leftBatch: left.batch, rightBatch: right.batch } : undefined;

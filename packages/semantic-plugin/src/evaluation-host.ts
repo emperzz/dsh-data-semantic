@@ -5,10 +5,11 @@ import { Worker } from 'node:worker_threads';
 import { batchSnapshotDirectory, checkedMaterial, datasetDigest, executionIssue, planDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
   recoverableScore, workDigest, type BatchFiles } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseJson } from '../../semantic-eval/src/inputs.ts';
+import { maintenanceIndex, type MaintenanceAssignment, type MaintenanceLabel } from '../../semantic-eval/src/maintenance-split.ts';
 import { canonicalModel, matchesModelReference, strategyPrompt } from '../../semantic-eval/src/model-gateway.ts';
 import { isStrategy, needsMaterial, strategyIds, usesSemantic, usesTextMaterials } from '../../semantic-eval/src/strategies.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
-import { projectAttempts, projectEvidence, projectReport, publicStageLabels, reportReason,
+import { checkResult, projectAttempts, projectEvidence, projectReport, reportReason,
   summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { EvaluationAllocations, EvaluationOverview, EvaluationExecutions, ExecutionConditions, EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
   EvaluationResult, EvaluationResultRegrade, EvaluationResults, EvaluationRoundOverview, EvaluationRoundOption } from './evaluation-api.ts';
@@ -176,29 +177,6 @@ function frozenPlan(parent: Entry) {
   }
 }
 
-// Validate the formal result as a unit. The original comparison can already
-// have finished when the subsequent column projection fails.
-function consistentResult(result: NonNullable<Item['result']>) {
-  switch (result.status) {
-    case 'correct': return result.ex === 1;
-    case 'missing_submission': case 'invalid_submission': case 'abstained':
-    case 'unknown_database': case 'wrong_database': case 'result_mismatch': return result.ex === 0;
-    case 'prediction_sql_error': return result.stage === 'prediction' && result.ex === 0;
-    case 'reference_sql_error': return result.stage === 'reference' && result.ex === null;
-    case 'infrastructure_error': return result.stage === 'infrastructure' && result.ex === null;
-    case 'timeout': case 'resource_limit':
-      return Object.hasOwn(publicStageLabels, result.stage) && result.ex === (result.stage === 'prediction' ? 0 : null);
-    default: return false;
-  }
-}
-function checkResult(result: Item['result'], question: Plan['questions'][number]) {
-  if (result && (!consistentResult(result) ||
-      (result.bird_ex !== undefined && ![0, 1, null].includes(result.bird_ex)) ||
-      result.target_db_id !== question.db_id || ('stage' in result && !Object.hasOwn(publicStageLabels, result.stage)))) {
-    throw new Error('Invalid result');
-  }
-}
-
 export function checkedWorkDigest(item: Item, files: BatchFiles) {
   const staged = recoverableScore(item, files);
   checkResult(staged, item.question);
@@ -259,6 +237,24 @@ function textProjection(paths: string[], records: unknown[]) {
   };
 }
 
+// This report-only file shares the execution's publication boundary. If it is
+// missing or changed, keep independently verified grades and withhold all labels.
+function frozenMaintenance(location: BatchLocation, plan: Plan) {
+  const version = plan.execution?.maintenance_digest;
+  if (!version || plan.execution?.strategy !== 'C') return;
+  try {
+    const scope = registeredFiles(location).json(join(location.path, 'maintenance.json')) as MaintenanceAssignment;
+    if (datasetDigest(JSON.stringify(scope)) !== version) return;
+    const index = maintenanceIndex(plan, scope);
+    const exposed = new Set(scope.exposed);
+    const labels = new Map<number, MaintenanceLabel>();
+    for (const { question_id: id } of plan.questions) {
+      labels.set(id, { group: index.get(id)!.group, exposed: exposed.has(id), percent: scope.percent, version });
+    }
+    return labels;
+  } catch { return; }
+}
+
 function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion {
   const { question, answer, result, attempts } = item;
   const redact = textProjection([entry.path, plan.source.dataset, plan.source.databases],
@@ -281,7 +277,7 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
       sessionId.startsWith('session-') && uuidPattern.test(sessionId.slice(8)) && { sessionId }) };
   }
 
-  const [row] = projectReport([item], plan.snapshot).rows;
+  const [row] = projectReport([item], plan.snapshot, frozenMaintenance(entry, plan)).rows;
   const predicted = answer?.submission;
   const target = plan.snapshot.find(({ db_id }) => db_id === question.db_id);
   return {
@@ -417,7 +413,7 @@ function reportSide({ location, batch, canRegrade }: ReportSide, parent: Plan, g
   catch { batch.message = messages.material_mismatch; }
   Object.assign(batch, { availability: 'available', createdAt: plan.created_at, planned: plan.questions.length });
   if (canRegrade && items.some(({ answer }) => answer)) (batch.actions ??= []).push('regrade');
-  return projectReport(items, plan.snapshot);
+  return projectReport(items, plan.snapshot, frozenMaintenance(location, plan));
 }
 
 function datasetLabel(parent: Entry) {
@@ -474,6 +470,7 @@ export function roundParent(parent: Entry, assignments: ReturnType<typeof indexA
   if (preparing(parent)) return;
   const plan = frozenPlan(parent);
   if (!plan.sampled || plan.dataset_total !== total || input.source.snapshotId !== plan.snapshot_id ||
+      (plan.source.digest !== undefined && plan.source.digest !== input.source.digest) ||
       JSON.stringify(canonicalModel(input.model)) !== JSON.stringify(plan.model) ||
       plan.questions.length !== assignment.ids.length ||
       plan.questions.some((question, index) => question.question_id !== assignment.ids[index])) {
@@ -483,14 +480,25 @@ export function roundParent(parent: Entry, assignments: ReturnType<typeof indexA
 }
 
 function verifiedBatchPlan({ parent, allocation }: BatchSource) {
-  if (!parent.roundId) return frozenPlan(parent);
+  if (!parent.roundId) {
+    const plan = frozenPlan(parent);
+    if (plan.sampled) throw new EvaluationError('frozen_batch_unavailable');
+    return plan;
+  }
   const plan = allocation && roundParent(parent, indexAssignments([allocation]), allocation.round.total);
   if (!plan) throw new EvaluationError('frozen_batch_unavailable');
   return plan;
 }
 
+// Direct commands and individual regrades must verify the same sampling receipt
+// that the report worker receives with the batch.
+export function managedParentPlan(parent: Entry, rounds: Pick<EvaluationJobs, 'allocation'>) {
+  return verifiedBatchPlan({ parent, allocation: parent.roundId ? rounds.allocation(parent.roundId) : undefined });
+}
+
 function verifyExecutionSource(parent: Plan, plan: Plan) {
   if (!plan.execution || !matchesModelReference(parent.model, plan.model) ||
+      parent.source.kind !== plan.source.kind || parent.source.digest !== plan.source.digest ||
       parent.snapshot_id !== plan.snapshot_id || parent.dataset_total !== plan.dataset_total ||
       parent.sampled !== plan.sampled || (parent.sampled && JSON.stringify(parent.model) !== JSON.stringify(plan.model)) ||
       JSON.stringify(parent.questions) !== JSON.stringify(plan.questions) ||
@@ -976,12 +984,10 @@ export class EvaluationReader {
     for (const { entry, plan } of scope.batches) {
       const job = this.jobs?.regrades(entry.id).find(({ state }) => state === 'completed');
       if (!job) continue;
-      const regrade = this.backend().regradeResult(job.jobId);
-      if (scope.grades) {
-        const assigned = new Set(plan.questions.map(question => question.question_id));
-        if (regrade.rows.some(({ questionId }) => !assigned.has(questionId))) throw new EvaluationError('regrade_failed');
-      }
-      rows.push(...regrade.rows.map((row) => ({ ...row, batchId: entry.link?.batch_id ?? entry.id, executionId: entry.id, jobId: job.jobId })));
+      const regrade = this.backend().regradeResult(job.jobId, plan);
+      const labels = frozenMaintenance(entry, plan);
+      rows.push(...regrade.rows.map((row) => ({ ...row, maintenance: labels?.get(row.questionId),
+        batchId: entry.link?.batch_id ?? entry.id, executionId: entry.id, jobId: job.jobId })));
       summary.graded += regrade.summary.graded;
       summary.published += regrade.summary.published;
       summary.infrastructure += regrade.summary.infrastructure;
@@ -1064,7 +1070,7 @@ export class EvaluationReader {
           await jobs.ready;
           return response(await jobs.addExecution(batchId, requestId, () => {
             try {
-              const plan = checkedPlan(parent, registeredFiles(parent));
+              const plan = managedParentPlan(parent, jobs);
               return { plan, original: realpathSync.native(parent.path) };
             } catch { throw new EvaluationError('batch_unavailable'); }
           }, selection), 202);
@@ -1085,10 +1091,10 @@ export class EvaluationReader {
           const jobs = this.backend();
           await jobs.ready;
           return response(jobs.regrade(entry.id, requestId, () => {
-            frozenPlan(parent);
+            const frozen = managedParentPlan(parent, jobs);
             try {
               const files = registeredFiles(entry);
-              publishedPlan(entry, files);
+              verifyExecutionSource(frozen, publishedPlan(entry, files));
               return { source: realpathSync.native(entry.path), ids: savedPredictionIds(entry.path, files) };
             } catch { throw new EvaluationError('batch_unavailable'); }
           }), 202);
@@ -1133,16 +1139,21 @@ export class EvaluationReader {
         const backend = this.backend();
         const job = backend.job(id);
         if (!job) throw new EvaluationError('not_found', 404);
+        let labels, plan;
         if (job.action === 'regrade' && job.state === 'completed') {
           const parent = this.managedEntries().find(p => p.id === job.batchId);
           const entry = parent && this.executions(parent).find(e => e.id === job.executionId);
           if (!entry) throw new EvaluationError('batch_unavailable');
-          frozenPlan(entry.parent);
-          try { publishedPlan(entry); }
-          catch { throw new EvaluationError('batch_unavailable'); }
+          const parentPlan = managedParentPlan(entry.parent, backend);
+          try {
+            plan = publishedPlan(entry);
+            verifyExecutionSource(parentPlan, plan);
+            if (kind === 'regrade') labels = frozenMaintenance(entry, plan);
+          } catch { throw new EvaluationError('batch_unavailable'); }
         }
         if (kind === 'job') return response(job);
-        const result = backend.regradeResult(id);
+        const result = backend.regradeResult(id, plan);
+        if (labels) for (const row of result.rows) row.maintenance = labels.get(row.questionId);
         if (questionId === null) return response(result);
         const rows = result.rows.filter(({ questionId: id }) => id === Number(questionId));
         if (!rows.length) throw new EvaluationError('not_found', 404);

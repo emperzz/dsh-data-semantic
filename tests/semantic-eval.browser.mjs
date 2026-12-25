@@ -21,6 +21,7 @@ import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.
 import { birdFixture, completeSampledExecutions, fixtureAnswer, installFixture, publishFixture, reportFixture,
   seedReportAnswer } from './support/evaluation-fixture.mjs';
 import { hostFixture } from './support/dev-host.mjs';
+import { prepareStrategy, settled } from './support/evaluation-job-fixture.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
 const cli = async (...args) => JSON.parse((await promisify(execFile)(process.execPath, ['packages/semantic-eval/src/cli.ts', ...args])).stdout);
@@ -2000,6 +2001,136 @@ test('locked DSH shows setup guidance for missing and empty evaluation registrie
     await view.getByRole('button', { name: '运行模型', exact: true }).click();
     await view.getByText('请在「评测设置」中核对受管数据并选择模型。', { exact: true }).waitFor();
   } finally { await browser.close(); }
+});
+
+test('locked DSH groups by frozen maintenance membership and withdraws stale drill-downs on refresh', { timeout: 150_000 }, async t => {
+  const f = await birdFixture(t);
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
+  await installFixture(home, f);
+  const config = join(home, 'semantic-evaluation.json');
+  const runRoot = join(home, 'semantic-eval');
+  const catalogRoot = join(home, 'knowledge');
+  new KnowledgeStore(catalogRoot);
+  seedDocument(catalogRoot, 'field', { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' });
+  await writeFile(config, JSON.stringify({ version: 1, runRoot, models: [{ id: 'fixture', label: '合成模型', ...f.model }] }));
+  const jobs = new EvaluationJobs(config, home, { catalogRoot,
+    worker: new URL('./support/evaluation-worker.mjs', import.meta.url),
+    dshModels: { async prepare(model) { return { model }; } },
+  });
+  let file, selectedBatch, selectedC, held, member;
+  try {
+    await jobs.ready;
+    const preview = await jobs.samplePreview({ datasetId: 'dev', modelId: 'fixture' });
+    const { batchId, jobId } = await jobs.sampleConfirm(preview.previewId, crypto.randomUUID());
+    assert.equal((await settled(jobs, jobId)).state, 'completed');
+    const a = await prepareStrategy(jobs, batchId);
+    const { previewId } = await jobs.previewMaterial(batchId, jobs.batchPath(batchId), 'C');
+    const c = await prepareStrategy(jobs, batchId, { strategy: 'C', previewId });
+    file = join(jobs.batchPath(c.id), 'maintenance.json');
+    selectedBatch = batchId;
+    selectedC = c.id;
+    [{ maintenance: [member], holdout: [held] }] = JSON.parse(await readFile(file)).databases;
+    for (const { id } of [a, c]) {
+      const run = jobs.batchPath(id);
+      const plan = readPlan(run);
+      const ex = Number(id === c.id);
+      for (const question of plan.questions) await seedReportAnswer(run, plan, question, {
+        sql: ex ? 'SELECT value FROM sample' : 'SELECT 42 FROM sample', ex, birdEx: ex,
+      });
+    }
+    completeSampledExecutions(runRoot);
+    const replay = jobs.regrade(c.id, crypto.randomUUID(), () => ({ source: jobs.batchPath(c.id), ids: [held] }));
+    assert.equal((await settled(jobs, replay.jobId)).state, 'completed');
+  } finally { await jobs.close(); }
+  const model = await proposalModel(t, {});
+  const host = start(0, { DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' });
+  const browser = await launch();
+  try {
+    const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 1000 } });
+    const view = await openEvaluation(page, await host.ready);
+    const button = name => view.getByRole('button', { name, exact: true });
+    const group = view.getByLabel('分组分析', { exact: true });
+    await view.getByLabel('对照策略', { exact: true }).selectOption({ label: 'C 相对 A' });
+    await group.selectOption({ label: '维护集归属' });
+    await view.getByText('维护集 1 题 · 曾开放 0 题 · 未开放 1 题').waitFor();
+    await button('留出集 · 仅 C 对 1').click();
+    await view.getByRole('table', { name: '组内正式成绩' }).waitFor();
+    assert.equal(await button('#' + member).count(), 0);
+    await button('#' + held).click();
+    const detail = view.getByRole('region', { name: 'C 详情' }).getByText('题目 #' + held, { exact: true });
+    await detail.waitFor();
+    await button('本批对照 · 匹配 1 题').click();
+    await view.getByRole('region', { name: '批次下钻' }).waitFor();
+    assert.equal(await group.inputValue(), 'maintenance');
+    await button('返回整轮结果').click();
+    await detail.waitFor();
+    await page.setViewportSize({ width: 390, height: 850 });
+    await page.waitForFunction(() => {
+      const pane = document.querySelector('.sw-evaluation').closest('.sw-pane');
+      return pane.scrollWidth <= pane.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+    });
+    await rename(file, file + '.held');
+    try {
+      await button('刷新评测').click();
+      await view.getByText(/该组已无匹配题目/u).waitFor();
+      assert.equal(await detail.count(), 0);
+      await button('返回分组').click();
+      await view.getByText(/归属不可用 2 题/u).waitFor();
+      await view.getByText('可比 2 / 2 题 · 净变化 +100.0 个百分点').waitFor();
+    } finally { await rename(file + '.held', file); }
+    await button('刷新评测').click();
+    await button('维护集').click();
+    assert.equal(await button('#' + member).getAttribute('aria-expanded'), 'false');
+    await button('A 逐题结果').click();
+    await view.getByLabel('维护集归属', { exact: true }).selectOption({ label: '留出集' });
+    await button('#' + held).waitFor();
+    assert.equal(await button('#' + member).count(), 0);
+    await button('#' + held).click();
+    await rename(file, file + '.held');
+    try {
+      await button('刷新评测').click();
+      await view.getByText('没有符合筛选条件的题目。').waitFor();
+    } finally { await rename(file + '.held', file); }
+    await button('刷新评测').click();
+    assert.equal(await button('#' + held).getAttribute('aria-expanded'), 'false');
+    await button('C 逐题结果').click();
+    await button('#' + held).click();
+    await view.getByText('题目 #' + held, { exact: true }).waitFor();
+    const score = join(runRoot, 'batches', selectedC, 'questions', String(held), 'score', 'results.json');
+    await rename(score, score + '.held');
+    try {
+      await button('刷新评测').click();
+      await view.getByText('所选策略没有可读报告，请刷新或返回整轮总览。').waitFor();
+    } finally { await rename(score + '.held', score); }
+    await button('刷新评测').click();
+    assert.equal(await button('#' + held).getAttribute('aria-expanded'), 'false');
+    await button('离线重评').click();
+    const checkRegrade = async (name, total) => {
+      const result = view.getByRole('region', { name, exact: true });
+      const filter = result.getByLabel('维护集归属', { exact: true });
+      await filter.selectOption('maintenance');
+      await result.getByText('该组暂无重评样本。').waitFor();
+      await result.getByText('已重评 1 / ' + total + ' 题', { exact: true }).waitFor();
+      const accuracy = result.getByRole('region', { name: '端到端准确率' });
+      await accuracy.getByText('—', { exact: true }).waitFor();
+      await filter.selectOption('holdout');
+      await accuracy.getByText('100.0%', { exact: true }).waitFor();
+      await result.getByRole('rowheader', { name: new RegExp('#' + held + '.*留出集') }).waitFor();
+    };
+    await checkRegrade('整轮重评结果', 2);
+    await view.getByLabel('评测批次', { exact: true }).selectOption(selectedBatch);
+    await view.getByLabel('评测执行', { exact: true }).selectOption(selectedC);
+    await checkRegrade('独立重评结果', 1);
+    await button('运行模型').click();
+    await view.getByLabel('评测批次', { exact: true }).selectOption(selectedBatch);
+    await view.getByLabel('评测执行', { exact: true }).selectOption({ index: 0 });
+    await view.getByRole('table', { name: '逐题结果' }).waitFor();
+    assert.equal(await view.getByLabel('维护集归属', { exact: true }).count(), 0);
+    assert.doesNotMatch(await view.innerText(), /归属不可用/u);
+  } finally {
+    await browser.close();
+    await host.stop();
+  }
 });
 
 test('locked DSH compares an eight-question round by matched scope and returns to the selected batch evidence', { timeout: 180_000 }, async t => {

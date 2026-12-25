@@ -7,14 +7,15 @@ import { BatchExecutionError, batchRuntime, createBatch, createExecution, planDi
   executionIssue, readBatch, regradeBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer, semanticAnswerImage } from '../../semantic-eval/src/container.ts';
 import { previewMaterial, freezeMaterial } from './evaluation-material.ts';
-import { maintenanceCopies } from './maintenance-documents.ts';
+import { maintenanceAssignment } from './maintenance-documents.ts';
+import { maintenanceIndex } from '../../semantic-eval/src/maintenance-split.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { isStrategy, needsMaterial, usesSemantic, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { isSnapshotCheckCode } from '../../semantic-eval/src/report.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
 import { managedEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
-import { checkedPlan, materialConditions, indexAssignments, registeredFiles, roundParent } from './evaluation-host.ts';
+import { checkedPlan, materialConditions, indexAssignments, managedParentPlan, registeredFiles, roundParent } from './evaluation-host.ts';
 import { confirmPlan, previewPlan, type Schedule } from './evaluation-plan.ts';
 import { finishPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationControl, EvaluationError, verifyPreview, type BatchState, type EvaluationCode, type JobRecord, type JobState,
@@ -33,10 +34,16 @@ export function serveEvaluationWorker({
     file: string; home: string; root: string; catalogRoot?: string; schemaDir?: string; sqliteWorker?: string; hostBindsDispatch?: boolean;
   };
   let bundle: SchemaBundle | undefined;
-  function semantic() {
+  function semantic(plan: ReturnType<typeof readPlan>) {
     if (!catalogRoot || catalogRoot !== join(realpathSync.native(home), 'knowledge') ||
         catalogRoot !== realpathSync.native(catalogRoot)) throw new EvaluationError('semantic_source');
-    return { catalogRoot, bundle: bundle ??= loadSchemaBundle(schemaDir), copied: maintenanceCopies(home) };
+    let copied: ((text: string) => boolean) | undefined;
+    let maintenance;
+    try {
+      maintenance = maintenanceAssignment(home, check => { copied = check; });
+      maintenanceIndex(plan, maintenance);
+    } catch { throw new EvaluationError('maintenance_source'); }
+    return { catalogRoot, bundle: bundle ??= loadSchemaBundle(schemaDir), copied, maintenance };
   }
   function localImage(strategy: Strategy) {
     return image(usesSemantic(strategy) ? semanticAnswerImage : undefined).catch(() => {
@@ -91,7 +98,7 @@ export function serveEvaluationWorker({
   }) {
     const current = config();
     const entry = originalEntry(batchId, original);
-    const plan = checkedPlan(entry, registeredFiles(entry));
+    const plan = managedParentPlan(entry, rounds);
     if (executionIssue(plan)) throw new EvaluationError('unverified_execution');
     const sourceDigest = planDigest(plan);
     if (plan.kind !== 'batch' || control.batch(batchId)?.state !== 'frozen') throw new EvaluationError('unverified_execution');
@@ -105,12 +112,12 @@ export function serveEvaluationWorker({
         throw new EvaluationError('material_stale', 409);
       }
       if (usesSemantic(strategy)) await verifyBatchSnapshot(entry.path).catch(() => { throw new EvaluationError('snapshot_mismatch'); });
-      await freezeMaterial(strategy, plan, current, semantic, ticket.version);
+      await freezeMaterial(strategy, plan, current, semantic, ticket.version, ticket.maintenance);
       return { version: ticket.version };
     }
     await verifyBatchSnapshot(entry.path).catch(() => { throw new EvaluationError('snapshot_mismatch'); });
-    const preview = await previewMaterial(strategy, plan, current, semantic);
-    const ticket = control.savePreview({ batchId, sourceDigest, strategy, version: preview.version,
+    const { maintenance, ...preview } = await previewMaterial(strategy, plan, current, semantic);
+    const ticket = control.savePreview({ batchId, sourceDigest, strategy, version: preview.version, maintenance,
       usable: preview.usable, model, image: local });
     return { ...preview, ...ticket, conditions: materialConditions(plan, model, local, preview.version, strategy) };
   }
@@ -190,7 +197,7 @@ export function serveEvaluationWorker({
       const entry = originalEntry(link.batch_id, link.original);
       const model = current.models.get(batch.model_id);
       if (!model || !matchesModelReference(model.descriptor, JSON.parse(batch.model))) throw new EvaluationError('runtime_mismatch');
-      const source = checkedPlan(entry, registeredFiles(entry));
+      const source = managedParentPlan(entry, rounds);
       const ticket = JSON.parse(job.input) as Partial<MaterialTicket> & { planId?: string };
       const expected = source.sampled ? source.model : ticket.planId ? ticket.model : undefined;
       const descriptor = await resolveModel(model, expected);
@@ -199,14 +206,15 @@ export function serveEvaluationWorker({
           ticket.image.tag !== answerImage.tag || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
         throw new EvaluationError('plan_stale');
       }
-      if (!isStrategy(link.strategy) || needsMaterial(link.strategy) !== !!ticket.version) throw new EvaluationError('material_stale');
+      if (!isStrategy(link.strategy) || needsMaterial(link.strategy) !== !!ticket.version ||
+          usesSemantic(link.strategy) !== !!ticket.maintenance) throw new EvaluationError('material_stale');
       if (ticket.version && (ticket.strategy !== link.strategy ||
           ticket.batchId !== link.batch_id || ticket.sourceDigest !== link.source_digest ||
           ticket.image?.id !== answerImage.id || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
         throw new EvaluationError('material_stale');
       }
       await createExecution({ run: join(parent, batch.id), original: entry.path, batchId: link.batch_id,
-        strategy: link.strategy, materialVersion: ticket.version,
+        strategy: link.strategy, materialVersion: ticket.version, maintenance: ticket.maintenance,
         sourceDigest: link.source_digest, model: descriptor, image: answerImage, files: registeredFiles(entry),
         beforePublish: async plan => {
           if (expected) {
@@ -262,9 +270,9 @@ export function serveEvaluationWorker({
 
   function originalEntry(id: string, original: string) {
     const managed = control.batch(id);
-    const entry = { path: managedRun(id), managed };
-    if (!managed || relative(entry.path, original) !== '') throw new EvaluationError('batch_unavailable');
-    return entry;
+    const path = managedRun(id);
+    if (!managed || relative(path, original) !== '') throw new EvaluationError('batch_unavailable');
+    return { id, label: managed.label, path, managed, roundId: rounds.roundId(id) };
   }
 
   function checkedRun(id: string) {
@@ -272,7 +280,7 @@ export function serveEvaluationWorker({
     const link = control.execution(id);
     if (link) {
       const source = originalEntry(link.batch_id, link.original);
-      const parent = checkedPlan(source, registeredFiles(source));
+      const parent = managedParentPlan(source, rounds);
       if (planDigest(parent) !== link.source_digest) throw new EvaluationError('unverified_execution');
       const plan = checkedPlan({ path, link }, registeredFiles({ path }));
       if (parent.sampled && JSON.stringify(parent.model) !== JSON.stringify(plan.model)) {
