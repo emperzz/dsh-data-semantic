@@ -14,6 +14,8 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 
 预检和提交都要看 warnings。POSSIBLE_DUPLICATE 仅提示文本相似。按 relatedId 用 get_knowledge 查已发布定义，有 changeId 则用 get_knowledge_change 查原变更和实际成员。对照来源、粒度、计算、引用、数字和例外，业务相同就复用，已有定义需修正就更新，确有区别才新建并说明依据。相似度不能证明业务等价，保留 match_metric 的口径核对。遇到 DUPLICATE_KNOWLEDGE 或 *_UPDATE_NO_CHANGE 时停止重复提交，不换 ID 或请求键重试，不把关联的原变更当成本次受理结果。
 
+预检或直接提交前，逐项核对指标（含联合包成员）。按 semantic-metric-modeling 说明业务目标，若是必要依赖就注明服务于哪个指标。只对本次新增或修正的关键选择说明依据。
+
 ## 选择提交方式
 
 - 普通更新直接提交和按需预检都要在 proposal 旁传同键的 before，逐项复制 get_knowledge 完整定义中对应的原值，缺省用 JSON null。首次加别名时可传 `"before":{"aliases":null},"proposal":{"aliases":["支付结果"]}`。数组和对象按整体核对。原值冲突先重读目标及开放变更，保留并发修改、重算差异，旧引用不能复用。用 candidate_ref 时不另传 before。

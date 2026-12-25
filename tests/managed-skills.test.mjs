@@ -41,21 +41,34 @@ test('bundled skills use stable native names and respect disabled instance overr
     }
   }
   const metric = catalog.find(({ locator }) => locator === 'metric-modeling');
-  assert.match((await provider.get(metric, {})).content, /editing_id/u);
+  const metricGuide = (await provider.get(metric)).content;
+  assert.match(metricGuide, /editing_id/u);
+  assert.match(metricGuide, /普通问答.*只读.*明示假设.*澄清/u);
+  assert.match(metricGuide, /点赞.*写入授权.*审批/u);
+  assert.match(metricGuide, /必要依赖.*无需.*独立用途/u);
+  assert.match(metricGuide, /复用.*已发布定义.*新增.*存疑/u);
+  assert.match(metricGuide, /实质影响.*未决.*不预检或提交/u);
+  const source = await provider.get(catalog.find(({ locator }) => locator === 'source-library'));
+  assert.match(source.content, /SQL.*正式.*适用范围.*探索/u);
   const field = await provider.get(catalog.find(({ locator }) => locator === 'field-modeling'));
   assert.match(field.content, /业务用语.*aliases.*缩写.*限定/u);
   const proposal = await provider.get(catalog.find(({ locator }) => locator === 'proposal-tools'));
   assert.match(proposal.content, /普通更新默认直接提交[\s\S]*创建先预检[\s\S]*已预检用引用/u);
   assert.match(proposal.content, /可混合直接更新.*原 key.*candidate_ref/u);
   assert.match(proposal.content, /明确未受理.*路径[\s\S]*回执不明.*先查/u);
+  assert.match(proposal.content, /预检或直接提交前.*联合.*semantic-metric-modeling.*必要依赖/u);
   const build = catalog.find(({ locator }) => locator === 'build');
   const buildGuide = (await provider.get(build)).content;
   assert.match(buildGuide, /整体维护.*资产、字段、指标和领域卡.*证据/u);
+  assert.match(buildGuide, /规划和委派前.*零指标[\s\S]*maintain_semantic_batch/u);
+  assert.match(buildGuide, /执行方核实本批[\s\S]*semantic-metric-modeling.*必要依赖/u);
   assert.match(buildGuide, /create.*field.*metric.*domain.*专项/u);
   assert.match(buildGuide, /完成 Goal 前[^。]*review_semantic_build/u);
   const review = catalog.find(({ locator }) => locator === 'review');
   assert.match(review.description, /语义知识复核.*纠错/u);
-  assert.match((await provider.get(review, {})).content, /等价修正[^。]*不重复预检或提交/u);
+  const reviewGuide = (await provider.get(review)).content;
+  assert.match(reviewGuide, /等价修正[^。]*不重复预检或提交/u);
+  assert.match(reviewGuide, /指标.*必要依赖.*冗余.*缺证/u);
   for (const skill of [build, review, metric]) {
     const { content } = await provider.get(skill);
     for (const name of ['list_knowledge', 'expand=dependencies', 'next_cursor', 'unresolved']) assert.ok(content.includes(name));

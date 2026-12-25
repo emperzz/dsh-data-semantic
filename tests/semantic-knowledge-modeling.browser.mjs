@@ -23,7 +23,8 @@ test('Semantic reads policy files through native Office and checks published dom
     seedDocument(root, 'metric', orders);
     const owner = store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
     const question = '请根据 sales.md 和 order-policy-v2.docx 维护有效订单的业务定义。';
-    const metricQuestion = '请帮我维护已支付订单数指标。';
+    const paidDefinition = "支付成功订单量的固定口径是 SELECT COUNT(DISTINCT order_id) FROM orders WHERE status='paid'。";
+    const metricQuestion = paidDefinition + '请维护已支付订单数指标。上次只查订单 0012 是临时筛选。';
     const domain = { title: '有效订单', status: 'active', summary: '销售与客服共用的有效订单定义',
       body: '已支付且未作废。排除测试渠道。' };
     const historical = { ...domain, id: id(70), title: '旧版有效订单', status: 'deprecated' };
@@ -100,7 +101,7 @@ test('Semantic reads policy files through native Office and checks published dom
         }],
       ]],
       [metricQuestion, [
-        skill('semantic-metric-modeling', /无直接依据省略 upstream[\s\S]*parent_metric_ids/u),
+        skill('semantic-metric-modeling', /必要依赖[\s\S]*无直接依据省略 upstream[\s\S]*parent_metric_ids/u),
         ['search_knowledge', { kind: 'metric', query: '订单数' }, (result) => assert.equal(json(result).matches[0].id, orders.id)],
         ['get_knowledge', { kind: 'metric', id: orders.id }, (result) => assert.deepEqual(json(result).document, orders)],
         ['get_knowledge', { kind: 'field', id: payment }, (result) => assert.equal(json(result).document.name, 'payment_status')],
@@ -109,7 +110,9 @@ test('Semantic reads policy files through native Office and checks published dom
           assert.equal(json(result).status, 'ready');
           assert.deepEqual(json(result).identical, []);
         }],
-        ...propose('metric', '按支付状态筛选订单数', [{ source: 'other', locator: payment, detail: '支付状态字段包含 paid' }]),
+        ...propose('metric', '复用订单数的去重规则，按支付状态筛选', [
+          { source: 'user', locator: '本轮用户指定的固定口径', detail: paidDefinition },
+        ]),
         ['match_metric', { draft: scope }, (result) => assert.deepEqual(json(result).identical.map(({ id }) => id), [inputs.metric.id])],
       ]],
     ]);

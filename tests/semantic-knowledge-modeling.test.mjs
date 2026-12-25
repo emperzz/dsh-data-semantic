@@ -121,9 +121,10 @@ test('metric creation keeps the preflight scope, distinguishes detail counts and
   assert.equal(allocated.ok, true);
   assert.match(allocated.document.id, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u);
   assert.deepEqual(allocated.candidate, { ...noId, id: allocated.document.id });
-  const rationale = '按已确认的完整订单编号去重';
-  const evidence = [{ source: 'documentation', locator: '统计规范 v3 §1', detail: '支付成功按订单编号去重' }];
-  const submit = (metric) => run('submit_metric_proposal', { operation: 'create', metric, rationale, evidence });
+  const evidence = [{ source: 'documentation', locator: '统计规范 v3 §1',
+    detail: '退款率为已支付且全额退款的订单数除以已支付订单数，均按订单编号去重。' }];
+  const submit = (metric, rationale = '复用订单数的去重口径，按支付状态筛选退款率分母') =>
+    run('submit_metric_proposal', { operation: 'create', metric, rationale, evidence });
   assert.equal((await preview({ ...noId, id: '' })).ok, false);
   await assert.rejects(submit({ ...noId, id: 'bad' }), /\/id/u);
   const malformed = { ...paid, parent_metric_ids: { item: orders.id }, where: {
@@ -155,18 +156,22 @@ test('metric creation keeps the preflight scope, distinguishes detail counts and
   assert.equal(result.parents[0].id, paidId);
   assert.deepEqual(result.parents[0].binding.where, refunded.where);
   assert.equal((await preview(rate)).ok, false);
-  seedDocument(root, 'metric', refunded);
+  const numerator = await submit((await preview(refunded)).candidate, '在已支付订单中筛选全额退款订单，作为退款率分子');
+  assert.equal(numerator.status, 'pending');
+  assert.equal((await preview(rate)).ok, false);
+  store.approveMetricProposal(numerator.id, { by: 'owner' });
+  assert.deepEqual(store.get('metric', refunded.id), refunded);
   assert.equal((await match(refunded, paid.where, paidId)).status, 'unresolved');
   const cycle = await run('validate_knowledge_candidate', { kind: 'metric', operation: 'update', metric_id: paidId,
     before: { parent_metric_ids: paid.parent_metric_ids }, proposal: { parent_metric_ids: [refunded.id] } });
   assert.ok(cycle.diagnostics.some(({ code }) => code === 'METRIC_DEPENDENCY_CYCLE'));
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
-  const approved = await run('submit_metric_proposal', { operation: 'create', metric: (await preview(rate)).candidate,
-    rationale: '全额退款订单数除以已支付订单数' });
+  const approved = await submit((await preview(rate)).candidate, '全额退款订单数除以已支付订单数');
   assert.equal(approved.status, 'automatic-applied');
   const { change: record } = await run('get_knowledge_change', { id: approved.id });
   assert.equal(record.review.automatic, true);
   assert.equal(record.status, 'applied');
+  assert.deepEqual(record.evidence, evidence);
   assert.deepEqual(record.apply.after, rate);
   assert.deepEqual(store.get('metric', rate.id), rate);
   assert.equal(validateCatalog(root).ok, true);
