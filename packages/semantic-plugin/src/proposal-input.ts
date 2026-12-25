@@ -20,6 +20,14 @@ export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation
 
 const aliasList = { type: 'array', items: { type: 'string' } } as const;
 const aliasPatch: JsonSchemaNode = { oneOf: [aliasList, { type: 'null' }] };
+export const formulaConstantExample = '{"kind":"number","value":"+100"}';
+const formula: JsonSchemaNode = {
+  type: 'object', additionalProperties: true,
+  description: `Composite only. Reference at least two distinct metric IDs. Use quoted decimal text for constants, e.g. ${formulaConstantExample}.`,
+};
+const formulaPatch: JsonSchemaNode = {
+  description: formula.description, oneOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }],
+};
 const enumValues: JsonSchemaNode = {
   type: 'array', items: {
     type: 'object', additionalProperties: false, required: ['value'],
@@ -34,15 +42,20 @@ const enumValues: JsonSchemaNode = {
 // before an entry can diagnose a bad reference or normalize integer codes.
 export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
   const properties = structuredClone(tool.parameters.properties) as Record<string, JsonSchemaNode>;
-  const { field, proposal, fields, entries } = properties;
+  const { field, proposal, fields, metric, metrics, entries } = properties;
   const patch: JsonSchemaNode = { oneOf: [enumValues, { type: 'null' }] };
-  if (proposal && (field || properties.domain || properties.metric)) {
+  if (proposal && (field || properties.domain || metric)) {
     (proposal.properties ??= {}).aliases = aliasPatch;
     (properties.before.properties ??= {}).aliases = aliasPatch;
   }
   if (field) (field.properties ??= {}).enum_values = enumValues;
   if (field && proposal) (proposal.properties ??= {}).enum_values = patch;
   if (fields?.items) (fields.items.properties ??= {}).enum_values = enumValues;
+  if (metric) {
+    (metric.properties ??= {}).formula = formula;
+    (proposal.properties ??= {}).formula = formulaPatch;
+  }
+  if (metrics?.items) (metrics.items.properties ??= {}).formula = formula;
   if (entries?.items?.properties) {
     const item = entries.items.properties;
     item.kind = { type: 'string', enum: [...CHANGE_DOCUMENT_TYPES] };
@@ -56,9 +69,10 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
       item.candidate_ref = { type: 'string', description: 'From the same successful preflight key. Omit kind, operation and payload.' };
     } else {
       entries.items.required = ['key', 'kind', 'operation'];
+      item.metric = { type: 'object', additionalProperties: true, properties: { formula } };
     }
     item.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
-    item.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch, aliases: aliasPatch } };
+    item.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch, aliases: aliasPatch, formula: formulaPatch } };
   }
   return {
     ...tool, parameters: { ...tool.parameters, properties },

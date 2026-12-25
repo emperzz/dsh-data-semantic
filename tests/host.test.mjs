@@ -761,7 +761,7 @@ test('DSH contract views derive modeling rules, local constraints and examples f
   await assert.rejects(read('asset', { path: '/id', view: 'full' }), /path/u);
 });
 
-test('DSH advertises string field codes and alias lists in proposal parameters and allows clearing a list', async t => {
+test('DSH advertises field codes, alias lists and metric formulas in proposal parameters', async t => {
   const { tools, mount } = await setup(t);
   await mount().await();
   const ajv = new Ajv2020({ strict: false });
@@ -770,6 +770,13 @@ test('DSH advertises string field codes and alias lists in proposal parameters a
   const single = params('submit_field_proposal');
   const batch = params('submit_proposal_batch').entries.items.properties;
   const items = preflight.entries.items.properties;
+  const metric = params('submit_metric_proposal');
+  for (const input of [preflight.metric, items.metric, metric.metric, preflight.metrics.items,
+    params('submit_asset_import').metrics.items, preflight.proposal, items.proposal, metric.proposal, batch.proposal]) {
+    assert.match(input.properties.formula.description, /two distinct.*\{"kind":"number","value":"\+100"\}/u);
+  }
+  assert.ok(ajv.compile(metric.proposal)({ formula: null }));
+  assert.equal(single.proposal.properties.formula, undefined);
   for (const key of ['key', 'kind', 'operation']) assert.ok(preflight.entries.items.required.includes(key));
   for (const item of [items, batch]) {
     assert.deepEqual(item.operation.enum, ['create', 'update']);

@@ -94,6 +94,34 @@ test('invalid and duplicate field codes keep their diagnostic paths and cannot b
   assert.deepEqual(store.list('change'), []);
 });
 
+test('formula preflight explains numeric literals without converting them or hiding dependency errors', async t => {
+  const { home } = await hostFixture(t);
+  const { store, root, payment } = ordersFixture(home);
+  const paid = derived(21, '已支付明细行数', [atomic], group(condition({ id: payment }, 'paid')));
+  for (const metric of [atomic, paid]) seedDocument(root, 'metric', metric);
+  const tool = knowledgeDiscoveryTools(store).find(tool => tool.name === 'validate_knowledge_candidate');
+  const context = { agent: { session: { id: 'formula' } }, signal: new AbortController().signal };
+  const scale = (key, value, left) => ({ key, kind: 'metric', operation: 'create',
+    metric: { name: key, type: 'composite', formula: { kind: 'binary', operator: '*', left, right: { kind: 'number', value } } } });
+  const share = { kind: 'binary', operator: '/', left: { kind: 'metric', metric_id: paid.id },
+    right: { kind: 'metric', metric_id: atomic.id } };
+  const args = { entries: [scale('bad', 12.5, share), scale('one', '12.5', share.left), scale('ok', '12.5', share)],
+    include_candidate: true };
+  const result = await tool.execute(args, context);
+  const [bad, one, ok] = result.items;
+  assert.equal(bad.ok, false);
+  assert.equal(bad.candidate_ref, undefined);
+  assert.equal(args.entries[0].metric.formula.right.value, 12.5);
+  assert.ok(bad.diagnostics.some(d => d.code === 'if'));
+  const summary = tool.output.render(args, result)[0].text.split('\n')[0];
+  assert.match(summary, /bad.*type \/formula\/right\/value.*number 12\.5.*字符串.*"value":"\+100"/u);
+  assert.doesNotMatch(summary, /must match.*schema/u);
+  assert.equal(one.diagnostics[0].code, 'METRIC_FORMULA_INPUT_COUNT');
+  assert.ok(ok.ok && ok.candidate_ref);
+  assert.equal(ok.candidate.formula.right.value, '12.5');
+  assert.deepEqual(store.list('change'), []);
+});
+
 test('metric creation keeps the preflight scope, distinguishes detail counts and checks ratio inputs', async (t) => {
   const { home } = await hostFixture(t);
   const { store, order, payment, root, path } = ordersFixture(home);

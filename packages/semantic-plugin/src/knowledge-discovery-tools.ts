@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec, type ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
-import { preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withProposalSchema } from './proposal-input.ts';
+import { formulaConstantExample, preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withProposalSchema } from './proposal-input.ts';
 import { referencedReceipt } from './candidate-reference.ts';
 import { beforeParameter, boundedChecks, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
 
@@ -93,7 +93,14 @@ function readTool<const S extends ParameterSchemaSpec, R extends object>(
 type Preflight = ReturnType<KnowledgeStore['validateKnowledgeProposalCandidate' | 'validateAssetImportCandidate']>;
 
 function preflightReceipt({ diagnostics, ...result }: Preflight) {
-  return { ...result, diagnostics: diagnostics.map(diagnostic) };
+  return { ...result, diagnostics: diagnostics.map(item => {
+    const issue = diagnostic(item);
+    if (item.kind === 'metric' && 'keyword' in item && item.keyword === 'type' && item.receivedType === 'number'
+      && /^\/formula(?:\/(?:left|right))*\/value$/u.test(item.instancePath)) {
+      issue.message = `收到 number ${item.received}，常量 value 应为十进制字符串。正数可显式写正号，例如 ${formulaConstantExample}。保留原值和完整公式。`;
+    }
+    return issue;
+  }) };
 }
 
 function importReceipt(store: KnowledgeStore, { pack, labels, diagnostics }: ReturnType<typeof preflightImport>, include?: boolean) {
@@ -249,11 +256,15 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
           preflightReceipt(store.validateKnowledgeProposalCandidate(prepared, include_candidate)));
       }, (result) => {
         const items = 'items' in result ? result.items : [result];
-        return items.map((item) => [
-          'key' in item ? item.key : undefined,
-          item.ok ? '预检通过' : '预检有错误',
-          ...item.diagnostics.map(({ code, path, message }) => [code, path, message].join(' ')),
-        ].filter(Boolean).join(' · ')).join('\n');
+        return items.map((item) => {
+          const specific = item.diagnostics.filter(issue => issue.code !== 'if');
+          const issues = specific.length ? specific : item.diagnostics;
+          return [
+            'key' in item ? item.key : undefined,
+            item.ok ? '预检通过' : '预检有错误',
+            ...issues.map(({ code, path, message }) => [code, path, message].join(' ')),
+          ].filter(Boolean).join(' · ');
+        }).join('\n');
       })),
   ];
 }
