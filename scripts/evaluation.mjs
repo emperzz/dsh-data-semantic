@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { defaultMaintenancePercent } from '../packages/semantic-eval/src/maintenance-percent.ts';
 import { evaluationControlPath, evaluationNonce, datasetLabels, isDatasetId } from '../packages/semantic-plugin/src/evaluation-api.ts';
 import { checkEvaluationHome, checkLocalPath, marker, workspace } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 
@@ -27,6 +28,10 @@ export function createEvaluationHome(home = defaultEvaluationHome) {
   // An existing unmarked directory is never adopted, even when empty.
   try {
     mkdirSync(home, { mode: 0o700 });
+    // A missing record on reopen means lost history, never a fresh split.
+    writeFileSync(join(home, 'semantic-maintenance.json'), JSON.stringify({
+      revision: randomUUID(), percent: defaultMaintenancePercent, exposed: [],
+    }), { flag: 'wx' });
     writeFileSync(join(home, marker), JSON.stringify({ dataset: basename(home), home }), { flag: 'wx' });
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;

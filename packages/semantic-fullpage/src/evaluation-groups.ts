@@ -12,7 +12,6 @@ type AnalysisRow = Pair | SingleRow;
 export type Segment = {
   pair: ComparisonPair; batchId: string; leftBatch?: EvaluationBatch; rightBatch?: EvaluationBatch;
   rows: AnalysisRow[]; gap: string; omitted: number; unavailable?: Strategy[];
-  // With only C present, A/B still has no scores or evidence to display.
   unreported?: Pick<EvaluationRow, 'questionId' | 'maintenance'>[];
 };
 
@@ -24,7 +23,7 @@ function missingSide(id: Strategy, entry?: Entry) {
 }
 
 export function batchSegment(parent: EvaluationBatch,
-  entries: Record<Strategy, Entry | undefined> & { pair: ComparisonPair; comparison?: EvaluationComparison }, unfrozen = false): Segment {
+  entries: Record<Strategy, Entry | undefined> & { pair: ComparisonPair; comparison?: EvaluationComparison; unreported?: Segment['unreported'] }, unfrozen = false): Segment {
   const { pair } = entries;
   if (parent.availability === 'unavailable') {
     return { pair, batchId: parent.batchId, gap: '冻结题单不可用', rows: [], omitted: parent.planned ?? 0,
@@ -40,7 +39,7 @@ export function batchSegment(parent: EvaluationBatch,
   })) ?? [];
   const unavailable = [pair.left, pair.right].filter(id => entries[id]?.batch.availability === 'unavailable');
   return { pair, batchId: parent.batchId, gap, rows, unavailable, omitted: available ? 0 : parent.planned ?? 0,
-    unreported: available ? undefined : entries.C?.report?.rows.map(({ questionId, maintenance }) => ({ questionId, maintenance })),
+    unreported: entries.unreported,
     leftBatch: left?.report && left.batch, rightBatch: right?.report && right.batch };
 }
 
@@ -93,26 +92,12 @@ export type GroupSelection = { dimension: Dimension | ''; key?: string; metric?:
 
 export const maintenanceNames = { maintenance: '维护集', holdout: '留出集', missing: '归属不可用' };
 
-export function maintenanceText(label: EvaluationRow['maintenance']) {
-  if (!label) return maintenanceNames.missing;
-  const grant = label.group === 'maintenance' ? (label.exposed ? ' · 曾开放' : ' · 未开放') : '';
-  return maintenanceNames[label.group] + grant + ' · 维护比例 ' + label.percent + '%';
+export function inMaintenanceGroup(row: { maintenance?: EvaluationRow['maintenance'] }, group: string) {
+  return !group || (row.maintenance?.group ?? 'missing') === group;
 }
 
-export function maintenanceSummary(segments: Segment[]) {
-  const versions = new Map<string, number>();
-  let assigned = 0, exposed = 0, missing = 0;
-  for (const segment of segments) {
-    if (!segment.unreported) missing += segment.omitted;
-    for (const row of segment.unreported ?? segment.rows) {
-      const label = ('outcome' in row ? row.left ?? row.right : row).maintenance;
-      if (!label) { missing++; continue; }
-      versions.set(label.version, label.percent);
-      if (label.group === 'maintenance') assigned++;
-      if (label.exposed) exposed++;
-    }
-  }
-  return { versions, assigned, exposed, missing };
+export function maintenanceText(label: EvaluationRow['maintenance']) {
+  return label ? maintenanceNames[label.group] + ' · 维护比例 ' + label.percent + '%' : maintenanceNames.missing;
 }
 
 function bucket(dimension: Dimension, segment: Segment, row?: AnalysisRow, omitted?: EvaluationRow['maintenance']) {

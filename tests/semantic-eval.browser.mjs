@@ -16,6 +16,7 @@ import { atomic, branded, seedMetrics } from './support/metric-discovery.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 import { localAnswerImage, semanticAnswerImage } from '../packages/semantic-eval/src/container.ts';
 import { scoreAnswer } from '../packages/semantic-eval/src/single.ts';
+import { maintenanceAssignment } from '../packages/semantic-plugin/src/maintenance-documents.ts';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { birdFixture, completeSampledExecutions, fixtureAnswer, installFixture, publishFixture, reportFixture,
@@ -260,6 +261,27 @@ test('locked DSH saves evaluation settings from a fresh browser and loads them a
     const context = await browser.newContext({ locale: 'en-US' });
     const page = await context.newPage();
     let view = await openEvaluation(page, url);
+    const nav = page.getByRole('navigation', { name: '语义工作台导航' });
+    await nav.getByRole('button', { name: '数据源', exact: true }).click();
+    const sqlite = page.getByRole('region', { name: 'SQLite 数据源' });
+    const ratio = sqlite.getByLabel('维护问答比例（%）');
+    const save = sqlite.getByRole('button', { name: '保存数据源' });
+    await sqlite.getByLabel('BIRD Dev 维护范围').selectOption('db0');
+    const counts = sqlite.getByRole('table', { name: '维护问答划分预览' }).locator('tfoot td');
+    await ratio.fill('101');
+    assert.ok(await save.isDisabled());
+    await ratio.fill('0');
+    assert.deepEqual(await counts.allTextContents(), ['0', '2']);
+    await ratio.fill('50');
+    assert.deepEqual(await counts.allTextContents(), ['1', '1']);
+    await save.click();
+    await sqlite.getByText(/比例已固定为 50%/u).waitFor();
+    assert.ok(await ratio.isDisabled());
+    await sqlite.getByLabel('BIRD Dev 维护范围').selectOption('');
+    await save.click();
+    await sqlite.getByText('尚未配置 SQLite 数据源。').waitFor();
+    assert.ok(await ratio.isDisabled());
+    await nav.getByRole('button', { name: '评测', exact: true }).click();
     const settingsUrl = () => new URL(api + '-settings', url).href;
     const readSettings = async () => (await page.request.get(settingsUrl())).json();
     const post = (body) => page.request.post(settingsUrl(), { data: body, maxRedirects: 0 });
@@ -1563,6 +1585,13 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
     await round.getByText('B · 正在运行', { exact: true }).waitFor();
     const pair = round.getByLabel('对照策略', { exact: true });
     assert.deepEqual(await pair.locator('option').allTextContents(), ['B 相对 A', 'C 相对 A', 'C 相对 B']);
+    const split = round.getByLabel('分组分析', { exact: true });
+    await split.selectOption('maintenance');
+    await round.getByText('维护集 4 题 · 留出集 2 题').waitFor();
+    await button('留出集').click();
+    await round.getByRole('table', { name: '组内正式成绩' }).waitFor();
+    await button('返回分组').click();
+    await split.selectOption('');
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
     await button('全部 6').press('Enter');
     await button('#37').press('Enter');
@@ -1895,6 +1924,14 @@ test('locked DSH switches one round or batch report for results and offline regr
     await batchRegrade.getByText('已重评 1 / 1 题', { exact: true }).waitFor({ timeout: 40_000 });
     await chooseBatch.selectOption('');
     await roundRegrade.getByText('已重评 2 / 2 题', { exact: true }).waitFor();
+    const membership = roundRegrade.getByLabel('维护集归属', { exact: true });
+    for (const group of ['maintenance', 'holdout']) {
+      await membership.selectOption(group);
+      await endToEnd.getByText(/1 \/ 1 · EX/u).waitFor();
+      assert.equal(await roundRegrade.getByRole('rowheader').count(), 1);
+      await roundRegrade.getByText('已重评 2 / 2 题', { exact: true }).waitFor();
+    }
+    await membership.selectOption('');
     await endToEnd.getByText('100.0%', { exact: true }).waitFor();
     await button('查看结果').click();
     await roundProgress.getByText('已分配 2 / 2 题', { exact: false }).waitFor();
@@ -2003,7 +2040,7 @@ test('locked DSH shows setup guidance for missing and empty evaluation registrie
   } finally { await browser.close(); }
 });
 
-test('locked DSH groups by frozen maintenance membership and withdraws stale drill-downs on refresh', { timeout: 150_000 }, async t => {
+test('locked DSH groups by environment maintenance membership and withdraws stale drill-downs on refresh', { timeout: 150_000 }, async t => {
   const f = await birdFixture(t);
   const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
   await installFixture(home, f);
@@ -2026,10 +2063,10 @@ test('locked DSH groups by frozen maintenance membership and withdraws stale dri
     const a = await prepareStrategy(jobs, batchId);
     const { previewId } = await jobs.previewMaterial(batchId, jobs.batchPath(batchId), 'C');
     const c = await prepareStrategy(jobs, batchId, { strategy: 'C', previewId });
-    file = join(jobs.batchPath(c.id), 'maintenance.json');
+    file = f.dataset;
     selectedBatch = batchId;
     selectedC = c.id;
-    [{ maintenance: [member], holdout: [held] }] = JSON.parse(await readFile(file)).databases;
+    [{ maintenance: [member], holdout: [held] }] = maintenanceAssignment(home).databases;
     for (const { id } of [a, c]) {
       const run = jobs.batchPath(id);
       const plan = readPlan(run);
@@ -2052,8 +2089,11 @@ test('locked DSH groups by frozen maintenance membership and withdraws stale dri
     const group = view.getByLabel('分组分析', { exact: true });
     await view.getByLabel('对照策略', { exact: true }).selectOption({ label: 'C 相对 A' });
     await group.selectOption({ label: '维护集归属' });
-    await view.getByText('维护集 1 题 · 曾开放 0 题 · 未开放 1 题').waitFor();
+    await view.getByText('维护集 1 题 · 留出集 1 题').waitFor();
+    assert.doesNotMatch(await view.innerText(), /曾开放|未开放|混合范围|C 冻结范围/u);
     await button('留出集 · 仅 C 对 1').click();
+    await view.getByText('组内可比 1 / 1', { exact: true }).waitFor();
+    await view.getByText(/判分 2 \/ 2 · 组内 EX 100.0%（1 \/ 1）/u).waitFor();
     await view.getByRole('table', { name: '组内正式成绩' }).waitFor();
     assert.equal(await button('#' + member).count(), 0);
     await button('#' + held).click();
@@ -2082,7 +2122,14 @@ test('locked DSH groups by frozen maintenance membership and withdraws stale dri
     await button('维护集').click();
     assert.equal(await button('#' + member).getAttribute('aria-expanded'), 'false');
     await button('A 逐题结果').click();
-    await view.getByLabel('维护集归属', { exact: true }).selectOption({ label: '留出集' });
+    const membership = view.getByLabel('维护集归属', { exact: true });
+    assert.equal(await membership.inputValue(), 'maintenance');
+    await membership.selectOption({ label: '留出集' });
+    await view.getByText('当前范围 1 题 · 有效 EX 1').waitFor();
+    for (const name of ['选库准确率', '选对库后的 SQL 准确率', '端到端准确率']) {
+      await view.getByRole('region', { name, exact: true }).getByText(/ \/ 1 ·/u).waitFor();
+    }
+    await view.getByRole('region', { name: '策略进度' }).getByText('2 / 2', { exact: true }).waitFor();
     await button('#' + held).waitFor();
     assert.equal(await button('#' + member).count(), 0);
     await button('#' + held).click();
@@ -2524,6 +2571,15 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     const emptyBatch = view.getByRole('region', { name: '批次策略总览' });
     await emptyBatch.getByText('已冻结题号 ' + order.slice(0, 3).map(id => '#' + id).join('、')).waitFor();
     const batchReads = requests.length;
+    await groupBy.selectOption('maintenance');
+    const frozenIds = new Set(order.slice(0, 3));
+    const members = maintenanceAssignment(home).databases.flatMap(db => db.maintenance).filter(id => frozenIds.has(id));
+    const groupName = members.length ? '维护集' : '留出集';
+    const selectedIds = members.length ? order.slice(0, 3).filter(id => members.includes(id)) : order.slice(0, 3);
+    await button(groupName).click();
+    await view.getByText('已冻结题号 ' + selectedIds.map(id => '#' + id).join('、'), { exact: true }).waitFor();
+    assert.equal(await view.getByRole('table', { name: '组内正式成绩' }).count(), 0);
+    await button('返回分组').click();
     await groupBy.selectOption('difficulty');
     await button('无可读摘要 · 不可比 3').click();
     await button('A 未创建执行、B 未创建执行 3').waitFor();

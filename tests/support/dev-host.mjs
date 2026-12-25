@@ -35,7 +35,7 @@ export async function launcherFixture(t) {
   const instances = [];
   await mkdir(join(root, 'packages/semantic-plugin/src'), { recursive: true });
   for (const name of ['scripts', 'package.json', 'packages/semantic-plugin/src/evaluation-environment.ts',
-    'packages/semantic-plugin/src/evaluation-api.ts']) {
+    'packages/semantic-plugin/src/evaluation-api.ts', 'packages/semantic-eval/src/maintenance-percent.ts']) {
     await cp(join(import.meta.dirname, '../..', name), join(root, name), { recursive: true });
   }
   await symlink(join(import.meta.dirname, '../../node_modules'), join(root, 'node_modules'), 'junction');

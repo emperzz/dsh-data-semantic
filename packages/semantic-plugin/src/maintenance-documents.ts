@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -6,8 +7,8 @@ import { writeDocuments } from '../../semantic-eval/headless/descriptions.ts';
 import { datasetInput, readDataset } from '../../semantic-eval/src/dataset.ts';
 import { inspectDescriptions } from '../../semantic-eval/src/descriptions.ts';
 import { copiedText } from '../../semantic-eval/src/document-filter.ts';
-import { defaultMaintenancePercent, validMaintenancePercent } from '../../semantic-eval/src/maintenance-percent.ts';
-import { maintenanceAlgorithm, maintenanceSplit, type MaintenanceAssignment } from '../../semantic-eval/src/maintenance-split.ts';
+import { validMaintenancePercent } from '../../semantic-eval/src/maintenance-percent.ts';
+import { maintenanceAlgorithm, maintenanceSplit } from '../../semantic-eval/src/maintenance-split.ts';
 import { digest, documentFormat } from '../../semantic-eval/src/material.ts';
 import { managedDataset } from './evaluation-datasets.ts';
 import { checkLocalPath, workspace } from './evaluation-environment.ts';
@@ -26,7 +27,23 @@ const destination = (home: string) => join(home, workspace, 'database-documents'
 const settings = (home: string) => join(home, 'semantic-maintenance.json');
 const config = (home: string) => join(home, 'semantic-sqlite-source.json');
 const changed = () => new SQLiteSourceError(409, '评测来源已变更，请重新扫描并保存数据源。');
-const clean = () => new SQLiteSourceError(409, '已向维护端开放问答。降低比例或重新划分需要干净环境。');
+const clean = () => new SQLiteSourceError(409, '已开放问答的划分依据不符，请恢复原题集或使用干净环境。');
+
+// Batch admission and the synchronous publication below run on the same host thread.
+// Use the committed control record even if the batch is still being prepared.
+function hasBatches(home: string) {
+  const file = join(home, 'semantic-eval', 'control.sqlite');
+  try {
+    checkLocalPath(file);
+    if (!existsSync(file)) return false;
+    const db = new DatabaseSync(file, { readOnly: true });
+    try { return !!db.prepare('SELECT 1 FROM batches LIMIT 1').get(); }
+    finally { db.close(); }
+  } catch {
+    // An unreadable store cannot justify changing the split. Revocation still works.
+    return true;
+  }
+}
 
 function sourceFor(dataset: Dataset, name: string) {
   if (name === '*') return { kind: 'directory' as const, path: dataset.dbRoot };
@@ -41,7 +58,6 @@ function release(dataset: Dataset) {
 function authorization(home: string): Authorization {
   const file = settings(home);
   checkLocalPath(file);
-  if (!existsSync(file)) return { revision: '', percent: defaultMaintenancePercent, exposed: [] };
   try {
     const state = JSON.parse(readFileSync(file, 'utf8'));
     if (typeof state.revision === 'string' && state.revision && validMaintenancePercent(state.percent) &&
@@ -49,7 +65,7 @@ function authorization(home: string): Authorization {
         (!state.exposed.length || state.basis) && (!state.grant || (state.grant.files && state.grant.candidate && state.basis)))
       return state;
   } catch { /* Never reset a damaged history to an empty environment. */ }
-  throw new SQLiteSourceError(409, '维护授权记录损坏，请核实原记录或使用干净环境。');
+  throw new SQLiteSourceError(409, '维护授权记录缺失或损坏，请恢复原记录或使用干净环境。');
 }
 
 function assignment(dataset: Dataset, saved: Authorization, percent: number) {
@@ -66,9 +82,8 @@ function assignment(dataset: Dataset, saved: Authorization, percent: number) {
   return { input, split };
 }
 
-// Only stable IDs and provenance enter the ticket. Build the copy check from the
-// very same read, without retaining prompts or scoring fields in the assignment.
-export function maintenanceAssignment(home: string, screen?: (check: ReturnType<typeof copiedText>) => void): MaintenanceAssignment {
+// Screen the current material against the same verified input used for the split.
+export function maintenanceAssignment(home: string, screen?: (check: ReturnType<typeof copiedText>) => void) {
   const dataset = managedDataset(home);
   if (!dataset) throw changed();
   const saved = authorization(home);
@@ -83,7 +98,7 @@ export function maintenanceAssignment(home: string, screen?: (check: ReturnType<
 
 export function maintenanceSummary(home: string, dataset?: Dataset): MaintenanceSummary {
   const state = authorization(home);
-  const summary = { percent: state.percent, exposed: state.exposed.length };
+  const summary = { percent: state.percent, locked: !!state.exposed.length || hasBatches(home), exposed: state.exposed.length };
   if (!dataset) return summary;
   try {
     const { split } = assignment(dataset, state, state.percent);
@@ -207,10 +222,17 @@ async function prepareGrant(home: string, saved: Authorization, candidate: strin
 export async function configureDocuments(home: string, sources: SQLiteSources, candidate: string, percent: unknown) {
   if (!validMaintenancePercent(percent)) throw new SQLiteSourceError(422, '维护问答比例必须为 0 到 100 的整数。');
   const saved = authorization(home);
-  if (saved.exposed.length && percent < saved.percent) throw clean();
+  const verifyPercent = () => {
+    if (percent !== saved.percent && (saved.exposed.length || hasBatches(home))) {
+      throw new SQLiteSourceError(409, '维护问答比例已固定为 ' + saved.percent + '%，请重新扫描。');
+    }
+  };
+  verifyPercent();
   const previous = savedSource(home);
   const prepared = candidate ? await prepareGrant(home, saved, candidate, percent) : undefined;
   if (authorization(home).revision !== saved.revision || savedSource(home) !== previous) throw changed();
+
+  if (prepared) verifyPercent();
 
   // Check paths after the asynchronous inspection. Build and swap only complete projections.
   const dir = destination(home);
@@ -240,7 +262,7 @@ export async function configureDocuments(home: string, sources: SQLiteSources, c
       }
       const result = prepared ? sources.configure(prepared.source) : null;
       if (!prepared && previous) unlinkSync(config(home));
-      publishText(settings(home), JSON.stringify(state), saved.revision ? 'replace' : 'create');
+      publishText(settings(home), JSON.stringify(state), 'replace');
       return result;
     } catch (error) {
       if (installed) renameSync(dir, next);

@@ -1,32 +1,23 @@
-import { compareReports, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
+import { compareReports, scoreSummary, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
 import { defaultPair, mapStrategies, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { analyze, batchSegment, type Segment } from './evaluation-groups.ts';
 import type { EvaluationOverview, EvaluationResultReport, EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 
 export type Drill = Strategy | 'pairs' | 'overview';
 
-export function batchStrategies(overview: Pick<EvaluationOverview, 'entries'>, basis: ComparisonBasis, pair = defaultPair) {
+export function batchStrategies(overview: Pick<EvaluationOverview, 'entries' | 'questionIds' | 'questionGroups'>, basis: ComparisonBasis, pair = defaultPair) {
   // Failed preparations can be retried. Only the published or pending execution occupies a strategy.
   const entries = mapStrategies(id => {
     const matches = overview.entries.filter(({ batch }) => batch.conditions?.strategy === id);
     return matches.find(({ batch }) => batch.controlState !== 'prepare_failed') ?? matches.at(-1);
   });
-  // Derive labels only after revoked/unavailable executions have been removed.
-  // Never persist a C label in a cached A or B report.
-  const c = entries.C?.report;
-  if (c && c.rows.some(row => row.maintenance)) {
-    const byId = new Map(c.rows.map(row => [row.questionId, row.maintenance]));
-    for (const id of ['A', 'B'] as const) {
-      const entry = entries[id];
-      if (!entry?.report) continue;
-      const rows = entry.report.rows.map(row => ({ ...row, maintenance: byId.get(row.questionId) }));
-      entries[id] = { ...entry, report: { ...entry.report, rows } };
-    }
-  }
   const left = entries[pair.left], right = entries[pair.right];
   const comparison = left?.report && right?.report ? { ...compareReports(left.report, right.report, basis),
     leftBatch: left.batch, rightBatch: right.batch } : undefined;
-  return { ...entries, pair, comparison };
+  // A verified question list can show coverage gaps even before either side exists.
+  const unreported = !left?.report && !right?.report && overview.questionIds?.length
+    ? overview.questionIds.map((questionId, i) => ({ questionId, maintenance: overview.questionGroups?.[i] })) : undefined;
+  return { ...entries, pair, comparison, unreported };
 }
 
 export function roundStrategies(round: EvaluationRoundOverview, basis: ComparisonBasis, pair = defaultPair) {
@@ -39,11 +30,6 @@ export function roundStrategies(round: EvaluationRoundOverview, basis: Compariso
   const unassigned = round.total - round.assigned;
   function strategy(id: Strategy) {
     const rows: EvaluationResultReport['rows'] = [];
-    const summary: EvaluationResultReport['summary'] = {
-      planned: round.total, published: 0, graded: 0, infrastructure: 0, incomplete: 0,
-      selection: { numerator: 0, denominator: 0 }, sql: { numerator: 0, denominator: 0 },
-      endToEnd: { numerator: 0, denominator: 0 },
-    };
     const versions = new Set<string>(), materials = new Set<string>();
     let missing = 0, unavailable = 0, preparing = 0;
     for (const batch of batches) {
@@ -57,17 +43,10 @@ export function roundStrategies(round: EvaluationRoundOverview, basis: Compariso
       versions.add(JSON.stringify(source.conditions));
       if (source.conditions?.materialVersion) materials.add(source.conditions.materialVersion);
       for (const row of report.rows) rows.push({ ...row, batchId: source.batchId, executionId: source.executionId! });
-      summary.graded += report.summary.graded;
-      summary.infrastructure += report.summary.infrastructure;
-      summary.published += report.summary.published;
-      for (const key of ['selection', 'sql', 'endToEnd'] as const) {
-        summary[key].numerator += report.summary[key].numerator;
-        summary[key].denominator += report.summary[key].denominator;
-      }
     }
+    const summary = scoreSummary(rows, round.total, rows.filter(row => row.state === 'infrastructure_failure').length);
     const awaiting = rows.filter(row => row.state === 'awaiting_score').length;
     const pending = rows.filter(row => row.state === 'pending').length;
-    summary.incomplete = round.total - summary.graded - summary.infrastructure;
     const mixedVersions = versions.size > 1 || rows.some(row => row.unknownScorer) ||
       new Set(rows.flatMap(row => row.scorerVersion ?? [])).size > 1;
     return { resultId: round.resultId, strategy: id, rows, summary, mixedVersions, observedAt: round.observedAt,

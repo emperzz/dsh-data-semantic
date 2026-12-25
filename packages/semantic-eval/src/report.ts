@@ -2,7 +2,7 @@ import type { readBatch } from './batch.ts';
 import type { MaintenanceLabel } from './maintenance-split.ts';
 import { scorer } from './run.ts';
 import { isRecord } from './inputs.ts';
-import { formalAccuracy } from './report-comparison.ts';
+import { scoreSummary } from './report-comparison.ts';
 
 type Item = ReturnType<typeof readBatch>['items'][number];
 type Databases = ReturnType<typeof readBatch>['plan']['snapshot'];
@@ -10,14 +10,9 @@ type Databases = ReturnType<typeof readBatch>['plan']['snapshot'];
 type SummaryItem = { state: Item['state']; result?: Pick<NonNullable<Item['result']>, 'ex' | 'selected_db_id' | 'target_db_id'> };
 
 export function summarizeBatch(items: SummaryItem[]) {
-  const rates = formalAccuracy(items.flatMap(({ result }) => result ?
-    [{ selectedTarget: result.selected_db_id === result.target_db_id, ex: result.ex }] : []));
-  const graded = rates.endToEnd.denominator;
-  const infrastructure = items.filter(({ state }) => state === 'infrastructure_failure').length;
-  return {
-    planned: items.length, graded, published: rates.selection.denominator,
-    incomplete: items.length - graded - infrastructure, infrastructure, ...rates,
-  };
+  const rows = items.flatMap(({ result }) => result ?
+    [{ selectedTarget: result.selected_db_id === result.target_db_id, ex: result.ex }] : []);
+  return scoreSummary(rows, items.length, items.filter(item => item.state === 'infrastructure_failure').length);
 }
 
 export const snapshotCheckLabels = {

@@ -8,7 +8,6 @@ import { isRecord, parseJson, readText, scoringQuestions, submission, type Scori
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
 import { isStrategy, needsMaterial, usesSemantic, usesTextMaterials, type Strategy, type StrategyBinding } from './strategies.ts';
 import { materialBinding } from './material.ts';
-import { maintenanceIndex, type MaintenanceAssignment } from './maintenance-split.ts';
 import { scoreRun, scorer, scorerFor, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
 import { candidateDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion,
@@ -33,7 +32,7 @@ type RunPlan = BatchInputs & {
   image: Image;
   prompt: { version: string; text: string };
   scorer: typeof scorer;
-  execution: { batch_id: string; id: string; original_run: string; source_digest: string; maintenance_digest?: string } & StrategyBinding;
+  execution: { batch_id: string; id: string; original_run: string; source_digest: string } & StrategyBinding;
 };
 type Plan = RunPlan | (BatchInputs & { kind: 'batch'; execution?: never });
 type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
@@ -187,10 +186,9 @@ export function executionIssue(plan: Plan) {
   if (JSON.stringify(plan.scorer) !== JSON.stringify(scorerFor(plan.source.kind === 'kaggledbqa'))) return '评分契约缺失或版本不受支持。';
 }
 
-export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, strategy, materialVersion, maintenance }: {
+export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, strategy, materialVersion }: {
   run: string; original: string; batchId: string; sourceDigest: string; model: DshModelDescriptor; image: Image;
   files?: BatchFiles; beforePublish?: (plan: Plan) => void | Promise<void>; strategy: Strategy; materialVersion?: string;
-  maintenance?: MaintenanceAssignment;
 }) {
   const binding = strategyBinding(strategy, materialVersion ?? null);
   if (!binding) throw new BatchExecutionError('runtime_mismatch', '策略或绑定资料无效。');
@@ -209,18 +207,13 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
     ...inputs, created_at: new Date().toISOString(), model: canonicalModel(model), image,
     prompt: strategyPrompt(strategy), scorer: scorerFor(source.source.kind === 'kaggledbqa'),
     execution: { batch_id: batchId, id: basename(run), original_run: original, source_digest: sourceDigest,
-      ...binding, ...(maintenance && { maintenance_digest: datasetDigest(JSON.stringify(maintenance)) }) },
+      ...binding },
   };
   checkedMaterial(run, plan);
   if (executionIssue(plan)) throw new BatchExecutionError('runtime_mismatch', '新增执行的运行契约无效。');
   const staging = mkdtempSync(join(dirname(run), '.prepare-'));
   try {
     initializeQuestions(staging, plan.questions);
-    if (maintenance) {
-      if (!usesSemantic(strategy)) throw new Error('仅 C 可绑定维护划分。');
-      maintenanceIndex(plan, maintenance);
-      writeJson(join(staging, 'maintenance.json'), maintenance);
-    }
     writeJson(join(staging, 'batch.json'), plan);
     verifyStable();
     if (planDigest(readPlan(original, files)) !== sourceDigest || existsSync(run)) throw new Error('执行发布条件已变化。');

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { access, appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+import { createEvaluationHome } from '../../scripts/evaluation.mjs';
 import { readPlan } from '../../packages/semantic-eval/src/batch.ts';
 import { isMainThread } from 'node:worker_threads';
 import { EvaluationJobs } from '../../packages/semantic-plugin/src/evaluation-jobs.ts';
@@ -17,8 +18,7 @@ export async function fixture(t, synthetic = false, prepareModel = model => mode
   const dataset = JSON.parse(await readFile(source.dataset, 'utf8'));
   dataset[1].db_id = 'db1';
   await writeFile(source.dataset, JSON.stringify(dataset));
-  source.directory = join(source.directory, 'bird-dev');
-  await mkdir(source.directory);
+  source.directory = createEvaluationHome(join(source.directory, 'bird-dev'));
   await installFixture(source.directory, source);
   const file = join(source.directory, 'config.json');
   const runRoot = join(source.directory, 'semantic-eval');

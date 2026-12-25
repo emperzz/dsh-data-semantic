@@ -38,12 +38,11 @@ export function serveEvaluationWorker({
     if (!catalogRoot || catalogRoot !== join(realpathSync.native(home), 'knowledge') ||
         catalogRoot !== realpathSync.native(catalogRoot)) throw new EvaluationError('semantic_source');
     let copied: ((text: string) => boolean) | undefined;
-    let maintenance;
     try {
-      maintenance = maintenanceAssignment(home, check => { copied = check; });
-      maintenanceIndex(plan, maintenance);
+      const assignment = maintenanceAssignment(home, check => { copied = check; });
+      if (!maintenanceIndex(assignment)(plan)) throw new Error();
     } catch { throw new EvaluationError('maintenance_source'); }
-    return { catalogRoot, bundle: bundle ??= loadSchemaBundle(schemaDir), copied, maintenance };
+    return { catalogRoot, bundle: bundle ??= loadSchemaBundle(schemaDir), copied };
   }
   function localImage(strategy: Strategy) {
     return image(usesSemantic(strategy) ? semanticAnswerImage : undefined).catch(() => {
@@ -112,12 +111,12 @@ export function serveEvaluationWorker({
         throw new EvaluationError('material_stale', 409);
       }
       if (usesSemantic(strategy)) await verifyBatchSnapshot(entry.path).catch(() => { throw new EvaluationError('snapshot_mismatch'); });
-      await freezeMaterial(strategy, plan, current, semantic, ticket.version, ticket.maintenance);
+      await freezeMaterial(strategy, plan, current, semantic, ticket.version);
       return { version: ticket.version };
     }
     await verifyBatchSnapshot(entry.path).catch(() => { throw new EvaluationError('snapshot_mismatch'); });
-    const { maintenance, ...preview } = await previewMaterial(strategy, plan, current, semantic);
-    const ticket = control.savePreview({ batchId, sourceDigest, strategy, version: preview.version, maintenance,
+    const preview = await previewMaterial(strategy, plan, current, semantic);
+    const ticket = control.savePreview({ batchId, sourceDigest, strategy, version: preview.version,
       usable: preview.usable, model, image: local });
     return { ...preview, ...ticket, conditions: materialConditions(plan, model, local, preview.version, strategy) };
   }
@@ -206,15 +205,14 @@ export function serveEvaluationWorker({
           ticket.image.tag !== answerImage.tag || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
         throw new EvaluationError('plan_stale');
       }
-      if (!isStrategy(link.strategy) || needsMaterial(link.strategy) !== !!ticket.version ||
-          usesSemantic(link.strategy) !== !!ticket.maintenance) throw new EvaluationError('material_stale');
+      if (!isStrategy(link.strategy) || needsMaterial(link.strategy) !== !!ticket.version) throw new EvaluationError('material_stale');
       if (ticket.version && (ticket.strategy !== link.strategy ||
           ticket.batchId !== link.batch_id || ticket.sourceDigest !== link.source_digest ||
           ticket.image?.id !== answerImage.id || JSON.stringify(ticket.model) !== JSON.stringify(descriptor))) {
         throw new EvaluationError('material_stale');
       }
       await createExecution({ run: join(parent, batch.id), original: entry.path, batchId: link.batch_id,
-        strategy: link.strategy, materialVersion: ticket.version, maintenance: ticket.maintenance,
+        strategy: link.strategy, materialVersion: ticket.version,
         sourceDigest: link.source_digest, model: descriptor, image: answerImage, files: registeredFiles(entry),
         beforePublish: async plan => {
           if (expected) {

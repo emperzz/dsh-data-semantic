@@ -11,7 +11,6 @@ import { strategyIds, usesSemantic, type Strategy } from '../../semantic-eval/sr
 import { matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import type { EvaluationModel, managedEvaluationConfig } from './evaluation-config.ts';
 import type { PlanTicket } from './evaluation-plan.ts';
-import type { MaintenanceAssignment } from '../../semantic-eval/src/maintenance-split.ts';
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 export const managedBatchPattern = new RegExp('^batch-' + uuidPattern.source.slice(1), 'u');
@@ -25,7 +24,6 @@ export type SamplingAllocation = { scope: string; settingsRevision: number; prev
 export type PreviewData = PreviewInput & { source: BatchSource; model: DshModelDescriptor; sampling?: SamplingAllocation };
 export type MaterialTicket = {
   batchId: string; sourceDigest: string; version: string; usable: boolean; strategy: Strategy;
-  maintenance?: MaintenanceAssignment;
   model: DshModelDescriptor; image: { id: string; tag: string };
 };
 export type EvaluationAction = 'create' | 'add-execution' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
@@ -64,7 +62,7 @@ export const messages = {
   material_source: '请核对受管数据集的候选库和原生说明，确保数据库内容与批次快照一致。',
   material_publish: '评测资料发布或校验失败，请检查运行目录中的资料版本与写入权限。',
   material_stale: '评测资料、候选库或运行条件已变化，请重新预检所选策略。',
-  maintenance_source: '无法核实与本批次一致的维护划分，请检查维护授权记录和原受管题集。缺少题集摘要时需新建批次。',
+  maintenance_source: '无法核实本批次的原始题集，请检查维护授权记录和原受管题集。缺少题集摘要时需新建批次。',
   semantic_source: '无法读取或校验本实例的 Semantic 知识，请检查知识目录、文档及目录校验结果。',
   semantic_unsettled: 'Semantic 知识正在写入或存在待结算变更，请完成结算后重新预检。',
   semantic_private: 'Semantic 知识仍有题集、参考答案或来源标记，请核查评测用的知识内容。',

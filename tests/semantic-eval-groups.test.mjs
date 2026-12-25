@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { projectReport } from '../packages/semantic-eval/src/report.ts';
 import { comparisonPairs } from '../packages/semantic-eval/src/strategies.ts';
 import { scorer } from '../packages/semantic-eval/src/run.ts';
-import { analyze, batchSegment, dimensions, groupAnalysis, inPairFilter, maintenanceSummary } from '../packages/semantic-fullpage/src/evaluation-groups.ts';
+import { analyze, batchSegment, dimensions, groupAnalysis, inPairFilter } from '../packages/semantic-fullpage/src/evaluation-groups.ts';
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
 import { verifiedRound } from '../packages/semantic-fullpage/src/evaluation-sources.ts';
 
@@ -88,15 +88,17 @@ function checkPartition(scope) {
   }
 }
 
-test('maintenance membership follows frozen C by ID across unequal coverage, versions and failed scores', () => {
+test('maintenance groups retain per-strategy coverage and failed scores independently of C', () => {
   const first = batch('first', [0, 1, 2, 3], { A: [1, 0, 0, 0], B: [1, 0, 0, 0], C: [1, 0, 1, null] });
   const second = batch('second', [4], { A: [1], C: [0] });
   const last = batch('last', [5], { A: [1], B: [0] });
   const c = first.entries[2].report.rows;
   c[3].state = 'infrastructure_failure';
-  for (const row of c) row.maintenance = { group: row.questionId < 2 ? 'maintenance' : 'holdout',
-    percent: 50, exposed: row.questionId === 0, version: 'partial' };
-  second.entries[1].report.rows[0].maintenance = { group: 'maintenance', percent: 100, exposed: false, version: 'all' };
+  for (const item of [first, second]) {
+    const label = id => ({ group: [2, 3].includes(id) ? 'holdout' : 'maintenance', percent: 70 });
+    item.questionGroups = item.questionIds.map(label);
+    for (const { report } of item.entries) for (const row of report.rows) row.maintenance = label(row.questionId);
+  }
   const round = { total: 7, assigned: 6, batches: [first, second, last] };
   for (const basis of ['current', 'bird']) for (const pair of comparisonPairs) {
     const data = roundStrategies(round, basis, pair);
@@ -106,9 +108,6 @@ test('maintenance membership follows frozen C by ID across unequal coverage, ver
     assert.deepEqual(maintenance.segments.flatMap(s => s.rows.map(r => r.questionId)).sort(), [0, 1, 4]);
     assert.deepEqual(holdout.segments[0].rows.map(r => r.questionId).sort(), [2, 3]);
     assert.equal(missing.comparison.paired + missing.comparison.counts.unpaired, 2);
-    assert.deepEqual(maintenanceSummary(data.segments), {
-      versions: new Map([['partial', 50], ['all', 100]]), assigned: 3, exposed: 1, missing: 2,
-    });
     if (pair.right !== 'C') continue;
     assert.equal(holdout.comparison.net, 1);
     assert.equal(holdout.comparison.counts.unpaired, 1);
@@ -121,9 +120,9 @@ test('maintenance membership follows frozen C by ID across unequal coverage, ver
   }
   const lost = verifiedRound(round, undefined, new Map([['firstC', 2]]), 1);
   const ab = roundStrategies(lost, 'current');
-  assert.equal(maintenanceSummary(ab.segments).missing, 6);
   assert.equal(ab.comparison.paired, 5);
-  assert.equal(first.entries[0].report.rows[0].maintenance, undefined);
+  assert.deepEqual(groupAnalysis(ab, 'maintenance').map(g => [g.key, g.comparison.paired, g.comparison.counts.unpaired]),
+    [['maintenance', 2, 1], ['holdout', 2, 0], ['missing', 1, 1]]);
 });
 
 test('maintenance groups distinguish empty cutoffs from an unavailable assignment, including C alone', () => {
@@ -132,7 +131,8 @@ test('maintenance groups distinguish empty cutoffs from an unavailable assignmen
   assert.deepEqual(groups(comparisonPairs[1]).map(g => g.label), ['归属不可用']);
   for (const percent of [0, 100]) {
     const group = percent ? 'maintenance' : 'holdout';
-    b.entries[0].report.rows[0].maintenance = { group, exposed: false, percent, version: String(percent) };
+    b.questionGroups = [{ group, percent }];
+    b.entries[0].report.rows[0].maintenance = b.questionGroups[0];
     for (const pair of comparisonPairs) {
       const rows = groups(pair);
       const empty = rows.find(g => g.key !== group);
@@ -144,6 +144,30 @@ test('maintenance groups distinguish empty cutoffs from an unavailable assignmen
       assert.equal(assigned.comparison.right.overall.denominator, pair.right === 'C' ? 1 : 0);
     }
   }
+});
+
+test('A/B groups use the same complete split for matched, one-sided, frozen-only and unassigned questions', () => {
+  const batches = [
+    batch('both', [0, 1], { A: [1, 1], B: [1, 0] }), batch('a', [2], { A: [1] }),
+    batch('b', [3], { B: [0] }), batch('frozen', [4, 5], {}),
+  ];
+  for (const b of batches) {
+    const label = id => ({ group: id % 2 ? 'holdout' : 'maintenance', percent: 50 });
+    b.questionGroups = b.questionIds.map(label);
+    for (const { report } of b.entries) for (const row of report.rows) row.maintenance = label(row.questionId);
+  }
+  const scope = roundStrategies({ total: 7, assigned: 6, batches }, 'current');
+  checkPartition(scope);
+  const [m, h, missing] = groupAnalysis(scope, 'maintenance');
+  assert.deepEqual([m.comparison.paired, h.comparison.paired, missing.comparison.counts.unpaired], [1, 1, 1]);
+  assert.equal(m.comparison.left.formal.endToEnd.denominator, 2);
+  assert.equal(h.comparison.left.formal.endToEnd.denominator, 1);
+  assert.equal(h.comparison.right.formal.endToEnd.denominator, 2);
+  assert.equal(m.comparison.right.cost.input.total, 10);
+  assert.equal(h.comparison.right.cost.input.total, 20);
+  assert.deepEqual(m.segments.at(-1).unreported.map(row => row.questionId), [4]);
+  assert.deepEqual(h.segments.at(-1).unreported.map(row => row.questionId), [5]);
+  assert.deepEqual([...missing.reasons], [['未分配', 1]]);
 });
 
 test('selected sides govern batch, round and evidence groups even when another strategy is complete', () => {

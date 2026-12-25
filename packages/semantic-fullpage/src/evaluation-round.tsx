@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
-import { reportTotals } from '../../semantic-eval/src/report-comparison.ts';
+import { formalAccuracy, reportTotals } from '../../semantic-eval/src/report-comparison.ts';
 import { isStrategy, strategies as definitions, strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { Cost, pairLabels, rate } from './evaluation-comparison.tsx';
 import { states } from './evaluation-controls.tsx';
 import { roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
 import { Conditions } from './evaluation-descriptions.tsx';
-import { inPairFilter, type Segment } from './evaluation-groups.ts';
+import { analyze, inMaintenanceGroup, inPairFilter, type Segment } from './evaluation-groups.ts';
 import { type Drill, type roundStrategies } from './evaluation-strategies.ts';
 
 type Round = ReturnType<typeof roundStrategies>;
@@ -39,17 +39,19 @@ function StrategyCard({ id, data, open }: { id: Strategy; data: Round; open: () 
   </section>;
 }
 
-function BatchSide({ batch, id, open }: { batch: Batch; id: Strategy; open: OpenBatch }) {
+function BatchSide({ batch, id, open, membership }: { batch: Batch; id: Strategy; open: OpenBatch; membership: string }) {
   const entry = batch[id];
   const summary = entry?.report?.summary;
+  const rates = membership && entry?.report
+    ? formalAccuracy(entry.report.rows.filter(row => inMaintenanceGroup(row, membership))) : summary;
   const status = entry?.batch.availability === 'unavailable' ? '报告不可用' :
     entry?.batch.controlState ? states[entry.batch.controlState] : batch.questionIds.length ? '未创建执行' : '—';
   return <div>
     <b>{id} · {status}</b>
     {entry?.batch.executionId && <small title={entry.batch.executionId}>执行 {shortId(entry.batch.executionId)}</small>}
     {entry?.batch.message && <p role="alert" className="sw-error">{entry.batch.message}</p>}
-    {summary && <>
-      <small>判分 {summary.graded} / {summary.planned} · EX {rate(summary.endToEnd)}</small>
+    {summary && rates && <>
+      <small>判分 {summary.graded} / {summary.planned} · {membership && '组内 '}EX {rate(rates.endToEnd)}</small>
       <button type="button" className="sw-eval-filter" onClick={() => open(batch.parent.batchId, id)}>本批 {id} 逐题</button>
     </>}
     {!entry && !!batch.questionIds.length &&
@@ -57,14 +59,16 @@ function BatchSide({ batch, id, open }: { batch: Batch; id: Strategy; open: Open
   </div>;
 }
 
-function BatchBreakdown({ batch, index, filter, open, renderComparison, segment }: {
-  batch: Batch; index: number; filter?: string; segment: Segment; open: OpenBatch; renderComparison: (report: Segment) => ReactNode;
+function BatchBreakdown({ batch, index, filter, open, renderComparison, segment, membership }: {
+  batch: Batch; index: number; filter?: string; segment: Segment; membership: string; open: OpenBatch; renderComparison: (report: Segment) => ReactNode;
 }) {
-  const { parent, questionIds, comparison } = batch;
+  const { parent, questionIds } = batch;
   const { gap, leftBatch, rightBatch } = segment;
   const labels = pairLabels(segment.pair);
   const matches = segment.rows.filter(row => inPairFilter(row, filter ?? '', segment.pair));
   if (filter && !matches.length && !(segment.omitted && (filter === gap || filter === 'unpaired'))) return null;
+  const comparison = membership && batch.comparison
+    ? analyze([segment], batch.comparison.basis, segment.pair).comparison : batch.comparison;
   return <section className="sw-eval-round-batch" aria-label={'批次 ' + shortId(parent.batchId)}>
     <div className="sw-eval-round-columns">
       <div>
@@ -74,10 +78,10 @@ function BatchBreakdown({ batch, index, filter, open, renderComparison, segment 
         {parent.availability !== 'unavailable' &&
           <button type="button" className="sw-eval-filter" onClick={() => open(parent.batchId, 'overview')}>进入批次总览</button>}
       </div>
-      {strategyIds.map(id => <BatchSide key={id} batch={batch} id={id} open={open} />)}
+      {strategyIds.map(id => <BatchSide key={id} batch={batch} id={id} open={open} membership={membership} />)}
       <div>
         {comparison ? <>
-          <b>可比 {comparison.paired} / {parent.planned}</b>
+          <b>{membership && '组内'}可比 {comparison.paired} / {comparison.paired + comparison.counts.unpaired}</b>
           <small>{labels.rightOnly} {comparison.counts.rightOnly} · {labels.leftOnly} {comparison.counts.leftOnly}</small>
           <button type="button" className="sw-eval-filter" onClick={() => open(parent.batchId, 'pairs')}>
             本批对照{filter !== undefined && ' · 匹配 ' + matches.length + ' 题'}
@@ -97,9 +101,9 @@ function BatchBreakdown({ batch, index, filter, open, renderComparison, segment 
   </section>;
 }
 
-export function RoundOverview({ round, data, drill, filter, onDrill, panel, planner, segments, onBatch, renderComparison }: {
+export function RoundOverview({ round, data, drill, filter, membership, onDrill, panel, planner, segments, onBatch, renderComparison }: {
   planner: ReactNode;
-  round: EvaluationRoundOverview; data: Round; drill: Drill; filter: string; onDrill: (view: Drill) => void;
+  round: EvaluationRoundOverview; membership: string; data: Round; drill: Drill; filter: string; onDrill: (view: Drill) => void;
   panel: ReactNode; segments: Segment[];
   onBatch: OpenBatch; renderComparison: (report: Segment) => ReactNode;
 }) {
@@ -144,7 +148,7 @@ export function RoundOverview({ round, data, drill, filter, onDrill, panel, plan
         <p>{filter === '未分配' ? '尚未分配的题目没有所属批次。' : '此类别没有匹配的批次。'}</p>}
       {batches.map((batch, index) => {
         const segment = selected.get(batch.parent.batchId);
-        return segment && <BatchBreakdown key={batch.parent.batchId} batch={batch} index={index} segment={segment}
+        return segment && <BatchBreakdown key={batch.parent.batchId} batch={batch} index={index} segment={segment} membership={membership}
           filter={pairs ? filter : undefined} open={onBatch} renderComparison={renderComparison} />;
       })}
     </>}

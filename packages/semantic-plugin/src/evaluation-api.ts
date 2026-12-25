@@ -45,7 +45,7 @@ export type ExecutionConditions = {
 };
 export type EvaluationExecutions = { executions: EvaluationBatch[]; availableStrategies: Strategy[]; issue?: string };
 export type EvaluationOverview = Omit<EvaluationExecutions, 'executions'> & {
-  datasetLabel: string; observedAt: string; questionIds?: number[];
+  datasetLabel: string; observedAt: string; questionIds?: number[]; questionGroups?: EvaluationRow['maintenance'][];
   entries: { batch: EvaluationBatch; report?: ReturnType<typeof projectReport> }[];
 };
 export type EvaluationComparison = ReturnType<typeof compareReports> & { leftBatch: EvaluationBatch; rightBatch: EvaluationBatch };
@@ -133,7 +133,7 @@ export type RoundPlan = { planId: string; roundId: string; createdAt: string; it
 export type EvaluationRoundOverview = EvaluationRoundOption & {
   plans?: RoundPlan[];
   observedAt: string; assigned: number;
-  batches: { parent: EvaluationBatch; questionIds: number[]; entries: EvaluationOverview['entries'] }[];
+  batches: { parent: EvaluationBatch; questionIds: number[]; questionGroups?: EvaluationOverview['questionGroups']; entries: EvaluationOverview['entries'] }[];
 };
 export type EvaluationAllocations = {
   resultId: string; assigned: number; total: number; allocations: { batchId: string; questionIds: number[] }[];

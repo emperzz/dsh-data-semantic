@@ -2,7 +2,6 @@ import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { batchSnapshotDirectory, executionIssue, planDigest, type readPlan } from '../../semantic-eval/src/batch.ts';
 import { semanticAnswerImage } from '../../semantic-eval/src/container.ts';
-import type { MaintenanceAssignment } from '../../semantic-eval/src/maintenance-split.ts';
 import { freezeMaterial, frozenMaterial, previewMaterial, type SemanticInput } from './evaluation-material.ts';
 import { canonicalModel, matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import { readSharedSnapshot, snapshotVersion } from '../../semantic-eval/src/snapshot.ts';
@@ -25,7 +24,6 @@ type Context = {
 type Target = {
   batchId: string; strategy: Strategy; digest: string; model: EvaluationModel; descriptor: DshModelDescriptor;
   image: Image; version?: string; executionId?: string; revision?: number; planDigest?: string | null;
-  maintenance?: MaintenanceAssignment;
   action: PlanRow['action']; answers: number[]; awaiting: number[]; planned: number; initialGraded: number; checkpoints: Record<number, string>;
 };
 export type PlanTicket = { kind: 'round-plan'; roundId: string; targets: Target[] };
@@ -73,9 +71,8 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
 
   async function inspectMaterial(strategy: Strategy, plan: Plan, previous?: Target) {
     if (previous?.version) {
-      const { version, maintenance } = previous;
-      await freezeMaterial(strategy, plan, config, context.semantic, version, maintenance);
-      return { version, maintenance };
+      await freezeMaterial(strategy, plan, config, context.semantic, previous.version);
+      return previous.version;
     }
     const preview = await previewMaterial(strategy, plan, config, context.semantic);
     const summary = 'counts' in preview ? { counts: preview.counts } : { coverage: preview.coverage };
@@ -83,7 +80,7 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
     if (!preview.usable) throw new EvaluationError(usesSemantic(strategy) ? 'semantic_empty' : 'material_empty');
     const folder = usesSemantic(strategy) ? 'semantic' : 'descriptions';
     if (lstatSync(join(control.root, folder, preview.version), { throwIfNoEntry: false })) verifyMaterial(strategy, plan, preview.version);
-    return { version: preview.version, maintenance: preview.maintenance };
+    return preview.version;
   }
 
   for (const batchId of ids) {
@@ -208,19 +205,16 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
           if (local && (local.id !== found.id || local.tag !== found.tag)) throw new EvaluationError('image_unavailable');
           local = found;
         }
-        let maintenance;
         if (needsMaterial(strategy) && !plan.execution) {
           const source = JSON.stringify([strategy, plan.snapshot_id, usesSemantic(strategy) ? plan.source.digest : plan.source.databases]);
           if (!sources.has(source)) sources.set(source, inspectMaterial(strategy, plan, previous));
-          const material = await sources.get(source)!;
-          row.version = material.version;
-          maintenance = material.maintenance;
+          row.version = await sources.get(source)!;
           if (previous) finalChecks.push(() => verifyMaterial(strategy, plan, row.version!));
         }
         row.answers = answers.length;
         row.awaiting = awaiting.length;
         accepted.push({ batchId, strategy, planned, action: row.action, answers, awaiting, checkpoints, digest: planDigest(frozen),
-          model, descriptor, image: local!, version: row.version, maintenance, executionId: item?.id, revision: item?.revision,
+          model, descriptor, image: local!, version: row.version, executionId: item?.id, revision: item?.revision,
           initialGraded: previous?.initialGraded ?? row.graded ?? 0, planDigest: item?.plan_digest });
       } catch (error) {
         row.action = 'blocked';
@@ -291,7 +285,7 @@ export async function confirmPlan(context: Context, command: PlanConfirmation) {
         const create = action === 'create' || action === 'retry';
         if (create) {
           const data = { planId, batchId, sourceDigest: digest, model: target.descriptor, image: target.image,
-            strategy, version: target.version, maintenance: target.maintenance, usable: true };
+            strategy, version: target.version, usable: true };
           executionId = control.reserveExecution(batchId, strategy, path, digest, model, data).batch_id;
         }
         if (!executionId) stale();

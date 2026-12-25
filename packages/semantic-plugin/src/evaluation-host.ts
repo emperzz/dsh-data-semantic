@@ -5,14 +5,15 @@ import { Worker } from 'node:worker_threads';
 import { batchSnapshotDirectory, checkedMaterial, datasetDigest, executionIssue, planDigest, matchesSnapshotMapping, readItem, readPlan, readPublishedScore, savedPredictionIds,
   recoverableScore, workDigest, type BatchFiles } from '../../semantic-eval/src/batch.ts';
 import { isRecord, parseJson } from '../../semantic-eval/src/inputs.ts';
-import { maintenanceIndex, type MaintenanceAssignment, type MaintenanceLabel } from '../../semantic-eval/src/maintenance-split.ts';
+import { maintenanceIndex, type MaintenanceLabel } from '../../semantic-eval/src/maintenance-split.ts';
 import { canonicalModel, matchesModelReference, strategyPrompt } from '../../semantic-eval/src/model-gateway.ts';
 import { isStrategy, needsMaterial, strategyIds, usesSemantic, usesTextMaterials } from '../../semantic-eval/src/strategies.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
-import { checkResult, projectAttempts, projectEvidence, projectReport, reportReason,
-  summarizeBatch } from '../../semantic-eval/src/report.ts';
+import { checkResult, projectAttempts, projectEvidence, projectReport, reportReason } from '../../semantic-eval/src/report.ts';
 import type { EvaluationAllocations, EvaluationOverview, EvaluationExecutions, ExecutionConditions, EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
   EvaluationResult, EvaluationResultRegrade, EvaluationResults, EvaluationRoundOverview, EvaluationRoundOption } from './evaluation-api.ts';
+import { summarizeRegrade } from './evaluation-regrade.ts';
+import { maintenanceAssignment } from './maintenance-documents.ts';
 import { readEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationError, executionPattern, managedBatchPattern, messages, uuidPattern, type Strategy, type BatchRecord, type ExecutionLink, type PreviewData } from './evaluation-control.ts';
 import { readRoundPlans, roundScope, type RoundAllocation } from './evaluation-rounds.ts';
@@ -237,25 +238,24 @@ function textProjection(paths: string[], records: unknown[]) {
   };
 }
 
-// This report-only file shares the execution's publication boundary. If it is
-// missing or changed, keep independently verified grades and withhold all labels.
-function frozenMaintenance(location: BatchLocation, plan: Plan) {
-  const version = plan.execution?.maintenance_digest;
-  if (!version || plan.execution?.strategy !== 'C') return;
+// Resolve the environment from the registered run, never from a path in a plan.
+// Missing split evidence must not make an otherwise valid report unreadable.
+function reportIndex(location?: BatchLocation) {
+  if (!location) return;
   try {
-    const scope = registeredFiles(location).json(join(location.path, 'maintenance.json')) as MaintenanceAssignment;
-    if (datasetDigest(JSON.stringify(scope)) !== version) return;
-    const index = maintenanceIndex(plan, scope);
-    const exposed = new Set(scope.exposed);
-    const labels = new Map<number, MaintenanceLabel>();
-    for (const { question_id: id } of plan.questions) {
-      labels.set(id, { group: index.get(id)!.group, exposed: exposed.has(id), percent: scope.percent, version });
-    }
-    return labels;
+    const home = join(location.path, '..', '..', '..');
+    return maintenanceIndex(maintenanceAssignment(home));
   } catch { return; }
 }
 
-function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion {
+type Labels = Map<number, MaintenanceLabel> | undefined;
+
+function questionScope(plan: Plan, labels: Labels) {
+  const questionIds = plan.questions.map(q => q.question_id);
+  return { questionIds, questionGroups: labels && questionIds.map(id => labels.get(id)) };
+}
+
+function questionView(entry: Entry, plan: Plan, item: Item, labels: Labels): EvaluationQuestion {
   const { question, answer, result, attempts } = item;
   const redact = textProjection([entry.path, plan.source.dataset, plan.source.databases],
     [answer, ...attempts.map(({ end }) => end)]);
@@ -277,7 +277,7 @@ function questionView(entry: Entry, plan: Plan, item: Item): EvaluationQuestion 
       sessionId.startsWith('session-') && uuidPattern.test(sessionId.slice(8)) && { sessionId }) };
   }
 
-  const [row] = projectReport([item], plan.snapshot, frozenMaintenance(entry, plan)).rows;
+  const [row] = projectReport([item], plan.snapshot, labels).rows;
   const predicted = answer?.submission;
   const target = plan.snapshot.find(({ db_id }) => db_id === question.db_id);
   return {
@@ -405,7 +405,7 @@ export function checkedExecution(location: BatchLocation, parent: Plan, state: E
   return plan;
 }
 
-function reportSide({ location, batch, canRegrade }: ReportSide, parent: Plan, grades: Map<string, Set<number>>) {
+function reportSide({ location, batch, canRegrade }: ReportSide, parent: Plan, grades: Map<string, Set<number>>, labels: Labels) {
   const items: Item[] = [];
   const plan = checkedExecution(location, parent, batch.controlState, grades.get(batch.executionId!), item => items.push(item));
   batch.conditions = conditions(plan);
@@ -413,7 +413,7 @@ function reportSide({ location, batch, canRegrade }: ReportSide, parent: Plan, g
   catch { batch.message = messages.material_mismatch; }
   Object.assign(batch, { availability: 'available', createdAt: plan.created_at, planned: plan.questions.length });
   if (canRegrade && items.some(({ answer }) => answer)) (batch.actions ??= []).push('regrade');
-  return projectReport(items, plan.snapshot, frozenMaintenance(location, plan));
+  return projectReport(items, plan.snapshot, labels);
 }
 
 function datasetLabel(parent: Entry) {
@@ -636,6 +636,7 @@ function readControl<T>(first: Entry, read: (db: DatabaseSync) => T) {
 function readRoundOverview({ resultId, batches, allocation }: RoundInput): EvaluationRoundOverview {
   const first = batches[0].parent;
   const plans = readControl(first, db => readRoundPlans(db, resultId));
+  const index = reportIndex(first);
   const total = allocation?.round.total ?? first.managed!.planned;
   const assignments = indexAssignments(allocation ? [allocation] : []);
   const grades = expectedGrades(allocation);
@@ -652,20 +653,21 @@ function readRoundOverview({ resultId, batches, allocation }: RoundInput): Evalu
         message: messages.frozen_batch_unavailable }, questionIds: [], entries: [] };
     }
     if (!plan) return { parent: metadata(parent), questionIds: [], entries: [] };
-    const entries = overviewEntries(sides, plan, grades);
-    return { parent: metadata(parent, plan), questionIds: plan.questions.map(q => q.question_id), entries };
+    const labels = index?.(plan);
+    const entries = overviewEntries(sides, plan, grades, labels);
+    return { parent: metadata(parent, plan), ...questionScope(plan, labels), entries };
   });
   if (assigned > total) throw new EvaluationError('batch_unavailable');
   return { resultId, total, assigned, datasetLabel: datasetLabel(first), modelLabel: first.managed!.model_label,
     batches: results, plans, observedAt: new Date().toISOString() };
 }
 
-function overviewEntries(sides: ReportSide[], parent: Plan, grades: Map<string, Set<number>>) {
+function overviewEntries(sides: ReportSide[], parent: Plan, grades: Map<string, Set<number>>, labels: Labels) {
   return sides.map(side => {
     const { batch } = side;
     if (batch.controlState === 'preparing' || batch.controlState === 'prepare_failed') return { batch };
     try {
-      return { batch, report: reportSide(side, parent, grades) };
+      return { batch, report: reportSide(side, parent, grades, labels) };
     } catch (error) {
       batch.availability = 'unavailable';
       batch.actions = [];
@@ -719,6 +721,7 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
       return { body: JSON.stringify(overview), invalidated };
     }
     const parent = verifiedBatchPlan(input);
+    const labels = reportIndex(input.parent)?.(parent);
     const grades = expectedGrades(input.allocation);
     if ('questionId' in input) {
       const { entry, questionId } = input;
@@ -727,16 +730,15 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
       const plan = checkedExecution(entry, parent, entry.managed?.state, grades.get(entry.id), item => {
         if (item.question.question_id === questionId) selected = item;
       }, questionId);
-      return { body: JSON.stringify(questionView(entry, plan, selected!)) };
+      return { body: JSON.stringify(questionView(entry, plan, selected!, labels)) };
     }
     if ('sides' in input) {
-      const entries = overviewEntries(input.sides, parent, grades);
+      const entries = overviewEntries(input.sides, parent, grades, labels);
       const invalidated = entries.flatMap(({ batch }) => batch.availability === 'unavailable' && batch.executionId ? [batch.executionId] : []);
-      const questionIds = entries.some(entry => entry.report) ? undefined : parent.questions.map(q => q.question_id);
-      return { body: JSON.stringify({ ...input.options, questionIds, entries, observedAt: new Date().toISOString() } satisfies EvaluationOverview), invalidated };
+      return { body: JSON.stringify({ ...input.options, ...questionScope(parent, labels), entries, observedAt: new Date().toISOString() } satisfies EvaluationOverview), invalidated };
     }
     const { batch } = input;
-    const report = reportSide(input, parent, grades);
+    const report = reportSide(input, parent, grades, labels);
     return { body: JSON.stringify({ batch, ...report, observedAt: new Date().toISOString() } satisfies EvaluationReport) };
   } catch (error) {
     // Per-parent failures are isolated above. A list-wide read failure is
@@ -979,25 +981,17 @@ export class EvaluationReader {
   private resultRegrade(id: string, managed: Entry[], strategy?: Strategy) {
     const scope = this.resultScope(id, managed, strategy);
     if (scope.unstarted) return scope.unstarted;
-    const summary = summarizeBatch([]);
     const rows: EvaluationResultRegrade['rows'] = [];
+    const index = reportIndex(scope.batches[0]?.entry);
     for (const { entry, plan } of scope.batches) {
       const job = this.jobs?.regrades(entry.id).find(({ state }) => state === 'completed');
       if (!job) continue;
       const regrade = this.backend().regradeResult(job.jobId, plan);
-      const labels = frozenMaintenance(entry, plan);
+      const labels = index?.(plan);
       rows.push(...regrade.rows.map((row) => ({ ...row, maintenance: labels?.get(row.questionId),
         batchId: entry.link?.batch_id ?? entry.id, executionId: entry.id, jobId: job.jobId })));
-      summary.graded += regrade.summary.graded;
-      summary.published += regrade.summary.published;
-      summary.infrastructure += regrade.summary.infrastructure;
-      for (const metric of ['selection', 'sql', 'endToEnd'] as const) {
-        summary[metric].numerator += regrade.summary[metric].numerator;
-        summary[metric].denominator += regrade.summary[metric].denominator;
-      }
     }
-    summary.planned = scope.total;
-    summary.incomplete = scope.total - summary.published;
+    const summary = summarizeRegrade(rows, scope.total);
     return { strategy: scope.strategy, summary, rows } satisfies EvaluationResultRegrade;
   }
 
@@ -1148,7 +1142,7 @@ export class EvaluationReader {
           try {
             plan = publishedPlan(entry);
             verifyExecutionSource(parentPlan, plan);
-            if (kind === 'regrade') labels = frozenMaintenance(entry, plan);
+            if (kind === 'regrade') labels = reportIndex(entry)?.(parentPlan);
           } catch { throw new EvaluationError('batch_unavailable'); }
         }
         if (kind === 'job') return response(job);

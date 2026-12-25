@@ -10,8 +10,8 @@ import { batchSnapshotDirectory, planDigest, readPlan, runBatch, savedPrediction
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
 import { KnowledgeStore, SQLiteSources } from 'dsh-semantic-core';
-import { configureDocuments, maintenanceAssignment } from '../packages/semantic-plugin/src/maintenance-documents.ts';
-import { workspace } from '../packages/semantic-plugin/src/evaluation-environment.ts';
+import { configureDocuments, maintenanceAssignment, maintenanceSummary } from '../packages/semantic-plugin/src/maintenance-documents.ts';
+import { createEvaluationHome } from '../scripts/evaluation.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 import { installKaggle } from './support/kaggle-fixture.mjs';
 import { kaggleDatabases } from '../packages/semantic-eval/src/dataset.ts';
@@ -109,7 +109,7 @@ test('KaggleDBQA preserves the full round, compares C with A and B and regrades 
   let jobs;
   t.after(() => jobs?.close());
   const { directory, model } = await birdFixture(t);
-  const home = join(directory, 'kaggledbqa');
+  const home = createEvaluationHome(join(directory, 'kaggledbqa'));
   const catalogRoot = join(home, 'knowledge');
   new KnowledgeStore(catalogRoot);
   const source = await installKaggle(home);
@@ -174,7 +174,7 @@ test('KaggleDBQA preserves the full round, compares C with A and B and regrades 
   const [graded] = one.entries.find(item => item.batch.conditions.strategy === 'C').report.rows;
   const assigned = assignment.databases.find(db => db.database === graded.targetDb);
   assert.equal(graded.maintenance.group, assigned.maintenance.includes(graded.questionId) ? 'maintenance' : 'holdout');
-  assert.equal(graded.maintenance.exposed, false);
+  assert.deepEqual(Object.keys(graded.maintenance).sort(), ['group', 'percent']);
   assert.doesNotMatch(JSON.stringify(round), /"databases"|maintenance-sha256|maintenance\.json/u);
   for (const left of ['A', 'B']) {
     const pair = { left, right: 'C' };
@@ -192,12 +192,22 @@ test('KaggleDBQA preserves the full round, compares C with A and B and regrades 
   const ids = [batchId, tail.batchId].flatMap(id => readPlan(jobs.batchPath(id)).questions.map(q => q.question_id));
   assert.deepEqual(ids.sort((a, b) => a - b), Array.from({ length: 272 }, (_, i) => i));
   assert.equal(jobs.round(roundId).assigned, 272);
+  const empty = await get({ view: 'overview', batchId: tail.batchId });
+  assert.equal(empty.questionGroups.length, 271);
+  const complete = [...empty.questionGroups, graded.maintenance];
+  assert.equal(complete.filter(q => q.group === 'maintenance').length, 192);
   await rename(source.directory, source.directory + '.offline');
   const replay = await post({ action: 'regrade', batchId, executionId: items[2].executionId });
   assert.equal((await settled(jobs, replay.jobId)).state, 'completed');
   const run = JSON.parse(await readFile(join(home, 'semantic-eval', 'regrades', replay.jobId, 'run.json')));
   assert.deepEqual(run.scorer, readPlan(jobs.batchPath(items[2].executionId)).scorer);
   assert.equal(run.scorer.limits.maxRows, 2_500_000);
+  for (const params of [{ view: 'regrade', jobId: replay.jobId }, { view: 'result-regrade', resultId: roundId, strategy: 'C' }]) {
+    const result = await get(params);
+    assert.equal(result.rows[0].maintenance, undefined);
+    assert.equal(result.summary.graded, 1);
+  }
+  await rename(source.directory + '.offline', source.directory);
   assert.deepEqual((await get({ view: 'regrade', jobId: replay.jobId })).rows[0].maintenance, graded.maintenance);
   assert.deepEqual((await get({ view: 'result-regrade', resultId: roundId, strategy: 'C' })).rows[0].maintenance, graded.maintenance);
   const output = join(home, 'semantic-eval', 'regrades', replay.jobId, 'results.json');
@@ -213,74 +223,97 @@ test('KaggleDBQA preserves the full round, compares C with A and B and regrades 
   assert.equal(inputs.length, 3);
 });
 
-async function grantQuestions(home, candidate, percent = 100) {
-  // Worker fixtures have no DSH host to create the dedicated workspace.
-  await mkdir(join(home, workspace), { recursive: true });
+async function grantQuestions(home, candidate, percent = 70) {
   const sources = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
   await configureDocuments(home, sources, candidate, percent);
   return sources;
 }
 
-test('C binds the whole question set and its grant history independently of the catalog version', async t => {
+test('admission locks the initial percentage before any execution, including sampled batches', async t => {
+  const f = await fixture(t, true);
+  const { jobs, directory } = f;
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  const sample = await jobs.samplePreview(pair);
+  const sources = await grantQuestions(directory, '', 0);
+  assert.equal(maintenanceSummary(directory).locked, false);
+  const receipt = await jobs.sampleConfirm(sample.previewId, randomUUID());
+  assert.equal(maintenanceSummary(directory).locked, true);
+  await assert.rejects(configureDocuments(directory, sources, 'db0', 70), /已固定为 0%/u);
+  await configureDocuments(directory, sources, 'db0', 0);
+  assert.equal((await settled(jobs, receipt.jobId)).state, 'completed');
+  const reopened = await f.restart();
+  assert.equal(maintenanceSummary(directory).locked, true);
+  const { get } = executionApi(f, reopened);
+  const one = await get({ view: 'overview', batchId: receipt.batchId });
+  assert.deepEqual(one.questionGroups.map(q => q.group), ['holdout', 'holdout']);
+  assert.deepEqual(one.entries, []);
+});
+
+test('C rechecks the sources but grant changes alone do not invalidate a single or round ticket', async t => {
   const f = await fixture(t, true);
   const { jobs, directory } = f;
   const store = new KnowledgeStore(join(directory, 'knowledge'));
   seedDocument(store.catalogRoot, 'field', { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' });
   const { id: batchId } = await frozen(f);
-  const { post } = executionApi(f);
-  const preview = () => jobs.previewMaterial(batchId, jobs.batchPath(batchId), 'C');
-  const add = previewId => ({ action: 'add-execution', strategy: 'C', batchId, previewId });
-  const old = await preview();
-  const sources = await grantQuestions(directory, '', 0);
-  assert.equal((await post(add(old.previewId), 409)).code, 'material_stale');
-  const zero = await preview();
-  const zeroId = (await prepareStrategy(jobs, batchId, { strategy: 'C', previewId: zero.previewId })).id;
+  for (const percent of [50, 90]) await assert.rejects(grantQuestions(directory, '', percent), /已固定为 70%/u);
+  const settings = join(directory, 'semantic-maintenance.json');
+  assert.equal(JSON.parse(await readFile(settings)).percent, 70);
+  const first = await jobs.previewMaterial(batchId, jobs.batchPath(batchId), 'C');
+  const sources = await grantQuestions(directory, 'db0');
+  const c = await prepareStrategy(jobs, batchId, { strategy: 'C', previewId: first.previewId });
   const next = (await frozen(f)).id;
-  await configureDocuments(directory, sources, 'db0', 70);
-  const schedule = () => jobs.previewPlan({ roundId: next, strategies: ['A', 'C'] });
-  const prior = await schedule();
+  const prior = await jobs.previewPlan({ roundId: next, strategies: ['A', 'C'] });
   await configureDocuments(directory, sources, 'db1', 70);
-  await assert.rejects(jobs.confirmPlan(planCommand(prior)), { code: 'plan_stale' });
-  assert.deepEqual(jobs.executions(next), []);
-  const assigned = maintenanceAssignment(directory);
-  const current = await schedule();
-  assert.equal(current.rows[1].version, zero.version);
-  assert.doesNotMatch(JSON.stringify([current, zero]), /"exposed"|"holdout"|maintenance-sha256/u);
+  assert.equal(maintenanceAssignment(directory).exposed.length, 2);
+  assert.equal(prior.rows[1].version, first.version);
+  assert.doesNotMatch(JSON.stringify([prior, first]), /"exposed"|"holdout"|maintenance-sha256/u);
   await writeFile(join(f.runRoot, 'hold-37'), '');
-  await jobs.confirmPlan(planCommand(current));
+  await jobs.confirmPlan(planCommand(prior));
   const [{ items }] = jobs.plans(next);
   await waitForFile(join(f.runRoot, 'entered-37'));
-  // C is still queued behind A. The new percentage must not affect this plan.
-  await configureDocuments(directory, sources, '', 100);
+  await configureDocuments(directory, sources, '', 70);
   await writeFile(join(f.runRoot, 'release-37'), '');
   for (const item of items) assert.equal((await settled(jobs, item.jobId)).state, 'completed');
-  const scope = async id => JSON.parse(await readFile(join(jobs.batchPath(id), 'maintenance.json')));
-  assert.equal((await scope(zeroId)).percent, 0);
-  assert.deepEqual(await scope(items[1].executionId), assigned);
-  assert.equal(readPlan(jobs.batchPath(batchId)).source.digest, assigned.basis.sha256);
-  assert.equal(readPlan(jobs.batchPath(items[0].executionId)).execution.maintenance_digest, undefined);
+  for (const id of [c.id, ...items.map(item => item.executionId)]) {
+    const run = jobs.batchPath(id);
+    assert.equal(readPlan(run).execution.maintenance_digest, undefined);
+    await assert.rejects(access(join(run, 'maintenance.json')), { code: 'ENOENT' });
+  }
+  const db = new DatabaseSync(join(f.runRoot, 'control.sqlite'), { readOnly: true });
+  try {
+    for (const table of ['jobs', 'previews']) {
+      assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM ' + table).all()), /maintenance-sha256|holdout|exposed/u);
+    }
+  } finally { db.close(); }
   await rename(f.dataset, f.dataset + '.offline');
   const reopened = await f.restart();
   const existing = await reopened.previewPlan({ roundId: batchId, strategies: ['C'] });
   assert.equal(existing.rows[0].action, 'start');
   await reopened.confirmPlan(planCommand(existing));
   const [start] = reopened.plans(batchId)[0].items;
-  assert.equal(start.executionId, zeroId);
+  assert.equal(start.executionId, c.id);
   assert.equal((await settled(reopened, start.jobId)).state, 'completed');
   const { get } = executionApi(f, reopened);
-  const first = await get({ view: 'report', batchId, executionId: zeroId });
-  assert.deepEqual(first.rows.map(r => [r.maintenance.group, r.maintenance.exposed]), [['holdout', false], ['holdout', false]]);
-  const executionId = items[1].executionId;
-  const report = () => get({ view: 'report', batchId: next, executionId });
-  const currentReport = await report();
-  assert.deepEqual(currentReport.rows.map(r => [r.maintenance.group, r.maintenance.exposed]), [['maintenance', true], ['maintenance', true]]);
-  const file = join(reopened.batchPath(executionId), 'maintenance.json');
-  await writeFile(file, await readFile(join(reopened.batchPath(zeroId), 'maintenance.json')));
-  const damaged = await report();
-  assert.deepEqual(damaged.summary, currentReport.summary);
-  assert.ok(damaged.rows.every(r => !r.maintenance));
-  await writeFile(file, JSON.stringify(assigned));
-  assert.deepEqual((await report()).rows, currentReport.rows);
+  const report = () => get({ view: 'report', batchId, executionId: c.id });
+  const offline = await report();
+  assert.equal(offline.summary.graded, 2);
+  assert.ok(offline.rows.every(row => !row.maintenance));
+  await rename(f.dataset + '.offline', f.dataset);
+  const restored = await report();
+  assert.deepEqual(restored.summary, offline.summary);
+  await rename(settings, settings + '.held');
+  try {
+    assert.deepEqual((await report()).rows, offline.rows);
+    await assert.rejects(configureDocuments(directory, sources, '', 70), /授权记录/u);
+    const other = await reopened.preview({ datasetId: 'dev', modelId: 'fixture', questionIds: [37] });
+    const accepted = reopened.create(other.previewId, randomUUID());
+    assert.equal((await settled(reopened, accepted.jobId)).state, 'completed');
+    await assert.rejects(reopened.previewMaterial(accepted.batchId, reopened.batchPath(accepted.batchId), 'C'),
+      { code: 'maintenance_source' });
+    await assert.rejects(access(settings), { code: 'ENOENT' });
+  } finally { await rename(settings + '.held', settings); }
+  assert.deepEqual((await report()).rows, restored.rows);
+  assert.deepEqual(restored.rows.map(r => r.maintenance.group), ['maintenance', 'maintenance']);
 });
 
 test('C refuses a different question set even if the entire selected batch still matches', async t => {
@@ -288,12 +321,25 @@ test('C refuses a different question set even if the entire selected batch still
   const store = new KnowledgeStore(join(f.directory, 'knowledge'));
   seedDocument(store.catalogRoot, 'field', { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' });
   const { id } = await frozen(f, [37]);
+  const executionId = await runStrategy(f.jobs, id);
+  const { get, post } = executionApi(f);
+  const report = () => get({ view: 'report', batchId: id, executionId });
+  const valid = await report();
+  assert.equal(valid.rows[0].maintenance.group, 'maintenance');
   const data = JSON.parse(await readFile(f.dataset));
   data[1].question += ' Changed outside this batch';
   await writeFile(f.dataset, JSON.stringify(data));
   await publishFixture(f.dbRoot);
   await assert.rejects(f.jobs.previewMaterial(id, f.jobs.batchPath(id), 'C'), { code: 'maintenance_source' });
-  assert.deepEqual(f.jobs.executions(id), []);
+  assert.equal(f.jobs.executions(id).length, 1);
+  const mismatched = await report();
+  assert.equal(mismatched.rows[0].maintenance, undefined);
+  assert.deepEqual(mismatched.summary, valid.summary);
+  const replay = await post({ action: 'regrade', batchId: id, executionId });
+  assert.equal((await settled(f.jobs, replay.jobId)).state, 'completed');
+  const result = await get({ view: 'regrade', jobId: replay.jobId });
+  assert.equal(result.summary.graded, 1);
+  assert.equal(result.rows[0].maintenance, undefined);
 });
 
 test('empty knowledge runs A/B over eleven candidates and the same batch later accepts only published C', async t => {
@@ -305,8 +351,15 @@ test('empty knowledge runs A/B over eleven candidates and the same batch later a
   const before = planDigest(readPlan(original));
   const native = await nativeTicket(f, batchId);
   await grantQuestions(f.directory, 'db0');
-  await runStrategy(f.jobs, batchId);
+  const { get } = executionApi(f);
+  const a = await runStrategy(f.jobs, batchId);
+  const detail = await get({ view: 'question', batchId, executionId: a, questionId: 37 });
+  assert.deepEqual(detail.question.maintenance, { group: 'maintenance', percent: 70 });
   await runStrategy(f.jobs, batchId, native);
+  const ab = batchStrategies(await get({ view: 'overview', batchId }), 'current');
+  assert.equal(ab.C, undefined);
+  assert.deepEqual(ab.comparison.rows[0].right.maintenance, detail.question.maintenance);
+  assert.deepEqual(ab.comparison.rows[0].left.maintenance, detail.question.maintenance);
   assert.equal((await f.jobs.previewMaterial(batchId, original, 'C')).usable, false);
   seedDocument(store.catalogRoot, 'field', { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' });
   const c = await f.jobs.previewMaterial(batchId, original, 'C');
@@ -317,7 +370,8 @@ test('empty knowledge runs A/B over eleven candidates and the same batch later a
     [paths.length, !!descriptions, questionEvidence, !!semantic]), [
     [11, false, undefined, false], [11, true, 'private evidence', false], [11, false, undefined, true],
   ]);
-  const summary = await executionApi(f).get({ view: 'overview', batchId });
+  const summary = await get({ view: 'overview', batchId });
+  assert.deepEqual(batchStrategies(summary, 'current').comparison.rows, ab.comparison.rows);
   assert.equal(batchStrategies(summary, 'current', { left: 'A', right: 'C' }).comparison.counts.both, 1);
 });
 
@@ -372,7 +426,7 @@ test('C preflight binds the instance catalog, rejects stale or crossed tickets a
   assert.equal((await post({ ...add(first.previewId), strategy: 'B' }, 409)).code, 'material_stale');
   const update = body => writeFile(join(catalog, 'domain', card.id + '.yaml'), JSON.stringify({ ...card, body }));
   const sources = await grantQuestions(directory, '*');
-  await configureDocuments(directory, sources, '', 100);
+  await configureDocuments(directory, sources, '', 70);
   for (const copied of ['database-documents/maintenance-qa/db0/batch-1.jsonl', '题号 #37',
     'Compare <script>fixture</script> for 1', '示例 SELECT  value\nFROM sample;', '规则 Count every second row.']) {
     await update(copied);
@@ -405,7 +459,7 @@ test('C preflight binds the instance catalog, rejects stale or crossed tickets a
   assert.equal((await settled(reopened, start.jobId)).state, 'completed');
   const { get } = executionApi(f, reopened);
   const detail = await get({ view: 'question', batchId, executionId: exec.id, questionId: 37 });
-  assert.equal(detail.question.maintenance.exposed, true);
+  assert.deepEqual(detail.question.maintenance, { group: 'maintenance', percent: 70 });
   assert.equal(detail.question.questionEvidence, undefined);
   assert.equal(detail.answer.descriptions, undefined);
   assert.equal(detail.answer.semantic, undefined);

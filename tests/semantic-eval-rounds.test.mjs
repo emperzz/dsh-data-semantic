@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { EvaluationReader } from '../packages/semantic-plugin/src/evaluation-host.ts';
+import { groupAnalysis } from '../packages/semantic-fullpage/src/evaluation-groups.ts';
 import { roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { seedDocument } from './support/seed-document.mjs';
@@ -47,6 +48,11 @@ test('P0 zero-execution rounds expose only assigned questions, even with a previ
   assert.deepEqual(full.batches.map(batch => batch.questionIds), [ids(first), ids(second)]);
   assert.ok(full.batches.every(batch => !batch.entries.length));
   assert.equal(full.assigned, 2);
+  const [assigned, held] = groupAnalysis(roundStrategies(full, 'current'), 'maintenance');
+  assert.equal(assigned.comparison.counts.unpaired, 2);
+  assert.deepEqual(assigned.segments.flatMap(s => s.unreported.map(q => q.questionId)), [...ids(first), ...ids(second)]);
+  assert.equal(assigned.comparison.left.formal.endToEnd.denominator, 0);
+  assert.equal(held.comparison.counts.unpaired, 0);
   assert.deepEqual((await get({ view: 'results' })).completed, []);
   assert.deepEqual(jobs.executions(first), []);
   assert.equal((await readdir(f.runRoot)).some(file => file.startsWith('entered-')), false);
@@ -142,7 +148,10 @@ test('opposite strategies on consecutive batches never fill gaps in round result
   for (const [batchId, executionId, strategy] of [[first, a, 'A'], [second, b, 'B']]) {
     const job = await post({ action: 'regrade', batchId, executionId });
     assert.equal((await settled(jobs, job.jobId)).state, 'completed');
+    const one = await get({ view: 'regrade', jobId: job.jobId });
+    assert.deepEqual(one.rows[0].maintenance, { group: 'maintenance', percent: 70 });
     for (const report of [split[strategy], await get({ view: 'result-regrade', resultId: roundId, strategy })]) {
+      assert.deepEqual(report.rows[0].maintenance, one.rows[0].maintenance);
       assert.deepEqual(report.rows.map(row => [row.batchId, row.executionId]), [[batchId, executionId]]);
       assert.equal(report.summary.planned, 2);
       assert.equal(report.summary.graded, 1);
@@ -845,7 +854,9 @@ test('a multi-batch plan keeps one receipt per command and replays it offline', 
   const preview = await f.plan('A');
   assert.deepEqual(preview.rows.map(row => [row.batchId, row.action]), [[batchId, 'create'], [tail, 'create']]);
   const first = readPlan(jobs.batchPath(batchId)).questions[0].question_id;
-  await writeFile(join(runRoot, 'exit-during-answer'), '');
+  // Keep the worker alive through both pause receipts. The crash fixture can
+  // otherwise exit before the first pause whenever the shuffle starts with #37.
+  await writeFile(join(runRoot, 'hold-' + first), '');
   const confirm = { action: 'confirm-plan', ...planCommand(preview) };
   const pause = { action: 'pause-plan', requestId: randomUUID(), roundId, planId: preview.previewId };
   const db = new DatabaseSync(join(runRoot, 'control.sqlite'), { readOnly: true });
@@ -872,6 +883,7 @@ test('a multi-batch plan keeps one receipt per command and replays it offline', 
       [[pause.requestId, jobs.executions(batchId)[0].latest_job, 'pause']]);
 
     await jobs.worker.terminate();
+    await writeFile(join(runRoot, 'release-' + first), '');
     assert.deepEqual(await api.post(confirm), accepted);
     assert.deepEqual(await api.post(pause), paused);
     assert.equal((await api.post({ ...confirm, continueIds: [plan.items[0].executionId] }, 409)).code, 'conflict');

@@ -12,7 +12,9 @@ type Rows = Pick<Report, 'rows'>;
 
 // An absent selection flag means no score was published. A published infrastructure
 // failure still has a selection result, even when it has no usable EX.
-export function formalAccuracy(rows: { selectedTarget?: boolean; ex: number | null }[]) {
+type ScoreRow = { selectedTarget?: boolean; ex: number | null };
+
+export function formalAccuracy(rows: ScoreRow[]) {
   const published = rows.filter(row => row.selectedTarget !== undefined);
   const graded = published.filter(row => row.ex === 0 || row.ex === 1);
   const selected = graded.filter(row => row.selectedTarget);
@@ -21,6 +23,13 @@ export function formalAccuracy(rows: { selectedTarget?: boolean; ex: number | nu
     sql: { numerator: selected.filter(row => row.ex === 1).length, denominator: selected.length },
     endToEnd: { numerator: graded.filter(row => row.ex === 1).length, denominator: graded.length },
   };
+}
+
+export function scoreSummary(rows: ScoreRow[], planned: number, infrastructure: number) {
+  const rates = formalAccuracy(rows);
+  const graded = rates.endToEnd.denominator;
+  return { planned, graded, published: rates.selection.denominator,
+    incomplete: planned - graded - infrastructure, infrastructure, ...rates };
 }
 
 export function reportTotals(report: Rows, basis: ComparisonBasis) {

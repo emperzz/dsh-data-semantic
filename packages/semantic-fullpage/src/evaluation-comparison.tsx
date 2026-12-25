@@ -3,7 +3,7 @@ import { reportTotals, comparisonScore, type ComparisonBasis } from '../../seman
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { comparisonPairs, type ComparisonPair, strategies as definitions, strategyIds, type Strategy as StrategyId } from '../../semantic-eval/src/strategies.ts';
 import { type batchStrategies, type Drill } from './evaluation-strategies.ts';
-import { dimensions, inPairFilter, maintenanceSummary, maintenanceText, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
+import { dimensions, inPairFilter, maintenanceText, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { states } from './evaluation-controls.tsx';
 import { batchLabel, shortId, timeLabel } from './evaluation-identity.ts';
 
@@ -143,20 +143,13 @@ function GroupTable({ pair, groups, selection, onSelect }: {
   </section>;
 }
 
-function MaintenanceScope({ scope, selected }: { scope: Analysis; selected: boolean }) {
-  const { versions, assigned, exposed, missing } = maintenanceSummary(scope.segments);
+function MaintenanceScope({ scope, groups, selected }: { scope: Analysis; groups: Groups; selected: boolean }) {
   const { pair, comparison } = scope;
-  const percents = [...new Set(versions.values())].sort((a, b) => a - b);
-  if (!versions.size && !missing) return <p>当前组没有可核实的题目，请返回分组核对冻结范围。</p>;
   return <>
     <div className="sw-eval-condition-note">
-      {versions.size > 0 && <>
-        <strong>{versions.size > 1 ? '混合范围 · ' + versions.size + ' 份划分或开放记录' : 'C 冻结范围'}
-          {' · 维护比例 ' + percents.map(n => n + '%').join('、')}</strong>
-        <p>按各批 C 冻结时的题号归属对照。未授权库也参与划分。曾开放表示维护端曾获授权，无法证明模型读过该题。</p>
-        {!!assigned && <small>维护集 {assigned} 题 · 曾开放 {exposed} 题 · 未开放 {assigned - exposed} 题</small>}
-      </>}
-      {!!missing && <p>归属不可用 {missing} 题。该范围缺少可核实的同批 C 划分，保留原有成绩。</p>}
+      <strong>{groups.map(({ label, comparison: c }) => label + ' ' + (c.paired + c.counts.unpaired) + ' 题').join(' · ')}</strong>
+      <p>按完整题集逐库划分，包含未授权库。归属无法说明模型是否读过该题。</p>
+      {groups.some(group => group.key === 'missing') && <p>未分配或无法核实划分的题目单列，保留可用成绩。</p>}
     </div>
     {selected && scope.segments.some(segment => segment.rows.length > 0) && <>
       <h4>组内正式成绩 · 当前 EX</h4>
@@ -240,7 +233,7 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
     {paired > 0 && (baseline === 'B' || candidate === 'B') &&
       <small>B 可查阅原生说明，并接收本题的非空提示。策略间的差异无法单独归因于说明或提示。</small>}
     {selection.dimension === 'evidence' && <small>按题集是否提供非空 evidence 分组。仅 B 随题接收提示。</small>}
-    {selection.dimension === 'maintenance' && <MaintenanceScope scope={scope} selected={!!selected} />}
+    {selection.dimension === 'maintenance' && <MaintenanceScope scope={scope} groups={groups} selected={!!selected} />}
     {(selection.dimension === 'left' || selection.dimension === 'right') &&
       <small>分组依据是该策略的当前正式判定和运行状态，切换原版 EX 只改变同题比较。</small>}
     {selection.dimension && !selection.key && <GroupTable pair={pair} groups={groups} selection={selection} onSelect={onSelect} />}
@@ -273,8 +266,8 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
   </>;
 }
 
-export function BatchOverview({ parent, overview, strategies, drill, onDrill, panel }: {
-  parent: EvaluationBatch; overview: EvaluationOverview; strategies: ReturnType<typeof batchStrategies>;
+export function BatchOverview({ parent, overview, strategies, drill, onDrill, panel, segment }: {
+  parent: EvaluationBatch; segment?: Segment; overview: EvaluationOverview; strategies: ReturnType<typeof batchStrategies>;
   drill: Drill; onDrill: (view: Drill) => void; panel: ReactNode;
 }) {
   const { comparison, pair: { left: baseline, right: candidate } } = strategies;
@@ -303,6 +296,8 @@ export function BatchOverview({ parent, overview, strategies, drill, onDrill, pa
         onClick={() => onDrill('pairs')}>同题差异</button>}
     </nav>}
     {drill === 'pairs' && panel}
+    {drill === 'pairs' && !!segment?.unreported?.length &&
+      <small>已冻结题号 {segment.unreported.map(row => '#' + row.questionId).join('、')}</small>}
     {!main && (drill === 'pairs' ? !panel : !strategies[drill]?.report) &&
       <p role="alert" className="sw-error">所选执行报告暂不可用，请刷新或返回批次总览。</p>}
   </section>;
@@ -336,7 +331,7 @@ export function Comparison({ report, basis, filter, expanded, onExpand, renderDe
           <tr><th scope="row"><button className="sw-eval-expand" type="button" aria-expanded={open}
             onClick={() => onExpand(open ? undefined : row.questionId)}><span aria-hidden="true">{open ? '▾' : '▸'}</span> #{row.questionId}</button>
             <small>{question.targetDb} · {question.origin?.split ?? question.difficulty}</small>
-            {question.maintenance && <small>{maintenanceText(question.maintenance)}</small>}</th>
+            <small>{maintenanceText(question.maintenance)}</small></th>
             {(['left', 'right'] as const).map(key => {
               const item = row[key];
               if (!item) return <td key={key}>—</td>;

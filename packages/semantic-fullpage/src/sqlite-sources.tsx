@@ -46,7 +46,6 @@ export function SQLiteSourcesPane({ dataset }: { dataset?: string }) {
   const maintenance = discovery.data?.maintenance;
   const percent = ratio === '' ? NaN : Number(ratio);
   const invalid = !validMaintenancePercent(percent);
-  const decreasing = maintenance && maintenance.exposed > 0 && percent < maintenance.percent;
   const candidates = discovery.data?.candidates ?? [];
   useEffect(() => {
     setCandidate(discovery.data?.selected ?? '');
@@ -96,7 +95,7 @@ export function SQLiteSourcesPane({ dataset }: { dataset?: string }) {
         </label>
         <label className="sw-field sw-maintenance-percent">维护问答比例（%）
           <input type="number" required min={0} max={100} step={1} value={ratio}
-            disabled={saving || discovery.refreshing || !maintenance} aria-describedby="sw-sqlite-path-help"
+            disabled={saving || discovery.refreshing || !maintenance || maintenance.locked} aria-describedby="sw-sqlite-path-help"
             onChange={event => { setRatio(event.target.value); setFeedback({}); }} />
         </label></> : <><label className="sw-field">来源类型
           <select value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value as SQLiteSource['kind'] })} disabled={saving}>
@@ -108,7 +107,7 @@ export function SQLiteSourcesPane({ dataset }: { dataset?: string }) {
             spellCheck={false} disabled={saving} aria-describedby="sw-sqlite-path-help" />
         </label></>}
         <Button size="sm" type="submit" variant="primary" disabled={saving || (!!dataset &&
-          (!maintenance || discovery.refreshing || !!discovery.error || invalid || decreasing || (!!candidate && !maintenance.totals)))}>
+          (!maintenance || discovery.refreshing || !!discovery.error || invalid || (!!candidate && !maintenance.totals)))}>
           {saving ? '保存中…' : '保存数据源'}</Button>
         {dataset && !discovery.data?.source && <Button size="sm" type="button" variant="outline" onClick={refresh}>重新扫描</Button>}
       </form>
@@ -120,12 +119,12 @@ export function SQLiteSourcesPane({ dataset }: { dataset?: string }) {
             : '，不提供问答。') + '各库独立四舍五入。留出题不向维护端开放，答题仍使用全部候选库。'
         : '填写运行 DSH 的机器上的路径，并使用读取期间保持稳定的 SQLite 快照。'}</p>
       {maintenance && <>
-        {candidate && !invalid && !decreasing && maintenance.totals &&
+        {candidate && !invalid && maintenance.totals &&
           <MaintenancePreview candidate={candidate} percent={percent} totals={maintenance.totals} />}
         <p className="sw-field-description">本环境累计开放 {maintenance.exposed} 题。保存授权即计入，换库或撤销不清除历史和已有知识。
-          更改后请新开会话。已开放问答后，只能按原划分扩大比例。</p>
+          更改后请新开会话。{maintenance.locked ? '维护问答比例已固定为 ' + maintenance.percent + '%，仍可调整数据库授权。'
+            : '首次开放问答或建立评测批次后，比例将固定。'}</p>
         {invalid && <p className="sw-error" role="alert">请输入 0 到 100 的整数。</p>}
-        {decreasing && <p className="sw-error" role="alert">已开放过问答，比例不能低于 {maintenance.percent}%。降低比例需要干净环境。</p>}
         {maintenance.warning && <p className="sw-error" role="alert">{maintenance.warning}</p>}
       </>}
       {(feedback.error || discovery.error) && <p className="sw-error" role="alert">{feedback.error ?? discovery.error}</p>}

@@ -2,7 +2,8 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { isRecord, parseJson, readText, scoringQuestions } from '../../semantic-eval/src/inputs.ts';
 import type { readPlan } from '../../semantic-eval/src/batch.ts';
-import { checkResult, outcomeLabels, summarizeBatch } from '../../semantic-eval/src/report.ts';
+import { scoreSummary } from '../../semantic-eval/src/report-comparison.ts';
+import { checkResult, outcomeLabels } from '../../semantic-eval/src/report.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
 import type { EvaluationRegrade } from './evaluation-api.ts';
 import type { EvaluationControl, JobRecord } from './evaluation-control.ts';
@@ -10,6 +11,10 @@ import type { EvaluationControl, JobRecord } from './evaluation-control.ts';
 export type RegradeInput = {
   source: string; ids: number[]; scoring: typeof scorer.version;
 };
+
+export function summarizeRegrade(rows: EvaluationRegrade['rows'], planned = rows.length) {
+  return scoreSummary(rows, planned, rows.filter(row => row.ex === null).length);
+}
 
 export function finishPublishedRegrade(control: EvaluationControl, job: JobRecord) {
   const input = JSON.parse(job.input) as RegradeInput;
@@ -44,7 +49,6 @@ export function readPublishedRegrade(root: string, jobId: string, batchId: strin
       throw new Error('Regrade source mismatch');
     }
   }
-  const items: Parameters<typeof summarizeBatch>[0] = [];
   const rows = results.map((result: unknown, index): EvaluationRegrade['rows'][number] => {
     if (!isRecord(result) || result.question_id !== input.ids[index] || result.scorer_version !== scoring ||
         (result.ex !== 0 && result.ex !== 1 && result.ex !== null) || typeof result.status !== 'string' ||
@@ -55,13 +59,11 @@ export function readPublishedRegrade(root: string, jobId: string, batchId: strin
     if (typeof result.target_db_id !== 'string' || (typeof result.selected_db_id !== 'string' && result.selected_db_id !== null)) {
       throw new Error('Invalid regrade database identifiers');
     }
-    items.push({ state: result.ex === null ? 'infrastructure_failure' : 'graded',
-      result: { ex: result.ex, target_db_id: result.target_db_id, selected_db_id: result.selected_db_id } });
     return { questionId: input.ids[index], ex: result.ex, birdEx, scorerVersion: scoring, status: result.status,
       selectedTarget: result.selected_db_id === result.target_db_id,
       label: outcomeLabels[result.status as keyof typeof outcomeLabels] };
   });
-  const summary = summarizeBatch(items);
+  const summary = summarizeRegrade(rows);
   return { jobId, batchId, rows, summary,
     counts: { planned: summary.planned, scorable: summary.graded, correct: summary.endToEnd.numerator } };
 }
