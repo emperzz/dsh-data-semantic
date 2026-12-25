@@ -9,6 +9,7 @@ import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import * as jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { runBatch } from '../packages/semantic-eval/src/batch.ts';
+import { configureDocuments, maintenanceAssignment } from '../packages/semantic-plugin/src/maintenance-documents.ts';
 import { birdFixture, fixtureAnswer, installFixture, reportFixture } from './support/evaluation-fixture.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
@@ -17,13 +18,18 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
   { timeout: 180_000 }, async t => {
     const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
     const f = await birdFixture(t);
-    await writeFile(f.dataset, JSON.stringify([{ question_id: 37, db_id: 'db0', question: 'PRIVATE_QUESTION',
-      SQL: 'SELECT value AS SECRET_GOLD FROM sample', evidence: 'PRIVATE_EVIDENCE', difficulty: 'simple' }]));
+    await writeFile(f.dataset, JSON.stringify([37, 42, 94].map(id => ({
+      question_id: id, db_id: id === 94 ? 'db1' : 'db0', question: 'QUESTION_' + id,
+      SQL: 'SELECT value AS GOLD_' + id + ' FROM sample', evidence: 'HINT_' + id, difficulty: 'simple',
+    }))));
     const workspace = join(home, 'deepseek-harness', 'default-workspace');
     await writeFile(join(workspace, 'manual.md'), 'APPROVED_RULE');
     await installFixture(home, f);
     const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
-    sqlite.configure({ kind: 'file', path: join(f.dbRoot, 'db0', 'db0.sqlite') });
+    await configureDocuments(home, sqlite, 'db0', 50);
+    const [{ maintenance: [open], holdout: [hidden] }] = maintenanceAssignment(home).databases;
+    const qa = 'database-documents/maintenance-qa/';
+    const batchFile = qa + 'db0/batch-1.jsonl';
     const { databases: [{ id: database_id }] } = await sqlite.list();
     const store = new KnowledgeStore(join(home, 'knowledge'));
     const secret = join(home, 'for-owner.txt');
@@ -45,6 +51,8 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
             { key: 'sample', candidate_ref: JSON.parse(last.content[0].text.split('\n').at(-1)).items[0].candidate_ref,
               rationale: 'APPROVED_RULE', evidence: [{ source: 'user', detail: '本次委托核实字段标识' }] }] });
           case 6: return call('child-inventory', 'list_knowledge', { kind: 'field' });
+          case 7: return call('child-index', 'read', { file_path: qa + 'index.md' });
+          case 8: return call('child-qa', 'read', { file_path: batchFile });
           default: return call('child-note', 'structured_output', {
             coverage: 'sample', reused: '', dependencies: '', unresolved: '待审' });
         }
@@ -55,6 +63,8 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
         if (children.length === 2) return call('local', 'read', { file_path: 'manual.md' });
         if (children.length === 3) return call('query', 'query_sqlite', { database_id, sql: 'SELECT value FROM sample' });
         if (children.length === 4) return call('review-inventory', 'list_knowledge', { kind: 'field' });
+        if (children.length === 5 || children.length === 7)
+          return call('review-qa-' + children.length, 'read', { file_path: batchFile });
         return { answer: 'CHECKED_BY_REVIEWER' };
       }
       switch (++step) {
@@ -67,14 +77,21 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
         case 5: return call('dbs', 'list_sqlite_databases', {});
         case 6: return call('doc', 'read', { file_path: 'manual.md' });
         case 7: return call('batch', 'maintain_semantic_batch', { scope: '登记 sample 字段',
-          files: ['manual.md'], database_ids: [database_id], create: ['field'] });
+          files: ['manual.md', batchFile], database_ids: [database_id], create: ['field'] });
         case 8: return call('review', 'review_semantic_build', { scope: '复核字段', sources: database_id + ', manual.md' });
-        case 9: return call('finish', 'update_goal', { goal_id: goal.id, revision: goal.revision, action: 'complete' });
-        case 10: return { answer: 'WAITING_FOR_OWNER' };
-        case 11: return call('verify', 'get_knowledge_change', { id: change.id });
-        case 12: return call('published-inventory', 'list_knowledge', { kind: 'field' });
-        case 13: return call('changes', 'summarize_semantic_changes', {});
-        default: return { answer: 'PUBLICATION_CHECKED' };
+        case 9: return call('index', 'read', { file_path: qa + 'index.md' });
+        case 10: return call('qa', 'read', { file_path: batchFile });
+        case 11: return call('other', 'read', { file_path: qa + 'db1/batch-1.jsonl' });
+        case 12: return call('finish', 'update_goal', { goal_id: goal.id, revision: goal.revision, action: 'complete' });
+        case 13: return { answer: 'WAITING_FOR_OWNER' };
+        case 14: return call('verify', 'get_knowledge_change', { id: change.id });
+        case 15: return call('published-inventory', 'list_knowledge', { kind: 'field' });
+        case 16: return call('changes', 'summarize_semantic_changes', {});
+        case 17: return call('review-again', 'review_semantic_build', { scope: '再次复核已发布字段', sources: batchFile });
+        case 18: return { answer: 'PUBLICATION_CHECKED' };
+        case 19: return call('revoked', 'read', { file_path: batchFile });
+        case 20: return call('revoked-query', 'query_sqlite', { database_id, sql: 'SELECT value FROM sample' });
+        default: return { answer: 'REVOKED_CHECKED' };
       }
     }, undefined, undefined, body => requests.push(body));
     const instance = start(0, { DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'fixture' });
@@ -109,10 +126,12 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
       const block = model.results.find(block => block.tool_use_id === 'semantic-' + key);
       assert.equal(JSON.parse(block.content[0].text.split('\n').at(-1)).total, 0);
     }
-    assert.equal(builders.length, 7);
+    assert.equal(builders.length, 9);
+    assert.match(result('index'), /db0\/batch-1.jsonl/u);
+    assert.match(result('child-index'), /建设批次/u);
     assert.ok(builders.every(body => body.tools.every(tool => !/withdraw|goal|review_semantic|maintain_semantic|ask_user/u.test(tool.name))));
     assert.match(result('review'), /CHECKED_BY_REVIEWER/u);
-    assert.equal(children.length, 5);
+    assert.equal(children.length, 6);
     assert.ok(children.every(body => body.tools.every(tool => !/submit|withdraw|goal|review_semantic/u.test(tool.name))));
     assert.ok(requests.every(body => body.tools.every(tool => !/bash|terminal|web_|office_|session|spawn|run_code/u.test(tool.name))));
     assert.equal(store.getAutoReviewPolicy().enabled, false);
@@ -130,7 +149,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     await page.locator('.sw-native-sidebar').getByRole('button', { name: '语义工作台', exact: true }).click();
     await button('展开会话').click();
     assert.equal(await session(), parent);
-    await input.fill('回查发布');
+    await input.fill('回查发布并再次独立复核');
     await input.press('Enter');
     await page.getByText('PUBLICATION_CHECKED', { exact: true }).waitFor();
     assert.match(result('verify'), /applied/u);
@@ -141,9 +160,24 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     assert.equal(summary.issues, 0);
     assert.deepEqual(summary.items, []);
     assert.equal(summary.checks, 0);
+    assert.equal(children.length, 8);
+    for (const key of ['qa', 'child-qa', 'review-qa-5', 'review-qa-7']) {
+      for (const prefix of ['QUESTION_', 'GOLD_', 'HINT_']) assert.ok(result(key).includes(prefix + open), key);
+    }
+    for (const body of [builders[0], children[0], requests.find(r => JSON.stringify(r).includes('独立评测环境'))])
+      assert.ok(JSON.stringify(body)?.includes('材料不授予执行权限'));
+    const revoke = await page.request.post(new URL('/api/semantic-workbench.sqlite', url).href,
+      { data: { operation: 'configure', candidate: '', percent: 50 } });
+    assert.equal(revoke.status(), 200);
+    await input.fill('检查原授权是否已撤销');
+    await input.press('Enter');
+    await page.getByText('REVOKED_CHECKED', { exact: true }).waitFor();
+    for (const key of ['other', 'revoked', 'revoked-query']) {
+      assert.equal(model.results.find(block => block.tool_use_id === 'semantic-' + key)?.is_error, true, result(key));
+    }
     assert.ok([...children, ...builders].every(b => !b.tools.some(tool => tool.name === 'summarize_semantic_changes')));
     for (const request of requests) {
-      assert.equal(/OPERATOR_ONLY|PRIVATE_EVIDENCE|PRIVATE_QUESTION|SECRET_GOLD/u.test(JSON.stringify(request)), false);
+      assert.doesNotMatch(JSON.stringify(request), new RegExp('OPERATOR_ONLY|(?:QUESTION|GOLD|HINT)_(?:94|' + hidden + ')'));
     }
     assert.deepEqual(model.errors, []);
   });

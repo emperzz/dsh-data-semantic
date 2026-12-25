@@ -73,7 +73,7 @@ export function checkEvaluationHome(home: string) {
   }
   for (const name of [
     ...instancePaths, 'knowledge', ...catalogPaths.map(name => join('knowledge', name)),
-    'semantic-evaluation.json', 'semantic-eval', 'semantic-eval-replay', '.host.sqlite', '.running',
+    'semantic-evaluation.json', 'semantic-maintenance.json', 'semantic-eval', 'semantic-eval-replay', '.host.sqlite', '.running',
     'semantic-eval/control.sqlite', 'semantic-eval/.consumer.sqlite', 'semantic-eval/batches', 'semantic-eval/snapshots',
     'semantic-eval/semantic', 'semantic-eval/descriptions', 'semantic-eval/regrades',
   ]) checkLocalPath(join(home, name));

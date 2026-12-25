@@ -8,6 +8,7 @@ import { KnowledgeStore, SQLiteSources, sqliteDiscoveryId } from 'dsh-semantic-c
 import { evaluationEnvironment, createEvaluationHome, stopEvaluation } from '../scripts/evaluation.mjs';
 import { assertFormalPath, checkEvaluationHome, marker } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 import { evaluationSourceScope } from '../packages/semantic-plugin/src/evaluation-access.ts';
+import { configureDocuments } from '../packages/semantic-plugin/src/maintenance-documents.ts';
 import { birdFixture, installFixture } from './support/evaluation-fixture.mjs';
 import { hostFixture, launcherFixture } from './support/dev-host.mjs';
 import { seedDocument } from './support/seed-document.mjs';
@@ -127,10 +128,10 @@ test('SQLite authorization follows the candidate layout on discovery, direct IDs
   await writeFile(sibling, await readFile(single.path));
   assert.throws(() => sqlite.configure({ kind: 'file', path: sibling }), { status: 422 });
   await unlink(sibling);
-  sqlite.configure(source);
+  await configureDocuments(home, sqlite, '*', 0);
   assert.equal((await sqlite.list()).databases.length, 11);
   await assert.rejects(sqlite.metadata(sqliteDiscoveryId(source, 'control.sqlite')));
-  sqlite.configure(single);
+  await configureDocuments(home, sqlite, 'db0', 0);
   const { databases } = await sqlite.list();
   assert.equal(databases.length, 1);
   const id = databases[0].id;
@@ -145,7 +146,7 @@ test('a newly added SQLite backup cannot silently expand the registered eleven m
   const f = await birdFixture(t);
   await installFixture(home, f);
   const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, evaluationSourceScope(home));
-  const source = sqlite.configure({ kind: 'directory', path: f.dbRoot });
+  const source = await configureDocuments(home, sqlite, '*', 0);
   assert.equal((await sqlite.list()).databases.length, 11);
   const backup = join(f.dbRoot, 'backup', 'backup.sqlite');
   await mkdir(dirname(backup));

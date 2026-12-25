@@ -81,7 +81,7 @@ test('KaggleDBQA maintenance obtains only the granted schema and filtered docume
     { signal: new AbortController().signal, agent: { session: { id: 'maintenance' } } });
   assert.deepEqual((await sqlite.list()).databases, []);
   const configure = async candidate => assert.equal((await sqliteRequest(new Request('http://localhost/', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'configure', candidate })
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'configure', candidate, percent: 70 })
   }), sqlite, home)).status, 200);
   const index = () => readFile(join(home, 'deepseek-harness/default-workspace/database-documents/index.md'), 'utf8');
   await configure('*');

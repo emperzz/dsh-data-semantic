@@ -8,7 +8,7 @@ import { loadSemantic, type SemanticMaterial } from '../headless/semantic-materi
 import { checkPath, materialBinding, materialManifest, MaterialSourceChanged, publishMaterial } from './material.ts';
 import type { SnapshotFingerprint } from './snapshot.ts';
 
-export type SemanticSource = { catalogRoot: string; bundle?: SchemaBundle };
+export type SemanticSource = { catalogRoot: string; bundle?: SchemaBundle; copied?: (text: string) => boolean };
 export type SemanticPreview = { version: string; counts: ReturnType<typeof counts> };
 type SemanticIssue = 'semantic_source' | 'semantic_unsettled' | 'semantic_private';
 export class SemanticSourceError extends Error {
@@ -37,11 +37,11 @@ function inventory(root: string) {
 }
 
 // Inspect the original text, since JSON escaping a newline can hide word boundaries.
-const privateMarker = /KaggleDBQA_tables\.json|examples[\\/][\w-]+\.json|dev\.(?:json|sql)\b|\.csv\b|query_ref|question_id|\bevidence\b|##\s*依据|参考\s*SQL|gold_sql/iu;
-function containsSourceMarker(value: unknown): boolean {
-  if (typeof value === 'string') return privateMarker.test(value);
+const privateMarker = /KaggleDBQA_tables\.json|examples[\\/][\w-]+\.json|dev\.(?:json|sql)\b|\.csv\b|query_ref|question_id|\bevidence\b|##\s*依据|参考\s*SQL|gold_sql|maintenance-qa|database-documents[\\/]|batch-\d+\.jsonl|题号\s*[:：#]?\s*\d+/iu;
+function containsSourceMarker(value: unknown, copied: SemanticSource['copied']): boolean {
+  if (typeof value === 'string') return privateMarker.test(value) || !!copied?.(value);
   return value !== null && typeof value === 'object' &&
-    Object.entries(value).some(([key, item]) => privateMarker.test(key) || containsSourceMarker(item));
+    Object.entries(value).some(([key, item]) => privateMarker.test(key) || containsSourceMarker(item, copied));
 }
 
 function counts(material: SemanticMaterial) {
@@ -50,7 +50,7 @@ function counts(material: SemanticMaterial) {
   return result;
 }
 
-export function inspectSemantic({ catalogRoot: root, bundle }: SemanticSource, snapshot: SnapshotFingerprint) {
+export function inspectSemantic({ catalogRoot: root, bundle, copied }: SemanticSource, snapshot: SnapshotFingerprint) {
   const before = inventory(root);
   const material: SemanticMaterial = [];
   const report = inspectCatalog(root, bundle, { onScan(kind, entries) {
@@ -69,7 +69,7 @@ export function inspectSemantic({ catalogRoot: root, bundle }: SemanticSource, s
       }
       // Keep business rules. Explicit references to the source questions, answers
       // or operator files must be reviewed instead of being relayed to a model.
-      if (containsSourceMarker(projected)) throw new SemanticSourceError('semantic_private');
+      if (containsSourceMarker(projected, copied)) throw new SemanticSourceError('semantic_private');
       material.push({ kind, fileName, document: projected });
     }
   } });

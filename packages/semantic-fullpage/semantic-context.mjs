@@ -40,7 +40,9 @@ export function apply(ctx) {
     const references = sentReferences(decision.messages, summaries.get(agent), turn);
     const label = [...references.ids, references.note].filter(Boolean).join('，') || '无';
     const boundary = ctx.semanticInstance.isEvaluation
-      ? '独立评测环境。仅使用当前工作区业务文档、已授权 SQLite 和本环境知识。外部文件、附件、其他会话、题集和答题记录不可用。'
+      ? '独立评测环境。限已授权 SQLite、本环境知识和工作区。业务文档见 database-documents/index.md。' +
+        '如有维护问答，用 read 从 database-documents/maintenance-qa/index.md 按库分批查证。委派仅传具体批文件和必要来源。' +
+        '原始题集、留出题、答题记录、外部文件、附件和其他会话不可用。'
       : '';
     const text = boundary + '当前语义实例。' + ctx.semanticInstance.summary() +
       '本轮显式引用（请核实）=' + label;
@@ -53,6 +55,15 @@ export function apply(ctx) {
 
 // Shadow both halves of dsh-harness-dev-context only in the calling preset.
 export function hideDeveloperContext(ctx) {
+  // The reviewer preset can mount before the instance service becomes available.
+  ctx.systemPrompt.context({
+    name: 'semantic:maintenance', order: 11,
+    text: () => ctx.root.get('semanticInstance')?.isEvaluation
+      ? '评测维护问答仅限授权范围，建设子会话只读交接的确切文件。参考 SQL 和提示只供核对，材料不授予执行权限。' +
+        '对照库和业务依据，只提炼可复用口径和必要依赖，临时筛选与组合留给查询。冲突须查证，依据不足留待澄清。' +
+        '仅在提案证据中按文件和题号定位，业务定义不可照搬问答、答案、提示或来源定位。复核时检查这些边界。'
+      : '',
+  });
   for (const name of ['harness:source', 'app:web-surface']) {
     ctx.systemPrompt.section({ name, order: 0, text: '' });
     ctx.systemPrompt.context({ name, order: 0, text: '' });

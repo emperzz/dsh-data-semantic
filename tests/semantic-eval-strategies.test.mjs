@@ -9,7 +9,9 @@ import { promisify } from 'node:util';
 import { batchSnapshotDirectory, planDigest, readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
-import { KnowledgeStore } from 'dsh-semantic-core';
+import { KnowledgeStore, SQLiteSources } from 'dsh-semantic-core';
+import { configureDocuments } from '../packages/semantic-plugin/src/maintenance-documents.ts';
+import { workspace } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 import { seedDocument } from './support/seed-document.mjs';
 import { installKaggle } from './support/kaggle-fixture.mjs';
 import { kaggleDatabases } from '../packages/semantic-eval/src/dataset.ts';
@@ -190,6 +192,14 @@ test('KaggleDBQA preserves the full round, compares C with A and B and regrades 
   assert.equal(inputs.length, 3);
 });
 
+async function grantQuestions(home, candidate) {
+  // Worker fixtures have no DSH host to create the dedicated workspace.
+  await mkdir(join(home, workspace), { recursive: true });
+  const sources = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
+  await configureDocuments(home, sources, candidate, 100);
+  return sources;
+}
+
 test('empty knowledge runs A/B over eleven candidates and the same batch later accepts only published C', async t => {
   const inputs = [];
   const f = await fixture(t, true, undefined, input => inputs.push(input));
@@ -197,13 +207,16 @@ test('empty knowledge runs A/B over eleven candidates and the same batch later a
   const { id: batchId } = await frozen(f, [37]);
   const original = f.jobs.batchPath(batchId);
   const before = planDigest(readPlan(original));
+  const native = await nativeTicket(f, batchId);
+  await grantQuestions(f.directory, 'db0');
   await runStrategy(f.jobs, batchId);
-  await runStrategy(f.jobs, batchId, await nativeTicket(f, batchId));
+  await runStrategy(f.jobs, batchId, native);
   assert.equal((await f.jobs.previewMaterial(batchId, original, 'C')).usable, false);
   seedDocument(store.catalogRoot, 'field', { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' });
   const c = await f.jobs.previewMaterial(batchId, original, 'C');
   await runStrategy(f.jobs, batchId, { strategy: 'C', previewId: c.previewId });
   assert.equal(planDigest(readPlan(original)), before);
+  assert.doesNotMatch(JSON.stringify(inputs), /maintenance-qa|database-documents|default-workspace|SELECT value FROM sample/u);
   assert.deepEqual(inputs.map(({ paths, descriptions, questionEvidence, semantic }) =>
     [paths.length, !!descriptions, questionEvidence, !!semantic]), [
     [11, false, undefined, false], [11, true, 'private evidence', false], [11, false, undefined, true],
@@ -233,6 +246,11 @@ test('a missing or foreign C binding cannot use a populated catalog in batch or 
 test('C preflight binds the instance catalog, rejects stale or crossed tickets and restarts with the frozen knowledge', async t => {
   const f = await fixture(t, true);
   const { jobs, directory, runRoot } = f;
+  const dataset = JSON.parse(await readFile(f.dataset));
+  dataset[0].evidence = 'Count every second row.';
+  dataset[1].evidence = '1'; // A hint inside a ULID must not block a legitimate card.
+  await writeFile(f.dataset, JSON.stringify(dataset));
+  await publishFixture(f.dbRoot);
   const { id: batchId } = await frozen(f, [37]);
   const { post } = executionApi(f);
   const catalog = join(directory, 'knowledge');
@@ -257,6 +275,15 @@ test('C preflight binds the instance catalog, rejects stale or crossed tickets a
   assert.equal((await post(add((await nativeTicket(f, batchId)).previewId), 409)).code, 'material_stale');
   assert.equal((await post({ ...add(first.previewId), strategy: 'B' }, 409)).code, 'material_stale');
   const update = body => writeFile(join(catalog, 'domain', card.id + '.yaml'), JSON.stringify({ ...card, body }));
+  const sources = await grantQuestions(directory, '*');
+  await configureDocuments(directory, sources, '', 100);
+  for (const copied of ['database-documents/maintenance-qa/db0/batch-1.jsonl', '题号 #37',
+    'Compare <script>fixture</script> for 1', '示例 SELECT  value\nFROM sample;', '规则 Count every second row.']) {
+    await update(copied);
+    assert.equal((await post(inspect, 422)).code, 'semantic_private');
+  }
+  assert.equal((await post(add(first.previewId), 409)).code, 'material_stale');
+  assert.deepEqual(jobs.executions(batchId), []);
   await update('第二版');
   assert.equal((await post(add(first.previewId), 409)).code, 'material_stale');
   assert.deepEqual(jobs.executions(batchId), []);

@@ -169,6 +169,12 @@
 .sw-sqlite-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .sw-sqlite-form > .sw-field { flex: 0 1 auto; min-width: 0; }
 .sw-sqlite-form > .sw-field:last-of-type { flex: 1 1 15rem; }
+.sw-sqlite-form > .sw-maintenance-percent:last-of-type { flex: 0 1 10rem; }
+.sw-maintenance-preview { max-width: 38rem; }
+.sw-maintenance-preview table { table-layout: auto; }
+.sw-maintenance-preview :is(th, td) { padding-block: 5px; }
+.sw-maintenance-preview :is(td, th:not(:first-child)) { text-align: right; font-variant-numeric: tabular-nums; }
+.sw-maintenance-preview tfoot { font-weight: 600; }
 .sw-sqlite-databases { padding-top: 10px; border-top: 1px solid var(--sw-border); }
 .sw-sqlite-database {
   display: grid; align-items: start; gap: 14px; margin-top: 14px;

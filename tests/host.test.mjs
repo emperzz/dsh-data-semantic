@@ -96,14 +96,16 @@ test('only the owner can add evaluation settings while preserving an existing re
   assert.deepEqual(updated.models, registry.models);
   assert.equal(updated.webSettings.modelId, 'registered');
   assert.equal(updated.datasets, undefined);
-  const configure = selection => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.sqlite', {
+  const configure = (selection, peer = connection.browserPeer) => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.sqlite', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ operation: 'configure', ...selection }),
-  }), connection.browserPeer);
+  }), peer);
   assert.equal((await configure({ source: { kind: 'directory', path: previous.dbRoot } })).status, 400);
-  assert.equal((await configure({ candidate: '../outside' })).status, 422);
-  assert.equal((await configure({ candidate: 'db0' })).status, 200);
-  assert.equal((await configure({ candidate: '*' })).status, 200);
+  assert.equal((await configure({ candidate: '*', percent: 100 }, guest)).status, 403);
+  assert.equal((await configure({ candidate: 'db0' })).status, 400);
+  assert.equal((await configure({ candidate: '../outside', percent: 70 })).status, 422);
+  assert.equal((await configure({ candidate: 'db0', percent: 70 })).status, 200);
+  assert.equal((await configure({ candidate: '*', percent: 70 })).status, 200);
   assert.equal((await (await request()).json()).modelId, model.id);
   const sampling = await shared.fetch(new Request(
     'http://127.0.0.1/api/semantic-workbench.evaluation?view=sampling&datasetId=dev&modelId=registered'), connection.browserPeer);

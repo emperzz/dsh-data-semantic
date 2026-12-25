@@ -124,6 +124,8 @@ async function scan(root: string, signal?: AbortSignal): Promise<{ paths: string
   return { paths: paths.sort(), skipped };
 }
 
+type SourceScope = (source: SQLiteSource, operation: 'configure' | 'read') => (file: string) => boolean;
+
 /** One SQLite source per instance. Only discovery IDs from that source can reach the reader. */
 export class SQLiteSources {
   private discovery?: { at: number; count?: number };
@@ -133,10 +135,10 @@ export class SQLiteSources {
   private activeReads = 0;
   private readonly configFile: string;
   private readonly worker: URL;
-  private readonly scope?: (source: SQLiteSource) => (file: string) => boolean;
+  private readonly scope?: SourceScope;
 
   constructor(configFile: string, worker = new URL('./worker.ts', import.meta.url),
-    scope?: (source: SQLiteSource) => (file: string) => boolean) {
+    scope?: SourceScope) {
     this.scope = scope;
     this.configFile = configFile;
     this.worker = worker;
@@ -168,7 +170,7 @@ export class SQLiteSources {
 
   configure(input: unknown): SQLiteSource {
     const requested = checkedSource(input);
-    this.scope?.(requested);
+    this.scope?.(requested, 'configure');
     const path = checkPath(normalize(requested.path), requested.kind, false);
     if (requested.kind === 'file' && !isSQLiteFile(path)) {
       throw new SQLiteSourceError(422, '所选文件没有有效的 SQLite 文件头。');
@@ -209,7 +211,7 @@ export class SQLiteSources {
 
   private async discover(source: SQLiteSource, signal?: AbortSignal): Promise<SQLiteDiscovery> {
     try {
-      const allowed = this.scope?.(source);
+      const allowed = this.scope?.(source, 'read');
       checkPath(source.path, source.kind);
       if (source.kind === 'file') {
         if (!isSQLiteFile(source.path)) throw new Error();
@@ -229,7 +231,7 @@ export class SQLiteSources {
     const source = this.configuration();
     const invalid = new SQLiteSourceError(404, '数据库不在当前配置的 SQLite 发现范围内。');
     if (!source) throw invalid;
-    const allowed = this.scope?.(source);
+    const allowed = this.scope?.(source, 'read');
     const path = sqliteDiscoveryPath(source, id);
     if (path === undefined) throw invalid;
     const parts = path.split('/');

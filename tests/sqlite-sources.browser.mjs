@@ -39,6 +39,7 @@ test('locked DSH configures and reloads SQLite, reads schema and SQL, and shares
   const database = view.getByLabel('目标数据库');
   const save = view.getByRole('button', { name: '保存数据源' });
   await view.getByText('尚未配置 SQLite 数据源。').waitFor();
+  assert.equal(await view.getByLabel('维护问答比例（%）').count(), 0);
   await capture('sqlite-empty');
   await path.fill(primary);
   await save.click();

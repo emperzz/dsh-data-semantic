@@ -7,6 +7,7 @@ import { BatchExecutionError, batchRuntime, createBatch, createExecution, planDi
   executionIssue, readBatch, regradeBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer, semanticAnswerImage } from '../../semantic-eval/src/container.ts';
 import { previewMaterial, freezeMaterial } from './evaluation-material.ts';
+import { maintenanceCopies } from './maintenance-documents.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { isStrategy, needsMaterial, usesSemantic, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
@@ -35,7 +36,7 @@ export function serveEvaluationWorker({
   function semantic() {
     if (!catalogRoot || catalogRoot !== join(realpathSync.native(home), 'knowledge') ||
         catalogRoot !== realpathSync.native(catalogRoot)) throw new EvaluationError('semantic_source');
-    return { catalogRoot, bundle: bundle ??= loadSchemaBundle(schemaDir) };
+    return { catalogRoot, bundle: bundle ??= loadSchemaBundle(schemaDir), copied: maintenanceCopies(home) };
   }
   function localImage(strategy: Strategy) {
     return image(usesSemantic(strategy) ? semanticAnswerImage : undefined).catch(() => {

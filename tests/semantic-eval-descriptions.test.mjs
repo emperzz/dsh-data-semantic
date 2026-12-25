@@ -33,12 +33,13 @@ test('configuring BIRD publishes a complete authorized document directory and pr
   await installFixture(home, f);
   const sources = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
   const configure = candidate => sqliteRequest(new Request('http://localhost/', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'configure', candidate }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'configure', candidate, percent: 0 }),
   }), sources, home);
   const work = join(home, 'deepseek-harness/default-workspace');
   const docs = join(work, 'database-documents');
   sources.configure({ kind: 'file', path: join(f.dbRoot, 'db0/db0.sqlite') });
   await restoreDocuments(home, sources);
+  assert.equal((await configure('db0')).status, 200);
   const content = await readFile(join(docs, 'db-0/table-0.md'), 'utf8');
   assert.match(content, /Business definition/);
   assert.doesNotMatch(content, /private evidence/);

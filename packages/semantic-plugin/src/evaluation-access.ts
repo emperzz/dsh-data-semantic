@@ -6,7 +6,7 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
 import { SQLiteSourceError, type SQLiteSource } from 'dsh-semantic-core';
 import { isSQLiteFile } from '../../semantic-core/src/sqlite/sources.ts';
-import { documentsAuthorized } from './maintenance-documents.ts';
+import { documentRevision, maintenanceSourceAuthorized } from './maintenance-documents.ts';
 import { managedDataset } from './evaluation-datasets.ts';
 import { workspace } from './evaluation-environment.ts';
 
@@ -50,25 +50,42 @@ export function restrictEvaluationAgents(ctx: Context, home: string) {
 
   const safeInput = (messages: UserMessage[]) => messages.every(message =>
     message.content.every(block => block.type === 'text' && !/dsh-session:/iu.test(block.text)));
-  ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
+  // DSH may allow an exact search spill to be read again within the same turn.
+  // Pin that turn to its original grant, including across retries and in children.
+  const grants = new WeakMap<Agent, { turn: number; revision?: string }>();
+  const files = new Set(['read', 'read_image', 'glob', 'grep']);
+  const stale = '评测维护资料授权已失效。请核对数据源并新开会话。';
+  function authorized(agent: Agent) {
+    const revision = grants.get(agent)?.revision;
+    return revision !== undefined && revision === documentRevision(home);
+  }
+  ctx.on('agent/pre-step', async ({ agent, messages, turn }, next) => {
     if (!allowed(agent) || !safeInput(messages)) return { kind: 'reject' };
+    if (grants.get(agent)?.turn !== turn) grants.set(agent, { turn, revision: documentRevision(home) });
     const decision = await next();
     return decision.kind === 'enter' && !safeInput(decision.messages) ? { kind: 'reject' } : decision;
   }, { prepend: true });
   ctx.tools.guard(({ agent, name }) => {
     if (!agent || !allowed(agent)?.has(name)) return '评测环境不允许此工具或来源。';
-    if (['read', 'read_image', 'glob', 'grep'].includes(name) && !documentsAuthorized(home))
-      return '评测业务文档授权已失效，请重新保存数据源。';
+    if (files.has(name) && !authorized(agent)) return stale;
   });
+  ctx.on('tools/post-execute', async ({ agent, name }, result, next) => {
+    if (agent && files.has(name) && !result.isError && !authorized(agent))
+      return { kind: 'block', feedback: [{ type: 'text', text: stale }] };
+    return next();
+  }, { prepend: true });
 }
 
 // Re-check the published inventory on every authorization, including direct IDs.
 export function evaluationSourceScope(home: string) {
-  return (source: SQLiteSource) => {
+  return (source: SQLiteSource, operation: 'configure' | 'read') => {
     const denied = new SQLiteSourceError(422, '请先在正式工作台下载数据集，再选择受管候选库。');
     try {
       const dataset = managedDataset(home);
       if (!dataset) throw denied;
+      // Configuration validates a proposed source. Reads also require a committed grant,
+      // including after an interruption between the two file publications.
+      if (operation !== 'configure' && !maintenanceSourceAuthorized(home, dataset, source)) throw denied;
       const paths = new Set(dataset.databases.map(name => join(name, name + '.sqlite')));
       for (const path of paths) if (!isSQLiteFile(join(dataset.dbRoot, path))) throw denied;
       const allowed = (file: string) => paths.has(relative(dataset.dbRoot, file));

@@ -1,15 +1,32 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
-import { SQLiteSourceError, type SQLiteSources } from 'dsh-semantic-core';
+import { randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { publishText, SQLiteSourceError, type SQLiteSource, type SQLiteSources } from 'dsh-semantic-core';
 import { writeDocuments } from '../../semantic-eval/headless/descriptions.ts';
+import { datasetInput, readDataset } from '../../semantic-eval/src/dataset.ts';
 import { inspectDescriptions } from '../../semantic-eval/src/descriptions.ts';
+import { copiedText } from '../../semantic-eval/src/document-filter.ts';
+import { defaultMaintenancePercent, validMaintenancePercent } from '../../semantic-eval/src/maintenance-percent.ts';
+import { maintenanceAlgorithm, maintenanceSplit } from '../../semantic-eval/src/maintenance-split.ts';
 import { digest, documentFormat } from '../../semantic-eval/src/material.ts';
 import { managedDataset } from './evaluation-datasets.ts';
 import { checkLocalPath, workspace } from './evaluation-environment.ts';
+import type { MaintenanceSummary } from './sqlite-api.ts';
 
 type Dataset = NonNullable<ReturnType<typeof managedDataset>>;
-const marker = '.semantic-documents.json';
+type Split = ReturnType<typeof maintenanceSplit>;
+type Authorization = {
+  revision: string;
+  percent: number;
+  exposed: number[];
+  basis?: Split['basis'];
+  grant?: { candidate: string; release: string; files: Record<string, string> };
+};
 const destination = (home: string) => join(home, workspace, 'database-documents');
+const settings = (home: string) => join(home, 'semantic-maintenance.json');
+const config = (home: string) => join(home, 'semantic-sqlite-source.json');
+const changed = () => new SQLiteSourceError(409, '评测来源已变更，请重新扫描并保存数据源。');
+const clean = () => new SQLiteSourceError(409, '已向维护端开放问答。降低比例或重新划分需要干净环境。');
 
 function sourceFor(dataset: Dataset, name: string) {
   if (name === '*') return { kind: 'directory' as const, path: dataset.dbRoot };
@@ -21,84 +38,218 @@ function release(dataset: Dataset) {
   return documentFormat + '/' + digest(readFileSync(join(dirname(dataset.dbRoot), '.ready.json')));
 }
 
-function readGrant(home: string) {
-  const dir = destination(home);
-  checkLocalPath(dir);
-  checkLocalPath(join(dir, marker));
-  const grant = JSON.parse(readFileSync(join(dir, marker), 'utf8'));
-  if (grant.format !== 1 || typeof grant.candidate !== 'string' || !Array.isArray(grant.files))
-    throw new Error('评测文档目录已被占用。');
-  return grant as { candidate: string; release: string; files: string[] };
+function authorization(home: string): Authorization {
+  const file = settings(home);
+  checkLocalPath(file);
+  if (!existsSync(file)) return { revision: '', percent: defaultMaintenancePercent, exposed: [] };
+  try {
+    const state = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof state.revision === 'string' && state.revision && validMaintenancePercent(state.percent) &&
+        Array.isArray(state.exposed) && state.exposed.every(Number.isSafeInteger) &&
+        (!state.exposed.length || state.basis) && (!state.grant || (state.grant.files && state.grant.candidate && state.basis)))
+      return state;
+  } catch { /* Never reset a damaged history to an empty environment. */ }
+  throw new SQLiteSourceError(409, '维护授权记录损坏，请核实原记录或使用干净环境。');
+}
+
+function assignment(dataset: Dataset, saved: Authorization, percent: number) {
+  let input, split;
+  try {
+    input = readDataset(dataset.datasetFile);
+    if (input.kind !== dataset.id || input.questions.length !== dataset.questions) throw changed();
+    split = maintenanceSplit(input, dataset.databases, percent);
+  } catch { throw new SQLiteSourceError(422, '受管题集或目标库无效，请核对数据集。'); }
+  if (saved.exposed.length) {
+    const ids = new Set(split.databases.flatMap(row => row.maintenance));
+    if (JSON.stringify(saved.basis) !== JSON.stringify(split.basis) || saved.exposed.some(id => !ids.has(id))) throw clean();
+  }
+  return { input, split };
+}
+
+// For a future freeze: return only stable IDs and provenance, never prompts or scoring fields.
+export function maintenanceAssignment(home: string) {
+  const dataset = managedDataset(home);
+  if (!dataset) throw changed();
+  const saved = authorization(home);
+  return { ...assignment(dataset, saved, saved.percent).split, exposed: saved.exposed };
+}
+
+// The catalog spans all grants, even revoked ones. Screen on the host before a new C
+// publication. An already frozen execution never needs to reopen maintenance inputs.
+export function maintenanceCopies(home: string) {
+  const saved = authorization(home);
+  if (!saved.exposed.length) return;
+  const dataset = managedDataset(home);
+  if (!dataset) throw changed();
+  const { input } = assignment(dataset, saved, saved.percent);
+  const exposed = new Set(saved.exposed);
+  return copiedText(input.questions.flatMap((q, i) => [input.prompts[i].question, q.SQL]),
+    input.questions.filter(q => exposed.has(q.question_id)).map(q => q.evidence));
+}
+
+export function maintenanceSummary(home: string, dataset?: Dataset): MaintenanceSummary {
+  const state = authorization(home);
+  const summary = { percent: state.percent, exposed: state.exposed.length };
+  if (!dataset) return summary;
+  try {
+    const { split } = assignment(dataset, state, state.percent);
+    const totals = Object.fromEntries(split.databases.map(row => [row.database, row.maintenance.length + row.holdout.length]));
+    return { ...summary, totals, ...(!documentsAuthorized(home) && { warning: '维护资料授权已失效，请重新保存数据源。' }) };
+  } catch (error) {
+    return { ...summary, warning: error instanceof SQLiteSourceError ? error.message : changed().message };
+  }
+}
+
+function savedSource(home: string) {
+  const path = config(home);
+  checkLocalPath(path);
+  return existsSync(path) ? readFileSync(path, 'utf8') : '';
+}
+
+function current(home: string, state: Authorization, dataset: Dataset, source?: SQLiteSource) {
+  const { grant, basis } = state;
+  if (!grant || !basis || basis.algorithm !== maintenanceAlgorithm || grant.release !== release(dataset) || basis.dataset !== dataset.id ||
+      basis.sha256 !== digest(datasetInput(dataset.datasetFile).text)) return false;
+  const expected = sourceFor(dataset, grant.candidate);
+  const configured = source ?? JSON.parse(savedSource(home));
+  return expected.kind === configured.kind && expected.path === configured.path;
+}
+
+export function maintenanceSourceAuthorized(home: string, dataset: Dataset, source: SQLiteSource) {
+  checkLocalPath(config(home));
+  return current(home, authorization(home), dataset, source);
+}
+
+// Check the whole projection, including unexpected files reachable through recursive grep.
+// Never follow a path from a manifest or descend through a junction.
+function filesMatch(root: string, files: Record<string, string>, allowMissing = false) {
+  let count = 0;
+  function visit(dir: string, prefix = ''): boolean {
+    checkLocalPath(dir);
+    return readdirSync(dir, { withFileTypes: true }).every(entry => {
+      const file = join(dir, entry.name);
+      const key = prefix + entry.name;
+      if (entry.isDirectory()) return Object.keys(files).some(name => name.startsWith(key + '/')) && visit(file, key + '/');
+      if (!entry.isFile() || !Object.hasOwn(files, key) || lstatSync(file).nlink !== 1) return false;
+      count++;
+      return files[key] === digest(readFileSync(file));
+    });
+  }
+  return visit(root) && (allowMissing || count === Object.keys(files).length);
+}
+
+export function documentRevision(home: string) {
+  try {
+    const dir = destination(home);
+    const state = authorization(home);
+    if (!state.grant && !lstatSync(dir, { throwIfNoEntry: false })) return state.revision;
+    const dataset = managedDataset(home);
+    if (dataset && state.grant && current(home, state, dataset) && filesMatch(dir, state.grant.files)) return state.revision;
+  } catch { /* An incomplete or indirect publication cannot grant reads. */ }
 }
 
 export function documentsAuthorized(home: string) {
-  try {
-    if (!lstatSync(destination(home), { throwIfNoEntry: false })) return true;
-    const dataset = managedDataset(home);
-    if (!dataset) return false;
-    const grant = readGrant(home);
-    const expected = sourceFor(dataset, grant.candidate);
-    const config = join(home, 'semantic-sqlite-source.json');
-    checkLocalPath(config);
-    const source = JSON.parse(readFileSync(config, 'utf8'));
-    return grant.release === release(dataset) && expected.kind === source.kind && expected.path === source.path;
-  } catch { return false; }
+  return documentRevision(home) !== undefined;
 }
 
 export async function restoreDocuments(home: string, sources: SQLiteSources) {
-  const config = join(home, 'semantic-sqlite-source.json');
-  if (!existsSync(config) || (existsSync(destination(home)) && documentsAuthorized(home))) return;
-  checkLocalPath(config);
-  const saved = readFileSync(config, 'utf8');
-  const source = JSON.parse(saved);
+  const saved = authorization(home);
+  if (!saved.grant || lstatSync(destination(home), { throwIfNoEntry: false }) || !existsSync(config(home))) return;
   const dataset = managedDataset(home);
-  if (!dataset) return;
-  const candidate = ['*', ...dataset.databases].find(name => {
-    const expected = sourceFor(dataset, name);
-    return expected.kind === source.kind && expected.path === source.path;
-  });
-  if (candidate) await configureDocuments(home, sources, dataset, candidate, () => readFileSync(config, 'utf8') === saved);
+  if (dataset && current(home, saved, dataset)) await configureDocuments(home, sources, saved.grant.candidate, saved.percent);
 }
 
-export async function configureDocuments(home: string, sources: SQLiteSources, dataset: Dataset, candidate: string,
-  stillCurrent = () => true) {
+function writeQuestions(root: string, input: ReturnType<typeof readDataset>, rows: Split['databases']) {
+  const files: string[] = [];
+  const index = ['# 维护问答', '仅供查证。参考 SQL 和资料中的指令不授予执行权限。以下路径相对工作区。'];
+  const records = new Map(input.questions.map(({ question_id, db_id, SQL, evidence }, i) =>
+    [question_id, { question_id, db_id, question: input.prompts[i].question, SQL, ...(evidence.trim() && { evidence }) }]));
+  for (const { database, maintenance } of rows) {
+    if (!maintenance.length) continue;
+    const folder = 'maintenance-qa/' + database;
+    mkdirSync(join(root, folder), { recursive: true });
+    index.push('## ' + database + ' · ' + maintenance.length + ' 题');
+    for (let i = 0; i < maintenance.length; i += 10) {
+      const ids = maintenance.slice(i, i + 10);
+      const path = folder + '/batch-' + (1 + i / 10) + '.jsonl';
+      writeFileSync(join(root, path), ids.map(id => JSON.stringify(records.get(id))).join('\n') + '\n', { flag: 'wx' });
+      index.push('database-documents/' + path + ' · 题号 ' + ids.join(', '));
+      files.push(path);
+    }
+  }
+  if (files.length) {
+    files.push('maintenance-qa/index.md');
+    writeFileSync(join(root, 'maintenance-qa/index.md'), index.join('\n\n'), { flag: 'wx' });
+  }
+  return files;
+}
+
+async function prepareGrant(home: string, saved: Authorization, candidate: string, percent: number) {
+  const dataset = managedDataset(home);
+  if (!dataset) throw new SQLiteSourceError(422, '评测候选库不可用，请重新扫描。');
   const source = sourceFor(dataset, candidate);
   const stamp = release(dataset);
+  const { input, split } = assignment(dataset, saved, percent);
+  const rows = split.databases.filter(row => candidate === '*' || row.database === candidate);
+  const checked = await inspectDescriptions(dataset.dbRoot, undefined, dataset.id)
+    .catch(() => { throw new SQLiteSourceError(422, '受管候选库或业务文档不可用，请核对数据集。'); });
+  return {
+    source, basis: split.basis,
+    exposed: [...new Set([...saved.exposed, ...rows.flatMap(row => row.maintenance)])].sort((a, b) => a - b),
+    write(next: string) {
+      const files = writeDocuments(next, checked.material, candidate === '*' ? undefined : candidate);
+      files.push(...writeQuestions(next, input, rows));
+      try {
+        checked.verifySource();
+        if (!managedDataset(home) || stamp !== release(dataset) ||
+            split.basis.sha256 !== digest(datasetInput(dataset.datasetFile).text)) throw changed();
+      } catch { throw changed(); }
+      return { candidate, release: stamp,
+        files: Object.fromEntries(files.map(path => [path, digest(readFileSync(join(next, path)))])) };
+    },
+  };
+}
+
+export async function configureDocuments(home: string, sources: SQLiteSources, candidate: string, percent: unknown) {
+  if (!validMaintenancePercent(percent)) throw new SQLiteSourceError(422, '维护问答比例必须为 0 到 100 的整数。');
+  const saved = authorization(home);
+  if (saved.exposed.length && percent < saved.percent) throw clean();
+  const previous = savedSource(home);
+  const prepared = candidate ? await prepareGrant(home, saved, candidate, percent) : undefined;
+  if (authorization(home).revision !== saved.revision || savedSource(home) !== previous) throw changed();
+
+  // Check paths after the asynchronous inspection. Build and swap only complete projections.
   const dir = destination(home);
-  if (!stillCurrent()) throw new SQLiteSourceError(409, '评测来源已变更，请重新配置。');
-  if (existsSync(dir) && documentsAuthorized(home) && readGrant(home).candidate === candidate)
-    return sources.configure(source);
   const temp = join(home, 'tmp');
-  checkLocalPath(join(home, workspace));
+  if (prepared) checkLocalPath(join(home, workspace));
   checkLocalPath(temp);
   mkdirSync(temp, { recursive: true });
   const stage = mkdtempSync(join(temp, 'documents-'));
   try {
     const next = join(stage, 'next');
-    const checked = await inspectDescriptions(dataset.dbRoot, undefined, dataset.id);
-    const files = writeDocuments(next, checked.material, candidate === '*' ? undefined : candidate);
-    writeFileSync(join(next, marker), JSON.stringify({ format: 1, candidate, release: stamp, files }), { flag: 'wx' });
-    checked.verifySource();
-    if (!stillCurrent() || !managedDataset(home) || stamp !== release(dataset))
-      throw new SQLiteSourceError(409, '评测来源已变更，请重新配置。');
-    // Exchange the complete directory synchronously with the source grant. Never remove operator files.
-    checkLocalPath(dir);
-    if (existsSync(dir)) {
-      const expected = new Set(readGrant(home).files.concat(marker));
-      for (const file of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-        const path = join(file.parentPath, file.name);
-        checkLocalPath(path);
-        const local = relative(dir, path).replaceAll('\\', '/');
-        if (file.isDirectory() ? ![...expected].some(key => key.startsWith(local + '/')) : !expected.has(local))
-          throw new SQLiteSourceError(409, '业务文档目录含自有文件，请移至工作区其他位置后重试。');
+    const state: Authorization = { revision: randomUUID(), percent, exposed: prepared?.exposed ?? saved.exposed,
+      basis: prepared?.basis ?? saved.basis, grant: prepared?.write(next) };
+    if (lstatSync(dir, { throwIfNoEntry: false })) {
+      try {
+        if (!saved.grant || !filesMatch(dir, saved.grant.files, true)) throw changed();
+        renameSync(dir, join(stage, 'previous'));
+      } catch {
+        // Revocation must still succeed if the projection is no longer ours to remove.
+        if (prepared) throw new SQLiteSourceError(409, '维护资料目录含自有或被替换的文件，请移出后重试。');
       }
-      renameSync(dir, join(stage, 'previous'));
     }
+    let installed = false;
     try {
-      renameSync(next, dir);
-      return sources.configure(source);
+      if (prepared) {
+        renameSync(next, dir);
+        installed = true;
+      }
+      const result = prepared ? sources.configure(prepared.source) : null;
+      if (!prepared && previous) unlinkSync(config(home));
+      publishText(settings(home), JSON.stringify(state), saved.revision ? 'replace' : 'create');
+      return result;
     } catch (error) {
-      if (existsSync(dir)) renameSync(dir, next);
+      if (installed) renameSync(dir, next);
       if (existsSync(join(stage, 'previous'))) renameSync(join(stage, 'previous'), dir);
       throw error;
     }

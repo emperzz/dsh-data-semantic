@@ -14,8 +14,9 @@ export async function sqliteRequest(request: Request, sources: SQLiteSources, ev
       const discovery = await sources.list(request.signal);
       if (!evaluationHome) return json(discovery);
       const dataset = await candidates(evaluationHome);
+      const { maintenanceSummary } = await import('./maintenance-documents.ts');
       const selected = dataset?.databases.find(name => join(dataset.dbRoot, name, name + '.sqlite') === discovery.source?.path);
-      return json({ ...discovery, candidates: dataset?.databases ?? [],
+      return json({ ...discovery, candidates: dataset?.databases ?? [], maintenance: maintenanceSummary(evaluationHome, dataset),
         selected: dataset && discovery.source?.path === dataset.dbRoot ? '*' : selected });
     }
     if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
@@ -24,14 +25,9 @@ export async function sqliteRequest(request: Request, sources: SQLiteSources, ev
     const body: unknown = await request.json().catch(() => undefined);
     if (body && typeof body === 'object' && 'operation' in body) {
       if (evaluationHome && body.operation === 'configure' && 'candidate' in body && typeof body.candidate === 'string' &&
-          Object.keys(body).length === 2) {
-        const dataset = await candidates(evaluationHome);
-        const name = body.candidate;
-        if (!dataset || (name !== '*' && !dataset.databases.includes(name))) {
-          throw new SQLiteSourceError(422, '评测候选库不可用，请重新扫描。');
-        }
+          'percent' in body && Object.keys(body).length === 3) {
         const { configureDocuments } = await import('./maintenance-documents.ts');
-        return json(await configureDocuments(evaluationHome, sources, dataset, name));
+        return json(await configureDocuments(evaluationHome, sources, body.candidate, body.percent));
       }
       if (!evaluationHome && body.operation === 'configure' && 'source' in body && Object.keys(body).length === 2) {
         return json(sources.configure(body.source));
