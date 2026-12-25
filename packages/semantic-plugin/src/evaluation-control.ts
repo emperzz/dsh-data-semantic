@@ -7,7 +7,7 @@ import { hasCurrentEvaluationSchema, evaluationSchema } from './evaluation-schem
 import { verifyBatchSource, type BatchSource } from '../../semantic-eval/src/batch.ts';
 import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
 import { snapshotCheckLabels } from '../../semantic-eval/src/report.ts';
-import { strategyIds, usesSemantic, type Strategy } from '../../semantic-eval/src/strategies.ts';
+import { strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import { matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import type { EvaluationModel, managedEvaluationConfig } from './evaluation-config.ts';
 import type { PlanTicket } from './evaluation-plan.ts';
@@ -22,8 +22,8 @@ export type PreviewInput = EvaluationPair & { questionIds: number[] };
 export type SamplingAllocation = { scope: string; settingsRevision: number; previous: string | null;
   assigned: number; order?: number[] };
 export type PreviewData = PreviewInput & { source: BatchSource; model: DshModelDescriptor; sampling?: SamplingAllocation };
-export type MaterialTicket = {
-  batchId: string; sourceDigest: string; version: string; usable: boolean; strategy: Strategy;
+export type ExecutionTarget = {
+  batchId: string; sourceDigest: string; strategy: Strategy;
   model: DshModelDescriptor; image: { id: string; tag: string };
 };
 export type EvaluationAction = 'create' | 'add-execution' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
@@ -58,17 +58,17 @@ export const messages = {
   execution_unavailable: '执行已保留，暂时无法核实所属批次或执行记录。请恢复原目录后继续此执行。',
   runtime_mismatch: '当前模型、指令或评分版本与批次计划不符。请恢复原配置和版本后继续。',
   snapshot_mismatch: '批次 SQLite 快照缺失或与计划不符。请恢复原位快照。',
-  material_mismatch: '执行绑定的评测资料缺失或已损坏，请恢复原版本后继续。',
+  material_mismatch: '无法准备或核验临时只读答题资料，请检查运行目录后继续。',
   material_source: '请核对受管数据集的候选库和原生说明，确保数据库内容与批次快照一致。',
-  material_publish: '评测资料发布或校验失败，请检查运行目录中的资料版本与写入权限。',
-  material_stale: '评测资料、候选库或运行条件已变化，请重新预检所选策略。',
-  maintenance_source: '无法核实本批次的原始题集，请检查维护授权记录和原受管题集。缺少题集摘要时需新建批次。',
+  execution_stale: '批次、策略或运行条件已变化，请重新预检所选策略。',
+  maintenance_source: '无法核实本批次的原始题集，请检查受管题集。使用 C 时还需核对维护授权记录。缺少题集摘要时需新建批次。',
   semantic_source: '无法读取或校验本实例的 Semantic 知识，请检查知识目录、文档及目录校验结果。',
   semantic_unsettled: 'Semantic 知识正在写入或存在待结算变更，请完成结算后重新预检。',
   semantic_private: 'Semantic 知识仍有题集、参考答案或来源标记，请核查评测用的知识内容。',
   semantic_empty: '本实例没有可用的已发布 Semantic 知识，请先维护知识。',
   semantic_image: '缺少 C 策略的本地 Semantic 答题镜像，请按 README 构建。',
-  material_empty: '没有可用的原生说明，无法新增所选策略的执行。',
+  answers_pending: '已补评分。其余题目需要另行继续答题。',
+  material_empty: '没有可用的原生说明，无法使用 B 答题。',
   snapshot_volume_unavailable: '无法准备 Docker 本地答题快照。请检查 Docker Linux 引擎、卷和剩余空间后继续。',
   model_unavailable: '所选模型凭据不可用，请检查该模型的宿主凭据配置。',
   orphan_unconfirmed: '无法确认原答题容器已停止，请检查宿主 Docker 后继续。',
@@ -236,7 +236,7 @@ export class EvaluationControl {
     return { ...this.savePreview(data), planned: data.questionIds.length, candidateDatabases: data.source.files.length };
   }
 
-  savePreview(data: PreviewData | MaterialTicket | PlanTicket) {
+  savePreview(data: PreviewData | ExecutionTarget | PlanTicket) {
     const previewId = randomUUID();
     const now = Date.now();
     const expires = now + 10 * 60 * 1000;
@@ -247,7 +247,7 @@ export class EvaluationControl {
     return { previewId, expiresAt: new Date(expires).toISOString() };
   }
 
-  private storedPreview(id: string): PreviewData | MaterialTicket | PlanTicket {
+  private storedPreview(id: string): PreviewData | ExecutionTarget | PlanTicket {
     const row = this.db.prepare('SELECT * FROM previews WHERE id = ?').get(id) as PreviewRecord | undefined;
     if (!row || row.expires <= Date.now()) throw new EvaluationError('preview_expired', 409);
     return JSON.parse(row.data);
@@ -265,13 +265,9 @@ export class EvaluationControl {
     return data;
   }
 
-  materialTicket(id: string, batchId: string, sourceDigest: string, strategy: Strategy) {
+  executionTarget(id: string, batchId: string, strategy: Strategy) {
     const data = this.storedPreview(id);
-    if (!('version' in data) || data.batchId !== batchId || data.sourceDigest !== sourceDigest ||
-        data.strategy !== strategy) {
-      throw new EvaluationError('material_stale', 409);
-    }
-    if (!data.usable) throw new EvaluationError(usesSemantic(strategy) ? 'semantic_empty' : 'material_empty');
+    if (!('strategy' in data) || data.batchId !== batchId || data.strategy !== strategy) throw new EvaluationError('execution_stale', 409);
     return data;
   }
 

@@ -34,7 +34,7 @@ function StrategyCard({ id, data, open }: { id: Strategy; data: Round; open: () 
       <Cost cost={cost} />
     </> : <small>暂无可读成绩</small>}
     {side.mixedVersions && <p className="sw-eval-condition-note">
-      {side.materialCount > 1 && '本轮使用 ' + side.materialCount + (id === 'C' ? ' 个知识版本。' : ' 个说明版本。')}执行条件或评分版本混合或未知，请核对各批来源。
+      执行条件或评分版本混合或未知，请核对各批来源。
     </p>}
   </section>;
 }

@@ -1,4 +1,5 @@
 import { access, readFile, writeFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { workerData } from 'node:worker_threads';
@@ -18,8 +19,14 @@ serveEvaluationWorker({
   },
   image: async () => {
     if (await exists('exit-before-prepare')) {
-      await writeFile(join(root, 'prep-exited'), '');
-      process.exit(81);
+      // The same image is checked at preflight and confirmation. Exit only after admission.
+      const db = new DatabaseSync(join(root, 'control.sqlite'), { readOnly: true });
+      const preparing = db.prepare("SELECT 1 FROM jobs WHERE action='add-execution' AND state='running'").get();
+      db.close();
+      if (preparing) {
+        await writeFile(join(root, 'prep-exited'), '');
+        process.exit(81);
+      }
     }
     if (await exists('image-unavailable')) throw new Error('Synthetic image unavailable');
     return { tag: 'fixture-image', id: 'sha256:' + 'a'.repeat(64) };

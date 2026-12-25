@@ -4,12 +4,11 @@ import { validateCandidate, type SchemaBundle } from 'dsh-semantic-core';
 import { catalogDirectories } from '../../semantic-core/src/catalog/scan.ts';
 import { inspectCatalog } from '../../semantic-core/src/catalog/validate-catalog.ts';
 import { isHiddenFile, isYamlFileName } from '../../semantic-core/src/fs/file-names.ts';
-import { loadSemantic, type SemanticMaterial } from '../headless/semantic-material.ts';
-import { checkPath, materialBinding, materialManifest, MaterialSourceChanged, publishMaterial } from './material.ts';
-import type { SnapshotFingerprint } from './snapshot.ts';
+import type { SemanticMaterial } from '../headless/semantic-material.ts';
+import { checkPath } from './material.ts';
 
-export type SemanticSource = { catalogRoot: string; bundle?: SchemaBundle; copied?: (text: string) => boolean };
-export type SemanticPreview = { version: string; counts: ReturnType<typeof counts> };
+export type SemanticSource = { catalogRoot: string; bundle?: SchemaBundle; copied?: (text: string) => boolean; exposed?: number[] };
+export type SemanticPreview = { counts: ReturnType<typeof counts> };
 type SemanticIssue = 'semantic_source' | 'semantic_unsettled' | 'semantic_private';
 export class SemanticSourceError extends Error {
   readonly code: SemanticIssue;
@@ -50,8 +49,13 @@ function counts(material: SemanticMaterial) {
   return result;
 }
 
-export function inspectSemantic({ catalogRoot: root, bundle, copied }: SemanticSource, snapshot: SnapshotFingerprint) {
+export function inspectSemantic({ catalogRoot: root, bundle, copied, exposed }: SemanticSource,
+  previous?: { inventory: string; material: SemanticMaterial; preview: SemanticPreview }) {
+  // The caller rechecks the full dataset and grant on each question. A changed
+  // exposure set can make unchanged definitions unsafe, so rescreen them too.
   const before = inventory(root);
+  const identity = JSON.stringify([root, before, exposed]);
+  if (previous?.inventory === identity) return previous;
   const material: SemanticMaterial = [];
   const report = inspectCatalog(root, bundle, { onScan(kind, entries) {
     if (kind === 'change') {
@@ -74,22 +78,6 @@ export function inspectSemantic({ catalogRoot: root, bundle, copied }: SemanticS
     }
   } });
   if (!report.ok) throw new SemanticSourceError('semantic_source');
-  function verifySource() {
-    if (inventory(root) !== before) throw new MaterialSourceChanged();
-  }
-  verifySource();
-  const { manifest, version } = materialManifest('semantic', snapshot, material);
-  return { preview: { version, counts: counts(material) }, manifest, material, verifySource };
-}
-
-export function frozenSemantic(root: string, snapshot: SnapshotFingerprint, version: string): SemanticPreview {
-  return { version, counts: counts(loadSemantic(materialBinding('semantic', root, snapshot, version))) };
-}
-
-export function publishSemantic(root: string, source: SemanticSource, snapshot: SnapshotFingerprint, version: string) {
-  let checked;
-  try { checked = inspectSemantic(source, snapshot); }
-  catch (error) { throw new MaterialSourceChanged(error); }
-  if (checked.preview.version !== version || !checked.material.length) throw new MaterialSourceChanged();
-  return publishMaterial('semantic', root, snapshot, version, checked.manifest, checked.material, checked.verifySource);
+  if (inventory(root) !== before) throw new SemanticSourceError('semantic_unsettled');
+  return { preview: { counts: counts(material) }, inventory: identity, material };
 }

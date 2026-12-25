@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
+import { settled } from './evaluation-job-fixture.mjs';
 import { readPlan } from '../../packages/semantic-eval/src/batch.ts';
 import { EvaluationJobs } from '../../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { EvaluationReader } from '../../packages/semantic-plugin/src/evaluation-host.ts';
@@ -29,19 +29,15 @@ const get = (params, status) => result(reader.fetch(new Request(url + '?' + new 
 const post = (body, status = 202) => result(reader.operate(new Request(url, { method: 'POST',
   headers: { 'content-type': 'application/json' }, body: JSON.stringify({ requestId: randomUUID(), batchId, ...body }) })), status);
 async function settle({ jobId }) {
-  for (let n = 0; n < 200; n++) {
-    const job = jobs.job(jobId);
-    if (job.state === 'completed') return job;
-    assert.ok(['queued', 'running'].includes(job.state), JSON.stringify(job));
-    await setTimeout(50);
-  }
-  assert.fail('Timed out waiting for ' + jobId);
+  const job = await settled(jobs, jobId);
+  assert.equal(job.state, 'completed', JSON.stringify(job));
+  return job;
 }
 
 try {
   await jobs.ready;
   assert.deepEqual((await get({ view: 'overview', batchId })).availableStrategies, ['B', 'C']);
-  const preview = await post({ action: 'preview-descriptions', strategy: 'B', requestId: undefined }, 200);
+  const preview = await post({ action: 'preview-execution', strategy: 'B', requestId: undefined }, 200);
   const command = { action: 'add-execution', strategy: 'B', previewId: preview.previewId, requestId: randomUUID() };
   const ready = await settle(await post(command));
   const right = ready.executionId;
@@ -51,14 +47,14 @@ try {
   assert.equal(calls.length, 0);
   const parent = readPlan(jobs.batchPath(batchId)), plan = readPlan(jobs.batchPath(right));
   assert.equal(plan.execution.strategy, 'B');
-  assert.equal(plan.execution.material_version, preview.version);
+  assert.ok(!('material_version' in plan.execution));
   assert.deepEqual(plan.questions, parent.questions);
   assert.deepEqual(plan.snapshot, parent.snapshot);
   assert.equal(plan.snapshot_id, parent.snapshot_id);
   assert.notEqual(plan.prompt.version, readPlan(jobs.batchPath(left)).prompt.version);
   await settle(await post({ action: 'start', executionId: right, expectedRevision: ready.revision }));
   assert.deepEqual(calls.map(input => input.question), parent.questions.map(q => q.question));
-  assert.ok(calls.every(input => input.descriptions.version === preview.version && input.promptVersion === plan.prompt.version));
+  assert.ok(calls.every(input => input.descriptions.sha256 === calls[0].descriptions.sha256 && input.promptVersion === plan.prompt.version));
   assert.deepEqual(calls.map(input => input.questionEvidence), parent.questions.map(q => q.evidence));
   await settle(await post({ action: 'regrade', executionId: right }));
   await jobs.close();

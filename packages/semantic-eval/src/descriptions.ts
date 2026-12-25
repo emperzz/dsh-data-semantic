@@ -1,9 +1,9 @@
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { checkPath, digest, materialBinding, materialManifest, MaterialSourceChanged, publishMaterial } from './material.ts';
+import { checkPath, digest } from './material.ts';
 import { dirname, join } from 'node:path';
 import { parse } from 'csv-parse/sync';
 import { sqliteDiscoveryId } from 'dsh-semantic-core';
-import { hasDescription, loadDescriptions } from '../headless/descriptions.ts';
+import { hasDescription } from '../headless/descriptions.ts';
 import { withSQLite } from './run.ts';
 import { snapshotMount } from './single.ts';
 import { isRecord, parseJson } from './inputs.ts';
@@ -19,7 +19,7 @@ type Issue = 'missing_file' | 'unknown_table' | 'ambiguous_table' | 'duplicate_t
   'unknown_column' | 'ambiguous_column' | 'duplicate_column' | 'missing_column' | 'empty' | 'replacement_character' | 'unverified_enum' | 'excluded_text';
 type Diagnostic = { code: Issue; source: string; record?: number; column?: string };
 type Coverage = Record<'databases' | 'tables' | 'columns', [covered: number, total: number]>;
-export type DescriptionPreview = { version: string; coverage: Coverage; diagnostics: Diagnostic[] };
+export type DescriptionPreview = { coverage: Coverage; diagnostics: Diagnostic[] };
 
 function rows(bytes: Buffer, fallback: () => void): string[][] {
   let text: string;
@@ -108,15 +108,6 @@ function descriptionCoverage(material: DescriptionMaterial) {
     if (covered) coverage.databases[0]++;
   }
   return coverage;
-}
-
-export function frozenCoverage(root: string, snapshot: SnapshotFingerprint, version: string) {
-  const binding = descriptionBinding(root, snapshot, version);
-  try { return descriptionCoverage(loadDescriptions(binding)); }
-  catch (error) {
-    if (error instanceof Error && error.message === 'description_digest') throw new Error('原生说明已变化。');
-    throw error;
-  }
 }
 
 const kaggleSource = 'KaggleDBQA_tables.json';
@@ -236,20 +227,6 @@ export async function inspectDescriptions(dbRoot: string, snapshot?: SnapshotFin
     }
   }
   verifySource();
-  const { manifest, version } = materialManifest('descriptions', checked.manifest, material, [...sources, screening.fingerprint]);
-  const preview: DescriptionPreview = { version, coverage: descriptionCoverage(material), diagnostics };
-  return { preview, material, manifest, verifySource };
-}
-
-export function descriptionBinding(root: string, snapshot: SnapshotFingerprint, version: string) {
-  return materialBinding('descriptions', root, snapshot, version);
-}
-
-export async function publishDescriptions(root: string, dbRoot: string, snapshot: SnapshotFingerprint, version: string,
-  kind: DatasetKind = 'bird-dev') {
-  const { preview, manifest, material, verifySource } = await inspectDescriptions(dbRoot, snapshot, kind)
-    .catch(error => { throw new MaterialSourceChanged(error); });
-  if (version !== preview.version) throw new MaterialSourceChanged();
-  if (!preview.coverage.columns[0]) throw new Error('无有效原生说明。');
-  return publishMaterial('descriptions', root, snapshot, version, manifest, material, verifySource);
+  const preview: DescriptionPreview = { coverage: descriptionCoverage(material), diagnostics };
+  return { preview, material, verifySource, datasetDigest: screening.fingerprint.sha256 };
 }

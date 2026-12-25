@@ -22,7 +22,7 @@ import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.
 import { birdFixture, completeSampledExecutions, fixtureAnswer, installFixture, publishFixture, reportFixture,
   seedReportAnswer } from './support/evaluation-fixture.mjs';
 import { hostFixture } from './support/dev-host.mjs';
-import { prepareStrategy, settled } from './support/evaluation-job-fixture.mjs';
+import { prepareStrategy, settled, strategyPreview } from './support/evaluation-job-fixture.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
 
 const cli = async (...args) => JSON.parse((await promisify(execFile)(process.execPath, ['packages/semantic-eval/src/cli.ts', ...args])).stdout);
@@ -112,7 +112,7 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
           delta = tool('get_knowledge', { kind: hit.kind, ids: [hit.id], expand: 'bindings' });
         } else if (semantic && step === 3) {
           const [asset, field] = knowledgeResult().items;
-          assert.equal(asset.document.columns[0].notes, 'SEMANTIC_ONLY');
+          assert.equal(asset.document.columns[0].notes, 'CURRENT_SEMANTIC_ONLY');
           assert.deepEqual(field.via, [{ asset_id: asset.id, column: 'value' }]);
           assert.ok(field.document.aliases.includes('结算点数'));
           delta = tool('resolve_knowledge_fields', { queries: [{ key: 'v', query: 'NSP' }] });
@@ -458,7 +458,7 @@ test('locked DSH saves evaluation settings from a fresh browser and loads them a
   }
 });
 
-test('locked DSH strategy C consults the isolated frozen Semantic catalog and scores the submitted query', {
+test('locked DSH strategy C consults the isolated current Semantic catalog and scores the submitted query', {
   skip: skipContainer, timeout: 180_000,
 }, async t => {
   await localAnswerImage(semanticAnswerImage);
@@ -495,7 +495,7 @@ test('locked DSH strategy C consults the isolated frozen Semantic catalog and sc
     await button('预检执行计划').click();
     const planner = view.getByRole('region', { name: '整轮执行计划' });
     await planner.getByText(/已发布知识 · 资产 1 · 字段 3/).waitFor();
-    await planner.getByText(/待答 1 题.*知识 /).waitFor();
+    await planner.getByText(/待答 1 题.*待评分 0 题/).waitFor();
     assert.equal(model.counts.size, 0);
     await batch.selectOption(batchId);
     await button('运行模型').click();
@@ -515,10 +515,10 @@ test('locked DSH strategy C consults the isolated frozen Semantic catalog and sc
     const run = join(runRoot, 'batches', executionId);
     const plan = readPlan(run);
     assert.equal(plan.image.tag, semanticAnswerImage);
-    const material = await readFile(join(runRoot, 'semantic', plan.execution.material_version, 'material.json'), 'utf8');
-    assert.doesNotMatch(material, /OPERATOR_ONLY|dev\.json|changes/);
+    assert.ok(!('material_version' in plan.execution));
     const [asset] = await readdir(join(catalogRoot, 'assets'));
-    await writeFile(join(catalogRoot, 'assets', asset), 'LIVE_EDIT');
+    const file = join(catalogRoot, 'assets', asset);
+    await writeFile(file, (await readFile(file, 'utf8')).replace('SEMANTIC_ONLY', 'CURRENT_SEMANTIC_ONLY'));
     await button('启动模型答题').click();
     await button('确认启动').click();
     await view.getByText(/^(已完成|已结束，有基础设施失败|运行受阻)$/u).first().waitFor({ timeout: 100_000 });
@@ -529,7 +529,8 @@ test('locked DSH strategy C consults the isolated frozen Semantic catalog and sc
     assert.equal(evidence.access.unreadable.native_descriptions, 1);
     assert.equal(evidence.question_only_verified, true);
     assert.equal(evidence.sql_validation.status, 'verified');
-    assert.equal(evidence.material_version, plan.execution.material_version);
+    assert.match(evidence.material_sha256, /^[a-f0-9]{64}$/);
+    assert.equal(evidence.access.material_version, evidence.material_sha256);
     await button('查看结果').click();
     await view.getByLabel('对照策略', { exact: true }).selectOption({ label: 'C 相对 A' });
     await button('查看 C 逐题结果').click();
@@ -892,7 +893,7 @@ test('locked DSH A/B previews native CSV, isolates both contracts and replays vi
     const executionId = await view.getByLabel('评测执行').inputValue();
     assert.match(executionId, /^exec-/);
     assert.deepEqual([...model.counts], [[37, 3], [1, 3], [2, 3]]);
-    await csv('db0', 'sample', 'value,,wrong-source,,');
+    await csv('db0', 'sample', 'value,,code,integer,0 means UPDATED_ONLY_IN_CSV');
     await publishFixture(f.dbRoot);
     await launchModel();
     assert.equal(model.first.length, 6);
@@ -912,7 +913,8 @@ test('locked DSH A/B previews native CSV, isolates both contracts and replays vi
       assert.ok(unreadable.csv_descriptions >= 11 && unreadable.dataset && unreadable.reference_sql && unreadable.scoring_files);
       assert.equal(data.evidence.dsh_session_archived, true);
     }
-    assert.match(model.pages.join('\n'), /GREEN_ONLY_IN_CSV/);
+    assert.match(model.pages.join('\n'), /UPDATED_ONLY_IN_CSV/);
+    assert.doesNotMatch(model.pages.join('\n'), /GREEN_ONLY_IN_CSV/);
     await button('查看结果').click();
     const table = view.getByRole('table', { name: '逐题比较' });
     const right = view.getByRole('region', { name: 'B 详情' });
@@ -949,8 +951,8 @@ test('locked DSH A/B previews native CSV, isolates both contracts and replays vi
     await button('查看 B 逐题结果').click();
     await view.getByRole('table', { name: '逐题结果' }).getByRole('button', { name: /#37/ }).click();
     await view.getByText('题目 #37', { exact: true }).first().waitFor();
-    assert.doesNotMatch(await view.innerText(), /wrong-source/);
-    t.diagnostic(JSON.stringify({ image: image.id, material: b.evidence.material_version, counts: [...model.counts],
+    await view.getByText('本题资料摘要 ' + b.evidence.material_sha256).first().waitFor();
+    t.diagnostic(JSON.stringify({ image: image.id, material: b.evidence.material_sha256, counts: [...model.counts],
       sessions: [a.evidence.session_id, b.evidence.session_id] }));
   } catch (error) {
     const dialog = page.getByRole('dialog', { name: 'DSH 答题会话' });
@@ -1531,7 +1533,6 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
       const answer = fixtureAnswer(input, { sql, database: db(id) + '/' + db(id) + '.sqlite' });
       answer.evidence.tool_calls[0].call_id = 'list';
       answer.evidence.usage.input_tokens = native ? 20 : 10;
-      if (native) answer.evidence.material_version = input.descriptions.version;
       return answer;
     } },
   });
@@ -1548,10 +1549,9 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
     ({ batchId } = await settle(jobs.create(preview.previewId, crypto.randomUUID())));
     const extra = await jobs.preview({ datasetId: 'dev', modelId: 'fixture', questionIds: [37] });
     otherBatch = (await settle(jobs.create(extra.previewId, crypto.randomUUID()))).batchId;
-    const original = jobs.batchPath(batchId);
     for (const strategy of ['A', 'B']) {
-      const choice = strategy === 'B' ? { strategy, previewId: (await jobs.previewMaterial(batchId, original, strategy)).previewId } : { strategy };
-      const ready = await settle(await jobs.addExecution(batchId, crypto.randomUUID(), () => ({ original, plan: readPlan(original) }), choice));
+      const choice = await strategyPreview(jobs, batchId, strategy);
+      const ready = await settle(await jobs.addExecution(batchId, crypto.randomUUID(), choice));
       if (strategy === 'A') a = ready.executionId;
       const running = jobs.change('start', ready.executionId, ready.revision, crypto.randomUUID());
       if (strategy === 'B') {
@@ -1836,9 +1836,7 @@ test('locked DSH switches one round or batch report for results and offline regr
         await setTimeout(100);
       }
       assert.equal(jobs.job(receipt.jobId)?.state, 'completed');
-      const original = jobs.batchPath(receipt.batchId);
-      const created = await jobs.addExecution(receipt.batchId, crypto.randomUUID(), () =>
-        ({ original, plan: readPlan(original) }), { strategy: 'A' });
+      const created = await jobs.addExecution(receipt.batchId, crypto.randomUUID(), await strategyPreview(jobs, receipt.batchId));
       const waitForJob = async job => {
         for (let i = 0; i < 200 && ['queued', 'running'].includes(jobs.job(job.jobId)?.state); i++) await setTimeout(100);
         assert.equal(jobs.job(job.jobId)?.state, 'completed', 'Process synthetic sample ' + id);
@@ -2061,8 +2059,7 @@ test('locked DSH groups by environment maintenance membership and withdraws stal
     const { batchId, jobId } = await jobs.sampleConfirm(preview.previewId, crypto.randomUUID());
     assert.equal((await settled(jobs, jobId)).state, 'completed');
     const a = await prepareStrategy(jobs, batchId);
-    const { previewId } = await jobs.previewMaterial(batchId, jobs.batchPath(batchId), 'C');
-    const c = await prepareStrategy(jobs, batchId, { strategy: 'C', previewId });
+    const c = await prepareStrategy(jobs, batchId, await strategyPreview(jobs, batchId, 'C'));
     file = f.dataset;
     selectedBatch = batchId;
     selectedC = c.id;
@@ -2225,8 +2222,8 @@ test('locked DSH compares an eight-question round by matched scope and returns t
       await writeFile(join(csv, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,sample value,' + batches.length + ',');
       await publishFixture(f.dbRoot);
       for (const strategy of batches.length === 2 ? ['A'] : ['B', 'A']) {
-        const choice = strategy === 'A' ? { strategy } : { strategy, previewId: (await jobs.previewMaterial(batchId, original, strategy)).previewId };
-        const ready = await done(await jobs.addExecution(batchId, crypto.randomUUID(), () => ({ original, plan }), choice));
+        const choice = await strategyPreview(jobs, batchId, strategy);
+        const ready = await done(await jobs.addExecution(batchId, crypto.randomUUID(), choice));
         batch[strategy] = ready.executionId;
         const run = jobs.batchPath(ready.executionId);
         const execution = readPlan(run);
@@ -2286,7 +2283,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await averages.click();
     await strategyA.getByRole('table', { name: '含重试的策略用量' }).getByText('每题平均').waitFor();
     await averages.click();
-    await round.getByText(/本轮使用 2 个说明版本/).waitFor();
+    assert.doesNotMatch(await round.innerText(), /说明版本|知识版本/);
     assert.deepEqual(await select.locator('option').evaluateAll(options => options.map(option => option.value)), ['', id, next, fixed]);
     assert.equal(await view.getByLabel('评测批次').locator(`option[value="${subset}"]`).count(), 1);
     await batch(1).getByText('B · 未创建执行').waitFor();
@@ -3399,6 +3396,7 @@ test('locked DSH round plan previews once, replays a lost receipt, pauses and co
     await plan().getByText(/完成 1 \/ 1 项/).waitFor({ timeout: 40_000 });
     await plan().getByText('历史执行计划 · 1 份').click();
     await plan().getByText(/完成 1 \/ 2 项.*暂停或中断 1/).waitFor();
+    await plan().getByText(/计划答题 2 题 · 仅补评分 0 题/).waitFor({ state: 'attached' });
     await button('安排整轮策略').click();
     await plan().getByRole('checkbox', { name: /B ·/ }).check();
     await button('预检执行计划').click();

@@ -30,7 +30,7 @@ export function roundStrategies(round: EvaluationRoundOverview, basis: Compariso
   const unassigned = round.total - round.assigned;
   function strategy(id: Strategy) {
     const rows: EvaluationResultReport['rows'] = [];
-    const versions = new Set<string>(), materials = new Set<string>();
+    const versions = new Set<string>();
     let missing = 0, unavailable = 0, preparing = 0;
     for (const batch of batches) {
       const entry = batch[id];
@@ -41,7 +41,6 @@ export function roundStrategies(round: EvaluationRoundOverview, basis: Compariso
       if (!entry?.report) continue;
       const { report, batch: source } = entry;
       versions.add(JSON.stringify(source.conditions));
-      if (source.conditions?.materialVersion) materials.add(source.conditions.materialVersion);
       for (const row of report.rows) rows.push({ ...row, batchId: source.batchId, executionId: source.executionId! });
     }
     const summary = scoreSummary(rows, round.total, rows.filter(row => row.state === 'infrastructure_failure').length);
@@ -50,7 +49,7 @@ export function roundStrategies(round: EvaluationRoundOverview, basis: Compariso
     const mixedVersions = versions.size > 1 || rows.some(row => row.unknownScorer) ||
       new Set(rows.flatMap(row => row.scorerVersion ?? [])).size > 1;
     return { resultId: round.resultId, strategy: id, rows, summary, mixedVersions, observedAt: round.observedAt,
-      awaiting, pending, missing, unavailable, preparing, materialCount: materials.size };
+      awaiting, pending, missing, unavailable, preparing };
   }
   const totals = mapStrategies(strategy);
   const segments: Segment[] = batches.map(batch => batch.segment);

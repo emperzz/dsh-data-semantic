@@ -61,8 +61,8 @@ function validateProbe(event: Record<string, unknown>, input: AnswerInput, priva
   const found = event.databases;
   const unreadable = event.unreadable;
   return event.uid === 65532 && event.gid === 65532 && event.workspace_writable === true && event.runtime_read_only === true &&
-    (!input.semantic || event.semantic_read_only === true && event.material_version === input.semantic.version) &&
-    (!input.descriptions || event.descriptions_read_only === true && event.material_version === input.descriptions.version) &&
+    (!input.semantic || event.semantic_read_only === true && event.material_version === input.semantic.sha256) &&
+    (!input.descriptions || event.descriptions_read_only === true && event.material_version === input.descriptions.sha256) &&
     event.home_fresh === true && event.loopback_only === true && event.snapshot_read_only === true && isRecord(unreadable) &&
     Object.entries(privatePaths).every(([kind, paths]) => unreadable[kind] === paths.length) &&
     Array.isArray(found) && found.length === input.paths.length && input.paths.every(({ path, id }) =>
@@ -282,8 +282,9 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
 
   try {
     await send({ question, candidates: input.paths.map(db => db.path), model: model.name, provider: model.provider, prompt: contract.prompt, privatePaths, queryRefKey,
-      ...(input.descriptions && { descriptions: { ...input.descriptions, file: descriptionMount } }),
-      ...(input.semantic && { semantic: { ...input.semantic, file: semanticMount } }),
+      // The image echoes its version field in the read-only probe. Use the exact file digest.
+      ...(input.descriptions && { descriptions: { ...input.descriptions, version: input.descriptions.sha256, file: descriptionMount } }),
+      ...(input.semantic && { semantic: { ...input.semantic, version: input.semantic.sha256, file: semanticMount } }),
       contextWindow: model.contextWindow, retryPolicy: model.retryPolicy });
     for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
       const event: unknown = JSON.parse(line);
@@ -360,7 +361,6 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   }
   const observedCalls = calls.map((call) => ({ ...call, arguments: call.arguments ?? argumentsByCall.get(call.call_id) }));
   evidence.tool_calls = observedCalls.filter(call => call.name === 'query_sqlite' || call.name === 'submit_answer');
-  if (material) evidence.material_version = material.version;
   if (timedOut) return { status: 'host_error', code: 'run_timeout', evidence };
   if (processError === 'ENOENT') return { status: 'host_error', code: 'docker_executable_missing', evidence };
   if (code !== 0 && missingVolumeContents && !evidence.access) {

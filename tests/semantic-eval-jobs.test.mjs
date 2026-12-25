@@ -15,7 +15,7 @@ import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-co
 import { EvaluationRounds, roundScope } from '../packages/semantic-plugin/src/evaluation-rounds.ts';
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
 import { birdFixture, fixtureAnswer, publishFixture } from './support/evaluation-fixture.mjs';
-import { fixture, frozen, nativeTicket, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi } from './support/evaluation-job-fixture.mjs';
+import { fixture, frozen, nativePreview, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi } from './support/evaluation-job-fixture.mjs';
 
 test('a snapshot preflight timeout blocks the batch with a specific message and allows resume', async t => {
   const f = await fixture(t, true);
@@ -40,7 +40,7 @@ test('a restarted store retains sampling settings, strategy results and incomple
   f.jobs.setBatchSize(pair, 5);
   const { batchId, jobId } = await f.jobs.sampleConfirm((await f.jobs.samplePreview(pair)).previewId, randomUUID());
   await settled(f.jobs, jobId);
-  const b = await runStrategy(f.jobs, batchId, await nativeTicket(f, batchId));
+  const b = await runStrategy(f.jobs, batchId, await nativePreview(f, batchId));
   const resultId = f.jobs.roundId(batchId);
   await f.jobs.close();
   const staging = join(f.runRoot, 'batches', '.interrupted-preparation');
@@ -883,7 +883,7 @@ test('Web reports and regrades require the current frozen parent and recover wit
   const sets = [];
   for (const batchId of [sample.batchId, fixed.id]) {
     const a = await runStrategy(jobs, batchId);
-    const b = await runStrategy(jobs, batchId, await nativeTicket(f, batchId));
+    const b = await runStrategy(jobs, batchId, await nativePreview(f, batchId));
     const resultId = jobs.roundId(batchId) ?? a;
     const { jobId } = await post({ action: 'regrade', batchId, executionId: a });
     await settled(jobs, jobId);
@@ -986,7 +986,7 @@ test('broken execution links remain occupied and unavailable in both round and b
     for (const batchId of [sample.batchId, (await frozen(f)).id]) {
       const resultId = jobs.roundId(batchId) ?? batchId;
       const a = await runStrategy(jobs, batchId);
-      await runStrategy(jobs, batchId, await nativeTicket(f, batchId));
+      await runStrategy(jobs, batchId, await nativePreview(f, batchId));
       const whole = async () => roundStrategies(await get({ view: 'round-overview', resultId }), 'current');
       const set = db.prepare('UPDATE execution_links SET original = ? WHERE execution_id = ?');
       const original = jobs.batchPath(batchId);

@@ -2,7 +2,7 @@ import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { batchSnapshotDirectory, executionIssue, planDigest, type readPlan } from '../../semantic-eval/src/batch.ts';
 import { semanticAnswerImage } from '../../semantic-eval/src/container.ts';
-import { freezeMaterial, frozenMaterial, previewMaterial, type SemanticInput } from './evaluation-material.ts';
+import { previewMaterial, requireMaterial, type SemanticInput } from './evaluation-material.ts';
 import { canonicalModel, matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import { readSharedSnapshot, snapshotVersion } from '../../semantic-eval/src/snapshot.ts';
 import { needsMaterial, strategyIds, usesSemantic, type Strategy } from '../../semantic-eval/src/strategies.ts';
@@ -22,14 +22,15 @@ type Context = {
   image: (tag?: string) => Promise<Image>;
 };
 type Target = {
-  batchId: string; strategy: Strategy; digest: string; model: EvaluationModel; descriptor: DshModelDescriptor;
-  image: Image; version?: string; executionId?: string; revision?: number; planDigest?: string | null;
-  action: PlanRow['action']; answers: number[]; awaiting: number[]; planned: number; initialGraded: number; checkpoints: Record<number, string>;
+  batchId: string; strategy: Strategy; digest: string;
+  runtime?: { model: EvaluationModel; descriptor: DshModelDescriptor; image: Image };
+  executionId?: string; revision?: number; planDigest?: string | null;
+  action: PlanRow['action']; answers: number[]; awaiting: number[]; planned: number; checkpoints: Record<number, string>;
 };
 export type PlanTicket = { kind: 'round-plan'; roundId: string; targets: Target[] };
 export type Schedule = {
   planId: string; roundId: string; batchId: string; strategy: Strategy; createdAt: string;
-  planned: number; answers: number[]; awaiting: number[]; initialGraded: number; digest: string; checkpoints: Record<number, string>;
+  planned: number; answers: number[]; awaiting: number[]; digest: string; checkpoints: Record<number, string>;
 };
 
 function stale(): never { throw new EvaluationError('plan_stale', 409); }
@@ -52,35 +53,38 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
   if (!first || !managedBatchPattern.test(ids[0])) throw new EvaluationError('not_found', 404);
   const total = allocation?.round.total ?? first.planned;
   const checks = new Map<string, ReturnType<typeof readSharedSnapshot>>();
-  const sources = new Map<string, ReturnType<typeof inspectMaterial>>();
-  const materials = new Map<string, Material>();
-  const frozenVersions = new Set<string>();
+  const sources = new Map<string, ReturnType<typeof previewMaterial>>();
+  const materials: Material[] = [];
   const finalChecks: (() => void)[] = [];
-  function verifyMaterial(strategy: Strategy, plan: Plan, version: string) {
-    const key = [usesSemantic(strategy), plan.snapshot_id, version].join('/');
-    if (frozenVersions.has(key)) return;
-    try {
-      materials.set(version, frozenMaterial(strategy, control.root, plan, version));
-      frozenVersions.add(key);
-    } catch { throw new EvaluationError('material_mismatch'); }
-  }
   const models = new Map<string, Promise<DshModelDescriptor>>();
   const images = new Map<string, Promise<Image>>();
   const rows: PlanRow[] = [], accepted: Target[] = [];
   let assigned = 0;
 
-  async function inspectMaterial(strategy: Strategy, plan: Plan, previous?: Target) {
-    if (previous?.version) {
-      await freezeMaterial(strategy, plan, config, context.semantic, previous.version);
-      return previous.version;
+  async function answerConditions(plan: Plan, strategy: Strategy, modelId?: string) {
+    const local = plan.execution ? plan.image : undefined;
+    const model = plan.execution ? config.models.get(modelId!) :
+      [...config.models.values()].find(m => matchesModelReference(m.descriptor, plan.model));
+    if (!model || !matchesModelReference(model.descriptor, plan.model)) throw new EvaluationError('execution_model');
+    if (!models.has(model.id)) models.set(model.id, resolveModel(model));
+    const descriptor = canonicalModel(await models.get(model.id)!);
+    if ((plan.sampled || plan.execution) && !same(descriptor, plan.model)) throw new EvaluationError('round_model_mismatch');
+    const tag = local?.tag ?? (usesSemantic(strategy) ? semanticAnswerImage : undefined);
+    if (!images.has(tag ?? '')) images.set(tag ?? '', image(tag));
+    const found = await images.get(tag ?? '')!.catch(() => {
+      throw new EvaluationError(usesSemantic(strategy) ? 'semantic_image' : 'image_unavailable');
+    });
+    if (local && (local.id !== found.id || local.tag !== found.tag)) throw new EvaluationError('image_unavailable');
+    if (needsMaterial(strategy)) {
+      const source = JSON.stringify([strategy, plan.snapshot_id, plan.source.digest, plan.source.databases]);
+      if (!sources.has(source)) {
+        sources.set(source, previewMaterial(strategy, plan, config, context.semantic));
+        const preview = await sources.get(source)!;
+        materials.push('counts' in preview ? { counts: preview.counts } : { coverage: preview.coverage });
+      }
+      requireMaterial(strategy, (await sources.get(source)!).usable);
     }
-    const preview = await previewMaterial(strategy, plan, config, context.semantic);
-    const summary = 'counts' in preview ? { counts: preview.counts } : { coverage: preview.coverage };
-    materials.set(preview.version, { version: preview.version, ...summary });
-    if (!preview.usable) throw new EvaluationError(usesSemantic(strategy) ? 'semantic_empty' : 'material_empty');
-    const folder = usesSemantic(strategy) ? 'semantic' : 'descriptions';
-    if (lstatSync(join(control.root, folder, preview.version), { throwIfNoEntry: false })) verifyMaterial(strategy, plan, preview.version);
-    return preview.version;
+    return { model, descriptor, image: found };
   }
 
   for (const batchId of ids) {
@@ -161,12 +165,6 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
             finalChecks.push(readWork);
           } else plan = readWork();
           if (!plan.execution || !same(plan.model, JSON.parse(item.model))) throw new Error();
-          const version = plan.execution.material_version;
-          if (version) {
-            row.version = version;
-            if (previous) finalChecks.push(() => verifyMaterial(strategy, plan, version));
-            else verifyMaterial(strategy, plan, version);
-          }
           if (['queued', 'running', 'pause_requested'].includes(item.state)) {
             row.action = 'skip';
             row.reason = '已有作业，不重复排队';
@@ -188,34 +186,23 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
         if (snapshotVersion(plan.snapshot) !== plan.snapshot_id) throw new EvaluationError('snapshot_mismatch');
         if (!checks.has(plan.snapshot_id)) checks.set(plan.snapshot_id, readSharedSnapshot(batchSnapshotDirectory(path, plan), plan.snapshot));
         await checks.get(plan.snapshot_id)!.catch(() => { throw new EvaluationError('snapshot_mismatch'); });
-        const model = plan.execution ? config.models.get(item!.model_id) :
-          [...config.models.values()].find(m => matchesModelReference(m.descriptor, plan.model));
-        if (!model || !matchesModelReference(model.descriptor, plan.model)) throw new EvaluationError('execution_model');
-        let descriptor = plan.model;
-        let local = plan.execution ? plan.image : undefined;
-        if ((previous?.answers ?? answers).length) {
-          if (!models.has(model.id)) models.set(model.id, resolveModel(model));
-          descriptor = canonicalModel(await models.get(model.id)!);
-          if ((plan.sampled || plan.execution) && !same(descriptor, plan.model)) throw new EvaluationError('round_model_mismatch');
-          const tag = local?.tag ?? (usesSemantic(strategy) ? semanticAnswerImage : undefined);
-          if (!images.has(tag ?? '')) images.set(tag ?? '', image(tag));
-          const found = await images.get(tag ?? '')!.catch(() => {
-            throw new EvaluationError(usesSemantic(strategy) ? 'semantic_image' : 'image_unavailable');
-          });
-          if (local && (local.id !== found.id || local.tag !== found.tag)) throw new EvaluationError('image_unavailable');
-          local = found;
-        }
-        if (needsMaterial(strategy) && !plan.execution) {
-          const source = JSON.stringify([strategy, plan.snapshot_id, usesSemantic(strategy) ? plan.source.digest : plan.source.databases]);
-          if (!sources.has(source)) sources.set(source, inspectMaterial(strategy, plan, previous));
-          row.version = await sources.get(source)!;
-          if (previous) finalChecks.push(() => verifyMaterial(strategy, plan, row.version!));
-        }
         row.answers = answers.length;
         row.awaiting = awaiting.length;
-        accepted.push({ batchId, strategy, planned, action: row.action, answers, awaiting, checkpoints, digest: planDigest(frozen),
-          model, descriptor, image: local!, version: row.version, executionId: item?.id, revision: item?.revision,
-          initialGraded: previous?.initialGraded ?? row.graded ?? 0, planDigest: item?.plan_digest });
+        // Never expand a score-only confirmation into paid work, even if
+        // conditions have recovered. Checkpoints still cover every question.
+        let runtime;
+        if ((previous?.answers ?? answers).length) {
+          try { runtime = await answerConditions(plan, strategy, item?.model_id); }
+          catch (error) {
+            if (previous || !awaiting.length || !(error instanceof EvaluationError)) throw error;
+            row.reason = answers.length + ' 题暂不能答题，仅补评分。' + error.message;
+            row.answers = 0;
+          }
+        }
+        if (!runtime && !plan.execution) throw new EvaluationError('execution_unavailable');
+        accepted.push({ batchId, strategy, planned, action: row.action, answers: runtime ? answers : [], awaiting,
+          checkpoints, digest: planDigest(frozen), runtime, executionId: item?.id, revision: item?.revision,
+          planDigest: item?.plan_digest });
       } catch (error) {
         row.action = 'blocked';
         row.reason = error instanceof EvaluationError ? error.message : messages.execution_unavailable;
@@ -229,7 +216,7 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
   }
   for (const verify of finalChecks) verify();
   if (assigned > total || (targets && !same(targets, accepted))) stale();
-  return { rows, targets: accepted, materials: [...materials.values()], total, assigned, modelLabel: first.model_label, checks };
+  return { rows, targets: accepted, materials, total, assigned, modelLabel: first.model_label, checks };
 }
 
 export async function previewPlan(context: Context, selection: PlanSelection): Promise<PlanPreview> {
@@ -271,11 +258,11 @@ export async function confirmPlan(context: Context, command: PlanConfirmation) {
       const config = context.config();
       const createdAt = new Date().toISOString();
       for (const [index, target] of targets.entries()) {
-        const { batchId, strategy, digest, model, revision, answers, awaiting, planned, action } = target;
+        const { batchId, strategy, digest, runtime, revision, answers, awaiting, planned, action } = target;
         const parent = control.batch(batchId);
         const path = join(control.root, 'batches', batchId);
         if (!parent || parent.state !== 'frozen' || parent.frozen_digest !== digest ||
-            rounds.roundId(batchId) !== allocation?.round.id || !same(config.models.get(model.id), model)) stale();
+            rounds.roundId(batchId) !== allocation?.round.id || (runtime && !same(config.models.get(runtime.model.id), runtime.model))) stale();
         if (!roundParent({ managed: parent, path, id: batchId, label: parent.label, roundId: allocation?.round.id },
           assignments, allocation?.round.total ?? planned)) stale();
         let executionId = target.executionId;
@@ -284,13 +271,13 @@ export async function confirmPlan(context: Context, command: PlanConfirmation) {
             current && (current.original !== path || current.source_digest !== digest || control.activeModel(current.id))) stale();
         const create = action === 'create' || action === 'retry';
         if (create) {
-          const data = { planId, batchId, sourceDigest: digest, model: target.descriptor, image: target.image,
-            strategy, version: target.version, usable: true };
-          executionId = control.reserveExecution(batchId, strategy, path, digest, model, data).batch_id;
+          if (!runtime) stale();
+          const data = { planId, batchId, sourceDigest: digest, model: runtime.descriptor, image: runtime.image, strategy };
+          executionId = control.reserveExecution(batchId, strategy, path, digest, runtime.model, data).batch_id;
         }
         if (!executionId) stale();
         const schedule: Schedule = { planId, roundId, batchId, strategy, createdAt, planned, answers, awaiting, digest,
-          initialGraded: target.initialGraded, checkpoints: target.checkpoints };
+          checkpoints: target.checkpoints };
         const job = control.insertJob(executionId, action === 'resume' ? 'resume' : 'start', { schedule },
           index === 0 ? { requestId, input } : undefined);
         if (!create) control.updateBatch(executionId, 'queued', null, job.id);

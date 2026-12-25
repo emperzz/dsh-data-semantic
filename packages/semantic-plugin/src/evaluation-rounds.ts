@@ -36,11 +36,11 @@ export function readRoundPlans(db: DatabaseSync, roundId: string, planId?: strin
   const plans = new Map<string, RoundPlan>();
   type Row = Pick<JobRecord, 'id' | 'state' | 'reason'> & {
     batchId: string; executionId: string; strategy: Strategy; createdAt: string; planId: string;
-    planned: number; answers: number; awaiting: number; initialGraded: number;
+    planned: number; answers: number; awaiting: number;
   };
   const rows = db.prepare(`SELECT j.id, j.state, j.reason, j.batch_id AS executionId, e.batch_id AS batchId, e.strategy,
     json_extract(j.input, '$.schedule.planId') AS planId, json_extract(j.input, '$.schedule.createdAt') AS createdAt,
-    json_extract(j.input, '$.schedule.planned') AS planned, json_extract(j.input, '$.schedule.initialGraded') AS initialGraded,
+    json_extract(j.input, '$.schedule.planned') AS planned,
     json_array_length(j.input, '$.schedule.answers') AS answers, json_array_length(j.input, '$.schedule.awaiting') AS awaiting
     FROM jobs j JOIN execution_links e ON e.execution_id = j.batch_id
     LEFT JOIN sample_batches s ON s.batch_id = e.batch_id

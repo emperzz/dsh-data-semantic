@@ -666,7 +666,7 @@ function Report({ report, membership, onGroup, onBatch, criteria, onFilter, expa
       {'batch' in report && <small>{report.batch.conditions?.strategy ? '策略 ' + report.batch.conditions.strategy : '策略未知'}
         {' · '}{report.batch.executionId}</small>}
       {'batch' in report && report.batch.message && <small role="alert">{report.batch.message}</small>}
-      {'mixedVersions' in report && report.mixedVersions && <small>本轮的模型设置、镜像、资料、答题指令或评分规则存在版本差异。</small>}
+      {'mixedVersions' in report && report.mixedVersions && <small>本轮的模型设置、镜像、答题指令或评分规则存在版本差异。</small>}
       <small>观察时间 {date(report.observedAt)}</small>
     </section>
     {onGroup && totals && <div className="sw-index sw-eval-action-bar">
@@ -737,6 +737,7 @@ function Evidence({ evidence, onReplay }: { evidence: EvaluationEvidence; onRepl
     <p>Token 输入 {count(usage.input)} · 输出 {count(usage.output)}
       {usage.cacheApplicable && <> · 缓存创建 {count(usage.cacheCreation)} · 缓存读取 {count(usage.cacheRead)}</>}</p>
     <p>用量上报 {count(usage.requestsWithUsage)} / {count(usage.requests)} 次请求</p>
+    {evidence.materialDigest && <small>本题资料摘要 <code>{evidence.materialDigest}</code></small>}
     {sessionId ? <Button type="button" size="sm" variant="outline" onClick={() => onReplay(sessionId)}>打开原生会话</Button> :
       <p>未记录答题过程。</p>}
   </>;

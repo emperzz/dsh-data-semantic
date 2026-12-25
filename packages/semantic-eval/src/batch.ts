@@ -6,8 +6,8 @@ import { publishText, snapshotIdentity, sqliteDiscoveryId, type ValidatedPredict
 import { completeCandidates, datasetInput, datasetKind, kaggleTotal, readDataset } from './dataset.ts';
 import { isRecord, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './inputs.ts';
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
-import { isStrategy, needsMaterial, usesSemantic, usesTextMaterials, type Strategy, type StrategyBinding } from './strategies.ts';
-import { materialBinding } from './material.ts';
+import { isStrategy, needsMaterial, usesSemantic, usesTextMaterials, type Strategy } from './strategies.ts';
+import { temporaryMaterial } from './material.ts';
 import { scoreRun, scorer, scorerFor, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
 import { candidateDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion,
@@ -32,7 +32,7 @@ type RunPlan = BatchInputs & {
   image: Image;
   prompt: { version: string; text: string };
   scorer: typeof scorer;
-  execution: { batch_id: string; id: string; original_run: string; source_digest: string } & StrategyBinding;
+  execution: { batch_id: string; id: string; original_run: string; source_digest: string; strategy: Strategy };
 };
 type Plan = RunPlan | (BatchInputs & { kind: 'batch'; execution?: never });
 type SourceOptions = { dataset: string; dbRoot: string; ids?: number[] };
@@ -167,31 +167,24 @@ export function planDigest(plan: Plan) {
   return datasetDigest(JSON.stringify(plan));
 }
 
-function strategyBinding(strategy: unknown, version: unknown): StrategyBinding | undefined {
-  if (!isStrategy(strategy)) return;
-  if (needsMaterial(strategy)) return validSnapshotVersion(version) ? { strategy, material_version: version } : undefined;
-  if (version === null) return { strategy, material_version: null };
-}
-
 export function executionIssue(plan: Plan) {
   if (!plan.source.dataset || !plan.source.databases) return '原题集或数据库来源记录缺失。';
   if (!plan.questions.every(q => q.question.trim() && plan.snapshot.some(row => row.db_id === q.db_id))) return '题干或目标库映射缺失。';
   try { canonicalModel(plan.model); } catch { return '无法核实 DSH 模型与调用设置。'; }
   if (plan.kind === 'batch') return;
   if (typeof plan.image.tag !== 'string' || !plan.image.tag || typeof plan.image.id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(plan.image.id)) return '答题镜像身份缺失。';
-  const { strategy, material_version } = plan.execution;
-  if (!strategyBinding(strategy, material_version)) return '策略或绑定资料无效。';
+  const { strategy } = plan.execution;
+  if (!isStrategy(strategy)) return '策略无效。';
   const expected = strategyPrompt(strategy);
   if (plan.prompt.version !== expected.version || plan.prompt.text !== expected.text) return '无法核实策略 ' + strategy + ' 的答题指令。';
   if (JSON.stringify(plan.scorer) !== JSON.stringify(scorerFor(plan.source.kind === 'kaggledbqa'))) return '评分契约缺失或版本不受支持。';
 }
 
-export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, strategy, materialVersion }: {
+export async function createExecution({ run, original, batchId, sourceDigest, model, image, files, beforePublish, strategy }: {
   run: string; original: string; batchId: string; sourceDigest: string; model: DshModelDescriptor; image: Image;
-  files?: BatchFiles; beforePublish?: (plan: Plan) => void | Promise<void>; strategy: Strategy; materialVersion?: string;
+  files?: BatchFiles; beforePublish?: (plan: Plan) => void | Promise<void>; strategy: Strategy;
 }) {
-  const binding = strategyBinding(strategy, materialVersion ?? null);
-  if (!binding) throw new BatchExecutionError('runtime_mismatch', '策略或绑定资料无效。');
+  if (!isStrategy(strategy)) throw new BatchExecutionError('runtime_mismatch', '策略无效。');
   original = realpathSync.native(original);
   const source = readPlan(original, files);
   if (source.kind !== 'batch' || basename(original) !== batchId || dirname(original) !== dirname(run) ||
@@ -206,10 +199,8 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
   const plan: RunPlan = {
     ...inputs, created_at: new Date().toISOString(), model: canonicalModel(model), image,
     prompt: strategyPrompt(strategy), scorer: scorerFor(source.source.kind === 'kaggledbqa'),
-    execution: { batch_id: batchId, id: basename(run), original_run: original, source_digest: sourceDigest,
-      ...binding },
+    execution: { batch_id: batchId, id: basename(run), original_run: original, source_digest: sourceDigest, strategy },
   };
-  checkedMaterial(run, plan);
   if (executionIssue(plan)) throw new BatchExecutionError('runtime_mismatch', '新增执行的运行契约无效。');
   const staging = mkdtempSync(join(dirname(run), '.prepare-'));
   try {
@@ -250,7 +241,7 @@ export function readPlan(run: string, files = batchFiles): Plan {
         !isRecord(execution) || execution.id !== basename(run) || typeof execution.batch_id !== 'string' ||
         typeof execution.original_run !== 'string' || basename(execution.original_run) !== execution.batch_id ||
         dirname(execution.original_run) !== dirname(resolve(run)) || !validSnapshotVersion(execution.source_digest) ||
-        !strategyBinding(execution.strategy, execution.material_version)) {
+        !isStrategy(execution.strategy)) {
       throw new Error('仅支持冻结批次及其独立策略执行。');
     }
   }
@@ -323,22 +314,9 @@ async function checkedSnapshot(run: string, plan: Plan) {
   }
 }
 
-export function checkedMaterial(run: string, plan: Plan) {
-  if (!plan.execution || !needsMaterial(plan.execution.strategy)) return;
-  try {
-    if (basename(dirname(run)) !== 'batches' || !plan.execution.material_version) throw new Error('资料绑定无效。');
-    const semantic = usesSemantic(plan.execution.strategy);
-    const binding = materialBinding(semantic ? 'semantic' : 'descriptions', dirname(dirname(run)), plan.snapshot, plan.execution.material_version);
-    return semantic ? { semantic: binding } : binding;
-  } catch (error) {
-    throw new BatchExecutionError('material_mismatch', '执行绑定的资料缺失或已损坏。', error);
-  }
-}
-
 export async function verifyBatchSnapshot(run: string) {
   const plan = readPlan(run);
   await checkedSnapshot(run, plan);
-  checkedMaterial(run, plan);
 }
 
 function itemDirectory(run: string, id: number) {
@@ -500,7 +478,9 @@ export function reconcilePublishedAttempts(run: string, files = batchFiles) {
 }
 
 export async function runBatch(run: string, answerer: Answerer,
-  { limit = Infinity, score = scoreAnswer, ordinaryHome, beforeQuestion, onGrade, checkpoints, files = batchFiles, gradedIds }: {
+  { limit = Infinity, score = scoreAnswer, ordinaryHome, beforeQuestion, onGrade, checkpoints, files = batchFiles, gradedIds, prepareMaterial, canAnswer }: {
+    canAnswer?: () => boolean;
+    prepareMaterial?: (plan: RunPlan) => Promise<Parameters<typeof temporaryMaterial>[1]>;
     gradedIds?: ReadonlySet<number>;
     files?: BatchFiles;
     limit?: number; score?: typeof scoreAnswer; ordinaryHome?: string;
@@ -515,6 +495,25 @@ export async function runBatch(run: string, answerer: Answerer,
     throw new BatchExecutionError('runtime_mismatch', '批次指令或评分版本与当前版本不符，请使用创建时的版本续跑。');
   }
   const lock = withWriterLock(run);
+  const { strategy } = plan.execution;
+  let materialError: unknown;
+  let stagedMaterial: ReturnType<typeof temporaryMaterial> | undefined;
+  async function questionMaterial() {
+    if (!needsMaterial(strategy)) return;
+    if (!prepareMaterial) throw new BatchExecutionError('material_mismatch', '缺少答题资料来源。');
+    const data = stagedMaterial && usesTextMaterials(strategy) ? stagedMaterial.material : await prepareMaterial(plan);
+    try {
+      if (Array.isArray(data) !== usesSemantic(strategy)) throw new Error('答题资料类型不符。');
+      if (stagedMaterial?.material !== data) {
+        stagedMaterial?.close();
+        stagedMaterial = temporaryMaterial(run, data);
+      }
+      const binding = stagedMaterial.checked();
+      return usesSemantic(strategy) ? { semantic: binding } : binding;
+    } catch (error) {
+      throw new BatchExecutionError('material_mismatch', '无法准备或核验临时答题资料。', error);
+    }
+  }
   let processed = 0;
   let failures = 0;
   try {
@@ -535,6 +534,8 @@ export async function runBatch(run: string, answerer: Answerer,
       const scoreDirectory = join(directory, 'score');
       const last = attempts.at(-1);
       if (result && (!last || last.end)) continue;
+      // A failed earlier answer must not strand later saved predictions.
+      if (!result && !answer && (materialError || canAnswer?.() === false)) continue;
       const verifyQuestion = files.guardDirectory?.(join(directory, 'attempts'));
       if (beforeQuestion && !beforeQuestion(question.question_id)) break;
       verifyQuestion?.();
@@ -559,7 +560,12 @@ export async function runBatch(run: string, answerer: Answerer,
         }
       }
       if (result) continue;
-      const material = answer ? undefined : checkedMaterial(run, plan);
+      let material;
+      if (!answer) {
+        try { material = await questionMaterial(); }
+        catch (error) { materialError = error; continue; }
+      }
+      verifyQuestion?.();
       processed++;
       const path = attemptDirectory(directory, next);
       mkdirSync(path);
@@ -591,7 +597,7 @@ export async function runBatch(run: string, answerer: Answerer,
             dataset: plan.source.dataset, source: plan.source.databases, score: directory, batch: run,
             ...(ordinaryHome && { ordinary_home: resolve(ordinaryHome) }),
           }, answerer, plan.snapshot, plan.prompt.version, material,
-          usesTextMaterials(plan.execution.strategy) ? question.evidence : undefined, plan.source.kind === 'kaggledbqa',
+          usesTextMaterials(strategy) ? (question.origin ? '' : question.evidence) : undefined, plan.source.kind === 'kaggledbqa',
           saved => { validated = saved; });
           verifyAttempt();
           verifyReceipts?.();
@@ -649,8 +655,9 @@ export async function runBatch(run: string, answerer: Answerer,
       if (published) onGrade?.(question.question_id);
     }
   } finally {
-    lock.close();
+    try { stagedMaterial?.close(); } finally { lock.close(); }
   }
+  if (materialError) throw materialError;
   return { run, processed, failures };
 }
 

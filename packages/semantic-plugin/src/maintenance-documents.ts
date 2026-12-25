@@ -88,7 +88,7 @@ export function maintenanceAssignment(home: string, screen?: (check: ReturnType<
   if (!dataset) throw changed();
   const saved = authorization(home);
   const { input, split } = assignment(dataset, saved, saved.percent);
-  if (screen && saved.exposed.length) {
+  if (screen) {
     const exposed = new Set(saved.exposed);
     screen(copiedText(input.questions.flatMap((q, i) => [input.prompts[i].question, q.SQL]),
       input.questions.filter(q => exposed.has(q.question_id)).map(q => q.evidence)));

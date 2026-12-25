@@ -26,6 +26,7 @@ export async function captureAnswer(question: string, grading: Discovery, privat
     ...(material && ('semantic' in material ? material : { descriptions: material })),
     ...(questionEvidence !== undefined && { questionEvidence }),
     paths: mapping.map(({ path, answer_database_id }) => ({ path, id: answer_database_id })) });
+  if (material) outcome.evidence.material_sha256 = ('semantic' in material ? material.semantic : material).sha256;
   const record = () => ({ started_at, ended_at: new Date().toISOString(), duration_ms: Math.round(performance.now() - start),
     prompt_version: version, mapping });
   if (outcome.status !== 'completed') return { ...record(), ...outcome };

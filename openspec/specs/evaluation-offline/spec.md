@@ -103,12 +103,12 @@
 
 - **WHEN** 以答题进程身份检查工作区、候选快照和私有材料
 - **THEN** 工作区可写，数据库快照只读，原始题集、参考 SQL、源 CSV 目录、评分文件和普通会话不可读取。A 无文档挂载和读取工具
-- **AND** B 仅可查阅本次执行绑定的只读说明资料，C 仅可查阅绑定的只读知识，答题进程仅能借助宿主转发的 DSH 原生消息流调用所选模型
+- **AND** B 仅可查阅本次运行准备的只读说明资料，C 仅可查阅本题准备的已发布知识，答题进程仅能借助宿主转发的 DSH 原生消息流调用所选模型
 
 #### Scenario: Read optional descriptions without disclosing the target database
 
 - **WHEN** B 依据自主发现的候选库/表/列读取文档，或跳过文档直接查询
-- **THEN** 所有候选库遵循相同读取规则，普通 read 可以分段读取，文档给出来源，执行绑定资料版本
+- **THEN** 所有候选库遵循相同读取规则，普通 read 可以分段读取，文档给出来源，宿主记录本题所用资料摘要
 - **AND** 空结果、空说明、非法标识和读取故障可区分。文档调用不能作为 `query_ref` 提交，SQL 验证、提交和评分规则不变
 
 ### Requirement: Persist and score the selected question
@@ -239,20 +239,20 @@
 - **WHEN** 同一预测在原版 BIRD EX 与列映射重评使用不同的比较规则
 - **THEN** 两种判分分别记录，新判定包含专用评分版本。独立重评须保留原判分和原预测
 
-### Requirement: Publish reproducible BIRD native description versions
+### Requirement: Prepare current BIRD native descriptions for B
 
-宿主 SHALL 从已登记候选库的 database_description 表级 CSV 建立只读资料版本，校验数据库映射，按库、表与物理列关联原文并保留来源。版本 MUST 标识源内容、解析规则、实际可见内容及数据库版本。执行 MUST 冻结文档版本，宿主记录绑定版本。
+宿主 SHALL 从已登记候选库的 database_description 表级 CSV 准备只读业务文档，校验数据库映射，按库、表与物理列关联原文并保留来源。宿主 MUST 对照冻结的候选库快照，并以与批次完整题集摘要相符的输入筛除题干、提示和答案等私有文本。
 
 #### Scenario: Prepare valid and partially covered candidate databases
 
 - **WHEN** CSV 含 BOM、历史编码、引号或多行字段、空说明、空尾列以及缺表列或映射歧义
 - **THEN** 可核实的记录绑定到对应物理列并保留原文，覆盖分母取全部候选库、表和物理列。仅有原列名、重复和歧义的记录不计入有效覆盖，异常可查，无可用说明不得启动 B
 
-#### Scenario: Preserve a document version after edits or restart
+#### Scenario: Refresh documents on a new run
 
-- **WHEN** 已确认的 B 执行暂停后源 CSV 发生变化，或两个请求同时准备同一版本
-- **THEN** 旧执行继续使用冻结内容，新建执行可以使用新版本。确认前变化要求重新预检，并发或中断不发布半成品
-- **AND** 已绑定版本缺失或损坏时启动或继续报告诊断且不调用模型，不回退到实时文件或 A
+- **WHEN** 预检、确认、排队或暂停后受管说明发生有效修订
+- **THEN** 在实际答题时按当前资料准备，同一次运行可复用，显式继续时重新准备
+- **AND** 当前无有效说明或候选库不匹配时阻止 B 新答题并提示原因，不回退到 A
 
 ### Requirement: Freeze batch inputs in the shared snapshot store
 
@@ -280,7 +280,7 @@
 
 ### Requirement: Bind one answer execution per strategy to a frozen batch
 
-评测器 SHALL 在同一批次上使用相同的有序题号、冻结题干、私有评分输入及可校验的全体候选库快照创建独立执行。每次执行 MUST 绑定所属批次、执行标识、策略、可用资料版本、模型与调用控制、提示词及镜像身份、评分版本。每题尝试、预测、判分、重评与回放 MUST 可定位到所属执行。A 使用已有四个答题工具，资料版本为空。
+评测器 SHALL 在同一批次上使用相同的有序题号、冻结题干、私有评分输入及可校验的全体候选库快照创建独立执行。每次执行 MUST 绑定所属批次、执行标识、策略、模型与调用控制、提示词及镜像身份、评分版本。每题尝试、预测、判分、重评与回放 MUST 可定位到所属执行。A 使用已有四个答题工具。执行 MUST NOT 绑定或恢复历史说明和知识版本。
 
 #### Scenario: Create independent executions in either order
 
@@ -296,11 +296,11 @@
 
 ### Requirement: Resolve an explicit built-in execution contract
 
-准备执行 MUST 以显式选定的内置策略解析指令版本、允许工具和资料要求，并将实际策略绑定到冻结题单和独立执行。不能仅凭资料是否存在推断策略。读取和续跑 SHALL 核对策略对应的资料与运行契约，只支持 A 基础工具、B 额外文本资料和 C 本地 Semantic 知识。
+准备执行 MUST 以显式选定的内置策略解析指令版本、允许工具和资料要求，并将实际策略绑定到冻结题单和独立执行。不能仅凭资料是否存在推断策略。读取和续跑 SHALL 核对运行契约，仅新答题依赖对应资料，只支持 A 基础工具、B 额外文本资料和 C 本地 Semantic 知识。
 
 #### Scenario: Reject an incompatible binding
 
-- **WHEN** 准备执行时策略未知、缺失必需资料、基础工具策略携带说明版本，或续跑时指令与选定策略不符
+- **WHEN** 准备执行时策略未知、新答题缺少必需资料、临时文件校验失败，或续跑时指令与选定策略不符
 - **THEN** 拒绝发布或请求答题，不回退其他策略。已保存预测仍按原有补评和独立重评规则处理
 
 #### Scenario: Share inputs without sharing attempts
@@ -344,7 +344,7 @@
 
 ### Requirement: Bind question evidence to B alone
 
-B SHALL 绑定可按需查阅的原生说明和本题 evidence。每次答题 MUST 只从本批已核验的冻结题目生成用户消息，逐次核对消息和工具，保留可核查的输入类型。评分、重评、SQL 验证和基础题干不变。
+B SHALL 按需查阅原生说明，仅 BIRD Dev 随题提供本题非空 evidence。每次答题 MUST 只从本批已核验的冻结题目生成用户消息，逐次核对消息和工具，保留可核查的输入类型。评分、重评、SQL 验证和基础题干不变。
 
 #### Scenario: Supply just the selected hint
 
@@ -357,21 +357,21 @@ B SHALL 绑定可按需查阅的原生说明和本题 evidence。每次答题 MU
 - **WHEN** 本题 evidence 为空或全空白
 - **THEN** B 只收到原题，保留 B 的绑定、作答与独立判分，不添加空标题或默认提示
 
-### Requirement: Use a frozen published Semantic catalog for C
+### Requirement: Query current published Semantic knowledge for each C question
 
 C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve_knowledge_fields` 和 `match_metric`。C SHALL 沿用基础指令，按正式业务问答原则优先核实和使用适用的已发布定义，并以与 A 相同的选库、试查、提交和评分规则答题。每次模型请求 MUST 核对指令、工具和原题。C 不接收题目提示、原生说明、变更或写入工具。
 
-#### Scenario: Freeze only settled definitions
+#### Scenario: Select only settled definitions
 
-- **WHEN** 对 C 预检或确认
+- **WHEN** 对 C 预检、确认或准备新题
 - **THEN** 宿主沿用工作台启动时绑定的实际知识根，校验五个资源目录均存在且未改指向，仅保留正式资产、字段、指标和领域卡，排除领域卡尾部的“依据”段。空目录、目录错误、待结算变更、残留明确题集来源标记不得答题
-- **AND** 知识内容与候选库快照共同决定版本，确认时变动须重新预检。禁止按目标库筛选定义
+- **AND** 有效的知识发布不使预检失效。禁止按目标库筛选定义
 
-#### Scenario: Reuse the bound version in a new session
+#### Scenario: Keep a consistent view within each question
 
-- **WHEN** 启动或继续 C 执行
-- **THEN** 仅向隔离进程提供绑定版本的只读资料，核对摘要。损坏时阻止新答题，不改用实时知识。已保存预测可独立重评
-- **AND** 查询知识的回执无法提交为答案。执行记录绑定的知识版本
+- **WHEN** 在预检、确认、创建、排队、答题中或暂停后发布新定义
+- **THEN** 已开始的题保留同一份只读资料，后续新题使用当时已发布的有效定义。资料受损时阻止新答题，已有预测无需重答
+- **AND** 查询知识的回执无法提交为答案。宿主记录本题实际资料摘要
 
 #### Scenario: 从候选库结构定位业务口径
 
@@ -408,18 +408,18 @@ C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve
 
 ### Requirement: KaggleDBQA 原生说明与知识边界
 
-系统 SHALL 复用 A 基础 SQLite 工具，B 仅增加普通 read 以读取冻结文档，C 仅增加查询本实例已发布知识快照的工具。不得构造逐题 evidence。
+系统 SHALL 复用 A 基础 SQLite 工具，B 仅增加普通 read 以读取本次运行准备的文档，C 仅增加查询本实例当前已发布知识的工具。不得构造逐题 evidence。
 
-#### Scenario: 筛选物理说明并绑定快照
+#### Scenario: 按物理快照筛选说明
 
-- **WHEN** B 预览、发布或读取 KaggleDBQA_tables.json 的资料
+- **WHEN** B 预检或准备读取 KaggleDBQA_tables.json 的资料
 - **THEN** 仅保留可用库概览、按原表原列及表索引对齐的列说明和可核实值域，排除通配符、人工替代名、歧义及错误复用的映射
-- **AND** 资料或候选库变化使旧预览失效，已冻结版本仍可独立核验
+- **AND** 可用说明修订后可继续，候选库不符或无有效说明阻止 B 新答题
 
 #### Scenario: C 独立使用知识
 
 - **WHEN** 新增 C 执行
-- **THEN** 仅从当前实例发布目录冻结资料，空知识时拒绝新增 C，A 和 B 可独立运行
+- **THEN** 仅从当前实例发布目录准备本题资料，空知识时拒绝 C 新答题，A 和 B 可独立运行
 
 ### Requirement: 同题小结果复用
 
@@ -442,19 +442,28 @@ A、B、C 的答题进程 MUST NOT 获得维护工作区、维护问答索引、
 #### Scenario: 维护后答同一题
 
 - **WHEN** 在已有维护资料的环境分别使用 A、B、C
-- **THEN** A 和 C 保持原题干。B 仍只按原规则取得冻结业务文档与本题非空 BIRD 提示。C 仅可查询冻结的已发布知识
-- **AND** C 新建副本前排除变更、待审内容和领域卡依据。对明确的维护问答定位、题干、逐题提示或参考 SQL 抄录拒绝预检和发布，不在诊断中转述私有文本。可复用的业务口径仍可冻结
+- **THEN** A 和 C 保持原题干。B 仍只按原规则取得筛选后的业务文档与本题非空 BIRD 提示。C 仅可查询本题准备的已发布知识
+- **AND** C 提供资料前排除变更、待审内容和领域卡依据。对明确的维护问答定位、题干、已累计开放的逐题提示或参考 SQL 抄录拒绝预检和答题。未开放维护问答时仍检查题干和参考 SQL，不在诊断中转述私有文本。保留可复用的业务口径
 
 ### Requirement: 受管题集核验与执行资料分离
 
-受管评测 SHALL 为新冻结批次保存完整题集摘要。执行、资料凭单、作业及整轮目标 MUST NOT 保存维护划分或其摘要。保持题单、抽样、候选库、SQL 快照、答题输入、策略、评分、预测及回放边界。
+受管评测 SHALL 为新冻结批次保存完整题集摘要。执行、预检、作业及整轮目标 MUST NOT 保存维护划分或其摘要。保持题单、抽样、候选库、SQL 快照、答题输入、策略、评分、预测及回放边界。
 
 #### Scenario: 为两个数据集追加执行和恢复
 
 - **WHEN** 对 BIRD Dev 或 KaggleDBQA 的固定或抽样批次追加策略、恢复或独立重评
-- **THEN** 保持原题号、题序与原始划分。B 使用冻结原生说明，C 使用冻结已发布知识。已受理执行与重评不依赖当前授权或维护题集，不改写原预测和判分
+- **THEN** 保持原题号、题序与原始划分。B 使用当前原生说明，C 使用当前已发布知识。仅补评分和独立重评不依赖资料、当前授权、维护题集或在线模型，不改写原预测和判分
 
 #### Scenario: 拒绝错配题集
 
 - **WHEN** 批次与受管题集的身份或完整摘要不符，即使选中题号、题干、目标库或规模相同，或者缺少可信题集依据
-- **THEN** 阻止新增 C 并说明原因，原有可核实的执行与报告不受影响
+- **THEN** 阻止 B 和 C 新答题并说明原因，原有可核实的预测、判分与报告不受影响
+
+### Requirement: 临时只读答题资料
+
+宿主 SHALL 仅按当前策略提供筛选后的只读临时文件，校验内容摘要与隔离回执。MUST NOT 挂载维护工作区、原始知识目录、题集、参考答案或判分。逐题摘要只用于核查，不作为执行或恢复的依据。
+
+#### Scenario: 单次运行结束或中断
+
+- **WHEN** B 或 C 答题结束、暂停或失败
+- **THEN** 正常退出路径清理临时文件。后续运行无需恢复文件，不读取上次遗留内容。容器只能读取本题允许的资料，校验失败不得答题

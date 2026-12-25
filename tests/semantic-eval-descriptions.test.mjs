@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { chmod, link, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 import { createBatch, createExecution, planDigest, readPlan, runBatch, regradeBatch } from '../packages/semantic-eval/src/batch.ts';
-import { inspectDescriptions, publishDescriptions, descriptionBinding } from '../packages/semantic-eval/src/descriptions.ts';
+import { inspectDescriptions } from '../packages/semantic-eval/src/descriptions.ts';
 import { birdFixture, fixtureAnswer, installFixture } from './support/evaluation-fixture.mjs';
 import { loadDescriptions } from '../packages/semantic-eval/headless/descriptions.ts';
 import { documentFilter } from '../packages/semantic-eval/src/document-filter.ts';
@@ -77,7 +75,6 @@ test('preflight counts physical columns, preserves CSV fields and excludes ambig
   await csv(dbRoot, 'db3', 'other', header + '\nvalue,,unknown,,');
   const { preview, material } = await inspectDescriptions(dbRoot, snapshot);
   assert.deepEqual(preview.coverage, { databases: [2, 11], tables: [3, 12], columns: [3, 17] });
-  assert.match(preview.version, /^[a-f0-9]{64}$/);
   for (const code of ['encoding', 'missing_file', 'missing_column', 'unknown_table', 'unknown_column',
     'duplicate_column', 'ambiguous_column', 'invalid_csv', 'empty']) {
     assert.ok(preview.diagnostics.some(d => d.code === code), code);
@@ -97,74 +94,12 @@ test('preflight counts physical columns, preserves CSV fields and excludes ambig
   await assert.rejects(inspectDescriptions(dbRoot, snapshot), /路径/);
 });
 
-test('only a verified nonempty version is published and reused across concurrent preparation and restart', async t => {
-  const fixture = await birdFixture(t);
-  const { dbRoot, run, directory } = fixture;
-  await createBatch(fixture);
-  const { snapshot } = readPlan(run);
-  const prepare = version => publishDescriptions(directory, dbRoot, snapshot, version);
-  const preview = async () => (await inspectDescriptions(dbRoot, snapshot)).preview.version;
-  await csv(dbRoot, 'db0', 'sample', header + '\nvalue,,,,');
-  await assert.rejects(prepare(await preview()), /无有效/);
-  await csv(dbRoot, 'db0', 'sample', header + '\nvalue,,old,,');
-  const old = await preview();
-  const [first, second] = await Promise.all([prepare(old), prepare(old)]);
-  assert.deepEqual(first, second);
-  await csv(dbRoot, 'db0', 'sample', header + '\nvalue,,new,,');
-  await assert.rejects(prepare(old), /重新预检/);
-  const current = await prepare(await preview());
-  assert.notEqual(current.version, old);
-  assert.deepEqual(descriptionBinding(directory, snapshot, old), first);
-  assert.match(await readFile(first.file, 'utf8'), /old/);
-  assert.match(await readFile(current.file, 'utf8'), /new/);
-  await chmod(first.file, 0o600);
-  await writeFile(first.file, '{}');
-  assert.throws(() => descriptionBinding(directory, snapshot, old));
-  await rename(current.file, current.file + '.missing');
-  assert.throws(() => descriptionBinding(directory, snapshot, current.version));
-  assert.throws(() => descriptionBinding(directory, snapshot, '../source'));
-});
-
-test('description publication survives process exits and detects source drift while staging', async t => {
+test('changed business documents cannot be used to finish a maintenance grant', async t => {
   const f = await birdFixture(t);
-  await createBatch(f);
-  const { snapshot } = readPlan(f.run);
-  const { directory, dbRoot } = f;
-  const file = join(dbRoot, 'db0', 'database_description', 'sample.csv');
-  const data = header + '\nvalue,,first,,';
-  await csv(dbRoot, 'db0', 'sample', data);
-  const { preview: { version } } = await inspectDescriptions(dbRoot, snapshot);
-  const child = `
-    import fs from 'node:fs';
-    import { syncBuiltinESMExports } from 'node:module';
-    import { basename } from 'node:path';
-    const [url, stop, file, args] = process.argv.slice(1);
-    const rename = fs.renameSync, write = fs.writeFileSync;
-    fs.writeFileSync = (path, ...rest) => {
-      write(path, ...rest);
-      if (stop === 'drift' && typeof path === 'string' && basename(path) === 'material.json') fs.appendFileSync(file, '\\n');
-    };
-    fs.renameSync = (from, to) => {
-      if (!basename(from).startsWith('.prepare-')) return rename(from, to);
-      if (stop === 'before') process.exit(81);
-      rename(from, to);
-      if (stop === 'after') process.exit(82);
-    };
-    syncBuiltinESMExports();
-    const { publishDescriptions } = await import(url);
-    await publishDescriptions(...JSON.parse(args));
-  `;
-  const run = stop => promisify(execFile)(process.execPath, ['--input-type=module', '-e', child,
-    new URL('../packages/semantic-eval/src/descriptions.ts', import.meta.url).href, stop, file,
-    JSON.stringify([directory, dbRoot, snapshot, version])]);
-  await assert.rejects(run('before'), { code: 81 });
-  assert.throws(() => descriptionBinding(directory, snapshot, version));
-  await assert.rejects(run('drift'), /重新预检/);
-  assert.throws(() => descriptionBinding(directory, snapshot, version));
-  await writeFile(file, data);
-  await assert.rejects(run('after'), { code: 82 });
-  const binding = descriptionBinding(directory, snapshot, version);
-  assert.deepEqual(await publishDescriptions(directory, dbRoot, snapshot, version), binding);
+  await csv(f.dbRoot, 'db0', 'sample', header + '\nvalue,,original,,');
+  const source = await inspectDescriptions(f.dbRoot);
+  await csv(f.dbRoot, 'db0', 'sample', header + '\nvalue,,changed,,');
+  assert.throws(source.verifySource, /原生说明已变化/);
 });
 
 test('missing hints freeze as empty strings without accepting invalid text', async t => {
@@ -180,7 +115,7 @@ test('missing hints freeze as empty strings without accepting invalid text', asy
   assert.deepEqual(readPlan(f.run).questions.map(row => row.evidence), ['', '']);
 });
 
-test('only B can send the frozen current hint, even after a restart and live dataset edits', async t => {
+test('only B can send the frozen current hint, across runs', async t => {
   const f = await birdFixture(t);
   const { directory, dbRoot, run: original, model, image } = f;
   const rows = JSON.parse(await readFile(f.dataset, 'utf8'));
@@ -190,22 +125,20 @@ test('only B can send the frozen current hint, even after a restart and live dat
   await createBatch(f);
   const parent = readPlan(original);
   await csv(dbRoot, 'db0', 'sample', header + '\nvalue,,color,,');
-  const { preview } = await inspectDescriptions(dbRoot, parent.snapshot);
-  await publishDescriptions(directory, dbRoot, parent.snapshot, preview.version);
-  await writeFile(f.dataset, '[]');
+  const prepareMaterial = async () => (await inspectDescriptions(dbRoot, parent.snapshot)).material;
   for (const strategy of ['A', 'B']) {
     const run = join(directory, 'batches', strategy);
     await createExecution({ run, original, model, image, sourceDigest: planDigest(parent), batchId: basename(original),
-      strategy, materialVersion: strategy === 'A' ? undefined : preview.version });
+      strategy });
     const plan = readPlan(run);
     const inputs = [];
     const answer = async input => { inputs.push(input); return fixtureAnswer(input); };
-    await runBatch(run, answer, { limit: 1 });
-    await runBatch(run, answer);
+    await runBatch(run, answer, { limit: 1, prepareMaterial });
+    await runBatch(run, answer, { prepareMaterial });
     assert.deepEqual(inputs.map(i => i.question), rows.map(r => r.question));
     assert.deepEqual(inputs.map(i => i.questionEvidence), strategy === 'B' ? [rows[0].evidence, ' \t '] : [undefined, undefined]);
     for (const input of inputs) {
-      assert.equal(input.descriptions?.version, strategy === 'A' ? undefined : preview.version);
+      assert.equal(!!input.descriptions, strategy === 'B');
       assert.doesNotMatch(JSON.stringify(input), /SELECT value FROM sample|simple|moderate/);
     }
     if (strategy === 'B') {
@@ -218,42 +151,33 @@ test('only B can send the frozen current hint, even after a restart and live dat
   assert.deepEqual(readPlan(original), parent);
 });
 
-test('B resumes on its own frozen material, refuses corruption before answering and can regrade offline', async t => {
-  const fixture = await birdFixture(t);
-  const { directory, dbRoot, run: original, model, image } = fixture;
-  const root = directory;
-  await createBatch(fixture);
+test('B stages once per run, checks its input on reuse and refreshes on resume without changing saved work', async t => {
+  const f = await birdFixture(t);
+  const { directory, dbRoot, run: original, model, image } = f;
+  const run = join(directory, 'batches', 'b');
+  await createBatch(f);
   const plan = readPlan(original);
-  async function create(id, text) {
-    await csv(dbRoot, 'db0', 'sample', header + '\nvalue,,' + text + ',,');
-    const { preview } = await inspectDescriptions(dbRoot, plan.snapshot);
-    const binding = await publishDescriptions(root, dbRoot, plan.snapshot, preview.version);
-    const run = join(root, 'batches', id);
-    const parent = join(root, 'batches', 'batch-' + id);
-    await createBatch({ ...fixture, run: parent });
-    await createExecution({ run, original: parent, model, image, sourceDigest: planDigest(readPlan(parent)), batchId: basename(parent),
-      strategy: 'B', materialVersion: preview.version });
-    const child = readPlan(run);
-    assert.equal(child.execution.strategy, 'B');
-    assert.equal(child.execution.material_version, binding.version);
-    assert.deepEqual(child.snapshot, plan.snapshot);
-    return { run, binding };
-  }
-  const old = await create('first', 'old');
+  await createExecution({ run, original, model, image, sourceDigest: planDigest(plan), batchId: basename(original), strategy: 'B' });
+  const update = text => csv(dbRoot, 'db0', 'sample', header + '\nvalue,,' + text + ',,');
+  await update('first');
+  let scans = 0;
+  const prepareMaterial = async () => { scans++; return (await inspectDescriptions(dbRoot, plan.snapshot)).material; };
   const seen = [];
-  const answer = async input => {
-    seen.push(loadDescriptions(input.descriptions).databases[0].tables[0].records[0].column_description);
+  async function answer(input) {
+    const { descriptions } = input;
+    seen.push(loadDescriptions(descriptions).databases[0].tables[0].records[0].column_description);
+    if (seen.length === 1) {
+      await chmod(descriptions.file, 0o600);
+      await writeFile(descriptions.file, '{}');
+    }
     return fixtureAnswer(input);
-  };
-  await runBatch(old.run, answer, { limit: 1 });
-  const current = await create('second', 'new');
-  await runBatch(old.run, answer);
-  await runBatch(current.run, answer, { limit: 1 });
-  assert.deepEqual(seen, ['old', 'old', 'new']);
-  await chmod(current.binding.file, 0o600);
-  await writeFile(current.binding.file, '{}');
-  await assert.rejects(runBatch(current.run, answer), { code: 'material_mismatch' });
-  assert.equal(seen.length, 3);
-  await regradeBatch(current.run, join(directory, 'regraded'));
+  }
+  await assert.rejects(runBatch(run, answer, { prepareMaterial }), { code: 'material_mismatch' });
+  assert.equal(scans, 1);
+  await regradeBatch(run, join(directory, 'regraded'));
+  await update('second');
+  await runBatch(run, answer, { prepareMaterial });
+  assert.deepEqual(seen, ['first', 'second']);
+  assert.equal(scans, 2);
   assert.deepEqual(readPlan(original), plan);
 });

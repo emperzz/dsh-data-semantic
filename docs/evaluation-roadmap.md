@@ -24,6 +24,10 @@ P0、P1、P2、P3 已归档。现行行为见[工作台规格](../openspec/specs
 | 1 | [同题结论、来源标识与成本](evaluation.md#在工作台浏览评测批次) | [提案](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/proposal.md) · [设计](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/design.md) · [增量规格](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/specs/bird-web-evaluation/spec.md) · [验收](../openspec/changes/archive/2026-12-13-highlight-bird-matched-results/verification.md) |
 | 2 | [整轮策略预检、确认和恢复](evaluation.md#安排整轮策略) | [提案](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/proposal.md) · [设计](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/design.md) · [工作台规格](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/specs/bird-web-evaluation/spec.md) · [恢复规格](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/specs/bird-offline-evaluation/spec.md) · [验收](../openspec/changes/archive/2026-12-13-schedule-bird-round-strategies/verification.md) |
 
+### 评测划分和答题资料简化（已归档）
+
+[环境维护划分与统一分组](../openspec/changes/archive/2026-12-25-simplify-evaluation-maintenance-split/verification.md) · [按需准备答题资料](../openspec/changes/archive/2026-12-25-simplify-evaluation-strategy-materials/design.md) · [验收与切换核对](../openspec/changes/archive/2026-12-25-simplify-evaluation-strategy-materials/verification.md)
+
 ### 本地 Semantic 知识策略（已归档）
 
 [使用指南](evaluation.md#使用本地-semantic-知识) · [提案](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/proposal.md) · [设计](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/design.md) · [答题与知识快照](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/specs/bird-offline-evaluation/spec.md) · [调度与对照](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/specs/bird-web-evaluation/spec.md) · [验收记录](../openspec/changes/archive/2026-12-20-add-bird-semantic-strategy/verification.md)

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { DescriptionMaterial, DescriptionRecord } from '../src/descriptions.ts';
 
 export const descriptionMount = '/bird-descriptions.json';
-export type DescriptionBinding = { file: string; version: string; sha256: string };
+export type DescriptionBinding = { file: string; sha256: string };
 const contentFields = ['column_name', 'column_description', 'data_format', 'value_description'] as const;
 
 export function hasDescription(row: DescriptionRecord) {

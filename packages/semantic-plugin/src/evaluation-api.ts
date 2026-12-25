@@ -40,7 +40,7 @@ export type EvaluationSettings = {
   counts?: { questions: number; databases: number };
 };
 export type ExecutionConditions = {
-  strategy?: Strategy; materialVersion?: string | null; provider?: string; model?: string; contextWindow?: number; maxTokens?: number;
+  strategy?: Strategy; provider?: string; model?: string; contextWindow?: number; maxTokens?: number;
   reasoningEffort?: string; retry?: string; settings?: string; image?: string; promptVersion?: string; prompt?: string; scorer?: string;
 };
 export type EvaluationExecutions = { executions: EvaluationBatch[]; availableStrategies: Strategy[]; issue?: string };
@@ -74,7 +74,8 @@ export type EvaluationOptions = {
   models: { id: string; label: string }[];
 };
 export type EvaluationPreview = { previewId: string; planned: number; candidateDatabases: number; expiresAt: string };
-export type EvaluationMaterialPreview = (DescriptionPreview | SemanticPreview) & {
+export type EvaluationExecutionPreview = {
+  material?: DescriptionPreview | SemanticPreview;
   usable: boolean;
   previewId: string; expiresAt: string; conditions: ExecutionConditions;
 };
@@ -119,15 +120,14 @@ export type PlanRow = {
   batchId: string; strategy: Strategy; planned: number; state: BatchState | 'missing' | 'unavailable';
   action: 'create' | 'start' | 'resume' | 'retry' | 'skip' | 'blocked'; reason: string;
   executionId?: string; revision?: number; graded?: number; correct?: number; answers: number; awaiting: number;
-  version?: string;
 };
 export type PlanPreview = PlanSelection & {
   previewId: string; expiresAt: string; modelLabel: string; total: number; assigned: number;
-  rows: PlanRow[]; materials: (Pick<DescriptionPreview, 'version' | 'coverage'> | SemanticPreview)[];
+  rows: PlanRow[]; materials: (Pick<DescriptionPreview, 'coverage'> | SemanticPreview)[];
 };
 export type ScheduledItem = {
   batchId: string; executionId: string; strategy: Strategy; jobId: string; planned: number;
-  answers: number; awaiting: number; initialGraded: number; state: JobState; message?: string;
+  answers: number; awaiting: number; state: JobState; message?: string;
 };
 export type RoundPlan = { planId: string; roundId: string; createdAt: string; items: ScheduledItem[] };
 export type EvaluationRoundOverview = EvaluationRoundOption & {
@@ -147,6 +147,7 @@ export type EvaluationEvidence = {
   usage: EvaluationUsage;
   diagnostic?: string;
   sessionId?: string;
+  materialDigest?: string;
 };
 export type EvaluationQuestion = {
   batchId: string; executionId: string;

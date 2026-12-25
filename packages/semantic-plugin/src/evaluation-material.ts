@@ -1,7 +1,6 @@
 import { relative } from 'node:path';
-import { frozenCoverage, inspectDescriptions, publishDescriptions } from '../../semantic-eval/src/descriptions.ts';
-import { MaterialSourceChanged } from '../../semantic-eval/src/material.ts';
-import { frozenSemantic, inspectSemantic, publishSemantic, SemanticSourceError, type SemanticSource } from '../../semantic-eval/src/semantic.ts';
+import { inspectDescriptions } from '../../semantic-eval/src/descriptions.ts';
+import { inspectSemantic, SemanticSourceError, type SemanticSource } from '../../semantic-eval/src/semantic.ts';
 import { usesSemantic, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { readPlan } from '../../semantic-eval/src/batch.ts';
 import type { managedEvaluationConfig } from './evaluation-config.ts';
@@ -11,42 +10,42 @@ type Plan = ReturnType<typeof readPlan>;
 type Config = ReturnType<typeof managedEvaluationConfig>;
 export type SemanticInput = (plan: Plan) => SemanticSource;
 
-function databaseRoot(config: Config, plan: Plan) {
-  const dataset = [...config.datasets.values()].find(d => relative(d.dbRoot, plan.source.databases) === '');
-  if (!dataset) throw new EvaluationError('material_source');
-  return dataset.dbRoot;
-}
-
-export async function previewMaterial(strategy: Strategy, plan: Plan, config: Config, semantic: SemanticInput) {
+async function inspect(strategy: Strategy, plan: Plan, config: () => Config, semantic: SemanticInput,
+  previous?: ReturnType<typeof inspectSemantic>) {
   if (usesSemantic(strategy)) {
     try {
-      const { preview, material } = inspectSemantic(semantic(plan), plan.snapshot);
-      return { ...preview, usable: material.length > 0 };
+      const result = inspectSemantic(semantic(plan), previous);
+      return { ...result, usable: result.material.length > 0 };
     } catch (error) {
       if (error instanceof EvaluationError) throw error;
       if (error instanceof SemanticSourceError) throw new EvaluationError(error.code);
       throw new EvaluationError('semantic_source');
     }
   }
-  const { preview } = await inspectDescriptions(databaseRoot(config, plan), plan.snapshot, plan.source.kind)
+  const dataset = [...config().datasets.values()].find(d => relative(d.dbRoot, plan.source.databases) === '');
+  if (!dataset) throw new EvaluationError('material_source');
+  const { preview, material, datasetDigest } = await inspectDescriptions(dataset.dbRoot, plan.snapshot, plan.source.kind)
     .catch(() => { throw new EvaluationError('material_source'); });
-  return { ...preview, usable: preview.coverage.columns[0] > 0 };
+  if (datasetDigest !== plan.source.digest) throw new EvaluationError('maintenance_source');
+  return { preview, material, usable: preview.coverage.columns[0] > 0 };
 }
 
-export async function freezeMaterial(strategy: Strategy, plan: Plan, config: Config, semantic: SemanticInput,
-  version: string) {
-  try {
-    if (usesSemantic(strategy)) {
-      publishSemantic(config.runRoot, semantic(plan), plan.snapshot, version);
-    } else await publishDescriptions(config.runRoot, databaseRoot(config, plan), plan.snapshot, version, plan.source.kind);
-  } catch (error) {
-    if (error instanceof MaterialSourceChanged) throw new EvaluationError('material_stale', 409);
-    if (error instanceof EvaluationError) throw error;
-    throw new EvaluationError('material_publish');
-  }
+export async function previewMaterial(strategy: Strategy, plan: Plan, config: Config, semantic: SemanticInput) {
+  const { preview, usable } = await inspect(strategy, plan, () => config, semantic);
+  return { ...preview, usable };
 }
 
-export function frozenMaterial(strategy: Strategy, root: string, plan: Plan, version: string) {
-  return usesSemantic(strategy) ? frozenSemantic(root, plan.snapshot, version) :
-    { version, coverage: frozenCoverage(root, plan.snapshot, version) };
+export function requireMaterial(strategy: Strategy, usable: boolean) {
+  if (!usable) throw new EvaluationError(usesSemantic(strategy) ? 'semantic_empty' : 'material_empty');
+}
+
+export function answerMaterials(config: () => Config, semantic: SemanticInput) {
+  let previous: ReturnType<typeof inspectSemantic> | undefined;
+  return async (plan: Extract<Plan, { execution: object }>) => {
+    const { strategy } = plan.execution;
+    const current = await inspect(strategy, plan, config, semantic, previous);
+    requireMaterial(strategy, current.usable);
+    if ('inventory' in current) previous = current;
+    return current.material;
+  };
 }

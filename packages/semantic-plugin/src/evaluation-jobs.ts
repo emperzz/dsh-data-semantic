@@ -1,28 +1,26 @@
 import { join, relative } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { executionIssue, planDigest, type readPlan, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
+import { type readPlan, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
 import { scorer } from '../../semantic-eval/src/run.ts';
-import { isStrategy, needsMaterial, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
+import { isStrategy, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
 import { managedEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verifyPreview, type EvaluationPair, type JobRecord,
-  type PreviewData, type PreviewInput, type Strategy } from './evaluation-control.ts';
+  type PreviewInput, type Strategy } from './evaluation-control.ts';
 import { readPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
 import { EvaluationRounds, type EvaluationSampling } from './evaluation-rounds.ts';
 import { planRequest } from './evaluation-plan.ts';
 
 import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import type { EvaluationHostRequest } from './evaluation-answer-rpc.ts';
-import type { EvaluationMaterialPreview, PlanSelection, PlanConfirmation } from './evaluation-api.ts';
+import type { EvaluationExecutionPreview, PlanSelection, PlanConfirmation } from './evaluation-api.ts';
 
 type WorkerOptions = { catalogRoot?: string; schemaDir?: string; worker?: URL; sqliteWorker?: URL; dshModels?: Pick<DshEvaluationModels, 'prepare' | 'answer'> };
 type Reads = {
   'preview-plan': { input: PlanSelection; output: import('./evaluation-api.ts').PlanPreview };
   'confirm-plan': { input: PlanConfirmation; output: { planId: string; roundId: string } };
-  'check-round-model': { input: { modelId: string; expected: PreviewData['model'] }; output: { matched: true } };
   'retry-grades': { input: undefined; output: { pending: boolean } };
-  'preview-material': { input: { batchId: string; original: string; strategy: Strategy }; output: EvaluationMaterialPreview };
-  'publish-material': { input: { batchId: string; original: string; strategy: Strategy; previewId: string }; output: { version: string } };
+  'preview-execution': { input: { batchId: string; original: string; strategy: Strategy; previewId?: string }; output: EvaluationExecutionPreview };
   preview: { input: PreviewInput; output: ReturnType<EvaluationControl['issuePreview']> };
   'sample-preview': { input: EvaluationPair; output: ReturnType<EvaluationRounds['preview']> };
   sampling: { input: EvaluationPair; output: EvaluationSampling };
@@ -143,9 +141,9 @@ export class EvaluationJobs {
   }
 
   preview(input: PreviewInput) { return this.read('preview', input); }
-  previewMaterial(batchId: string, original: string, strategy: Strategy) {
-    if (!isStrategy(strategy) || !needsMaterial(strategy)) throw new EvaluationError('invalid_request', 400);
-    return this.read('preview-material', { batchId, original, strategy });
+  previewExecution(batchId: string, strategy: Strategy) {
+    if (!isStrategy(strategy)) throw new EvaluationError('invalid_request', 400);
+    return this.read('preview-execution', { batchId, original: this.batchPath(batchId), strategy });
   }
   samplePreview(pair: EvaluationPair) { return this.read('sample-preview', pair); }
   previewPlan(selection: PlanSelection) { return this.read('preview-plan', selection); }
@@ -249,40 +247,27 @@ export class EvaluationJobs {
 
   hasStrategy(batchId: string, strategy: Strategy) { return this.store().hasStrategy(batchId, strategy); }
 
-  executionModel(plan: ReturnType<typeof readPlan>) {
+  executionModel(plan: Pick<ReturnType<typeof readPlan>, 'model'>) {
     return [...this.config().models.values()].find(model => matchesModelReference(model.descriptor, plan.model));
   }
 
-  async addExecution(batchId: string, requestId: string, source: () => { original: string; plan: ReturnType<typeof readPlan> },
-    selection: StrategySelection) {
-    if (!isStrategy(selection?.strategy) || (needsMaterial(selection.strategy)
-      ? typeof selection.previewId !== 'string' || !selection.previewId : selection.previewId !== undefined)) {
-      throw new EvaluationError('invalid_request', 400);
-    }
-    const { strategy, previewId } = selection;
+  async addExecution(batchId: string, requestId: string, { strategy, previewId }: StrategySelection) {
+    if (!isStrategy(strategy) || !previewId) throw new EvaluationError('invalid_request', 400);
     const control = this.store();
-    const input = JSON.stringify(['add-execution', batchId, strategy, previewId ?? null]);
+    const input = JSON.stringify(['add-execution', batchId, strategy, previewId]);
     const prior = control.replay(requestId, input);
     if (prior) return this.receipt(prior);
     const worker = this.consumer();
-    const { original, plan } = source();
-    if (plan.kind !== 'batch' || executionIssue(plan)) throw new EvaluationError('unverified_execution');
-    const parent = control.batch(batchId);
-    if (parent?.state !== 'frozen' || parent.frozen_digest !== planDigest(plan)) {
-      throw new EvaluationError('unverified_execution');
-    }
-    if (control.hasStrategy(batchId, strategy)) {
-      throw new EvaluationError('strategy_exists', 409);
-    }
-    const model = this.executionModel(plan);
-    if (!model) throw new EvaluationError('execution_model');
-    const ticket = previewId ? control.materialTicket(previewId, batchId, planDigest(plan), strategy) : undefined;
-    if (previewId) await this.read('publish-material', { batchId, original, previewId, strategy });
-    else if (plan.sampled) await this.read('check-round-model', { modelId: model.id, expected: plan.model });
+    if (control.hasStrategy(batchId, strategy)) throw new EvaluationError('strategy_exists', 409);
+    const original = this.batchPath(batchId);
+    await this.read('preview-execution', { batchId, original, strategy, previewId });
     const job = control.transaction(() => {
       const existing = control.replay(requestId, input);
       if (existing) return existing;
-      return control.reserveExecution(batchId, strategy, original, planDigest(plan), model, ticket ?? {}, { requestId, input });
+      const target = control.executionTarget(previewId, batchId, strategy);
+      const model = this.executionModel(target);
+      if (!model) throw new EvaluationError('execution_model');
+      return control.reserveExecution(batchId, strategy, original, target.sourceDigest, model, target, { requestId, input });
     });
     worker.postMessage({ kind: 'wake' });
     return this.receipt(job);

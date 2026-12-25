@@ -14,7 +14,7 @@ import { roundStrategies } from '../packages/semantic-fullpage/src/evaluation-st
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { seedDocument } from './support/seed-document.mjs';
 import { completeSampledExecutions, publishFixture } from './support/evaluation-fixture.mjs';
-import { fixture, frozen, nativeTicket, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand, inlineReports } from './support/evaluation-job-fixture.mjs';
+import { fixture, frozen, nativePreview, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand, inlineReports } from './support/evaluation-job-fixture.mjs';
 
 test('P0 zero-execution rounds expose only assigned questions, even with a previous completed round', async t => {
   const f = await fixture(t, true);
@@ -135,7 +135,7 @@ test('opposite strategies on consecutive batches never fill gaps in round result
   assert.deepEqual(empty.batches.map(row => [row.parent.batchId, row.questionIds.length, row.entries.length]),
     [[first, 1, 0], [second, 1, 0]]);
   const a = await runStrategy(jobs, first);
-  const b = await runStrategy(jobs, second, await nativeTicket(f, second));
+  const b = await runStrategy(jobs, second, await nativePreview(f, second));
   assert.deepEqual(jobs.round(roundId).graded, { A: 1, B: 1, C: 0 });
   const catalog = await get({ view: 'results' });
   assert.equal(catalog.completed.length, 0);
@@ -157,7 +157,7 @@ test('opposite strategies on consecutive batches never fill gaps in round result
       assert.equal(report.summary.graded, 1);
     }
   }
-  const otherB = await runStrategy(jobs, first, await nativeTicket(f, first));
+  const otherB = await runStrategy(jobs, first, await nativePreview(f, first));
   const both = await overview();
   assert.deepEqual(both.batches.map(b => b.entries.map(e => e.report.summary.graded)), [[1, 1], [1]]);
   assert.deepEqual(both.batches[0].entries.map(e => e.batch.executionId), [a, otherB]);
@@ -182,7 +182,7 @@ test('round projections reject a changed allocation, input version or frozen par
   };
   const first = await create(), second = await create();
   const resultId = jobs.roundId(first.batchId);
-  const b = await runStrategy(jobs, first.batchId, await nativeTicket(f, first.batchId));
+  const b = await runStrategy(jobs, first.batchId, await nativePreview(f, first.batchId));
   const a = await runStrategy(jobs, first.batchId);
   const tail = await runStrategy(jobs, second.batchId);
   const next = await create();
@@ -211,7 +211,7 @@ test('round projections reject a changed allocation, input version or frozen par
     await get({ view: 'result-regrade', ...source }, 422);
     await get({ view: 'regrade', jobId: job.jobId }, 422);
     await post({ action: 'regrade', batchId: first.batchId, executionId: a }, 422);
-    await assert.rejects(jobs.previewMaterial(first.batchId, jobs.batchPath(first.batchId), 'C'),
+    await assert.rejects(jobs.previewExecution(first.batchId, 'C'),
       { code: 'frozen_batch_unavailable' });
   };
   try {
@@ -391,7 +391,7 @@ async function planFixture(t, prepareModel, batchSize = 1) {
   };
   const batchId = await allocate();
   const roundId = f.jobs.roundId(batchId);
-  await nativeTicket(f, batchId);
+  await nativePreview(f, batchId);
   return { ...f, allocate, batchId, roundId,
     plan: (...strategies) => f.jobs.previewPlan({ roundId, strategies }),
     calls: async () => (await readdir(f.runRoot)).filter(name => name.startsWith('entered-')) };
@@ -446,7 +446,7 @@ test('a C-only round plan supplements two sampled batches without rerunning A or
   new KnowledgeStore(catalog);
   seedDocument(catalog, 'field', { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' });
   const a = await runStrategy(jobs, batchId);
-  const b = await runStrategy(jobs, tail, await nativeTicket(f, tail));
+  const b = await runStrategy(jobs, tail, await nativePreview(f, tail));
   const saved = id => readFile(join(jobs.batchPath(id), 'batch.json'));
   const before = await Promise.all([a, b].map(saved));
   const plan = await f.plan('C');
@@ -480,7 +480,7 @@ test('round plan validates scope, explicit strategy, expiry, concurrent state, m
   db.close();
   await assert.rejects(jobs.confirmPlan(planCommand(expired)), { code: 'preview_expired' });
   const material = await f.plan('A', 'B');
-  await appendFile(join(f.dbRoot, 'db0', 'database_description', 'sample.csv'), 'changed');
+  await writeFile(join(f.dbRoot, 'db0', 'database_description', 'sample.csv'), 'invalid');
   await publishFixture(f.dbRoot);
   await assert.rejects(jobs.confirmPlan(planCommand(material)), { code: 'plan_stale' });
   assert.deepEqual(jobs.executions(batchId), []);
@@ -571,7 +571,7 @@ async function checkRoundSupplement(t, sizes, completedBatches) {
     const batchId = receipt.batchId;
     batches.push(batchId);
     for (const strategy of n < completedBatches ? ['A', 'B'] : ['A']) {
-      const { id } = await prepareStrategy(jobs, batchId, strategy === 'B' ? await nativeTicket(f, batchId) : undefined);
+      const { id } = await prepareStrategy(jobs, batchId, strategy === 'B' ? await nativePreview(f, batchId) : undefined);
       completed.push(id);
       const run = jobs.batchPath(id);
       for (const q of readPlan(run).questions) {
@@ -596,7 +596,7 @@ async function checkRoundSupplement(t, sizes, completedBatches) {
   assert.equal(semantic.materials.length, 1);
   assert.equal(semantic.materials[0].counts.field, 1);
   assert.deepEqual(semantic.rows.map(row => row.answers), sizes);
-  assert.ok(semantic.rows.every(row => row.version === semantic.materials[0].version));
+  assert.ok(semantic.rows.every(row => !('version' in row)));
   const preview = await jobs.previewPlan({ roundId, strategies: ['B'] });
   assert.deepEqual(preview.rows.map(r => r.answers), sizes.map((size, i) => i < completedBatches ? 0 : size));
   assert.deepEqual(preview.rows.map(r => r.action), sizes.map((_, i) => i < completedBatches ? 'skip' : 'create'));
@@ -631,12 +631,13 @@ test('round plan restart interrupts queued starts, preserves the saved answer an
   assert.deepEqual(await reopened.confirmPlan(command), { roundId, planId: command.previewId });
   assert.deepEqual(reopened.plans(roundId)[0].items.map(i => i.state), ['interrupted', 'failed']);
   assert.equal(reopened.executions(last)[0].state, 'prepare_failed');
-  // A frozen B continuation works without reading the changed source CSV.
+  // Only the saved prediction can advance while the released documents and model are unavailable.
   await appendFile(join(f.dbRoot, 'db0', 'database_description', 'sample.csv'), 'later');
   await writeFile(join(runRoot, 'model-unavailable'), '');
   const preview = await reopened.previewPlan({ roundId, strategies: ['B'] });
   assert.deepEqual(preview.rows.map(r => r.action), ['resume', 'blocked']);
   assert.deepEqual([preview.rows[0].answers, preview.rows[0].awaiting], [0, 1]);
+  assert.deepEqual(preview.materials, []);
   await reopened.confirmPlan(planCommand(preview, head.executionId));
   assert.equal((await settled(reopened, reopened.plans(roundId)[0].items[0].jobId)).state, 'completed');
   assert.deepEqual(await readFile(answer), prediction);
@@ -691,12 +692,11 @@ test('round plan rejects changed and missing saved predictions before regrading,
   assert.equal(await readFile(join(runRoot, 'entered-' + id), 'utf8'), '1');
 });
 
-test('round plan verifies previously frozen B independently from CSV and rejects a second consumer pause', async t => {
+test('round plan checks current B documents for new and prepared executions and rejects a second consumer pause', async t => {
   const f = await planFixture(t);
   const tail = await f.allocate();
-  const prepared = await prepareStrategy(f.jobs, tail, await nativeTicket(f, tail));
-  const version = readPlan(f.jobs.batchPath(prepared.id)).execution.material_version;
-  const file = join(f.runRoot, 'descriptions', version, 'material.json');
+  await prepareStrategy(f.jobs, tail, await nativePreview(f, tail));
+  const file = join(f.dbRoot, 'db0', 'database_description', 'sample.csv');
   await rename(file, file + '.hold');
   const damaged = await f.plan('B');
   assert.deepEqual(damaged.rows.map(r => r.action), ['blocked', 'blocked']);
@@ -722,7 +722,7 @@ test('round plan queued continuation cannot republish a withdrawn grade or make 
   const f = await planFixture(t, undefined, 2);
   const { jobs, batchId, runRoot } = f;
   const [first, second] = readPlan(jobs.batchPath(batchId)).questions.map(q => q.question_id);
-  const b = await prepareStrategy(jobs, batchId, await nativeTicket(f, batchId));
+  const b = await prepareStrategy(jobs, batchId, await nativePreview(f, batchId));
   await writeFile(join(runRoot, 'failure-' + second), '');
   assert.equal((await settled(jobs, jobs.change('start', b.id, b.revision, randomUUID()).jobId)).state, 'failed');
   await rm(join(runRoot, 'failure-' + second));
@@ -781,11 +781,10 @@ test('round plan on a full fixed batch counts only new grades when a previous EX
   assert.deepEqual(preview.rows.map(r => [r.action, r.answers, r.graded]), [['resume', 1, 0]]);
   await jobs.confirmPlan(planCommand(preview, execution.id));
   const [item] = jobs.plans(roundId)[0].items;
-  assert.equal(item.initialGraded, 0);
   assert.equal(item.answers, 1);
   assert.equal((await settled(jobs, item.jobId)).state, 'failed'); // original infrastructure failure remains
   const report = await executionApi(f).get({ view: 'round-overview', resultId: roundId });
-  assert.equal(report.batches[0].entries[0].report.summary.graded - item.initialGraded, 1);
+  assert.equal(report.batches[0].entries[0].report.summary.graded, 1);
   assert.equal(await readFile(join(runRoot, 'entered-37'), 'utf8'), '1');
 });
 
@@ -896,7 +895,7 @@ test('a multi-batch plan keeps one receipt per command and replays it offline', 
 test('queued execution refuses a redirected question directory even when checkpoint contents match', async t => {
   const f = await planFixture(t);
   const { jobs, batchId, runRoot, roundId } = f;
-  const b = await prepareStrategy(jobs, batchId, await nativeTicket(f, batchId));
+  const b = await prepareStrategy(jobs, batchId, await nativePreview(f, batchId));
   const id = readPlan(jobs.batchPath(b.id)).questions[0].question_id;
   await writeFile(join(runRoot, 'hold-' + id), '');
   await jobs.confirmPlan(planCommand(await f.plan('A', 'B')));

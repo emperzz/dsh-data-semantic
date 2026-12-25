@@ -5,7 +5,6 @@ import { access, appendFile, mkdir, readFile, writeFile } from 'node:fs/promises
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { createEvaluationHome } from '../../scripts/evaluation.mjs';
-import { readPlan } from '../../packages/semantic-eval/src/batch.ts';
 import { isMainThread } from 'node:worker_threads';
 import { EvaluationJobs } from '../../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { EvaluationReader, readBatchReport } from '../../packages/semantic-plugin/src/evaluation-host.ts';
@@ -81,18 +80,21 @@ export async function frozen(fixture, questionIds) {
   return jobs.batches()[0];
 }
 
-export async function nativeTicket(f, batchId, jobs = f.jobs) {
+export async function strategyPreview(jobs, batchId, strategy = 'A') {
+  const { previewId } = await jobs.previewExecution(batchId, strategy);
+  return { strategy, previewId };
+}
+
+export async function nativePreview(f, batchId, jobs = f.jobs) {
   const dir = join(f.dbRoot, 'db0', 'database_description');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'sample.csv'), 'original_column_name,column_name,column_description,data_format,value_description\nvalue,,synthetic,,');
   await publishFixture(f.dbRoot);
-  const { previewId } = await jobs.previewMaterial(batchId, jobs.batchPath(batchId), 'B');
-  return { strategy: 'B', previewId };
+  return strategyPreview(jobs, batchId, 'B');
 }
 
-export async function prepareStrategy(jobs, batchId, selection = { strategy: 'A' }) {
-  const original = jobs.batchPath(batchId);
-  const receipt = await jobs.addExecution(batchId, randomUUID(), () => ({ original, plan: readPlan(original) }), selection);
+export async function prepareStrategy(jobs, batchId, selection) {
+  const receipt = await jobs.addExecution(batchId, randomUUID(), selection ?? await strategyPreview(jobs, batchId));
   const job = await settled(jobs, receipt.jobId);
   assert.equal(job.state, 'completed', JSON.stringify(job));
   return jobs.executions(batchId).find(row => row.id === receipt.executionId);
@@ -109,8 +111,10 @@ export async function runStrategy(jobs, batchId, selection) {
   return execution.id;
 }
 
+// B now scans the candidate databases before its first request. Under a
+// concurrent full run this can exceed both the old 5s gate and 10s job wait.
 export async function waitForFile(path) {
-  for (let attempt = 0; attempt < 200; attempt++) {
+  for (let attempt = 0; attempt < 1200; attempt++) {
     if (await access(path).then(() => true, () => false)) return;
     await setTimeout(25);
   }
@@ -118,7 +122,7 @@ export async function waitForFile(path) {
 }
 
 export async function settled(jobs, jobId) {
-  for (let attempt = 0; attempt < 200; attempt++) {
+  for (let attempt = 0; attempt < 1200; attempt++) {
     const job = jobs.job(jobId);
     if (job && !['queued', 'running'].includes(job.state)) return job;
     await setTimeout(50);

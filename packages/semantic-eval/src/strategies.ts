@@ -33,7 +33,4 @@ export function usesSemantic(id: Strategy) {
   return strategies[id].contract === 'semantic';
 }
 
-export type StrategySelection = { strategy: BasicStrategy; previewId?: never } |
-  { strategy: MaterialStrategy; previewId: string };
-export type StrategyBinding = { strategy: BasicStrategy; material_version: null } |
-  { strategy: MaterialStrategy; material_version: string };
+export type StrategySelection = { strategy: Strategy; previewId: string };

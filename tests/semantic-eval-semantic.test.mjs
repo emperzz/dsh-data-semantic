@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { createBatch, createExecution, planDigest, readBatch, readPlan, regradeBatch, runBatch } from '../packages/semantic-eval/src/batch.ts';
-import { inspectSemantic, publishSemantic } from '../packages/semantic-eval/src/semantic.ts';
-import { materialBinding } from '../packages/semantic-eval/src/material.ts';
+import { inspectSemantic } from '../packages/semantic-eval/src/semantic.ts';
+import { loadSemantic } from '../packages/semantic-eval/headless/semantic-material.ts';
 import { answerContract, answerMessage, strategyPrompt } from '../packages/semantic-eval/src/model-gateway.ts';
 import { birdFixture, fixtureAnswer } from './support/evaluation-fixture.mjs';
 import { seedDocument } from './support/seed-document.mjs';
@@ -18,14 +18,14 @@ test('C inspects only published definitions, protects source material and refuse
   const catalogRoot = join(directory, 'catalog');
   const store = new KnowledgeStore(catalogRoot);
   seedDocument(catalogRoot, 'domain', card);
-  const inspect = () => inspectSemantic({ catalogRoot }, []);
+  const inspect = () => inspectSemantic({ catalogRoot });
   const first = inspect();
   assert.equal(first.material[0].document.body, '按行统计');
   const proposal = store.submitKnowledgeProposal({ kind: 'field', operation: 'create',
     document: { id: '01K00000000000000000000001', name: 'pending_value', semantic_type: 'identifier' },
     proposer: 'dsh-assistant', rationale: 'Private rationale', dshSessionId: 'private-session',
     evidence: [{ source: 'documentation', locator: 'dev.json' }] });
-  assert.equal(inspect().preview.version, first.preview.version);
+  assert.deepEqual(inspect().material, first.material);
   assert.doesNotMatch(JSON.stringify(inspect().material), /PENDING|private|dev\.json/iu);
   const changes = join(catalogRoot, 'changes');
   const hidden = join(catalogRoot, 'removed-changes');
@@ -52,10 +52,31 @@ test('C rejects an instance root replaced by a directory link after startup', as
   seedDocument(other.catalogRoot, 'domain', card);
   await rename(path, join(directory, 'previous'));
   await symlink(other.catalogRoot, path, process.platform === 'win32' ? 'junction' : 'dir');
-  assert.throws(() => inspectSemantic({ catalogRoot: current.catalogRoot }, []));
+  assert.throws(() => inspectSemantic({ catalogRoot: current.catalogRoot }));
 });
 
-test('C binds the same knowledge for different target databases and blocks corrupted material before any new answer', async t => {
+test('manual continuation can grade a later saved answer when earlier C work cannot prepare knowledge', async t => {
+  const f = await birdFixture(t);
+  await createBatch(f);
+  const run = join(f.directory, 'batches', 'mixed-c');
+  await createExecution({ run, original: f.run, batchId: basename(f.run), sourceDigest: planDigest(readPlan(f.run)),
+    model: f.model, image: f.image, strategy: 'C' });
+  const catalogRoot = join(f.directory, 'knowledge');
+  new KnowledgeStore(catalogRoot);
+  seedDocument(catalogRoot, 'domain', card);
+  const prepareMaterial = async () => inspectSemantic({ catalogRoot }).material;
+  await runBatch(run, async input => input.question.endsWith('37')
+    ? { status: 'model_error', code: 'TIMEOUT', evidence: {} } : fixtureAnswer(input),
+    { prepareMaterial, score() { throw new Error('failed scoring'); } });
+  await mkdir(join(catalogRoot, '.write-lock'));
+  await assert.rejects(runBatch(run, () => assert.fail('must not answer'), { prepareMaterial }), /semantic_unsettled/);
+  const [first, second] = readBatch(run).items;
+  assert.equal(first.attempts.length, 1);
+  assert.equal(second.result.ex, 1);
+  assert.deepEqual(second.attempts.map(a => a.start.kind), ['answer', 'score']);
+});
+
+test('C isolates a question from live edits and uses the new published content on the next question', async t => {
   const f = await birdFixture(t);
   const { directory, run: original, model, image } = f;
   const questions = JSON.parse(await readFile(f.dataset, 'utf8'));
@@ -66,35 +87,32 @@ test('C binds the same knowledge for different target databases and blocks corru
   const source = { catalogRoot: join(directory, 'knowledge') };
   new KnowledgeStore(source.catalogRoot);
   seedDocument(source.catalogRoot, 'domain', card);
-  const { preview } = inspectSemantic(source, plan.snapshot);
-  const binding = publishSemantic(directory, source, plan.snapshot, preview.version);
-  assert.throws(() => materialBinding('semantic', directory, [], binding.version));
-  assert.throws(() => materialBinding('descriptions', directory, plan.snapshot, binding.version));
   const run = join(directory, 'batches', 'semantic-run');
-  const execute = materialVersion => createExecution({ run, original, image, model, batchId: basename(original),
-    sourceDigest: planDigest(plan), strategy: 'C', materialVersion });
-  await assert.rejects(execute(undefined), { code: 'runtime_mismatch' });
-  await execute(binding.version);
+  await createExecution({ run, original, image, model, batchId: basename(original), sourceDigest: planDigest(plan), strategy: 'C' });
+  await assert.rejects(runBatch(run, fixtureAnswer), { code: 'material_mismatch' });
   const contract = answerContract(strategyPrompt('C').version);
   assert.equal(answerMessage(contract, 'Q', 'hint'), undefined);
   const seen = [];
+  let last;
+  const prepareMaterial = async () => (last = inspectSemantic(source, last)).material;
   async function answer(input) {
-    seen.push(input.question);
+    const binding = input.semantic;
     assert.equal(input.paths.length, 11);
-    assert.deepEqual(input.semantic, binding);
     assert.equal(input.descriptions, undefined);
     assert.equal(input.questionEvidence, undefined);
     assert.equal(answerMessage(contract, input.question), input.question);
+    const original = loadSemantic(binding);
+    if (!seen.length) {
+      await writeFile(join(source.catalogRoot, 'domain', card.id + '.yaml'), JSON.stringify({ ...card, body: '按户统计' }));
+      assert.deepEqual(loadSemantic(binding), original);
+    }
+    seen.push({ binding, body: original[0].document.body });
     return fixtureAnswer(input);
   }
-  await runBatch(run, answer, { limit: 1 });
-  const bytes = await readFile(binding.file);
-  await chmod(binding.file, 0o600);
-  await writeFile(binding.file, '{}');
-  await assert.rejects(runBatch(run, answer), { code: 'material_mismatch' });
-  assert.deepEqual(seen, [questions[0].question]);
+  await runBatch(run, answer, { prepareMaterial });
+  assert.deepEqual(seen.map(s => s.body), ['按行统计', '按户统计']);
+  assert.notEqual(seen[0].binding.sha256, seen[1].binding.sha256);
+  assert.deepEqual(readBatch(run).items.map(i => i.answer.evidence.material_sha256), seen.map(s => s.binding.sha256));
+  for (const s of seen) await assert.rejects(access(s.binding.file), { code: 'ENOENT' });
   await regradeBatch(run, join(directory, 'regraded'));
-  await writeFile(binding.file, bytes);
-  await runBatch(run, answer);
-  assert.deepEqual(seen, questions.map(q => q.question));
 });

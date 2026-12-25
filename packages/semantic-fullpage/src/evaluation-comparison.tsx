@@ -81,7 +81,6 @@ function Strategy({ id, entry, planned, open }: {
       <small>{batch.executionId}</small>
       <p>{batch.conditions.provider} · {batch.conditions.model} · {batch.conditions.promptVersion ?? '指令未知'}</p>
       <p>评分版本 {batch.conditions.scorer ?? '未知'}</p>
-      {batch.conditions.materialVersion && <p>{id === 'C' ? '知识版本' : '说明版本'} {batch.conditions.materialVersion}</p>}
     </details>}
   </section>;
 }
