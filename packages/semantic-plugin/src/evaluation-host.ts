@@ -341,6 +341,15 @@ export function executionConditions(plan: Plan, model: Plan['model'], image: { i
     prompt: strategyPrompt(strategy) });
 }
 
+function activeQuestionIds(value: BatchRecord['active_question']): number[] | undefined {
+  if (value === null) return;
+  // Progress is advisory. A damaged value must not hide the execution's published results.
+  let ids: unknown;
+  try { ids = typeof value === 'string' ? JSON.parse(value) : [value]; }
+  catch { return; }
+  if (Array.isArray(ids) && ids.length && ids.every(id => Number.isSafeInteger(id) && id >= 0)) return ids;
+}
+
 function metadata(entry: Entry, plan?: Plan): EvaluationBatch {
   const batch = entry.managed;
   const value: EvaluationBatch = { batchId: entry.link?.batch_id ?? entry.id, ...(entry.link && { executionId: entry.id }),
@@ -355,7 +364,7 @@ function metadata(entry: Entry, plan?: Plan): EvaluationBatch {
     if (batch.retryable && ['paused', 'interrupted', 'blocked', 'completed_with_failures'].includes(batch.state)) actions.push('resume');
     if (!entry.link && batch.state === 'prepare_failed' && batch.retryable) actions.push('resume');
     Object.assign(value, { controlState: batch.state, revision: batch.revision, actions, modelLabel: batch.model_label,
-      activeQuestionId: batch.active_question ?? undefined, latestJobId: batch.latest_job });
+      activeQuestionIds: activeQuestionIds(batch.active_question), latestJobId: batch.latest_job });
   }
   return value;
 }

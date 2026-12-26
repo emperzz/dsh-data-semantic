@@ -292,10 +292,10 @@ export function serveEvaluationWorker({
   }
 
   async function retirePrevious(batchId: string, imageId: string) {
-    const previous = control.container(batchId);
-    if (!previous) return true;
-    if (previous.image !== imageId || !await recoverContainer(previous)) return false;
-    control.forgetContainer(batchId);
+    for (const previous of control.containers(batchId)) {
+      if (previous.image !== imageId || !await recoverContainer(previous)) return false;
+      control.forgetContainer(batchId, previous);
+    }
     return true;
   }
 
@@ -305,7 +305,7 @@ export function serveEvaluationWorker({
     const sampled = !!link && !!rounds.roundId(link.batch_id);
     let blocked: EvaluationCode | undefined;
     function block(code: EvaluationCode) {
-      blocked = code;
+      if (!blocked || code === 'orphan_unconfirmed') blocked = code;
       return { status: 'host_error' as const, code, evidence: {} };
     }
     try {
@@ -327,8 +327,12 @@ export function serveEvaluationWorker({
       if (JSON.stringify(runtime.model) !== batch.model) {
         throw new EvaluationError('runtime_mismatch');
       }
+      const active = new Set<number>();
+      // Share one recovery pass before dispatch. Score-only runs need no Docker access.
+      let recovery: Promise<boolean> | undefined;
       const outcome = await runBatch(run, async (input) => {
-        if (!await retirePrevious(batch.id, runtime.image.id)) return block('orphan_unconfirmed');
+        recovery ??= retirePrevious(batch.id, runtime.image.id).catch(() => false);
+        if (!await recovery) return block('orphan_unconfirmed');
         const local = await image(runtime.image.tag).catch(() => undefined);
         if (local?.id !== runtime.image.id || local.tag !== runtime.image.tag) return block('image_unavailable');
         const current = config().models.get(batch.model_id);
@@ -343,28 +347,43 @@ export function serveEvaluationWorker({
           try { await resolveModel(current, runtime.model); }
           catch (error) { return block(error instanceof EvaluationError ? error.code : 'model_unavailable'); }
         }
-        control.rememberContainer(batch.id, identity);
+        if (blocked) return block(blocked);
         let outcome;
-        try { outcome = await requestAnswer(port, runtime.model, input, identity); }
-        catch {
+        try {
+          control.rememberContainer(batch.id, identity);
+          outcome = await requestAnswer(port, runtime.model, input, identity);
+        } catch {
           // The host may still be cleaning up after a closed request. Keep the identity for resume.
           return block('orphan_unconfirmed');
         }
-        if (!await retirePrevious(batch.id, runtime.image.id)) return block('orphan_unconfirmed');
+        // Stop filling other slots as soon as a shared failure is known, before Docker cleanup.
         if (outcome.status === 'host_error' && (outcome.code === 'runtime_mismatch' || outcome.code === 'model_unavailable' ||
             outcome.code === 'snapshot_volume_unavailable' || outcome.code === 'material_mismatch' || isSnapshotCheckCode(outcome.code))) {
-          blocked = outcome.code;
+          blocked ??= outcome.code;
         }
         if (outcome.status === 'model_error' && ['AUTH', 'MISSING_CREDENTIAL', 'INVALID_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID'].includes(outcome.code)) {
-          blocked = 'model_unavailable';
+          blocked ??= 'model_unavailable';
         }
+        try {
+          if (!await recoverContainer(identity)) return block('orphan_unconfirmed');
+          control.forgetContainer(batch.id, identity);
+        } catch { return block('orphan_unconfirmed'); }
         return outcome;
       }, {
         ordinaryHome: home, prepareMaterial: answerMaterials(config, semantic),
         score,
         files, checkpoints: schedule?.checkpoints, gradedIds: sampled ? rounds.gradedIds(batch.id) : undefined,
         canAnswer: () => !blocked && schedule?.answers.length !== 0,
-        beforeQuestion: (questionId) => !stopping && control.admitQuestion(batch.id, questionId),
+        concurrency: config().concurrency,
+        beforeQuestion: (id) => {
+          if (stopping || !control.admitQuestion(batch.id, [...active, id])) return false;
+          active.add(id);
+          return true;
+        },
+        afterQuestion: (id) => {
+          active.delete(id);
+          control.setActiveQuestions(batch.id, [...active]);
+        },
         onGrade: sampled ? (questionId) => rounds.grade(batch.id, questionId) : undefined,
       });
       const items = readBatch(run, files).items;
@@ -380,7 +399,7 @@ export function serveEvaluationWorker({
         failures || pending ? 'failed' : 'completed', failures || pending ? 'run_failed' : null, { retryable: pending, honorPause: true });
     } catch (error) {
       const code = error instanceof EvaluationError || error instanceof BatchExecutionError ? error.code : 'run_failed';
-      finishModel(job, 'blocked', 'failed', code);
+      finishModel(job, 'blocked', 'failed', blocked === 'orphan_unconfirmed' ? blocked : code);
     }
   }
 

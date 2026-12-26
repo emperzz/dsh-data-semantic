@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { appendFile, chmod, link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,6 +49,46 @@ function complete(input, index, sql = 'SELECT value FROM sample') {
       { name: 'query_sqlite', call_id: `query-${index}`, status: 'completed', arguments: { database_id: database.id, sql } },
     ] } };
 }
+
+test('an attempt creation conflict stops parallel admission before calling another model', async t => {
+  const options = await fixture(t);
+  await createTestExecution(options);
+  const admitted = [];
+  let calls = 0;
+  await assert.rejects(runBatch(options.run, async input => {
+    calls++;
+    return complete(input, 1);
+  }, { concurrency: 2, beforeQuestion(id) {
+    admitted.push(id);
+    if (id === 37) mkdirSync(join(options.run, 'questions', '37', 'attempts', '1'));
+    return true;
+  } }), { code: 'EEXIST' });
+  assert.deepEqual(admitted, [37]);
+  assert.equal(calls, 0);
+});
+
+test('parallel checkpoint rejection keeps the writer locked until the active attempt finishes', async t => {
+  const options = await fixture(t, [37, 1, 2]);
+  await createTestExecution(options);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { run } = options;
+  const pending = runBatch(run, async input => {
+    entered.resolve();
+    await release.promise;
+    return complete(input, 0);
+  }, { concurrency: 2, checkpoints: { 1: 'changed' } });
+  const rejected = assert.rejects(pending, { code: 'runtime_mismatch' });
+  await entered.promise;
+  try {
+    await assert.rejects(runBatch(run, () => assert.fail('second writer')), { code: 'writer_busy' });
+  } finally { release.resolve(); }
+  await rejected;
+  assert.deepEqual(readBatch(run).items.map(i => i.state), ['graded', 'pending', 'pending']);
+  const resumed = await runBatch(run, async input => complete(input, 1), { concurrency: 2, limit: 1 });
+  assert.equal(resumed.processed, 1);
+  assert.deepEqual(readBatch(run).items.map(i => i.state), ['graded', 'graded', 'pending']);
+});
 
 test('a fixed batch stops at a question boundary and resumes without rerunning a published grade', async (t) => {
   const options = await fixture(t);
@@ -414,21 +455,30 @@ test('CLI regrades a shared plan and shows the saved prediction score without mo
   assert.equal((await invoke('show', '--run', output, '--question-id', '37')).ex, 1);
 });
 
-test('a prediction produced while the host snapshot changes cannot become a recovery checkpoint', async (t) => {
-  const options = await fixture(t, [37]);
+test('snapshot drift stops parallel admission, drains active attempts and cannot publish a prediction', async t => {
+  const options = await fixture(t, [37, 1, 2]);
   await createTestExecution(options);
   const file = join(batchSnapshotDirectory(options.run, readPlan(options.run)), 'db0', 'db0.sqlite');
   const original = await readFile(file);
-  await runBatch(options.run, async (input) => {
-    await chmod(file, 0o600);
-    await appendFile(file, 'changed while answering');
+  const changed = Promise.withResolvers();
+  const result = runBatch(options.run, async input => {
+    if (input.question.startsWith('Question 0 ')) {
+      await chmod(file, 0o600);
+      await appendFile(file, 'changed while answering');
+      changed.resolve();
+    }
+    await changed.promise;
     return complete(input, 0);
-  });
-  const failed = readBatch(options.run).items[0];
-  assert.equal(failed.answer, undefined);
-  assert.equal(failed.attempts[0].end.stage, 'answer');
+  }, { concurrency: 2 });
+  await assert.rejects(result, { code: 'snapshot_mismatch' });
+  const { items } = readBatch(options.run);
+  assert.deepEqual(items.map(i => i.attempts.length), [1, 1, 0]);
+  for (const failed of items.slice(0, 2)) {
+    assert.equal(failed.answer, undefined);
+    assert.equal(failed.attempts[0].end.stage, 'answer');
+  }
   await writeFile(file, original);
-  await runBatch(options.run, async (input) => complete(input, 0));
+  await runBatch(options.run, async input => complete(input, 0), { limit: 1 });
   assert.equal(readBatch(options.run).items[0].answer.attempt, 2);
 });
 
@@ -438,12 +488,12 @@ test('a verification infrastructure failure preserves the failed attempt and can
   const file = join(batchSnapshotDirectory(options.run, readPlan(options.run)), 'db0', 'db0.sqlite');
   const original = await readFile(file);
   let text;
-  await runBatch(options.run, async (input) => {
+  await assert.rejects(runBatch(options.run, async (input) => {
     await rm(file);
     const answer = complete(input, 0);
     text = answer.text;
     return answer;
-  });
+  }), { code: 'snapshot_mismatch' });
   const failed = readBatch(options.run).items[0];
   assert.equal(failed.state, 'infrastructure_failure');
   assert.equal(failed.answer, undefined);

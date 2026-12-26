@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { strategies, strategyIds, type Strategy, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
 import { RegradeReport } from './evaluation-report.tsx';
-import { roundLabel, shortId } from './evaluation-identity.ts';
+import { activeQuestions, roundLabel, shortId } from './evaluation-identity.ts';
 import { ExecutionPreview } from './evaluation-descriptions.tsx';
 import type { EvaluationExecutionPreview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { evaluationPath, observationHeader, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
@@ -38,7 +38,7 @@ export async function evaluationRequest<Value>(params: Record<string, string>, s
 
 export const states = {
   frozen: '题单已冻结', preparing: '正在准备批次', ready: '待启动', prepare_failed: '批次准备失败',
-  queued: '已排队', running: '正在运行', pause_requested: '当前题收尾后暂停', paused: '已暂停',
+  queued: '已排队', running: '正在运行', pause_requested: '正在处理的题目完成后暂停', paused: '已暂停',
   completed: '已完成', completed_with_failures: '已结束，有基础设施失败', interrupted: '宿主已中断', blocked: '运行受阻',
 };
 export const jobStates = { queued: '已排队', running: '运行中', completed: '已完成', failed: '失败', paused: '已暂停', interrupted: '已中断' };
@@ -435,7 +435,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
       {!hasExecutions && batch?.controlState && <p className="sw-eval-control-state" role="status">
         {batch.conditions?.strategy && <>策略 {batch.conditions.strategy} · </>}
         <strong>{states[batch.controlState]}</strong>
-        {batch.activeQuestionId !== undefined && <> · 题目 #{batch.activeQuestionId}</>}
+        {batch.activeQuestionIds && <> · {activeQuestions(batch.activeQuestionIds)}</>}
         {batch.controlState === 'preparing' && <> · {batch.planned} 题</>}
       </p>}
     </div>

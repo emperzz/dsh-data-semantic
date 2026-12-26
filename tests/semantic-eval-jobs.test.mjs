@@ -51,8 +51,12 @@ test('a restarted store retains sampling settings, strategy results and incomple
   assert.equal((await jobs.sampling(pair)).batchSize, 5);
   assert.deepEqual(jobs.round(resultId).graded, { A: 0, B: 2, C: 0 });
   assert.equal((await get({ view: 'overview', batchId })).entries[0].batch.executionId, b);
+  const db = new DatabaseSync(join(f.runRoot, 'control.sqlite'));
+  try { db.prepare('UPDATE batches SET active_question = ? WHERE id = ?').run('[37,', b); }
+  finally { db.close(); }
   const round = await get({ view: 'round-overview', resultId });
   assert.equal(round.batches[0].entries[0].batch.executionId, b);
+  assert.equal(round.batches[0].entries[0].batch.activeQuestionIds, undefined);
   await get({ view: 'result-regrade', resultId }, 400);
   assert.equal(roundStrategies(round, 'current').B.summary.graded, 2);
   const a = await runStrategy(jobs, batchId);
@@ -563,6 +567,87 @@ test('managed batches reuse the fixed source and keep using the original version
   const failed = jobs.regrade(first.id, randomUUID(), () => ({ source: run, ids: [37, 1] }));
   assert.equal((await settled(jobs, failed.jobId)).code, 'snapshot_mismatch');
   assert.equal((await report()).status, 200);
+});
+
+function savedContainers(root, id) {
+  const control = new EvaluationControl(root);
+  try { return control.containers(id); }
+  finally { control.close(); }
+}
+
+test('parallel questions refill a free slot, drain on pause and resume only untouched work', async t => {
+  const f = await fixture(t, true);
+  const { jobs, runRoot } = f;
+  const rows = JSON.parse(await readFile(f.dataset, 'utf8'));
+  for (const id of [2, 3]) rows.push({ ...rows[1], question_id: id, question: 'Question ' + id });
+  await writeFile(f.dataset, JSON.stringify(rows));
+  await publishFixture(f.dbRoot);
+  const ids = [37, 1, 2, 3];
+  const batch = await prepared(f, ids);
+  f.config.webSettings = { concurrency: 2 };
+  await f.save();
+  const { get } = executionApi(f);
+  const status = async () => (await get({ view: 'executions', batchId: batch.batch_id })).executions[0];
+  const mark = name => writeFile(join(runRoot, name), '');
+  const entered = id => waitForFile(join(runRoot, 'entered-' + id));
+  for (const id of ids.slice(0, 3)) await mark('hold-' + id);
+  const start = jobs.change('start', batch.id, batch.revision, randomUUID());
+  await Promise.all([entered(37), entered(1)]);
+  const running = await status();
+  assert.deepEqual(running.activeQuestionIds, [37, 1]);
+  await assert.rejects(access(join(runRoot, 'entered-2')));
+  const tokens = () => savedContainers(runRoot, batch.id).map(item => item.token);
+  assert.equal(new Set(tokens()).size, 2);
+  f.config.webSettings.concurrency = 1;
+  await f.save();
+  await mark('release-1');
+  await entered(2);
+  assert.deepEqual((await status()).activeQuestionIds, [37, 2]);
+  assert.equal(tokens().length, 2);
+  const pause = jobs.change('pause', batch.id, running.revision, randomUUID());
+  assert.deepEqual((await status()).activeQuestionIds, [37, 2]);
+  await mark('release-2');
+  await t.waitFor(async () => assert.deepEqual((await status()).activeQuestionIds, [37]));
+  assert.equal(tokens().length, 1);
+  assert.equal(jobs.job(pause.jobId).state, 'running');
+  await mark('release-37');
+  assert.equal((await settled(jobs, start.jobId)).state, 'paused');
+  assert.deepEqual(tokens(), []);
+  await assert.rejects(access(join(runRoot, 'entered-3')));
+  const resume = jobs.change('resume', batch.id, (await status()).revision, randomUUID());
+  assert.equal((await settled(jobs, resume.jobId)).state, 'completed');
+  const items = readBatch(jobs.batchPath(batch.id)).items;
+  assert.deepEqual(items.map(i => [i.result.question_id, i.result.ex, i.attempts.length]), ids.map(id => [id, 1, 1]));
+});
+
+test('parallel resume retains every unconfirmed identity and refuses new dispatch until recovery succeeds', async t => {
+  const f = await fixture(t, true);
+  f.config.webSettings = { concurrency: 2 };
+  await f.save();
+  const batch = await prepared(f);
+  const marker = join(f.runRoot, 'cannot-retire');
+  await writeFile(marker, '');
+  await writeFile(join(f.runRoot, 'version-timeout'), '');
+  for (const id of f.ids) await writeFile(join(f.runRoot, 'hold-' + id), '');
+  const start = f.jobs.change('start', batch.id, batch.revision, randomUUID());
+  await Promise.all(f.ids.map(id => waitForFile(join(f.runRoot, 'entered-' + id))));
+  // The cleanup warning must also survive a fatal recheck of the shared snapshot.
+  const snapshot = readPlan(f.jobs.batchPath(batch.id)).snapshot_id;
+  const manifest = join(f.runRoot, 'snapshots', snapshot, 'manifest.json');
+  await rename(manifest, manifest + '.held');
+  try {
+    for (const id of f.ids) await writeFile(join(f.runRoot, 'release-' + id), '');
+    assert.equal((await settled(f.jobs, start.jobId)).code, 'orphan_unconfirmed');
+  } finally { await rename(manifest + '.held', manifest); }
+  const jobs = await f.restart();
+  const resume = () => settled(jobs, jobs.change('resume', batch.id, jobs.executions(batch.batch_id)[0].revision, randomUUID()).jobId);
+  assert.equal((await resume()).code, 'orphan_unconfirmed');
+  assert.equal(savedContainers(f.runRoot, batch.id).length, 2);
+  for (const id of f.ids) assert.equal(await readFile(join(f.runRoot, 'entered-' + id), 'utf8'), '1');
+  await rm(marker);
+  await rm(join(f.runRoot, 'version-timeout'));
+  assert.equal((await resume()).state, 'completed');
+  assert.deepEqual(savedContainers(f.runRoot, batch.id), []);
 });
 
 test('one active model job shares the CLI write lock and pause admits no second question', async (t) => {

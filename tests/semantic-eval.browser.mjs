@@ -252,6 +252,8 @@ test('locked DSH saves evaluation settings from a fresh browser and loads them a
   await installFixture(home, fixture);
   const outputLimit = 12_345;
   const model = await controlledEvaluationModel(data, { outputLimit, truncateId: 1 });
+  // Keep the report polling while the first question's replay loses access.
+  const held = skipContainer ? undefined : model.hold(1);
   t.after(() => model.stop());
   await configureEvaluationModel(home, model, outputLimit);
   let host = start(0);
@@ -304,6 +306,9 @@ test('locked DSH saves evaluation settings from a fresh browser and loads them a
     await settings.getByText(/受管 BIRD Dev 已就绪/u).waitFor();
     assert.equal(await settings.locator('input').count(), 0);
     await settings.getByLabel('评测模型', { exact: true }).selectOption(native.id);
+    const concurrency = settings.getByLabel('并行题数', { exact: true });
+    assert.equal(await concurrency.inputValue(), '1');
+    await concurrency.selectOption('2');
     await settings.getByRole('button', { name: '保存设置' }).click();
     await settings.getByText('2 题 · 11 个候选库', { exact: true }).waitFor();
     const saved = await readFile(registry, 'utf8');
@@ -351,6 +356,7 @@ test('locked DSH saves evaluation settings from a fresh browser and loads them a
     await view.getByRole('button', { name: '评测设置', exact: true }).click();
     await view.getByText(/受管 BIRD Dev 已就绪/u).waitFor();
     assert.equal(await view.getByLabel('评测模型', { exact: true }).inputValue(), native.id);
+    assert.equal(await view.getByLabel('并行题数', { exact: true }).inputValue(), '2');
     if (image) {
       const { batches: [batch] } = await (await restartedPage.request.get(new URL(api + '?view=batches', url).href)).json();
       assert.equal(batch.controlState, 'frozen');
@@ -414,13 +420,14 @@ test('locked DSH saves evaluation settings from a fresh browser and loads them a
       await restartedPage.unroute(detailUrl.href);
       assert.equal(await selection(), previousSession);
       assert.equal(await view.getByRole('button', { name: '#37', exact: true }).getAttribute('aria-expanded'), 'true');
+      held.release();
       const truncated = await end(1);
       assert.equal(truncated.status, 'model_error', JSON.stringify(truncated));
       assert.equal(truncated.code, 'model_max_tokens');
       assert.equal(truncated.evidence.dsh_reason, 'max-tokens');
       assert.equal(truncated.evidence.dsh_session_archived, true);
       assert.notEqual(truncated.evidence.session_id, savedAnswer.evidence.session_id);
-      assert.deepEqual([...model.counts], [[37, 3], [1, 1]]);
+      assert.deepEqual(model.counts, new Map([[37, 3], [1, 1]]));
       let current;
       for (let i = 0; i < 100; i++) {
         [current] = (await (await restartedPage.request.get(executionsUrl)).json()).executions;
@@ -436,7 +443,7 @@ test('locked DSH saves evaluation settings from a fresh browser and loads them a
       assert.equal(retried.status, 'scored', JSON.stringify(retried));
       const second = await cli('show', '--run', run, '--question-id', '1');
       assert.equal(second.ex, 1);
-      assert.deepEqual([...model.counts], [[37, 3], [1, 4]]);
+      assert.deepEqual(model.counts, new Map([[37, 3], [1, 4]]));
       t.diagnostic(JSON.stringify({ image, outputLimit, scores: [37, 1].map((id) => ({ id, ex: 1 })),
         truncated: truncated.evidence.dsh_reason, requests: [...model.counts], usage: savedAnswer.evidence.usage }));
       assert.deepEqual(model.errors, []);
@@ -450,9 +457,10 @@ test('locked DSH saves evaluation settings from a fresh browser and loads them a
       await replayView.getByRole('button', { name: '打开原生会话', exact: true }).click();
       await replayPage.getByRole('dialog', { name: 'DSH 答题会话' })
         .getByText('Find the values for question 37', { exact: true }).waitFor();
-      assert.deepEqual([...model.counts], [[37, 3], [1, 4]]);
+      assert.deepEqual(model.counts, new Map([[37, 3], [1, 4]]));
     }
   } finally {
+    held?.release();
     await browser.close();
     await host.stop();
   }
@@ -1144,7 +1152,7 @@ test('locked DSH continues and pauses managed batches across page and host lifet
     await state('正在运行');
     const countSecond = model.counts.get(1);
     await view.getByRole('button', { name: '暂停', exact: true }).click();
-    await state('当前题收尾后暂停');
+    await state('正在处理的题目完成后暂停');
     pausedGate.release();
     await state('已暂停');
     assert.equal(model.counts.get(1), countSecond);
@@ -2524,6 +2532,27 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await button('返回整轮总览').click();
     assert.equal(await basis.inputValue(), 'bird');
     const url = '**/' + api + '?view=round-overview&resultId=' + id;
+    const active = '正在处理 #' + order.slice(0, 2).join('、#');
+    await page.route(url, async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const { batch } = json.batches[0].entries[0];
+      batch.controlState = 'pause_requested';
+      batch.activeQuestionIds = order.slice(0, 2);
+      json.plans = ['running', 'paused'].map(state => ({
+        roundId: id, planId: crypto.randomUUID(), createdAt: json.observedAt,
+        items: [{ batchId: batch.batchId, executionId: batch.executionId, strategy: batch.conditions.strategy,
+          state, jobId: crypto.randomUUID(), planned: 3, answers: 2, awaiting: 0 }],
+      }));
+      await route.fulfill({ response, json });
+    }, { times: 1 });
+    await button('刷新评测').click();
+    await batch(0).getByText(active, { exact: true }).waitFor();
+    const planner = round.getByRole('region', { name: '整轮执行计划' });
+    await planner.getByText(active, { exact: true }).waitFor();
+    assert.equal(await planner.getByText(active, { exact: true }).count(), 1);
+    await button('刷新评测').click();
+    await round.getByText(active, { exact: true }).first().waitFor({ state: 'detached' });
     await page.route(url, route => route.fulfill({ status: 503 }), { times: 1 });
     await button('刷新评测').click();
     await view.getByText(/上次数据已过时/).waitFor();

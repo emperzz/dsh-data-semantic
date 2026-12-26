@@ -156,7 +156,7 @@ npm run test:browser
 2. 点「进入」，浏览器会在新标签页打开独立的 DSH 工作台。首次进入会创建环境并选择空闲端口。按提示完成 DSH 首次访问，核对顶部的数据集名称。未配置模型时，若再次出现「开始使用」，仍可选择「稍后配置」。如果浏览器拦截了弹窗，允许本机页面打开新标签后再试。
 3. 在新页[选择维护范围](docs/evaluation.md#在评测环境维护知识)，或点「评测」查看批次、运行评测。首次答题前在该实例单独配置并[选择评测模型](docs/evaluation.md#先跑一道题)。进入和重开本身不调用模型。
 4. 切回正式页可继续原会话。点「再次进入」复用运行中的环境。**关闭标签页或退出正式宿主后，独立的评测进程和作业仍会运行。** 重启正式工作台后可重新进入。
-5. 需要关闭评测进程时，先暂停答题并等待当前题和后台作业收尾，再在正式页点「停止」并确认。下次进入仍可使用原知识、设置、会话和批次。
+5. 需要关闭评测进程时，先暂停答题并等待已领取的题目和后台作业收尾，再在正式页点「停止」并确认。下次进入仍可使用原知识、设置、会话和批次。
 
 若无法确认状态，先点「刷新」。升级前启动的评测进程需要在原终端退出。目录、环境标记或权限异常时先核对原目录和备份，避免覆盖已有数据。请勿在运行期间替换目录或配置。
 
@@ -217,7 +217,7 @@ docker build -t dsh-semantic-eval:0.2.2-rc.5-native-v3 -f packages/semantic-eval
 docker build --network=none --pull=false -t dsh-semantic-eval:0.2.2-rc.5-semantic-v4 -f packages/semantic-eval/headless/Dockerfile.semantic .
 ```
 
-在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/evaluation.md#先跑一道题)，再[用 B 对照额外文本资料](docs/evaluation.md#在已有批次对照额外文本资料)、[用 C 查本地 Semantic 知识](docs/evaluation.md#使用本地-semantic-知识)或[安排整轮策略](docs/evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。
+在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/evaluation.md#先跑一道题)，再[设置并行题数](docs/evaluation.md#同时评测多道题)、[用 B 对照额外文本资料](docs/evaluation.md#在已有批次对照额外文本资料)、[用 C 查本地 Semantic 知识](docs/evaluation.md#使用本地-semantic-知识)或[安排整轮策略](docs/evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。
 
 ### 在工作台浏览评测批次
 

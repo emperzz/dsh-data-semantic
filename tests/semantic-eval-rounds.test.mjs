@@ -506,6 +506,24 @@ test('round plan validates scope, explicit strategy, expiry, concurrent state, m
   assert.equal(jobs.executions(batchId).length, 1);
 });
 
+test('round plan runs B questions concurrently and counts each published grade once', async t => {
+  const f = await planFixture(t, undefined, 2);
+  const { jobs, roundId, runRoot, batchId } = f;
+  f.config.webSettings = { concurrency: 2 };
+  await f.save();
+  const [first, second] = readPlan(jobs.batchPath(batchId)).questions.map(q => q.question_id);
+  await writeFile(join(runRoot, 'hold-' + first), '');
+  await jobs.confirmPlan(planCommand(await f.plan('B')));
+  const [item] = jobs.plans(roundId)[0].items;
+  await waitForFile(join(runRoot, 'entered-' + second));
+  await t.waitFor(() => assert.equal(jobs.round(roundId).graded.B, 1));
+  assert.equal(jobs.job(item.jobId).state, 'running');
+  await writeFile(join(runRoot, 'release-' + first), '');
+  assert.equal((await settled(jobs, item.jobId)).state, 'completed');
+  assert.equal(jobs.round(roundId).graded.B, 2);
+  assert.deepEqual(savedPredictionIds(jobs.batchPath(item.executionId)), [first, second]);
+});
+
 test('round plan queues both strategies in order and requires consent to continue paused and failed items', async t => {
   const f = await planFixture(t, undefined, 2);
   const { jobs, runRoot, batchId, roundId } = f;

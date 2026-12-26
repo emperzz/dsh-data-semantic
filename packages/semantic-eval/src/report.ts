@@ -33,6 +33,7 @@ export const outcomeLabels = {
   unknown_database: '未知数据库', wrong_database: '选错库', result_mismatch: 'SQL 结果不一致',
   prediction_sql_error: '预测 SQL 错误', reference_sql_error: '参考 SQL 错误', timeout: '执行超时',
   resource_limit: '超过评分资源上限', infrastructure_error: '评分基础设施故障',
+  snapshot_mismatch: 'SQLite 快照已变化或不可用', orphan_unconfirmed: '无法确认答题容器已停止',
   model_max_tokens: '输出达到 token 上限',
   scored: '已发布评分', interrupted: '执行中断', model_error: '模型故障', host_error: '宿主故障',
 };
@@ -64,7 +65,7 @@ export function checkResult(result: Record<string, unknown> | undefined, questio
 
 const knownCodes = new Set([
   ...Object.keys(snapshotCheckLabels),
-  'answer_failed', 'score_failed', 'process_interrupted', 'sql_validation_failed', 'model_invalid_stream',
+  'snapshot_mismatch', 'orphan_unconfirmed', 'answer_failed', 'score_failed', 'process_interrupted', 'sql_validation_failed', 'model_invalid_stream',
   'model_max_tokens', 'model_request_failed', 'model_unreachable', 'model_timeout', 'model_empty_response', 'host_timeout',
   'container_failed', 'host_model_unavailable', 'model_tool_limit', 'model_turn_limit', 'invalid_model_json',
   'model_transport', 'runner_relay', 'runner_startup', 'isolation_probe', 'container_protocol',

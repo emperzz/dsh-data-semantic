@@ -4,7 +4,7 @@ import { isStrategy, strategies as definitions, strategyIds, type Strategy } fro
 import type { EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { Cost, pairLabels, rate } from './evaluation-comparison.tsx';
 import { states } from './evaluation-controls.tsx';
-import { roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
+import { activeQuestions, roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
 import { Conditions } from './evaluation-descriptions.tsx';
 import { analyze, inMaintenanceGroup, inPairFilter, type Segment } from './evaluation-groups.ts';
 import { type Drill, type roundStrategies } from './evaluation-strategies.ts';
@@ -49,6 +49,7 @@ function BatchSide({ batch, id, open, membership }: { batch: Batch; id: Strategy
   return <div>
     <b>{id} · {status}</b>
     {entry?.batch.executionId && <small title={entry.batch.executionId}>执行 {shortId(entry.batch.executionId)}</small>}
+    {entry?.batch.activeQuestionIds && <small>{activeQuestions(entry.batch.activeQuestionIds)}</small>}
     {entry?.batch.message && <p role="alert" className="sw-error">{entry.batch.message}</p>}
     {summary && rates && <>
       <small>判分 {summary.graded} / {summary.planned} · {membership && '组内 '}EX {rate(rates.endToEnd)}</small>

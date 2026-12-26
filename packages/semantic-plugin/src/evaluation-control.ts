@@ -97,7 +97,7 @@ export type BatchRecord = {
   has_active_execution?: number;
   id: string; label: string; state: BatchState; revision: number; planned: number;
   model_id: string; model_label: string; model: string;
-  active_question: number | null; latest_job: string; reason: EvaluationCode | null; retryable: number;
+  active_question: number | string | null; latest_job: string; reason: EvaluationCode | null; retryable: number;
 };
 export type JobRecord = {
   id: string; batch_id: string; action: EvaluationAction; state: JobState;
@@ -222,9 +222,10 @@ export class EvaluationControl {
   }
 
   updateBatch(id: string, state: BatchState, reason: EvaluationCode | null = null, latestJob?: string, retryable?: boolean) {
-    this.db.prepare('UPDATE batches SET state = ?, reason = ?, revision = revision + 1, active_question = NULL, ' +
+    this.db.prepare('UPDATE batches SET state = ?, reason = ?, revision = revision + 1, ' +
+      "active_question = CASE WHEN ? = 'pause_requested' THEN active_question END, " +
       'latest_job = COALESCE(?, latest_job), retryable = COALESCE(?, retryable) WHERE id = ?')
-      .run(state, reason, latestJob ?? null, retryable === undefined ? null : Number(retryable), id);
+      .run(state, reason, state, latestJob ?? null, retryable === undefined ? null : Number(retryable), id);
   }
 
   updateJob(id: string, state: JobState, reason: EvaluationCode | null = null, output?: object) {
@@ -346,27 +347,47 @@ export class EvaluationControl {
       .get(batchId) as JobRecord | undefined;
   }
 
-  admitQuestion(batchId: string, questionId: number) {
+  // Only the consumer holding the execution lock changes the set. Pause and
+  // admission share a transaction boundary across the host and worker.
+  admitQuestion(batchId: string, ids: number[]) {
     return this.transaction(() => {
       const batch = this.batch(batchId);
       if (!batch || batch.state === 'pause_requested') return false;
       if (batch.state === 'queued') this.updateBatch(batchId, 'running');
-      this.db.prepare('UPDATE batches SET active_question = ? WHERE id = ?').run(questionId, batchId);
+      this.setActiveQuestions(batchId, ids);
       return true;
     });
   }
 
-  container(batchId: string) {
+  setActiveQuestions(batchId: string, ids: number[]) {
+    // SQLite preserves the original scalar for one active question.
+    this.db.prepare('UPDATE batches SET active_question = ? WHERE id = ?')
+      .run(ids.length > 1 ? JSON.stringify(ids) : ids[0] ?? null, batchId);
+  }
+
+  containers(batchId: string): AnswerContainerIdentity[] {
     const row = this.db.prepare('SELECT data FROM containers WHERE batch_id = ?').get(batchId) as { data: string } | undefined;
-    return row && JSON.parse(row.data) as AnswerContainerIdentity;
+    if (!row) return [];
+    const data = JSON.parse(row.data);
+    const identities: AnswerContainerIdentity[] = Array.isArray(data) ? data : [data];
+    const tokens = new Set(identities.map(item => item.token));
+    if (!identities.length || tokens.size !== identities.length || identities.some(item => !item.token)) {
+      throw new EvaluationError('orphan_unconfirmed');
+    }
+    return identities;
   }
 
   rememberContainer(batchId: string, identity: AnswerContainerIdentity) {
-    this.db.prepare('INSERT INTO containers VALUES (?, ?)').run(batchId, JSON.stringify(identity));
+    const active = this.containers(batchId);
+    if (active.some(item => item.token === identity.token)) throw new EvaluationError('orphan_unconfirmed');
+    this.db.prepare('INSERT INTO containers VALUES (?, ?) ON CONFLICT(batch_id) DO UPDATE SET data = excluded.data')
+      .run(batchId, JSON.stringify([...active, identity]));
   }
 
-  forgetContainer(batchId: string) {
-    this.db.prepare('DELETE FROM containers WHERE batch_id = ?').run(batchId);
+  forgetContainer(batchId: string, identity: AnswerContainerIdentity) {
+    const remaining = this.containers(batchId).filter(item => item.token !== identity.token);
+    if (remaining.length) this.db.prepare('UPDATE containers SET data = ? WHERE batch_id = ?').run(JSON.stringify(remaining), batchId);
+    else this.db.prepare('DELETE FROM containers WHERE batch_id = ?').run(batchId);
   }
 
   close() {

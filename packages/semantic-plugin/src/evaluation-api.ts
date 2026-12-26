@@ -33,6 +33,7 @@ export type EvaluationEntry = { port: number; ticket: string };
 export const observationHeader = 'X-Evaluation-Observation';
 export const evaluationSettingsPath = 'api/semantic-workbench.evaluation-settings';
 export type EvaluationSettings = {
+  concurrency: number;
   revision: string;
   available?: { questions: number; databases: number };
   modelId: string;
@@ -62,7 +63,7 @@ export type EvaluationBatch = {
   hasActiveExecution?: boolean;
   revision?: number;
   actions?: EvaluationAction[];
-  activeQuestionId?: number;
+  activeQuestionIds?: number[];
   latestJobId?: string;
   modelLabel?: string;
   roundId?: string;

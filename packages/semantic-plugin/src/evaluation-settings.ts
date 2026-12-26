@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { publishText } from 'dsh-semantic-core';
+import { validConcurrency } from '../../semantic-eval/src/concurrency.ts';
 import { readDataset } from '../../semantic-eval/src/dataset.ts';
 import { isRecord } from '../../semantic-eval/src/inputs.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
@@ -13,10 +14,11 @@ import type { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { checkEvaluationStore, EvaluationError, openEvaluationRoot } from './evaluation-control.ts';
 
 const fields = ['revision', 'modelId'] as const;
-type Draft = Pick<EvaluationSettings, typeof fields[number]>;
+type Draft = Pick<EvaluationSettings, typeof fields[number]> & { concurrency?: number };
 
 function isDraft(value: unknown): value is Draft {
-  return isRecord(value) && Object.keys(value).length === fields.length &&
+  return isRecord(value) && Object.keys(value).every(key => key === 'concurrency' || key === 'revision' || key === 'modelId') &&
+    (value.concurrency === undefined || validConcurrency(value.concurrency)) &&
     fields.every((field) => typeof value[field] === 'string' && value[field].length > 0 && value[field].length <= 4096);
 }
 
@@ -57,7 +59,7 @@ export class EvaluationSettingsService {
     const registration = typeof saved?.modelId === 'string' ? config.models.get(saved.modelId) : undefined;
     const selected = registration && models.find(({ descriptor }) => matchesModelReference(descriptor, registration.descriptor));
     return {
-      revision, available: source && { questions: source.questions, databases: source.databases.length },
+      revision, concurrency: config.concurrency, available: source && { questions: source.questions, databases: source.databases.length },
       modelId: selected?.id ?? '',
       models: models.map(({ id, label }) => ({ id, label })),
     };
@@ -93,7 +95,7 @@ export class EvaluationSettingsService {
       version: 1, runRoot: raw.runRoot, legacyBatches: raw.legacyBatches,
       models: [...config.models.values()].map(({ id, label, descriptor }) => ({ id, label, ...descriptor }))
         .concat(existing ? [] : [{ id: modelId, label: model.label, ...model.descriptor }]),
-      webSettings: { modelId },
+      webSettings: { modelId, concurrency: draft.concurrency ?? config.concurrency },
     };
     publishText(this.file, JSON.stringify(next, null, 2) + '\n', current.exists ? 'replace' : 'create');
     try { await this.activate(); }

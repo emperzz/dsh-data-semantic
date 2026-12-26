@@ -46,7 +46,7 @@ serveEvaluationWorker({
     if (await exists('exit-after-score') && !await readFile(join(root, 'exit-after-score'), 'utf8')) process.exit(82);
     return result;
   },
-  recoverContainer: async () => true,
+  recoverContainer: async () => !await exists('cannot-retire'),
   identifyContainer: async (image) => {
     if (await exists('exit-during-answer')) {
       void (async () => {
@@ -54,7 +54,7 @@ serveEvaluationWorker({
         if (await exists('entered-37')) process.exit(84);
       })();
     }
-    return { name: 'fixture', token: 'fixture', image, target: { args: [], daemon: 'fixture' } };
+    return { name: 'fixture', token: crypto.randomUUID(), image, target: { args: [], daemon: 'fixture' } };
   },
   regrade: async (...args) => {
     if (await exists('hold-regrade')) {

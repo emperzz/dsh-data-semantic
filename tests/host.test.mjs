@@ -58,7 +58,11 @@ test('only the owner can add evaluation settings while preserving an existing re
   assert.equal((await request(undefined, guest)).status, 403);
   const [model] = original.models;
   assert.match(model.id, /^dsh-/u);
-  const input = { revision: original.revision, modelId: model.id };
+  assert.equal(original.concurrency, 1);
+  const input = { revision: original.revision, modelId: model.id, concurrency: 3 };
+  for (const concurrency of [0, 1.5, 9, '3', null]) {
+    assert.equal((await request({ ...input, concurrency })).status, 400);
+  }
   assert.equal((await request(input, guest)).status, 403);
   assert.equal(original.available, undefined);
   assert.equal((await request(input)).status, 422);
@@ -94,7 +98,7 @@ test('only the owner can add evaluation settings while preserving an existing re
   assert.equal(updated.runRoot, registry.runRoot);
   assert.deepEqual(updated.legacyBatches, registry.legacyBatches);
   assert.deepEqual(updated.models, registry.models);
-  assert.equal(updated.webSettings.modelId, 'registered');
+  assert.deepEqual(updated.webSettings, { modelId: 'registered', concurrency: 3 });
   assert.equal(updated.datasets, undefined);
   const configure = (selection, peer = connection.browserPeer) => shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.sqlite', {
     method: 'POST', headers: { 'content-type': 'application/json' },

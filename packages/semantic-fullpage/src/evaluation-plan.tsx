@@ -4,7 +4,7 @@ import { strategies, strategyIds, usesTextMaterials, type Strategy } from '../..
 import type { EvaluationRoundOverview, PlanConfirmation, PlanPreview, PlanRow, RoundPlan } from '../../semantic-plugin/src/evaluation-api.ts';
 import { SemanticCoverage } from './evaluation-descriptions.tsx';
 import { activeJob, EvaluationError, evaluationRequest, jobStates, states } from './evaluation-controls.tsx';
-import { requestId, roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
+import { activeQuestions, requestId, roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
 import type { roundStrategies } from './evaluation-strategies.ts';
 
 type Round = ReturnType<typeof roundStrategies>;
@@ -46,6 +46,8 @@ function PlanProgress({ plan, data, disabled, pause }: {
       <span>作业{jobStates[item.state]}</span>
       <span>{missing ? '来源不可用' : current === undefined ? stateNames[side.batch.controlState!] :
         '执行判分 ' + current + ' / ' + item.planned}</span>
+      {item.state === 'running' && !missing && side.batch.activeQuestionIds &&
+        <small>{activeQuestions(side.batch.activeQuestionIds)}</small>}
       {item.message && <small>{item.message}</small>}
     </div>;
   });
@@ -206,7 +208,7 @@ export function RoundPlanner({ round, data, disabled, onSelect, onRefresh, onAcc
         <Preview preview={preview} ids={ids} onChange={setIds} />
         {targets.length ? <>
           <strong>{summary}</strong>
-          <small>确认后宿主按上表顺序串行执行，关闭页面后继续。已跳过、受阻或未勾选的项不执行。</small>
+          <small>确认后宿主按上表顺序执行，单项内按评测设置并行处理题目，关闭页面后继续。已跳过、受阻或未勾选的项不执行。</small>
           <div><Button size="sm" variant="outline" disabled={locked} onClick={() => submit({
             label: '启动 ' + summary + ' · 预检 ' + shortId(preview.previewId) + ' · ' + targets.map(row =>
               row.strategy + ' 批次 ' + shortId(row.batchId) + (row.executionId ? ' 执行 ' + shortId(row.executionId) : '')).join('、'),

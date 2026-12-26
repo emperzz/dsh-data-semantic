@@ -7,6 +7,7 @@ import { completeCandidates, datasetInput, datasetKind, kaggleTotal, readDataset
 import { isRecord, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './inputs.ts';
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
 import { isStrategy, needsMaterial, usesSemantic, usesTextMaterials, type Strategy } from './strategies.ts';
+import { validConcurrency } from './concurrency.ts';
 import { temporaryMaterial } from './material.ts';
 import { scoreRun, scorer, scorerFor, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
@@ -478,16 +479,20 @@ export function reconcilePublishedAttempts(run: string, files = batchFiles) {
 }
 
 export async function runBatch(run: string, answerer: Answerer,
-  { limit = Infinity, score = scoreAnswer, ordinaryHome, beforeQuestion, onGrade, checkpoints, files = batchFiles, gradedIds, prepareMaterial, canAnswer }: {
+  { limit = Infinity, concurrency = 1, score = scoreAnswer, ordinaryHome, beforeQuestion, afterQuestion, onGrade,
+    checkpoints, files = batchFiles, gradedIds, prepareMaterial, canAnswer }: {
     canAnswer?: () => boolean;
     prepareMaterial?: (plan: RunPlan) => Promise<Parameters<typeof temporaryMaterial>[1]>;
     gradedIds?: ReadonlySet<number>;
     files?: BatchFiles;
     limit?: number; score?: typeof scoreAnswer; ordinaryHome?: string;
+    concurrency?: number;
+    afterQuestion?: (questionId: number) => void;
     beforeQuestion?: (questionId: number) => boolean;
     checkpoints?: Record<number, string>;
     onGrade?: (questionId: number) => void;
   } = {}) {
+  if (!validConcurrency(concurrency)) throw new Error('并行题数超出允许范围。');
   if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('处理上限须为正整数。');
   run = realpathSync.native(run);
   const plan = runPlan(run, files);
@@ -497,16 +502,16 @@ export async function runBatch(run: string, answerer: Answerer,
   const lock = withWriterLock(run);
   const { strategy } = plan.execution;
   let materialError: unknown;
-  let stagedMaterial: ReturnType<typeof temporaryMaterial> | undefined;
+  let stagedMaterial: (ReturnType<typeof temporaryMaterial> & { users: number }) | undefined;
   async function questionMaterial() {
-    if (!needsMaterial(strategy)) return;
     if (!prepareMaterial) throw new BatchExecutionError('material_mismatch', '缺少答题资料来源。');
     const data = stagedMaterial && usesTextMaterials(strategy) ? stagedMaterial.material : await prepareMaterial(plan);
     try {
       if (Array.isArray(data) !== usesSemantic(strategy)) throw new Error('答题资料类型不符。');
       if (stagedMaterial?.material !== data) {
-        stagedMaterial?.close();
-        stagedMaterial = temporaryMaterial(run, data);
+        // A newer catalog may be published while an earlier question still has its file mounted.
+        if (stagedMaterial?.users === 0) stagedMaterial.close();
+        stagedMaterial = { ...temporaryMaterial(run, data), users: 0 };
       }
       const binding = stagedMaterial.checked();
       return usesSemantic(strategy) ? { semantic: binding } : binding;
@@ -516,15 +521,25 @@ export async function runBatch(run: string, answerer: Answerer,
   }
   let processed = 0;
   let failures = 0;
+  const running = new Set<Promise<void>>();
+  let fatal: { error: unknown } | undefined;
   try {
-    const { grading, verifyStable } = await checkedSnapshot(run, plan);
+    const { grading, verifyStable: checkSnapshot } = await checkedSnapshot(run, plan);
+    function verifyStable() {
+      try { checkSnapshot(); }
+      catch (error) {
+        throw new BatchExecutionError('snapshot_mismatch', '执行期间 SQLite 快照已变化或不可用。', error);
+      }
+    }
     for (const question of plan.questions) {
       if (processed === limit) break;
+      if (running.size >= concurrency) await Promise.race(running);
+      if (fatal) break;
       const item = readItem(run, question, files);
       if (gradedIds?.has(question.question_id) && item.state !== 'graded') {
         throw new BatchExecutionError('runtime_mismatch', '原判分已记账，请恢复该题记录。');
       }
-      const { directory, attempts, answer, result, next } = item;
+      const { directory, attempts, answer, result } = item;
       const pendingScore = recoverableScore(item, files);
       if (checkpoints && (checkpoints[question.question_id] === undefined
         ? !!(answer || result || attempts.length) : checkpoints[question.question_id] !== workDigest(item, pendingScore))) {
@@ -556,21 +571,49 @@ export async function runBatch(run: string, answerer: Answerer,
           processed++;
           if (recovered.ex === null) failures++;
           else onGrade?.(question.question_id);
+        }
+        if (result || recovered) {
+          afterQuestion?.(question.question_id);
           continue;
         }
       }
-      if (result) continue;
       let material;
-      if (!answer) {
+      if (!answer && needsMaterial(strategy)) {
         try { material = await questionMaterial(); }
-        catch (error) { materialError = error; continue; }
+        catch (error) { materialError = error; }
+        if (fatal || materialError || canAnswer?.() === false) {
+          afterQuestion?.(question.question_id);
+          continue;
+        }
       }
       verifyQuestion?.();
+      verifyStable();
+      // Reserve the attempt synchronously so a failed start stops this dispatch loop immediately.
+      const started = startAttempt(item);
       processed++;
+      const source = material && stagedMaterial;
+      if (source) source.users++;
+      const task = attempt(item, started, material).then(status => {
+        if (status === 'failed') {
+          failures++;
+          // A failed SQL validation can be the first symptom of a missing shared snapshot.
+          verifyStable();
+        }
+      }).finally(() => {
+        if (source) {
+          source.users--;
+          if (source.users === 0 && source !== stagedMaterial) source.close();
+        }
+        afterQuestion?.(question.question_id);
+      }).catch(error => { fatal ??= { error }; }).finally(() => running.delete(task));
+      running.add(task);
+    }
+
+    function startAttempt({ directory, next, answer }: ReturnType<typeof readItem>) {
       const path = attemptDirectory(directory, next);
       mkdirSync(path);
       const verifyDirectory = files.guardDirectory?.(path);
-      let stage: AttemptStart['kind'] = answer ? 'score' : 'answer';
+      const stage: AttemptStart['kind'] = answer ? 'score' : 'answer';
       const start = performance.now();
       const elapsed = () => Math.round(performance.now() - start);
       const startPath = join(path, 'start.json');
@@ -582,11 +625,18 @@ export async function runBatch(run: string, answerer: Answerer,
           throw new BatchExecutionError('runtime_mismatch', '答题尝试来源已变化。');
         }
       };
-      let published = false;
+      return { path, stage, elapsed, verifyAttempt };
+    }
+
+    async function attempt({ question, directory, answer, next }: ReturnType<typeof readItem>,
+      started: ReturnType<typeof startAttempt>,
+      material?: Awaited<ReturnType<typeof questionMaterial>>): Promise<'failed' | 'scored'> {
+      const scoreDirectory = join(directory, 'score');
+      const { path, verifyAttempt, elapsed } = started;
+      let stage = started.stage;
       let verifyScore: (() => void) | undefined;
       let verifyReceipts: (() => void) | undefined;
       try {
-        verifyStable();
         let prediction = answer;
         let validated: ValidatedPrediction | undefined;
         if (!prediction) {
@@ -605,8 +655,7 @@ export async function runBatch(run: string, answerer: Answerer,
             const { status, code, evidence } = captured;
             const text = 'text' in captured ? captured.text : undefined;
             closeAttempt(path, { status, stage, code, evidence, text, duration_ms: elapsed() });
-            failures++;
-            continue;
+            return 'failed';
           }
           verifyStable();
           prediction = { ...captured, attempt: next, format_version: 1, question_id: question.question_id };
@@ -634,29 +683,33 @@ export async function runBatch(run: string, answerer: Answerer,
         if (plan.sampled && graded.ex === null) {
           closeAttempt(path, { status: 'host_error', stage, code: graded.status,
             message: 'message' in graded ? graded.message : undefined, duration_ms: elapsed() });
-          failures++;
-          continue;
+          return 'failed';
         }
         verifyStable();
         renameSync(staged, scoreDirectory);
-        published = graded.ex !== null;
         closeAttempt(path, { status: 'scored', stage, duration_ms: elapsed() });
-        if (graded.ex === null) failures++;
+        if (graded.ex === null) return 'failed';
       } catch (error) {
         verifyAttempt();
         verifyReceipts?.();
-        if (error instanceof ScoreDirectoryChanged || error instanceof BatchExecutionError) throw error;
+        if (error instanceof ScoreDirectoryChanged || error instanceof BatchExecutionError && error.code !== 'snapshot_mismatch') throw error;
         verifyScore?.();
         if (stage === 'score') readAnswer(directory, question.question_id, files);
-        closeAttempt(path, { status: 'host_error', stage, code: stage === 'score' ? 'score_failed' : 'answer_failed',
+        const code = error instanceof BatchExecutionError ? error.code : stage === 'score' ? 'score_failed' : 'answer_failed';
+        closeAttempt(path, { status: 'host_error', stage, code,
           message: error instanceof Error ? error.message : String(error), duration_ms: elapsed() });
-        failures++;
+        if (error instanceof BatchExecutionError) throw error;
+        return 'failed';
       }
-      if (published) onGrade?.(question.question_id);
+      onGrade?.(question.question_id);
+      return 'scored';
     }
   } finally {
+    // Even a synchronous checkpoint failure must not release the writer under another attempt.
+    await Promise.all(running);
     try { stagedMaterial?.close(); } finally { lock.close(); }
   }
+  if (fatal) throw fatal.error;
   if (materialError) throw materialError;
   return { run, processed, failures };
 }

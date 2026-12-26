@@ -5,7 +5,7 @@ import { comparisonPairs, type ComparisonPair, strategies as definitions, strate
 import { type batchStrategies, type Drill } from './evaluation-strategies.ts';
 import { dimensions, inPairFilter, maintenanceText, unpairedReason, type Analysis, type groupAnalysis, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { states } from './evaluation-controls.tsx';
-import { batchLabel, shortId, timeLabel } from './evaluation-identity.ts';
+import { activeQuestions, batchLabel, shortId, timeLabel } from './evaluation-identity.ts';
 
 export function ExecutionSelect({ label, executions, value, onChange }: {
   label: string; executions: EvaluationBatch[]; value: string; onChange: (id: string) => void;
@@ -63,7 +63,7 @@ function Strategy({ id, entry, planned, open }: {
       <span className="sw-eval-state">{status}</span>
     </header>
     <small>{batch?.executionId ? '执行 ' + shortId(batch.executionId) + ' · ' + (batch.conditions?.model ?? batch.modelLabel ?? '模型未知') : '暂无成绩'}
-      {batch?.activeQuestionId !== undefined && ' · 正在处理 #' + batch.activeQuestionId}</small>
+      {batch?.activeQuestionIds && ' · ' + activeQuestions(batch.activeQuestionIds)}</small>
     {batch?.message && <p role="alert" className="sw-error">{batch.message}</p>}
     <dl>
       <div><dt>已判分 / 计划</dt><dd>{summary?.graded ?? (batch ? '—' : 0)} / {summary?.planned ?? planned ?? '—'}</dd></div>

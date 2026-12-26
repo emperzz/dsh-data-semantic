@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, normalize, parse, relative } from 'node:path';
+import { validConcurrency } from '../../semantic-eval/src/concurrency.ts';
 import { isRecord, parseJson } from '../../semantic-eval/src/inputs.ts';
 import { EvaluationError } from './evaluation-control.ts';
 import { managedDataset } from './evaluation-datasets.ts';
@@ -61,5 +62,6 @@ export function parseManagedEvaluationConfig(raw: ReturnType<typeof readEvaluati
     }
     return { id, label, descriptor: dshModel(entry.provider, entry.name) };
   });
-  return { runRoot, datasets, models };
+  const concurrency = isRecord(raw.webSettings) ? raw.webSettings.concurrency : undefined;
+  return { runRoot, datasets, models, concurrency: validConcurrency(concurrency) ? concurrency : 1 };
 }

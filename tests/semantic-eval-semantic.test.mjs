@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { access, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
@@ -95,6 +96,7 @@ test('C isolates a question from live edits and uses the new published content o
   const seen = [];
   let last;
   const prepareMaterial = async () => (last = inspectSemantic(source, last)).material;
+  const second = Promise.withResolvers();
   async function answer(input) {
     const binding = input.semantic;
     assert.equal(input.paths.length, 11);
@@ -102,14 +104,15 @@ test('C isolates a question from live edits and uses the new published content o
     assert.equal(input.questionEvidence, undefined);
     assert.equal(answerMessage(contract, input.question), input.question);
     const original = loadSemantic(binding);
-    if (!seen.length) {
-      await writeFile(join(source.catalogRoot, 'domain', card.id + '.yaml'), JSON.stringify({ ...card, body: '按户统计' }));
-      assert.deepEqual(loadSemantic(binding), original);
-    }
     seen.push({ binding, body: original[0].document.body });
+    if (seen.length === 1) {
+      writeFileSync(join(source.catalogRoot, 'domain', card.id + '.yaml'), JSON.stringify({ ...card, body: '按户统计' }));
+      await second.promise;
+      assert.deepEqual(loadSemantic(binding), original);
+    } else second.resolve();
     return fixtureAnswer(input);
   }
-  await runBatch(run, answer, { prepareMaterial });
+  await runBatch(run, answer, { prepareMaterial, concurrency: 2 });
   assert.deepEqual(seen.map(s => s.body), ['按行统计', '按户统计']);
   assert.notEqual(seen[0].binding.sha256, seen[1].binding.sha256);
   assert.deepEqual(readBatch(run).items.map(i => i.answer.evidence.material_sha256), seen.map(s => s.binding.sha256));
