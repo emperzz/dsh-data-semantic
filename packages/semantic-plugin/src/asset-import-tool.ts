@@ -2,7 +2,7 @@ import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { candidateParameter, importCandidate, importFields, importMetrics, withProposalSchema } from './proposal-input.ts';
-import { assetReceiptSchema, evidenceParameter, changeMeta, proposalReceipt, verificationLines, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { assetParameter, assetReceiptSchema, evidenceParameter, changeMeta, proposalReceipt, verificationLines, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
@@ -10,8 +10,7 @@ export function assetImportTool(store: KnowledgeStore, queries?: QueryEvidenceHo
     name: 'submit_asset_import',
     description: 'Preflight the new asset, fields and optional metrics together. Check warnings, IDs and bindings. Submit the whole candidate_ref without repeating members. For all existing bindings use submit_asset_creation.',
     parameters: {
-      asset: { type: 'object', additionalProperties: true,
-        description: 'Complete asset definition with columns bound through field_id or metric_id.' },
+      asset: assetParameter,
       fields: importFields,
       metrics: importMetrics,
       candidate_ref: candidateParameter,

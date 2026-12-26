@@ -50,7 +50,8 @@ test('creates a manual asset from the empty Web catalog and opens its audit', { 
   assert.equal(await editor.getByLabel('资产 ID', { exact: true }).inputValue(), 'analytics.returns');
   await editor.getByRole('navigation', { name: '编辑分组' }).getByRole('button', { name: '结构', exact: true }).click();
   const column = editor.getByRole('group', { name: '列 1', exact: true });
-  await column.getByLabel('表内字段名', { exact: true }).fill('id');
+  const originalName = ' #Return  "ID" ';
+  await column.getByLabel('表内字段名', { exact: true }).fill(originalName);
   await column.getByLabel('数据类型', { exact: true }).fill('bigint');
   await pickBinding(column, '逻辑字段 ID', field.name, new RegExp(field.name, 'u'));
   await editor.getByText('结构和目录校验通过。').waitFor();
@@ -59,6 +60,7 @@ test('creates a manual asset from the empty Web catalog and opens its audit', { 
   const preview = parse(await editor.getByLabel('资产草稿 YAML').innerText());
   assert.equal(preview.id, 'analytics.returns');
   assert.equal(preview.table_name, 'returns');
+  assert.equal(preview.columns[0].name, originalName);
   await capture('yaml-preview');
   store.createAsset({ id: generateUlid(Date.now()), by: 'second-owner',
     after: { ...preview, id: 'analytics.reserved', table_name: 'reserved' } });
@@ -69,7 +71,7 @@ test('creates a manual asset from the empty Web catalog and opens its audit', { 
   assert.equal((await conflict).status(), 409);
   await editor.getByRole('alert').getByText(/analytics\.reserved/).waitFor();
   assert.equal(await tableName.inputValue(), 'reserved');
-  assert.equal(await column.getByLabel('表内字段名', { exact: true }).inputValue(), 'id');
+  assert.equal(await column.getByLabel('表内字段名', { exact: true }).inputValue(), originalName);
   await tableName.fill('returns');
   const reads = [];
   page.on('request', (request) => {
@@ -82,6 +84,7 @@ test('creates a manual asset from the empty Web catalog and opens its audit', { 
   await directory.getByRole('table', { name: '资产列表' }).getByRole('button', { name: 'analytics.returns', exact: true }).waitFor();
   const detail = directory.getByRole('region', { name: '资产详情' });
   await detail.getByRole('heading', { name: '退款明细' }).waitFor();
+  assert.equal(await detail.getByRole('table', { name: '资产列', exact: true }).getByRole('rowheader').innerText(), originalName);
   await page.waitForFunction(() => document.activeElement?.textContent === '退款明细');
   const audit = detail.getByRole('region', { name: '资产历史' }).getByText('人工创建', { exact: false });
   assert.deepEqual(reads, ['asset-edits']);

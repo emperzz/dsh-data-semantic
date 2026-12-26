@@ -596,6 +596,62 @@ test('referenced column patches retain before checks, evidence and the original 
   assert.equal(store.list('change').length, 1);
 });
 
+test('SQLite physical names survive joint registration, binding lookup, queries and targeted edits', async t => {
+  const { path, sources, record, validate, run, track, root, store } = await queryFixture(t);
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('CREATE TABLE inventory ("@id" INTEGER PRIMARY KEY, "#_Records" INTEGER, "_Records" INTEGER, ' +
+      '"＃_Records " INTEGER, "Net ""USD""" REAL); INSERT INTO inventory VALUES (1, 37, 42, 52, 6.5)');
+  } finally { db.close(); }
+  const { databases: [{ id: database_id }] } = await sources.list();
+  const sqlite = (name, args) => record(sqliteTools(sources, { workbench: true }).find(tool => tool.name === name),
+    { database_id, ...args });
+  const { relations: [table] } = await sqlite('get_sqlite_schema', { table: 'inventory' });
+  const names = ['@id', '#_Records', '_Records', '＃_Records ', 'Net "USD"'];
+  assert.deepEqual(table.columns.map(c => c.name), names);
+  const fields = ['item_id', 'incoming', 'outgoing', 'reserved', 'net_usd'].map((name, i) =>
+    ({ id: i ? '@' + name : '@id', name, semantic_type: i ? 'measure' : 'identifier' }));
+  const columns = table.columns.map(({ name, type }, i) => ({ name, data_type: type, field_id: fields[i].id }));
+  const asset = { id: 'sales.inventory', database: 'sales', table_name: table.name, source_system: 'sqlite',
+    kind: table.kind, columns, grain_columns: [['@id']], partitioning: { keys: ['#_Records'] } };
+  const draft = { asset, fields, metrics: [] };
+  const blocked = await validate({ ...draft, asset: { ...asset, columns: [...columns, { ...columns[1], name: 'unit.price' }] } });
+  assert.equal(blocked.candidate_ref, undefined);
+  assert.ok(blocked.diagnostics.some(d => d.path === '/asset/columns/5/name' && /unit\.price.*半角点号.*勿改名/u.test(d.message)));
+  const check = await validate(draft);
+  assert.ok(check.ok, JSON.stringify(check.diagnostics));
+  const { id } = await run('submit_asset_import', { candidate_ref: check.candidate_ref, rationale: '库存表及全部列' });
+  const before = { ...asset, columns: columns.map(c => ({ ...c, field_id: check.local_ids[c.field_id] })) };
+  assert.deepEqual(store.reviewAssetImport(id, 'approve', { by: 'owner' }).apply.after, before);
+  const { items: [saved, ...bindings] } = await track('get_knowledge', { kind: 'asset', id: asset.id, expand: 'bindings' });
+  assert.deepEqual(saved.document, before);
+  assert.deepEqual(bindings.map(b => b.via), names.map(column => [{ asset_id: asset.id, column }]));
+  const { items: [lookup] } = await track('resolve_knowledge_fields', { queries: [{ key: 'counts', query: '#_Records' }] });
+  assert.equal(lookup.status, 'candidates');
+  assert.deepEqual(lookup.candidates.map(c => c.bindings[0].column).sort(), ['#_Records', '＃_Records ']);
+  const select = bindings.map(b => 't."' + b.via[0].column.replaceAll('"', '""') + '"').join(', ');
+  const result = await sqlite('query_sqlite', { sql: 'SELECT ' + select + ' FROM inventory AS t' });
+  assert.deepEqual(result.columns, names);
+  assert.deepEqual(result.rows, [[1, 37, 42, 52, 6.5]]);
+
+  const update = { kind: 'asset', operation: 'update', asset_id: asset.id };
+  const missing = await validate({ ...update, before: { columns: before.columns },
+    proposal: { columns: before.columns.filter(c => c.name !== '#_Records') } });
+  assert.ok(missing.diagnostics.some(d => d.path === '/partitioning/keys/0'));
+  const patch = { name: '#_Records', property: 'notes', before: null, after: '入库' };
+  const trimmed = await validate({ ...update, column_patch: [{ ...patch, name: '＃_Records' }] });
+  assert.equal(trimmed.diagnostics[0].path, '/column_patch/0/name');
+  const receipt = await run('submit_asset_update', { asset_id: asset.id, column_patch: [patch], rationale: '说明入库列' });
+  const { basis } = store.preflightAssetUpdate(receipt.id);
+  const applied = store.approveAssetUpdate(receipt.id, { by: 'owner', basis });
+  const after = structuredClone(before);
+  after.columns[1].notes = patch.after;
+  assert.deepEqual(applied.apply.before, before);
+  assert.deepEqual(applied.apply.after, after);
+  assert.deepEqual(new KnowledgeStore(root).get('asset', asset.id), after);
+  assert.ok(validateCatalog(root).ok);
+});
+
 test('a wide joint reference reproduces all original bindings and runs current guards, evidence and dependency checks', async t => {
   const { validate, run, host, store, root, wrongBinding, order, query, sources } = await queryFixture(t);
   const fields = Array.from({ length: 20 }, (_, i) => ({

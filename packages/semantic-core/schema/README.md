@@ -64,7 +64,7 @@ const report = validateCandidate("asset", {}, { bundle, source: "asset draft" })
 
 变更 schema 还会按逻辑 ID 引用字段和指标 schema。Ajv 参考实现启用格式校验，并允许条件分支的 required 引用在根层声明的属性。
 
-JSON Schema 的 `pattern` 在 Ajv 与 zod 中保持一致。`ColumnName` 使用 ASCII 字母/数字与 BMP 非 ASCII 区间，而不使用 `\p{...}`：后者在未加 `u` 标志的引擎中会退化为字面量，导致合法列名被拒绝。Python `re` 的 `$` 可在末尾换行前匹配、`\s` 集合也略有差异，Python 校验器不应依赖与 Ajv 完全相同的尾部/空白语义。
+外部校验器应按 Unicode 码点执行 `ColumnName` 的 `pattern`。Ajv 默认使用 `u` 标志，可以区分增补字符和孤立的代理码元。
 
 ## 文件仓储
 
@@ -172,7 +172,7 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 
 每列恰好提供 `field_id` 或 `metric_id` 之一，二者互斥（不得同时提供，也不得同时缺省）。结果绑定沿用资产粒度，计算依赖由指标定义维护。
 
-列名允许字母、数字（含中文等 BMP 非 ASCII 字符）、空格、下划线与连字符，覆盖 snake_case、camelCase、PascalCase、kebab-case 与中文等写法；点、引号、方括号、`$` 等符号以及全空白名不合法。`table_name` 与 `database` 的规则保持不变。
+按[物理列名规则](../../../openspec/specs/knowledge-contract-validation/spec.md)填写结构中的原名，包括空格和标点。比如 YAML 用 `name: '#单号'` 避免井号被当成注释。列名 `Net "USD"` 在 YAML 中写作 `name: 'Net "USD"'`，在 SQLite 中可引用为 `t."Net ""USD"""`。半角点号保留给限定名，真实含点列也无法登记。遇到这种来源应报告限制，不能删字符、丢列或用别名代替。
 
 列级 `description`、`semantic_type`、`references`、`tags`、`sensitivity` 已删除；前两者属于字段，关系由共享 `field_id` 推导。
 
@@ -287,7 +287,7 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 7. 字段目录内 `id` 与 `name` 全局唯一。
 8. `upstream[].locator`（未建档形态）豁免存在性检查；命中已建档资产 id（含文档自身 id）时报 `CATALOG_LOCATOR_RESOLVED`，须改用 `asset_id` 形态。
 9. 同一字段内 `enum_values[].value` 唯一（`value` 相同、`label` 不同也算重复）。
-10. 每个 `grain_columns` 组的列名必须属于本资产的 `columns[].name`。
+10. `grain_columns` 和 `partitioning.keys` 中的每个列名必须与本资产的 `columns[].name` 逐字匹配。
 11. 同一资产内 `grain_columns` 组不得重复，列填写顺序不影响判定。
 
 指标目录的目录级规则：文件名与 `id` 一致；`id` 与归一化名称唯一；`calculation` 的函数必须属于对应计算类型，参数数量、去重字段、窗口分区/排序与 WHERE 字面量须通过语义校验；行级函数树与 WHERE 条件组各最多 128 层；所有字段引用必须指向有效逻辑字段。

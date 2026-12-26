@@ -13,11 +13,20 @@ export const beforeParameter = {
 
 const columnValue = { required: true, oneOf: [{ type: 'null' }, { type: 'boolean' }, { type: 'string' }] } as const;
 
+export const columnNameParameter = {
+  type: 'string', required: true, description: 'Exact physical name including spaces and symbols. No table prefix or added SQL quotes.',
+} as const;
+
+export const assetParameter = {
+  type: 'object', additionalProperties: true,
+  description: 'All columns bound by field_id or metric_id. Copy physical names verbatim. Report unsupported names without renaming or dropping columns.',
+} as const;
+
 export const columnPatchParameter = {
   type: 'array',
   description: 'Existing columns only. Omit proposal. Each item requires {name, property, before, after}. Copy the exact current value into before (JSON null if absent). Set after to the verified new value.',
   items: { type: 'object', additionalProperties: false, properties: {
-    name: { type: 'string', required: true }, property: { type: 'string', required: true },
+    name: columnNameParameter, property: { type: 'string', required: true },
     before: columnValue, after: columnValue,
   } },
 } as const;

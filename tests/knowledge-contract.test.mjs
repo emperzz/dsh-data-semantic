@@ -199,6 +199,21 @@ test("candidate diagnostics identify the kind, input and failing property", asyn
   assert.ok(result.diagnostics.some(({ path }) => path === "/review"), JSON.stringify(result));
 });
 
+test("physical names preserve symbols without relaxing logical fields or table identity", async () => {
+  const { validateCandidate } = await import("dsh-semantic-core");
+  const name = " [单价] $/件 + tax: 5% 🚚 ";
+  const columns = [{ ...asset.columns[0], name }];
+  assert.ok(validateCandidate("asset", { ...asset, columns, display_name: "Orders.v2" }).ok);
+  assert.equal(validateCandidate("field", { ...field, name }).ok, false);
+  assert.equal(validateCandidate("asset", { ...asset, table_name: name }).ok, false);
+  for (const invalid of ["", "　 ", "orders.id", "a\0b", "x\n", "x\u0085", "x\u2028y", "\uD800"]) {
+    const { diagnostics } = validateCandidate("asset", {
+      ...asset, columns: [{ ...columns[0], name: invalid }], grain_columns: [[invalid]], partitioning: { keys: [invalid] },
+    });
+    assert.deepEqual(diagnostics.map(d => d.path).sort(), ["/columns/0/name", "/grain_columns/0/0", "/partitioning/keys/0"]);
+  }
+});
+
 test("candidate repair hints show the current metric types", async () => {
   const { validateCandidate } = await import("dsh-semantic-core");
   const result = validateCandidate("metric", { ...metric, type: "base" });

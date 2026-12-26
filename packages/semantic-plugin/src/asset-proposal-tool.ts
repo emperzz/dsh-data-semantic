@@ -2,7 +2,7 @@ import { candidateParameter } from './proposal-input.ts';
 import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { assetReceiptSchema, evidenceParameter, changeMeta, proposalReceipt, verificationLines, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { assetParameter, assetReceiptSchema, columnNameParameter, evidenceParameter, changeMeta, proposalReceipt, verificationLines, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
@@ -11,8 +11,7 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
     description: 'For published dependencies, preflight the new asset, check warnings and bindings, then submit its candidate_ref.',
     parameters: {
       asset: {
-        type: 'object', additionalProperties: true,
-        description: 'The complete asset document, including known optional metadata and all columns.',
+        ...assetParameter,
         properties: {
           id: { type: 'string', required: true, description: 'Use database.table_name when database is present, otherwise table_name.' },
           kind: { type: 'string', required: true, enum: ['table', 'view'] },
@@ -24,7 +23,7 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
             items: {
               type: 'object', additionalProperties: true,
               properties: {
-                name: { type: 'string', required: true },
+                name: columnNameParameter,
                 data_type: { type: 'string', required: true },
                 field_id: { type: 'string', description: 'Existing field ID. Use either field_id or metric_id.' },
                 metric_id: { type: 'string', description: 'Existing metric ID. Use either field_id or metric_id.' },

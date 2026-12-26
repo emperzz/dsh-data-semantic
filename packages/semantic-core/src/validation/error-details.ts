@@ -272,6 +272,9 @@ export function enrichValidationErrors(
     const received =
       error.keyword === "required" ? "missing" : summarizeValue(actual);
     const receivedType = typeOfValue(actual);
+    if (error.schemaPath?.endsWith("#/$defs/ColumnName/pattern") && typeof resolved?.schema.description === "string") {
+      return [{ ...error, path, received, receivedType, expected, message: `${received} 不符合列名约束。${resolved.schema.description}` }];
+    }
     let example =
       error.keyword === "additionalProperties"
         ? undefined

@@ -108,6 +108,22 @@ test("BIRD physical column names can be referenced and updated by their exact na
   }
 });
 
+test("correcting a substituted name requires the same correction in grain and partition keys", (t) => {
+  const { store, root } = catalog(t);
+  const previous = { ...asset, grain_columns: [["id"]], partitioning: { keys: ["id"] } };
+  store.editAsset({ ...edit, after: previous });
+  const columns = [{ ...asset.columns[0], name: "#id" }];
+  assert.throws(() => submit(store, { columns }), error =>
+    ["/grain_columns/0/0", "/partitioning/keys/0"].every(path => error.diagnostics.some(d => d.path === path)));
+  assert.deepEqual(store.get("asset", asset.id), previous);
+  const patch = { columns, grain_columns: [["#id"]], partitioning: { keys: ["#id"] } };
+  const pending = submit(store, patch);
+  const applied = store.approveAssetUpdate(pending.id, reviewer);
+  assert.deepEqual(applied.apply.before, previous);
+  assert.deepEqual(store.get("asset", asset.id), { ...asset, ...patch });
+  assert.equal(validateCatalog(root).ok, true);
+});
+
 test("a targeted proposal declares the exact property delta and keeps submitted column membership", (t) => {
   const { store } = catalog(t);
   const proposal = { columns: [{ ...asset.columns[0], notes: "DDL note" }] };

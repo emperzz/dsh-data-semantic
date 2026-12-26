@@ -190,12 +190,25 @@ export function checkCatalogDocument(
       errors.push({
         code: "CATALOG_DUPLICATE_COLUMN",
         path: `/columns/${index}/name`,
-        message: `字段名 "${columnName}" 与 columns[${previous}] 重复`,
+        message: `物理列名 ${JSON.stringify(columnName)} 与 columns[${previous}] 重复`,
       });
     } else {
       seenColumns.set(columnName, index);
     }
   });
+
+  function checkColumnReferences(names: unknown[], path: string, code: string) {
+    names.forEach((name, index) => {
+      if (typeof name === "string" && !seenColumns.has(name)) {
+        errors.push({ code, path: `${path}/${index}`, message: `引用的物理列 ${JSON.stringify(name)} 不在本资产中` });
+      }
+    });
+  }
+
+  const partitioning = document.partitioning;
+  if (isObject(partitioning) && Array.isArray(partitioning.keys)) {
+    checkColumnReferences(partitioning.keys, "/partitioning/keys", "CATALOG_MISSING_PARTITION_COLUMN");
+  }
 
   if (Array.isArray(document.grain_columns)) {
     const seenGroups = new Set<string>();
@@ -203,15 +216,7 @@ export function checkCatalogDocument(
       if (!Array.isArray(group)) {
         return;
       }
-      group.forEach((name, columnIndex) => {
-        if (typeof name === "string" && !seenColumns.has(name)) {
-          errors.push({
-            code: "CATALOG_MISSING_GRAIN_COLUMN",
-            path: `/grain_columns/${groupIndex}/${columnIndex}`,
-            message: `粒度组合引用的列 "${name}" 不在本资产的字段列表中`,
-          });
-        }
-      });
+      checkColumnReferences(group, `/grain_columns/${groupIndex}`, "CATALOG_MISSING_GRAIN_COLUMN");
 
       const groupKey = JSON.stringify([...group].sort());
       if (seenGroups.has(groupKey)) {

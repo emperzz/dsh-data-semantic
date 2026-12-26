@@ -3,7 +3,7 @@ import { defineTool, ToolArgsError, type InferArgs, type InferValue, type Parame
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
 import { metricConstantExample, preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withProposalSchema } from './proposal-input.ts';
 import { referencedReceipt } from './candidate-reference.ts';
-import { beforeParameter, boundedChecks, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
+import { assetParameter, beforeParameter, boundedChecks, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
 const requiredKind = { ...kind, required: true } as const;
@@ -221,7 +221,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
-        asset: object,
+        asset: assetParameter,
         fields: importFields, metrics: importMetrics,
         field: definition, domain: definition, metric: definition,
         asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },

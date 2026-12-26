@@ -80,7 +80,7 @@
         {
           "path": "columns",
           "label": "字段列表",
-          "description": "资产的物理列，至少一列。每列恰好绑定一种：逻辑字段或已存储的指标结果，二者互斥。"
+          "description": "按来源原名登记全部物理列，至少一列。每列恰好绑定逻辑字段或已存储的指标结果之一。"
         },
         {
           "path": "columns[].field_id",
@@ -95,7 +95,7 @@
         {
           "path": "columns[].name",
           "label": "表内字段名",
-          "description": "资产内唯一的物理列名。允许中文、字母、数字、空格、下划线、连字符、半角圆括号、百分号和斜杠。"
+          "description": "资产内唯一的物理列原名，保留大小写、空格和符号，如 #单号、Net \"USD\"。不加表前缀或 SQL 引号，不填展示名或逻辑字段名。不能全为空白或含半角点号、控制字符及换行。"
         },
         {
           "path": "columns[].data_type",
@@ -135,7 +135,7 @@
         {
           "path": "partitioning.keys",
           "label": "分区键",
-          "description": "分区使用的字段名，至少一个且唯一。"
+          "description": "逐字引用本表物理列原名，至少一个且不重复。"
         },
         {
           "path": "partitioning.type",

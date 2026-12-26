@@ -69,6 +69,7 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
       item.candidate_ref = { type: 'string', description: 'From the same successful preflight key. Omit kind, operation and payload.' };
     } else {
       entries.items.required = ['key', 'kind', 'operation'];
+      item.asset = properties.asset;
     }
     item.metric = { type: 'object', additionalProperties: true, properties: metricInputs };
     item.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };

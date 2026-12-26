@@ -185,6 +185,7 @@
 .sw-sqlite-table { margin-top: 10px; }
 .sw-sqlite-table table { table-layout: auto; }
 .sw-sqlite-table.sw-column-table th { text-transform: none; letter-spacing: normal; }
+.sw-column-table th code, .sw-knowledge-usage td code { white-space: break-spaces; }
 .sw-sqlite-table td { white-space: pre-wrap; }
 .sw-sqlite-table td[data-null] { color: var(--sw-muted); }
 .sw-sqlite-results th, .sw-sqlite-results td { min-width: 6ch; max-width: 48ch; }

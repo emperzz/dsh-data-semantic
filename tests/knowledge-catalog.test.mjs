@@ -176,6 +176,7 @@ test("accepts a linked catalog and diagnoses identity, bindings and references a
     ],
     upstream: [{ asset_id: "absent" }, { locator: "invalid" }],
     grain_columns: [["absent"], ["id"], ["id"]],
+    partitioning: { keys: ["id", "ID"] },
   }));
   const brokenEnum = put("fields", {
     ...field(9, "order_state"), semantic_type: "enum",
@@ -197,6 +198,7 @@ test("accepts a linked catalog and diagnoses identity, bindings and references a
     ["asset", badAsset, "CATALOG_LOCATOR_RESOLVED", "/upstream/1/locator"],
     ["asset", badAsset, "CATALOG_MISSING_GRAIN_COLUMN", "/grain_columns/0/0"],
     ["asset", badAsset, "CATALOG_DUPLICATE_GRAIN_GROUP", "/grain_columns/2"],
+    ["asset", badAsset, "CATALOG_MISSING_PARTITION_COLUMN", "/partitioning/keys/1"],
   ]) expectRule(report, { kind, source, code, path });
 });
 

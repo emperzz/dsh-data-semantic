@@ -130,7 +130,7 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
   store.reviewAssetImport(bundle.id, 'approve', { by: 'owner' });
   seedDocument(catalogRoot, 'asset', {
     id: 'commerce.orders', kind: 'table', database: 'commerce',
-    table_name: 'orders', source_system: 'mysql', columns: [{ name: 'state', data_type: 'varchar', field_id: field.id }],
+    table_name: 'orders', source_system: 'mysql', columns: [{ name: ' state ', data_type: 'varchar', field_id: field.id }],
   });
   const model = await proposalModel(t, { 'review-order-state': {
     operation: 'update', field_id: field.id, before: { description: field.description ?? null }, proposal: { description: '补充订单支付和结算状态。' },
@@ -189,6 +189,7 @@ test('DSH object navigation connects specialized forms, diagnostic locations and
   assert.deepEqual(store.get('field', field.id), { ...field, enum_values: [{ value: 'P', label: 'Awaiting payment' }] });
   await open('字段');
   await page.getByRole('region', { name: '字段详情' }).getByRole('button', { name: 'commerce.orders · state' }).waitFor();
+  assert.equal(await page.getByRole('table', { name: '资产物理列' }).locator('code').innerText(), ' state ');
 
   await open('领域知识');
   const domainEditor = await edit('领域卡', card.title);

@@ -25,8 +25,14 @@ columns:
   - field_id: 01M5HHCK406EQKQ7DR53NZ14D6
     name: Percent (%) Eligible Free (K-12)
     data_type: real
+  - field_id: 01M5HHCK406EQKQ7DR53NZ14D7
+    name: "#单号"
+    data_type: text
+  - field_id: 01M5HHCK406EQKQ7DR53NZ14D8
+    name: 'Net "USD"'
+    data_type: real
 grain_columns:
-  - [Free Meal Count (K-12)]
+  - ["#单号"]
 partitioning:
-  keys: [order-id]
+  keys: [order-id, 'Net "USD"']
   type: range

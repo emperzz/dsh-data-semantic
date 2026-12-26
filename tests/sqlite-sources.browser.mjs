@@ -60,10 +60,11 @@ test('locked DSH configures and reloads SQLite, reads schema and SQL, and shares
   await view.getByRole('row').filter({ hasText: 'Region Label' }).waitFor();
   await relations.selectOption('Sales Data');
   await view.getByText('Store Types', { exact: true }).waitFor();
-  await runSQL('SELECT "Order #", "State Code" FROM "Sales Data"');
+  await runSQL('SELECT "Order #", "State Code" AS " State  Code " FROM "Sales Data"');
   await view.getByRole('cell', { name: '9007199254740993' }).waitFor();
   const header = view.getByRole('table', { name: '查询结果' }).getByRole('columnheader', { name: 'Order #', exact: true });
   assert.equal(await header.evaluate((element) => getComputedStyle(element).textTransform), 'none');
+  assert.equal(await view.getByRole('table', { name: '查询结果' }).getByRole('columnheader').last().innerText(), ' State  Code ');
   await capture('sqlite-results');
   await runSQL('SELECT "Order #" FROM "Sales Data" WHERE 0');
   await view.getByRole('status').filter({ hasText: '0 行' }).waitFor();
