@@ -298,7 +298,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   await mkdir(workspace, { recursive: true });
   await writeFile(join(workspace, 'sales.md'), 'BATCH_DOCUMENT_TEXT');
   await writeFile(join(workspace, 'other.md'), 'UNRELATED_DOCUMENT');
-  const query = { database_id, sql: 'SELECT COUNT(*) AS BATCH_RAW_SQL FROM orders' };
+  const query = { database_id, sql: 'SELECT COUNT(*) AS BATCH_RAW_SQL, COUNT(DISTINCT order_id) AS orders FROM orders' };
   const args = { scope: '维护订单行号', database_ids: [database_id], files: ['sales.md'], create: ['field'] };
   const parents = [], children = [], reports = [];
   const patch = columns => ({ asset_id: 'sales.orders', before: { columns }, proposal: { columns: [
@@ -403,7 +403,8 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   const change = store.get('change', accepted);
   assert.equal(change.dsh_session_id, first.session_id);
   assert.equal(change.evidence[0].query_ref, ownRef);
-  assert.match(change.evidence[0].locator, /COUNT\(\*\)=3/u);
+  assert.deepEqual(JSON.parse(result('count').content[0].text).pairs, [['BATCH_RAW_SQL', 3], ['orders', 2]]);
+  assert.match(change.evidence[0].locator, /#1 COUNT\(\*\)=3, #2 COUNT\(DISTINCT order_id\)=2/u);
   assert.match(JSON.stringify(result('wrong-db')), /database_id.*完整/u);
   assert.match(JSON.stringify(result('wrong-file')), /批次的有效授权范围/u);
   assert.match(JSON.stringify(result('outside')), /未授权创建.*domain/u);
@@ -413,7 +414,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   const handoff = children[0].messages.flatMap(m => m.content).find(b => b.text?.includes('维护订单行号')).text;
   assert.equal(handoff.match(/<skill_content name="semantic-build">/gu)?.length, 1);
   assert.match(handoff, /维护订单行号[\s\S]*<skill_content[\s\S]*details_omitted[\s\S]*view=all/u);
-  assert.match(handoff, /业务用语.*缩写.*限定/u);
+  assert.match(handoff, /业务原词.*缩写.*限定/u);
   assert.match(JSON.stringify(result('schema')), /line_no/u);
   assert.match(JSON.stringify(result('existing')), /前导零/u);
   assert.match(JSON.stringify(result('pending')), /待审/u);

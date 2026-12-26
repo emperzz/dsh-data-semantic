@@ -768,6 +768,37 @@ test('a new session traces field history through an approved import to its origi
   await assert.rejects(history({ document_id: ' ' }), /id/u);
 });
 
+test('paired query evidence preserves ordered duplicate names and typed cells alongside an earlier matrix receipt', async t => {
+  const { query, view, update, store } = await queryFixture(t);
+  const previous = await query('SELECT COUNT(*) AS n, COUNT(note) AS n FROM orders');
+  const old = view.events.at(-1).data.message.content[0];
+  const { snapshot_id } = JSON.parse(old.text);
+  old.text = JSON.stringify({ returned_rows: 1, truncated: false, columns: ['n', 'n'], rows: [[3, 1]], snapshot_id, query_ref: previous });
+
+  const ref = await query(`SELECT COUNT(*) AS n, COUNT(note) AS n, NULL AS "空", '' AS "空", '0012' AS "2",
+    -1.25 AS "1", 9007199254740993 AS big, 1e999 AS inf, x'00fe' AS data FROM orders`);
+  const block = view.events.at(-1).data.message.content[0];
+  const body = JSON.parse(block.text);
+  assert.deepEqual(body, { returned_rows: 1, truncated: false, snapshot_id, query_ref: ref, pairs: [
+    ['n', 3], ['n', 1], ['空', null], ['空', ''], ['2', '0012'], ['1', -1.25],
+    ['big', { type: 'integer', value: '9007199254740993' }], ['inf', { type: 'real', value: 'Infinity' }],
+    ['data', { type: 'blob', hex: '00fe' }],
+  ] });
+  const evidence = [queryLog(previous), queryLog(ref)];
+  for (const invalid of [{ columns: [] }, { rows: [] }, { pairs: body.pairs.toReversed() },
+    { pairs: [['n', 3, 'extra'], ...body.pairs.slice(1)] }, { pairs: [['n', 1], ...body.pairs.slice(1)] }]) {
+    block.text = JSON.stringify({ ...body, ...invalid });
+    await assert.rejects(update(evidence), /QUERY_REFERENCE/u);
+  }
+  assert.equal(store.list('change').length, 0);
+  block.text = JSON.stringify(body);
+  const receipt = await update(evidence);
+  const saved = store.get('change', receipt.id).evidence;
+  assert.deepEqual(saved.map(item => item.query_ref), [previous, ref]);
+  assert.match(saved[0].locator, /#1 COUNT\(\*\)=3, #2 COUNT\(note\)=1$/u);
+  assert.match(saved[1].locator, /returned_rows=1 truncated=false$/u);
+});
+
 test('query evidence binds real counts but never promotes short details, literals, aliases or truncated rows', async t => {
   const { query, update, store, host, path, root } = await queryFixture(t);
   const setup = new DatabaseSync(path);

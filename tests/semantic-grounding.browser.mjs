@@ -112,7 +112,9 @@ test('Semantic reads the instance and only sent references through native DSH', 
   for (const key of ['schema', 'grain', 'lookup', 'resolve', 'detail']) await send(key);
   assert.equal(model.results.length, 8);
   for (const result of model.results) assert.ok(!result.is_error, JSON.stringify(result));
-  for (const term of ['shipments', '[3,2]', 'sales.orders', 'binding', 'payment_status']) {
+  const grain = model.results.find(result => result.tool_use_id === 'semantic-grain');
+  assert.deepEqual(JSON.parse(grain.content[0].text).pairs, [['count(*)', 3], ['count(distinct order_id)', 2]]);
+  for (const term of ['shipments', 'sales.orders', 'binding', 'payment_status']) {
     assert.ok(JSON.stringify(model.results).includes(term), term);
   }
   await button('收起会话').click();

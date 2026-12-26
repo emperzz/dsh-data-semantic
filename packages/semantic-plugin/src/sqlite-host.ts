@@ -1,5 +1,5 @@
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
-import { SQLiteSourceError, type SQLiteSources } from 'dsh-semantic-core';
+import { sqliteLimits, SQLiteSourceError, type SQLiteResult, type SQLiteSources } from 'dsh-semantic-core';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { join } from 'node:path';
 
@@ -49,6 +49,17 @@ export async function sqliteRequest(request: Request, sources: SQLiteSources, ev
 const resultSchema = { type: 'object', additionalProperties: true } as const;
 const database_id = { type: 'string', required: true, description: 'Database ID returned by list_sqlite_databases.' } as const;
 
+function renderWorkbenchQuery(result: SQLiteResult) {
+  if (!result.truncated && result.rows.length === 1 && result.columns.length > 1) {
+    const { columns, rows, ...receipt } = result;
+    const pairs = columns.map((name, i) => [name, rows[0][i]]);
+    const text = JSON.stringify({ ...receipt, pairs });
+    // Leave headroom under the pinned DSH inline text budget so pairing cannot force a spill.
+    if (text.length <= 48 * 1024 && Buffer.byteLength(text) <= sqliteLimits.resultBytes) return text;
+  }
+  return JSON.stringify(result);
+}
+
 function sqliteTool<const S extends ParameterSchemaSpec>(name: string, title: string, description: string,
   parameters: S, read: (args: InferArgs<S>, signal: AbortSignal, exec: ToolRunContext) => Promise<object>, evidence = false) {
   return defineTool({
@@ -56,7 +67,9 @@ function sqliteTool<const S extends ParameterSchemaSpec>(name: string, title: st
     presentCall: () => ({ card: 'generic', kind: 'read', title }),
     output: {
       schema: resultSchema,
-      render: (_args, { query_digest, ...result }) => [{ type: 'text', text: JSON.stringify(result) }],
+      render: (_args, { query_digest, ...result }) => [{
+        type: 'text', text: evidence ? renderWorkbenchQuery(result as SQLiteResult) : JSON.stringify(result),
+      }],
       ...(evidence && { presentationMeta: (_args: unknown, result: InferValue<typeof resultSchema>) => result.query_digest }),
     },
     async execute(args, exec) {
@@ -84,7 +97,9 @@ export function sqliteTools(sources: SQLiteSources, { workbench = false }: { wor
         'Read ordinary tables and views, declared column names and types, primary key positions, and foreign key mappings for one configured SQLite database.',
       { database_id, table }, async ({ database_id, table }, signal) => sources.metadata(database_id, signal, table)),
     sqliteTool('query_sqlite', '查询 SQLite',
-      'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. Returns ordered columns and rows. returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.' +
+      'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. ' +
+      (workbench ? 'For a complete single row with multiple columns, returns ordered pairs of [column,value] if they fit, otherwise columns and rows.' : 'Returns ordered columns and rows.') +
+      ' returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.' +
       (workbench ? ' Copy query_ref (q_ and 12 digits) exactly for query_log evidence. Only visible rows count. truncated=false does not exclude a SQL LIMIT.' : ''),
       { database_id, sql: { type: 'string', required: true, description: 'One read-only SQLite query.' },
         max_rows: { type: 'integer', description: 'Maximum number of rows, from 1 to 500. Defaults to 100.' } },

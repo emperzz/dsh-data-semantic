@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { SQLiteSources } from 'dsh-semantic-core';
-import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
+import { sqliteRequest, sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
 import { createSQLite, sqliteFixture as fixture } from './support/sqlite-fixture.mjs';
 
 test('cancelled discovery does not mask a completed scan or let stale scans cross configurations', async (t) => {
@@ -116,6 +116,41 @@ test('reads exact tables, views, columns, primary and foreign keys and preserves
   assert.deepEqual(await sources.query(id, 'SELECT randomblob(1048576) AS payload'),
     { columns: ['payload'], rows: [], returned_rows: 0, truncated: true, truncation_reason: 'byte_limit' });
   assert.deepEqual((await sources.query(id, 'WITH RECURSIVE x(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM x WHERE n < 3) SELECT count(*) FROM x')).rows, [[3]]);
+});
+
+test('only the workbench renders a complete single row of multiple values as pairs within budget', async t => {
+  const { path, sources } = await fixture(t);
+  sources.configure({ kind: 'file', path });
+  const { databases: [{ id }] } = await sources.list();
+  const render = async (sql, max_rows, workbench = true) => {
+    const tool = sqliteTools(sources, { workbench }).find(tool => tool.name === 'query_sqlite');
+    const args = { database_id: id, sql, ...(max_rows && { max_rows }) };
+    const result = await tool.execute(args, { agent: { session: { id: 'preview' } }, callId: 'sample', signal: t.signal });
+    return JSON.parse(tool.output.render(args, result)[0].text);
+  };
+  const sql = 'SELECT 1 AS a, 2 AS b';
+  const matrix = { columns: ['a', 'b'], rows: [[1, 2]], returned_rows: 1, truncated: false };
+  const page = await sqliteRequest(new Request('http://localhost/', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ operation: 'query', id, sql }) }), sources);
+  assert.deepEqual(await page.json(), matrix);
+  assert.deepEqual(await render(sql, undefined, false), matrix);
+  assert.deepEqual((await render(sql, 1)).pairs, [['a', 1], ['b', 2]]);
+  assert.deepEqual((await render(sql + ' WHERE 0')).columns, ['a', 'b']);
+  assert.deepEqual((await render(sql + ' UNION ALL SELECT 3, 4')).rows, [[1, 2], [3, 4]]);
+  for (const [extra, limit, reason] of [['4', 1, 'row_limit'], ['zeroblob(524288)', 2, 'byte_limit']]) {
+    const { query_ref, snapshot_id, ...result } = await render(sql + ' UNION ALL SELECT 3, ' + extra, limit);
+    assert.deepEqual(result, { ...matrix, truncated: true, truncation_reason: reason });
+  }
+  // With pairs the pinned DSH would omit part of this otherwise intact receipt.
+  const wide = await render('SELECT hex(zeroblob(24800)) AS c1, ' +
+    Array.from({ length: 29 }, (_, i) => '1 AS c' + (i + 2)).join(', '));
+  assert.equal(wide.rows?.[0][0].length, 49600);
+  assert.equal(wide.columns.length, 30);
+  // 1,048,500 UTF-8 bytes fit the SQLite preview. Wrapping the pairs and metadata would exceed 1 MiB.
+  const large = await render("SELECT replace(hex(zeroblob(174750)), '0', '界') AS a, 2 AS b");
+  assert.equal(large.truncated, false);
+  assert.equal(large.rows[0][0].length, 349500);
+  assert.equal(large.rows[0][1], 2);
 });
 
 test('workbench schema lookup returns only the exact table or view and keeps source checks', async (t) => {

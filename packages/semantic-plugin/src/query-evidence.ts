@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { priorTools } from './session-tools.ts';
 import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-session-query';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
-import type { SQLiteResult, SQLiteSources } from 'dsh-semantic-core';
+import { sqliteLimits, type SQLiteResult, type SQLiteSources } from 'dsh-semantic-core';
 import type { QueryEvidenceResolver } from '../../semantic-core/src/catalog/store-shared.ts';
 import { isPlainObject } from '../../semantic-core/src/document.ts';
 import { candidateResolver, collectCandidates, type Candidates, type ProposalGuard } from './candidate-reference.ts';
@@ -76,7 +76,7 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
           JSON.parse(result.text.slice(result.text.lastIndexOf('\n') + 1)), refs, candidates);
         continue;
       }
-      const body: SQLiteResult & { query_ref: string; snapshot_id: string } = JSON.parse(result.text);
+      const { pairs, ...body }: SQLiteResult & { query_ref: string; snapshot_id: string; pairs?: unknown } = JSON.parse(result.text);
       if (!wanted.has(body.query_ref)) continue;
       // A second claim poisons the lookup even when one of the digests is invalid.
       if (seen.has(body.query_ref)) {
@@ -84,6 +84,14 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
         continue;
       }
       seen.add(body.query_ref);
+      // Recover the original projection before verifying the same digest as a columns/rows receipt.
+      if (pairs !== undefined) {
+        if (Object.hasOwn(body, 'columns') || Object.hasOwn(body, 'rows') || body.truncated !== false ||
+            Buffer.byteLength(result.text) > sqliteLimits.resultBytes || !Array.isArray(pairs) || pairs.length < 2 ||
+            !pairs.every(pair => Array.isArray(pair) && pair.length === 2)) continue;
+        body.columns = pairs.map(pair => pair[0]);
+        body.rows = [pairs.map(pair => pair[1])];
+      }
       const args: Query = JSON.parse(call.data.arguments);
       if (typeof args.database_id !== 'string' || typeof args.sql !== 'string' ||
           (args.max_rows !== undefined && (!Number.isInteger(args.max_rows) || args.max_rows < 1 || args.max_rows > 500)) ||
