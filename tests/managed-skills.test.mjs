@@ -65,8 +65,11 @@ test('bundled skills use stable native names and respect disabled instance overr
   const build = catalog.find(({ locator }) => locator === 'build');
   const buildGuide = (await provider.get(build)).content;
   assert.match(buildGuide, /整体维护.*资产、字段、指标和领域卡.*证据/u);
-  assert.match(buildGuide, /规划和委派前.*零指标[\s\S]*maintain_semantic_batch/u);
+  assert.match(buildGuide, /规划和委派前.*关注.*不列为建设目标.*零指标[\s\S]*maintain_semantic_batch/u);
   assert.match(buildGuide, /执行方核实本批[\s\S]*semantic-metric-modeling.*必要依赖/u);
+  const execution = buildGuide.split('## 执行方核实本批')[1].split('\n## ')[0];
+  assert.match(execution, /快照计数.*证据或答复/u);
+  assert.match(execution, /反例.*粒度.*汇总/u);
   assert.match(buildGuide, /create.*field.*metric.*domain.*专项/u);
   assert.match(buildGuide, /完成 Goal 前[^。]*review_semantic_build/u);
   const review = catalog.find(({ locator }) => locator === 'review');
@@ -74,6 +77,8 @@ test('bundled skills use stable native names and respect disabled instance overr
   const reviewGuide = (await provider.get(review)).content;
   assert.match(reviewGuide, /等价修正[^。]*不重复预检或提交/u);
   assert.match(reviewGuide, /指标.*必要依赖.*冗余.*缺证/u);
+  assert.match(reviewGuide, /摘要.*正文.*用法/u);
+  assert.match(reviewGuide, /分组.*同组.*拆分/u);
   for (const skill of [build, review, metric]) {
     const { content } = await provider.get(skill);
     for (const name of ['list_knowledge', 'expand=dependencies', 'next_cursor', 'unresolved']) assert.ok(content.includes(name));
