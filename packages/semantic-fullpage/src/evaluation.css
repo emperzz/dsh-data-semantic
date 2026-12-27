@@ -4,6 +4,10 @@
 .sw-evaluation :is(h3, h4, h5, p) { margin: 0; }
 .sw-evaluation :is(p, small, code) { overflow-wrap: anywhere; }
 .sw-eval-environment { display: grid; gap: 8px; margin-bottom: 12px; }
+.sw-eval-reset { display: grid; min-width: 0; gap: 10px; border-top: 1px solid var(--sw-border); padding-top: 12px; }
+.sw-eval-reset :is(small, strong) { overflow-wrap: anywhere; }
+.sw-eval-reset select { max-width: 100%; }
+.sw-eval-reset button:first-child { color: var(--sw-risk); }
 .sw-eval-environment small, .sw-eval-environment [role="status"] { color: var(--sw-muted); font-size: var(--sw-text-sm); }
 .sw-eval-environment [role="status"]::before {
   content: ""; display: inline-block; width: 7px; height: 7px; margin-inline-end: 6px;

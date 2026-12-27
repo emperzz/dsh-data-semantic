@@ -30,6 +30,12 @@ export type EvaluationEnvironment = {
   revision?: string; message?: string;
 };
 export type EvaluationEntry = { port: number; ticket: string };
+export type ResetScope = 'knowledge' | 'results' | Strategy;
+export type ResetSummary = {
+  operation: string; scope: ResetScope; sessions: number; batches: number; executions: Record<Strategy, number>;
+  regrades: number; documents: number; proposals: number; changes: number; pausedC: boolean; empty: boolean;
+  state: 'preview' | 'completed' | 'rolled-back';
+};
 export const observationHeader = 'X-Evaluation-Observation';
 export const evaluationSettingsPath = 'api/semantic-workbench.evaluation-settings';
 export type EvaluationSettings = {

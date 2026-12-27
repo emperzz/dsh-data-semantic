@@ -162,8 +162,28 @@ async function ensureRunning(dataset, home) {
 const instances = Object.fromEntries(Object.keys(datasetLabels).map(id => [id, { home: datasetHome(id) }]));
 export const launcher = {
   datasets: join(parent, 'datasets'),
+  async reset(dataset, scope, operation) {
+    const state = instances[dataset];
+    const { home } = state;
+    if (state.startup || state.stopping || state.resetting) throw failure('评测环境忙，请稍后重试。');
+    checkLocalPath(parent);
+    checkLocalPath(home);
+    if (!existsSync(home)) throw failure('尚未创建评测环境，无需初始化。');
+    checkEvaluationHome(home);
+    const lock = acquireHost(home);
+    if (!lock) throw failure('请先暂停答题并停止评测环境。');
+    state.resetting = true;
+    try {
+      const { resetEnvironment } = await import('./evaluation-reset.mjs');
+      return await resetEnvironment(home, scope, operation);
+    } finally {
+      state.resetting = false;
+      lock.close();
+    }
+  },
   async status(dataset) {
     const { home, startup, stopping } = instances[dataset];
+    if (instances[dataset].resetting) return { state: 'stopped' };
     if (stopping) return { state: 'stopping' };
     if (startup) return { state: 'starting' };
     const instance = current(home);
@@ -174,6 +194,7 @@ export const launcher = {
   },
   async enter(dataset) {
     const state = instances[dataset];
+    if (state.resetting) throw failure('正在检查或初始化评测环境，请稍后重试。');
     const { home } = state;
     if (state.stopping) throw failure('评测环境正在停止，请稍后重试。');
     state.startup ??= ensureRunning(dataset, home).finally(() => { state.startup = undefined; });
@@ -181,6 +202,7 @@ export const launcher = {
   },
   async stop(dataset, revision) {
     const state = instances[dataset];
+    if (state.resetting) throw failure('正在检查或初始化评测环境，请稍后重试。');
     if (state.startup) throw failure('评测环境正在启动，请刷新后重试。');
     state.stopping ??= stopEvaluation(state.home, revision).finally(() => { state.stopping = undefined; });
     return state.stopping;

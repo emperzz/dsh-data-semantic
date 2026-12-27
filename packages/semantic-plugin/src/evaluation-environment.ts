@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { isDatasetId, type DatasetId, type EvaluationEntry } from './evaluation-api.ts';
+import { isDatasetId, type DatasetId, type EvaluationEntry, type ResetScope, type ResetSummary } from './evaluation-api.ts';
 
 export const marker = '.semantic-environment.json';
 export const workspace = join('deepseek-harness', 'default-workspace');
@@ -20,6 +20,7 @@ export const runtime = globalThis as typeof globalThis & {
     status(dataset: DatasetId): Promise<{ state: 'stopped' | 'starting' | 'running' | 'stopping'; revision?: string }>;
     enter(dataset: DatasetId): Promise<EvaluationEntry>;
     stop(dataset: DatasetId, revision: string): Promise<void>;
+    reset(dataset: DatasetId, scope?: ResetScope, operation?: string): Promise<ResetSummary | null>;
   };
   semanticEvaluation?: { id: string; port?: number };
 };

@@ -8,6 +8,7 @@ import { evaluationControlPath, evaluationNonce, datasetsPath, environmentsPath,
 import { datasets } from './evaluation-datasets.ts';
 import { DatasetDownloads } from './dataset-download.ts';
 import { runtime } from './evaluation-environment.ts';
+import { isStrategy } from '../../semantic-eval/src/strategies.ts';
 
 const headers = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers });
@@ -61,6 +62,16 @@ export function registerEnvironmentList(ctx: Context) {
         if (!isDatasetId(body?.id)) return invalid();
         try {
           if (body.action === 'enter' && Object.keys(body).length === 2) return json(await launcher.enter(body.id));
+          if (body.action === 'reset-last' && Object.keys(body).length === 2) return json(await launcher.reset(body.id));
+          if (body.scope === 'knowledge' || body.scope === 'results' || isStrategy(body.scope)) {
+            if (body.action === 'reset-preview' && Object.keys(body).length === 3) {
+              return json(await launcher.reset(body.id, body.scope));
+            }
+            if (body.action === 'reset-confirm' && Object.keys(body).length === 4 &&
+                typeof body.operation === 'string' && evaluationNonce.test(body.operation)) {
+              return json(await launcher.reset(body.id, body.scope, body.operation));
+            }
+          }
           if (body.action === 'stop' && Object.keys(body).length === 3 &&
               typeof body.revision === 'string' && evaluationNonce.test(body.revision)) {
             await launcher.stop(body.id, body.revision);

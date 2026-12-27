@@ -3,6 +3,7 @@ import { renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkEvaluationHome, runtime } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 import { acquireHost } from './evaluation.mjs';
+import { recoverBeforeStartup } from './evaluation-reset-storage.mjs';
 import { runWorkbench } from './dev.mjs';
 
 const home = process.cwd();
@@ -10,6 +11,7 @@ const dataset = checkEvaluationHome(home);
 const lock = acquireHost(home, 1000);
 if (!lock) throw new Error('评测环境已启动，请使用原地址或先停止实例。');
 process.once('exit', () => lock.close());
+recoverBeforeStartup(home);
 const id = randomUUID();
 function publish(port) {
   const pending = join(home, '.running-' + id);

@@ -49,6 +49,12 @@ test('owner enters one evaluation host concurrently, reconnects after formal shu
     assert.equal((await request(enter, 'https://example.org')).status, 403);
     assert.equal((await request({ ...enter, port: 3080 })).status, 400);
     assert.equal((await request({ ...enter, id: '../other' })).status, 400);
+    const preview = { action: 'reset-preview', id: enter.id, scope: 'results' };
+    assert.equal((await request(preview, 'https://example.org')).status, 403);
+    for (const extras of [{ path: home }, { roundId: '1' }, { scope: 'D' }, { scope: ['A', 'B'] }]) {
+      assert.equal((await request({ ...preview, ...extras })).status, 400);
+    }
+    assert.equal((await request(preview)).status, 409);
     assert.deepEqual(await status(), { id: 'bird-dev', label: 'BIRD Dev', state: 'stopped' });
     assert.ok(!existsSync(home));
     const replies = await Promise.all([request(enter), request(enter)]);
@@ -61,6 +67,7 @@ test('owner enters one evaluation host concurrently, reconnects after formal shu
     assert.ok(first.ticket !== second.ticket);
     const running = await status();
     assert.equal(running.state, 'running');
+    assert.equal((await request(preview)).status, 409);
     assert.deepEqual(Object.keys(running).sort(), ['id', 'label', 'revision', 'state']);
     assert.deepEqual(JSON.parse(await readFile(join(home, '.running'))), { id: running.revision, port: first.port });
     const origin = 'http://127.0.0.1:' + first.port;
