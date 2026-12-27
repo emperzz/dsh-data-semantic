@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { zstdDecompressSync } from 'node:zlib';
 import { Context } from '@deepseek-ai/cordis';
 import * as jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
-import { SQLiteSources } from 'dsh-semantic-core';
+import { KnowledgeStore, SQLiteSources, validateCatalog } from 'dsh-semantic-core';
 import { datasetDigest, inspectRoundSource, planDigest, readBatch, verifyBatchSnapshot, verifySourceInventory } from '../packages/semantic-eval/src/batch.ts';
 import { candidateDatabases, publishSharedSnapshot } from '../packages/semantic-eval/src/snapshot.ts';
 import { evaluationSourceScope } from '../packages/semantic-plugin/src/evaluation-access.ts';
@@ -16,7 +16,7 @@ import { evaluationSchema, hasCurrentEvaluationSchema } from '../packages/semant
 import { configureDocuments, documentsAuthorized } from '../packages/semantic-plugin/src/maintenance-documents.ts';
 
 // This importer accepts only the reviewed snapshot in this commit.
-const sha256 = 'f29ddcd1ddcc15ece95a349272a1b9c798ce1bfb618f83c5a9dd6217c35f4093';
+const sha256 = '6cd685fca032133ce6cbc6b65a989877ff49d1071fbac9082a175a47be7dda4b';
 const dataset = process.argv[2] ?? 'kaggledbqa';
 assert(process.argv.length <= 3 && ['kaggledbqa', 'bird-dev'].includes(dataset), '用法 node handoff/restore.mjs [kaggledbqa|bird-dev]');
 const root = join(realpathSync.native(dirname(import.meta.dirname)), '.semantic-evaluations');
@@ -37,13 +37,34 @@ async function restoreSessions({ workspace: storage, sessions }) {
     await ctx.plugin(jsonl, { root: join(home, 'sessions') }).await();
     for (const [{ type, ...header }, ...events] of sessions) {
       assert.equal(type, 'session');
-      assert(archived.has(header.id) || active.sessionIds.includes(header.id));
+      if (header.origin === 'subagent') {
+        assert(active.sessionIds.includes(header.parentSession) && !archived.has(header.id));
+      } else {
+        assert(archived.has(header.id) || active.sessionIds.includes(header.id));
+      }
       const cwd = archived.has(header.id) ? join(home, 'semantic-eval-replay') : active.path;
       const handle = await ctx.sessionPersistence.create({ ...header, cwd });
       try { await handle.append(events); } finally { await handle.close(); }
     }
   } finally { await ctx.fiber.dispose(); }
   save(join(home, 'storages/workspace.json'), storage);
+}
+
+function restoreKnowledge(knowledge) {
+  const catalog = join(home, 'knowledge');
+  for (const [path, text] of knowledge) {
+    assert(/^(?:(?:assets|fields|metrics|domain|changes)\/[\w.-]+\.yaml|\.proposal-batches\/[a-f0-9]{64}\.json)$/u.test(path));
+    const file = join(catalog, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text, { flag: 'wx' });
+  }
+  const report = validateCatalog(catalog);
+  assert(report.ok, JSON.stringify(report.diagnostics));
+  const store = new KnowledgeStore(catalog);
+  assert.equal(store.getAutoReviewPolicy().enabled, false);
+  const batches = store.listProposalBatches();
+  assert.equal(report.total + batches.length, knowledge.length);
+  console.log('已发布知识', report.total - report.counts.change, '变更', report.counts.change, '提案批次', batches.length);
 }
 
 function restoreControl(control) {
@@ -120,6 +141,7 @@ async function restoreKaggle(data, source) {
   const snapshot = await publishSharedSnapshot(run, databases, first.snapshot, () => verifySourceInventory(options, source));
   restoreBatches(data, source, snapshot);
   await restoreSessions(data);
+  restoreKnowledge(data.knowledge);
   save(join(home, 'semantic-evaluation.json'), registry);
   save(join(home, 'semantic-maintenance.json'), maintenance);
   const sources = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, evaluationSourceScope(home));
