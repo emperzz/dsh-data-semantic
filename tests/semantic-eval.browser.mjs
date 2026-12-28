@@ -10,7 +10,8 @@ import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
-import { batchSnapshotDirectory, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
+import { batchSnapshotDirectory, createExecution, planDigest, readItem, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
+import { reviewSource } from '../packages/semantic-plugin/src/evaluation-reviews.ts';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { atomic, branded, seedMetrics } from './support/metric-discovery.mjs';
 import { seedDocument } from './support/seed-document.mjs';
@@ -2079,8 +2080,13 @@ test('locked DSH groups by environment maintenance membership and withdraws stal
     });
     await rename(file, file + '.held');
     try {
-      await button('刷新评测').click();
-      await view.getByText(/该组已无匹配题目/u).waitFor();
+      // A review on C discovers that membership evidence vanished for both strategies.
+      const db = new DatabaseSync(join(runRoot, 'control.sqlite'));
+      try {
+        db.prepare("INSERT INTO jobs(id,batch_id,action,state,input) VALUES (?,?,'review','completed','{}')")
+          .run(crypto.randomUUID(), selectedC);
+      } finally { db.close(); }
+      await view.getByText(/该组已无匹配题目/u).waitFor({ timeout: 30_000 });
       assert.equal(await detail.count(), 0);
       await button('返回分组').click();
       await view.getByText(/归属不可用 2 题/u).waitFor();
@@ -2866,6 +2872,92 @@ test('locked DSH polls the evaluation batch list at the selected batch cadence',
     t.diagnostic('Frozen parent polling: round 5000 ms, other batch 5000 ms, running child 2000 ms, paused child 5000 ms');
   } finally {
     await page?.unrouteAll({ behavior: 'wait' });
+    await browser.close();
+    await host.stop();
+  }
+});
+
+test('locked DSH previews verified summaries during navigation and refreshes only reviewed executions', { timeout: 150_000 }, async t => {
+  const { home, start } = await hostFixture(t, { dataset: 'bird-dev' });
+  const f = await birdFixture(t, join(home, 'semantic-eval'));
+  const { batchId, executionId, run, original, sourceDigest } = await reportFixture(f, join(home, 'semantic-evaluation.json'));
+  await runBatch(run, fixtureAnswer);
+  const second = 'exec-' + crypto.randomUUID();
+  const other = join(f.directory, 'batches', second);
+  await createExecution({ ...f, original, batchId, sourceDigest, run: other, strategy: 'B' });
+  const plan = readPlan(other);
+  for (const question of plan.questions) await seedReportAnswer(other, plan, question, { sql: 'SELECT value FROM sample', ex: 1 });
+  const store = new EvaluationControl(f.directory);
+  try {
+    store.db.prepare(`INSERT INTO batches(id,label,planned,model_id,model_label,model,state,revision,latest_job)
+      SELECT ?, '策略 B',planned,model_id,model_label,model,'completed',1,? FROM batches WHERE id=?`)
+      .run(second, crypto.randomUUID(), executionId);
+    store.db.prepare("INSERT INTO execution_links VALUES (?, ?, ?, ?, ?, 'B')")
+      .run(second, batchId, original, sourceDigest, planDigest(plan));
+  } finally { store.close(); }
+  const model = await proposalModel(t, {});
+  const host = start(0, { DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'browser-chat-key' });
+  const browser = await launch();
+  const page = await browser.newPage({ locale: 'en-US' });
+  try {
+    const view = await openEvaluation(page, await host.ready);
+    const select = view.getByLabel('评测批次');
+    const round = view.getByRole('region', { name: '评测汇总', exact: true });
+    await round.waitFor();
+    const pending = view.getByText(/正在重新核验/);
+    for (const [kind, value, panel] of [
+      ['overview', batchId, view.getByRole('region', { name: '批次策略总览' })],
+      ['round-overview', '', round],
+    ]) {
+      const gate = Promise.withResolvers();
+      await page.route('**/' + api + '?view=' + kind + '&*', async route => {
+        await gate.promise;
+        await route.continue();
+      }, { times: 1 });
+      try {
+        await select.selectOption(value);
+        await pending.waitFor({ timeout: 5000 });
+        await panel.waitFor({ timeout: 5000 });
+      } finally { gate.resolve(); }
+      await pending.waitFor({ state: 'detached' });
+    }
+    const requests = [];
+    page.on('request', req => {
+      const q = new URL(req.url()).searchParams;
+      if (['round-overview', 'overview', 'report'].includes(q.get('view'))) requests.push(q.get('executionId'));
+    });
+    const item = readItem(run, readPlan(run).questions[0]);
+    const input = { profile: 'fixture', modelLabel: '局部更新', sources: { 37: reviewSource(item) } };
+    const publish = (both = false) => {
+      const db = new DatabaseSync(join(f.directory, 'control.sqlite'));
+      try {
+        db.exec('BEGIN');
+        const insert = db.prepare("INSERT INTO jobs(id,batch_id,action,state,input,output) VALUES (?,?,'review','completed',?,?)");
+        const output = JSON.stringify({ 37: { verdict: 'correct' } });
+        insert.run(crypto.randomUUID(), executionId, JSON.stringify(input), output);
+        if (both) insert.run(crypto.randomUUID(), second, JSON.stringify({ profile: 'other', modelLabel: '另一侧',
+          sources: { 37: reviewSource(readItem(other, plan.questions[0])) } }), output);
+        db.exec('COMMIT');
+      } finally { db.close(); }
+    };
+    const profile = view.getByLabel('判定方法').locator('option').filter({ hasText: '局部更新' });
+    await page.route('**/' + api + '?view=report&batchId=' + batchId + '&executionId=' + executionId,
+      route => route.fulfill({ status: 503 }), { times: 1 });
+    publish(true);
+    await view.getByLabel('判定方法').locator('option').filter({ hasText: '另一侧' }).waitFor({ state: 'attached', timeout: 25_000 });
+    await profile.waitFor({ state: 'attached', timeout: 25_000 });
+    assert.deepEqual(requests.splice(0), [executionId, second, executionId]);
+    const score = join(run, 'questions', '37', 'score', 'results.json');
+    await rename(score, score + '.held');
+    try {
+      publish();
+      await round.getByText('A · 报告不可用').waitFor({ timeout: 25_000 });
+      assert.equal(await profile.count(), 0);
+      assert.deepEqual(requests, [executionId]);
+    } finally { await rename(score + '.held', score); }
+    publish();
+    await profile.waitFor({ state: 'attached', timeout: 25_000 });
+  } finally {
     await browser.close();
     await host.stop();
   }

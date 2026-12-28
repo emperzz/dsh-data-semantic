@@ -267,6 +267,10 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       const clean = await openWorkbench(bird, '进入', false, 'BIRD Dev 评测');
       await button(clean, '资产').click();
       assert.equal(await button(clean, 'db0.sample').count(), 0);
+      // A clean evaluation home may have no current session until the owner creates one.
+      assert.notEqual(await clean.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId), birdSession);
+      await button(clean, '新建 Semantic').click();
+      await button(clean, 'Semantic').waitFor();
       assert.notEqual(await session(clean), birdSession);
       assert.equal(await session(page), original);
       assert.equal(requests.length, 0);

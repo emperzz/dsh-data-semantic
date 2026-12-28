@@ -101,7 +101,7 @@ export type ReviewTarget = { batchId: string; executionId: string; questionIds: 
 export type EvaluationBatches = {
   configured: boolean; observedAt: string;
   batches: (EvaluationBatch & {
-    executionJobs: number; reviewRevision: number;
+    executionJobs: number; reviewRevision: number; reviewChanges: Record<string, number>;
   })[];
 };
 export type EvaluationResult = {

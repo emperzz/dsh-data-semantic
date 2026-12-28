@@ -102,9 +102,9 @@ function readJson(path: string, boundary: string, onRead?: (file: Stats) => void
   }
 }
 
-function checkBatchRoot(entry: BatchLocation) {
+function checkBatchRoot(entry: BatchLocation, ancestors = true) {
   const root = entry.path;
-  checkParents(root, parse(root).root);
+  if (ancestors) checkParents(root, parse(root).root);
   const identity = pathType(root, true);
   if (entry.identity && !sameFile(identity, entry.identity)) throw new Error('Batch replaced');
   // Only these fields identify the directory. A changing access time must not
@@ -113,18 +113,22 @@ function checkBatchRoot(entry: BatchLocation) {
 }
 
 export function registeredFiles(entry: BatchLocation, onRead?: (file: Stats) => void): BatchFiles {
+  return guardedFiles(entry, true, onRead);
+}
+
+function guardedFiles(entry: BatchLocation, ancestors: boolean, onRead?: (file: Stats) => void): BatchFiles {
   const root = entry.path;
   const check = (path: string) => {
     const inside = relative(root, path);
     if (!inside || inside === '..' || inside.startsWith('..' + sep) || isAbsolute(inside)) throw new Error('Invalid record boundary');
-    checkBatchRoot(entry);
+    checkBatchRoot(entry, ancestors);
   };
   return {
     json: (path) => {
       check(path);
       const value = readJson(path, root, onRead);
       if (path.endsWith('results.json') ? !Array.isArray(value) : !isRecord(value)) throw new Error('Invalid published record');
-      checkBatchRoot(entry);
+      checkBatchRoot(entry, ancestors);
       return value;
     },
     guardDirectory: path => {
@@ -145,7 +149,7 @@ export function registeredFiles(entry: BatchLocation, onRead?: (file: Stats) => 
       checkParents(path, root);
       pathType(path, true);
       const names = readdirSync(path);
-      checkBatchRoot(entry);
+      checkBatchRoot(entry, ancestors);
       return names;
     },
   };
@@ -397,9 +401,12 @@ function publishedPlan(location: BatchLocation, files = registeredFiles(location
 }
 
 export function checkedExecution(location: BatchLocation, parent: Plan, state: EvaluationBatch['controlState'],
-  expected: Set<number> | undefined, visit: (item: Item, files: BatchFiles) => void, questionId?: number) {
-  const files = registeredFiles(location);
-  const plan = publishedPlan(location, files, state);
+  expected: Set<number> | undefined, visit: (item: Item, files: BatchFiles) => void, report?: { questionId?: number }) {
+  const plan = publishedPlan(location, registeredFiles(location), state);
+  // A read-only scan verifies the full chain at the plan and again before returning.
+  // Every access still checks the canonical root and its identity, plus all descendants.
+  const files = guardedFiles(location, !report);
+  const questionId = report?.questionId;
   verifyExecutionSource(parent, plan);
   if (questionId !== undefined && !plan.questions.some(q => q.question_id === questionId)) {
     throw new EvaluationError('not_found', 404);
@@ -411,12 +418,13 @@ export function checkedExecution(location: BatchLocation, parent: Plan, state: E
     }
     visit(item, files);
   }
+  if (report) checkBatchRoot(location);
   return plan;
 }
 
 function reportSide({ location, batch }: ReportSide, parent: Plan, grades: Map<string, Set<number>>, labels: Labels) {
   const items: Item[] = [];
-  const plan = checkedExecution(location, parent, batch.controlState, grades.get(batch.executionId!), item => items.push(item));
+  const plan = checkedExecution(location, parent, batch.controlState, grades.get(batch.executionId!), item => items.push(item), {});
   batch.conditions = conditions(plan);
   Object.assign(batch, { availability: 'available', createdAt: plan.created_at, planned: plan.questions.length });
   const reviews = readControl(location, db => reviewSummaries(db, batch.executionId!, items));
@@ -640,13 +648,14 @@ function readControl<T>(first: BatchLocation, read: (db: DatabaseSync) => T) {
   finally { db.close(); }
 }
 
-function readRoundOverview({ resultId, batches, allocation }: RoundInput): EvaluationRoundOverview {
+async function readRoundOverview({ resultId, batches, allocation }: RoundInput, worker?: URL): Promise<EvaluationRoundOverview> {
   const first = batches[0].parent;
   const plans = readControl(first, db => readRoundPlans(db, resultId));
   const index = reportIndex(first);
   const total = allocation?.round.total ?? first.managed!.planned;
   const assignments = indexAssignments(allocation ? [allocation] : []);
   const grades = expectedGrades(allocation);
+  const scans: Scan[] = [];
   let assigned = 0;
   const results = batches.map(({ parent, sides }) => {
     const planned = assignments.get(parent.id)?.ids.length ?? parent.managed!.planned;
@@ -661,18 +670,31 @@ function readRoundOverview({ resultId, batches, allocation }: RoundInput): Evalu
     }
     if (!plan) return { parent: metadata(parent), questionIds: [], entries: [] };
     const labels = index?.(plan);
-    const entries = overviewEntries(sides, plan, grades, labels);
+    const entries = overviewEntries(sides, plan, grades, labels, scans);
     return { parent: metadata(parent, plan), ...questionScope(plan, labels), entries };
   });
   if (assigned > total) throw new EvaluationError('batch_unavailable');
+  await scanReports(scans, worker);
   return { resultId, total, assigned, datasetLabel: datasetLabel(first), modelLabel: first.managed!.model_label,
     batches: results, plans, observedAt: new Date().toISOString() };
 }
 
-function overviewEntries(sides: ReportSide[], parent: Plan, grades: Map<string, Set<number>>, labels: Labels) {
+type Scan = { side: ReportSide; parent: Plan; grades: Map<string, Set<number>>; labels: Labels;
+  entry: EvaluationOverview['entries'][number] };
+
+function overviewEntries(sides: ReportSide[], parent: Plan, grades: Scan['grades'], labels: Labels, scans: Scan[]) {
   return sides.map(side => {
+    const entry = { batch: side.batch };
+    if (!['preparing', 'prepare_failed'].includes(side.batch.controlState ?? '')) {
+      scans.push({ side, parent, grades, labels, entry });
+    }
+    return entry;
+  });
+}
+
+export function scanGroup(scans: Scan[]) {
+  return scans.map(({ side, parent, grades, labels }) => {
     const { batch } = side;
-    if (batch.controlState === 'preparing' || batch.controlState === 'prepare_failed') return { batch };
     try {
       return { batch, report: reportSide(side, parent, grades, labels) };
     } catch (error) {
@@ -684,11 +706,38 @@ function overviewEntries(sides: ReportSide[], parent: Plan, grades: Map<string, 
   });
 }
 
-export function readBatchReport(input: BatchReportInput): BatchReportRead {
+class ReportWorkerFailure extends Error {}
+
+function runWorker<T>(url: URL, workerData: unknown): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const worker = new Worker(url, { workerData });
+    worker.once('message', resolve);
+    worker.once('messageerror', reject);
+    worker.once('error', reject);
+    worker.once('exit', () => reject(new Error('Report worker exited before replying')));
+  });
+}
+
+async function scanReports(scans: Scan[], worker?: URL) {
+  // Keep small reports local. This worker scans one group while at most two
+  // helpers scan the others. Each group shares cloned plans and grade sets.
+  const size = scans.reduce((n, scan) => n + (scan.side.batch.planned ?? 0), 0);
+  const count = worker && size >= 100 ? Math.min(scans.length, 3) : 1;
+  const groups = Array.from({ length: count }, () => [] as Scan[]);
+  scans.forEach((scan, i) => groups[i % count].push(scan));
+  await Promise.all(groups.map(async (group, i) => {
+    const results = worker && i < count - 1
+      ? await runWorker<ReturnType<typeof scanGroup>>(worker, { scans: group }).catch(() => { throw new ReportWorkerFailure(); })
+      : scanGroup(group);
+    results.forEach((result, j) => Object.assign(group[j].entry, result));
+  }));
+}
+
+export async function readBatchReport(input: BatchReportInput, worker?: URL): Promise<BatchReportRead> {
   try {
     if ('list' in input) {
       const batches: EvaluationBatches['batches'] = input.list.map(entry => {
-        const counts = { hasActiveExecution: false, executionJobs: 0, reviewRevision: 0 };
+        const counts = { hasActiveExecution: false, executionJobs: 0, reviewRevision: 0, reviewChanges: {} };
         try { return { ...metadata(entry, preparing(entry) ? undefined : checkedPlan(entry, registeredFiles(entry))), ...counts }; }
         catch (error) {
           return { ...metadata(entry), ...counts, availability: 'unavailable' as const,
@@ -699,22 +748,23 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
       // and admission counts in one snapshot, without loading job payloads.
       if (batches.length) readControl(input.list[0], db => {
         const byId = new Map(batches.map(batch => [batch.batchId, batch]));
-        const counts = db.prepare(`SELECT e.batch_id AS batchId, e.strategy,
+        const counts = db.prepare(`SELECT e.batch_id AS batchId, e.execution_id AS executionId,
           MAX(child.state IN ('preparing', 'queued', 'running', 'pause_requested')) AS active,
           COUNT(*) FILTER (WHERE j.action IN ('add-execution', 'start', 'resume')) AS executionJobs,
           SUM(CASE WHEN j.action='review' THEN 1 + length(coalesce(j.output,'')) +
             CASE j.state WHEN 'queued' THEN 0 WHEN 'running' THEN 1 ELSE 2 END ELSE 0 END) AS reviewRevision
           FROM execution_links e JOIN batches child ON child.id = e.execution_id
           LEFT JOIN jobs j ON j.batch_id = e.execution_id
-          GROUP BY e.batch_id, e.strategy`).all() as {
-            batchId: string; strategy: Strategy; active: number; executionJobs: number; reviewRevision: number;
+          GROUP BY e.batch_id, e.execution_id`).all() as {
+            batchId: string; executionId: string; active: number; executionJobs: number; reviewRevision: number;
           }[];
-        for (const { batchId, active, executionJobs, reviewRevision } of counts) {
+        for (const { batchId, executionId, active, executionJobs, reviewRevision } of counts) {
           const batch = byId.get(batchId);
           if (!batch) continue;
           batch.hasActiveExecution ||= !!active;
           batch.executionJobs += executionJobs;
           batch.reviewRevision += reviewRevision;
+          if (reviewRevision && executionPattern.test(executionId)) batch.reviewChanges[executionId] = reviewRevision;
         }
       });
       return { body: JSON.stringify({ configured: input.configured, batches,
@@ -722,7 +772,7 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
     }
     if ('catalog' in input) return readCatalog(input);
     if ('resultId' in input) {
-      const overview = readRoundOverview(input);
+      const overview = await readRoundOverview(input, worker);
       const invalidated = overview.batches.flatMap(batch => batch.entries.flatMap(({ batch: side }) =>
         side.availability === 'unavailable' && side.executionId ? [side.executionId] : []));
       return { body: JSON.stringify(overview), invalidated };
@@ -736,7 +786,7 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
       let selected: Item | undefined;
       const plan = checkedExecution(entry, parent, entry.managed?.state, grades.get(entry.id), item => {
         if (item.question.question_id === questionId) selected = item;
-      }, questionId);
+      }, { questionId });
       if (input.reviewId) {
         const detail = readControl(entry, db => reviewDetail(db, entry.id, selected!, registeredFiles(entry), input.reviewId!));
         const redact = textProjection([entry.path, plan.source.dataset, plan.source.databases], [selected!.answer]);
@@ -749,7 +799,9 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
       return { body: JSON.stringify(detail) };
     }
     if ('sides' in input) {
-      const entries = overviewEntries(input.sides, parent, grades, labels);
+      const scans: Scan[] = [];
+      const entries = overviewEntries(input.sides, parent, grades, labels, scans);
+      await scanReports(scans, worker);
       const invalidated = entries.flatMap(({ batch }) => batch.availability === 'unavailable' && batch.executionId ? [batch.executionId] : []);
       return { body: JSON.stringify({ ...input.options, ...questionScope(parent, labels), entries, observedAt: new Date().toISOString() } satisfies EvaluationOverview), invalidated };
     }
@@ -759,7 +811,7 @@ export function readBatchReport(input: BatchReportInput): BatchReportRead {
   } catch (error) {
     // Per-parent failures are isolated above. A list-wide read failure is
     // transient and must not revoke every previously verified parent.
-    if ('list' in input) throw error;
+    if ('list' in input || error instanceof ReportWorkerFailure) throw error;
     if (error instanceof EvaluationError && (error.code === 'frozen_batch_unavailable' || error.code === 'not_found')) {
       return { moved: false, code: error.code };
     }
@@ -783,13 +835,7 @@ export class BatchReportReader {
     const key = JSON.stringify([observation, input]);
     const pending = this.pending.get(key);
     if (pending) return pending;
-    const read = new Promise<BatchReportRead>((resolve, reject) => {
-      const worker = new Worker(this.worker, { workerData: input });
-      worker.once('message', resolve);
-      worker.once('messageerror', reject);
-      worker.once('error', reject);
-      worker.once('exit', () => reject(new Error('Report worker exited before replying')));
-    }).finally(() => { this.pending.delete(key); });
+    const read = runWorker<BatchReportRead>(this.worker, input).finally(() => { this.pending.delete(key); });
     this.pending.set(key, read);
     return read;
   }

@@ -122,7 +122,7 @@ function ReviewProgress({ jobs, disabled, submit }: {
 
 export function ReviewPanel({ scope, entries, jobs, error, initialStrategy, initialQuestion, disabled, onRefresh, onAccessLost }: {
   scope: string; entries: Entries; jobs?: ReviewJob[]; error?: string; initialStrategy?: Strategy; initialQuestion?: number;
-  disabled: boolean; onRefresh: () => void; onAccessLost: AccessLost;
+  disabled: boolean; onRefresh: (accepted: boolean) => void; onAccessLost: AccessLost;
 }) {
   const storage = 'semantic-workbench.review.' + scope;
   const [pending, setPending] = useState(() => readPending(storage));
@@ -189,13 +189,13 @@ export function ReviewPanel({ scope, entries, jobs, error, initialStrategy, init
       await evaluationRequest({}, signal, command.request);
       if (signal.aborted) return;
       save();
-      onRefresh();
+      onRefresh(true);
     } catch (failure) {
       if (signal.aborted) return;
       if (failure instanceof EvaluationError && failure.status === 401) return onAccessLost(failure.message);
       if (failure instanceof EvaluationError && failure.status < 500) {
         save();
-        onRefresh();
+        onRefresh(false);
       }
       setFailure(failure instanceof EvaluationError ? failure.message : '与宿主连接中断，请核对复核记录。');
     } finally {

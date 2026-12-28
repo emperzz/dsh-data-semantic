@@ -94,6 +94,53 @@ test('A/B compares six planned rows by ID with independent coverage, costs, vers
   }
 });
 
+test('report scans bound shared ancestor work and still reject a linked question directory', async t => {
+  const { options, jobs, config, report } = await registered(t);
+  await runBatch(options.run, fixtureAnswer);
+  const worker = new URL('data:text/javascript,' + encodeURIComponent(`
+    import { realpathSync } from 'node:fs';
+    import { dirname } from 'node:path';
+    import { parentPort, workerData } from 'node:worker_threads';
+    import { readBatchReport } from ${JSON.stringify(new URL('../packages/semantic-plugin/src/evaluation-host.ts', import.meta.url).href)};
+    const native = realpathSync.native, shared = dirname(workerData.location.path);
+    let checks = 0;
+    realpathSync.native = path => { if (path === shared) checks++; return native(path); };
+    const result = await readBatchReport(workerData);
+    if (result.body) result.body = JSON.stringify({ ...JSON.parse(result.body), checks });
+    parentPort.postMessage(result);
+  `));
+  const reader = new EvaluationReader(config, jobs, new BatchReportReader(worker));
+  const get = () => reader.fetch(new Request(url + report));
+  const { checks, summary } = await (await get()).json();
+  assert.equal(summary.graded, 2);
+  assert.ok(checks > 0 && checks <= 8, 'shared directory checked ' + checks + ' times');
+  const q = join(options.run, 'questions', '37');
+  await rename(q, q + '-held');
+  await symlink(q + '-held', q, 'junction');
+  assert.equal((await get()).status, 422);
+});
+
+test('large overview isolates an invalid side in order and reports worker failure as transient', async t => {
+  const { config, jobs, batchId } = await registered(t);
+  const { readBatchReport } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
+  let worker = new URL('data:text/javascript,throw Error("failed")');
+  const reader = new EvaluationReader(config, jobs, { read(input) {
+    const side = structuredClone(input.sides[0]);
+    side.location.invalidLink = true;
+    side.batch.executionId = 'exec-' + crypto.randomUUID();
+    side.batch.planned = 100;
+    input.sides.push(side);
+    return readBatchReport(input, worker);
+  } });
+  const get = () => reader.fetch(new Request(url + 'view=overview&batchId=' + batchId));
+  assert.equal((await get()).status, 503);
+  worker = new URL('../packages/semantic-plugin/src/evaluation-report-worker.ts', import.meta.url);
+  const { entries } = await (await get()).json();
+  assert.deepEqual(entries.map(e => e.batch.availability), ['available', 'unavailable']);
+  assert.equal(entries[0].report.rows.length, 2);
+  assert.equal(entries[1].report, undefined);
+});
+
 test('batch list reads activity and admissions together and retries unavailable control storage', async t => {
   const { options, jobs, config, item } = await registered(t);
   const executionId = new URL(url + item).searchParams.get('executionId');
@@ -108,12 +155,16 @@ test('batch list reads activity and admissions together and retries unavailable 
       db.prepare("INSERT INTO jobs(id, batch_id, action, state, input) VALUES (?, ?, 'start', 'running', '{}')")
         .run(crypto.randomUUID(), executionId);
       db.prepare("UPDATE batches SET state = 'running' WHERE id = ?").run(executionId);
+      db.prepare("INSERT INTO jobs(id,batch_id,action,state,input) VALUES (?,?,'review','completed','{}')")
+        .run(crypto.randomUUID(), executionId);
     } finally { db.close(); }
     return read(input);
   };
   const { batches: [active] } = await (await list()).json();
   assert.equal(active.executionJobs, 1);
   assert.equal(active.hasActiveExecution, true);
+  assert.ok(active.reviewChanges[executionId] > 0);
+  assert.deepEqual(Object.keys(active.reviewChanges), [executionId]);
 
   reports.read = input => read({ ...input, list: input.list.map(entry =>
     ({ ...entry, path: join(options.directory, 'offline', 'batches', entry.id) })) });
@@ -154,7 +205,7 @@ test('batch report readers share pending work and start fresh after failure and 
     import { parentPort, workerData } from 'node:worker_threads';
     import { readBatchReport } from ${JSON.stringify(new URL('../packages/semantic-plugin/src/evaluation-host.ts', import.meta.url).href)};
     appendFileSync(${JSON.stringify(countFile)}, 'read\\n');
-    parentPort.postMessage(readBatchReport(workerData));
+    parentPort.postMessage(await readBatchReport(workerData));
   `));
   const reports = new BatchReportReader(worker);
   const reader = new EvaluationReader(config, jobs, reports);
@@ -215,7 +266,7 @@ test('refresh observes new records while one earlier read is held, with sharing 
     import { parentPort, workerData } from 'node:worker_threads';
     import { readBatchReport } from ${JSON.stringify(new URL('../packages/semantic-plugin/src/evaluation-host.ts', import.meta.url).href)};
     const gate = new Int32Array(workerData.gate);
-    const result = readBatchReport(workerData);
+    const result = await readBatchReport(workerData);
     if (Atomics.add(gate, 0, 1) === 0) {
       Atomics.notify(gate, 0);
       if (Atomics.wait(gate, 1, 0, 15000) === 'timed-out') throw Error('Unreleased old observation');
