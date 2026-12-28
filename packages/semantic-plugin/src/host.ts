@@ -29,6 +29,8 @@ import { registerEvaluationControl, registerEnvironmentList } from './evaluation
 import { evaluationSourceScope, builderTools, restrictEvaluationAgents } from './evaluation-access.ts';
 import { restoreDocuments } from './maintenance-documents.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
+import type { AnswerSession } from '../../semantic-eval/src/container.ts';
+import { matchesReview, reviewSession } from './evaluation-review-session.ts';
 import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import { EvaluationJobs } from './evaluation-jobs.ts';
 import { EvaluationSettingsService } from './evaluation-settings.ts';
@@ -559,17 +561,28 @@ function registerEvaluation(ctx: Context, home: string, catalogRoot: string, sch
   const reports = new BatchReportReader(new URL('./evaluation-report-worker.js', import.meta.url));
   configureEvaluationSQLiteWorker(sqliteWorker);
   const registry = join(home, 'semantic-evaluation.json');
-  const dshModels = new DshEvaluationModels(() => ctx.get('llm'), () => ctx.get('settings'), async ({ id, createdAt, events }) => {
+  const replayRoot = join(home, 'semantic-eval-replay');
+  async function archiveSession({ id, createdAt, events }: AnswerSession, reuse = false) {
     const persistence = ctx.get('sessionPersistence');
     const workspaces = ctx.get('workspaceRegistry');
     if (!persistence || !workspaces) throw new Error('DSH session archive unavailable');
+    if (reuse && await persistence.stat(id)) {
+      const handle = await persistence.open(id, 'read');
+      try {
+        if (handle.header.cwd !== replayRoot || handle.header.isSeeded ||
+            !workspaces.archivedSessionIds.includes(id) ||
+            !matchesReview((await handle.read()).events, events)) throw new Error('Invalid review replay');
+      } finally { await handle.close(); }
+      return;
+    }
     const handle = await persistence.create({ id, createdAt, version: SESSION_FORMAT_VERSION, isSeeded: false,
-      cwd: join(home, 'semantic-eval-replay') });
+      cwd: replayRoot });
     try {
       await workspaces.archiveSession(id);
       await handle.append(events);
     } finally { await handle.close(); }
-  });
+  }
+  const dshModels = new DshEvaluationModels(() => ctx.get('llm'), () => ctx.get('settings'), archiveSession);
   let evaluationJobs: EvaluationJobs | undefined;
   let startup: Promise<void> | undefined;
   let stopping = false;
@@ -584,7 +597,11 @@ function registerEvaluation(ctx: Context, home: string, catalogRoot: string, sch
         worker: new URL('./evaluation-worker.js', import.meta.url), sqliteWorker, dshModels,
         catalogRoot, schemaDir,
       });
-      evaluation = new EvaluationReader(registry, evaluationJobs, reports);
+      evaluation = new EvaluationReader(registry, evaluationJobs, reports, async detail => {
+        const replay = reviewSession(detail);
+        await archiveSession(replay, true);
+        return replay.id;
+      });
       await evaluationJobs.ready;
     })().finally(() => { startup = undefined; });
     return startup;

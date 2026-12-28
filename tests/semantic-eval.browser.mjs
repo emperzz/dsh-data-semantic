@@ -31,7 +31,7 @@ const api = 'api/semantic-workbench.evaluation';
 const launch = () => chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
 const skipContainer = process.env.EVAL_TEST_CONTAINER !== '1';
 
-async function controlledEvaluationModel(questions, { outputLimit, truncateId, compareNative, nativeOnly, simpleNative, semantic, review } = {}) {
+async function controlledEvaluationModel(questions, { outputLimit, truncateId, compareNative, nativeOnly, simpleNative, semantic, review, failFirstReview } = {}) {
   const counts = new Map();
   const first = [], pages = [];
   const databases = new Map(questions.map(({ question_id, db_id }) => [question_id, db_id]));
@@ -56,7 +56,8 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
           waiting.enter();
           await waiting.wait;
         }
-        const call = step ? { name: 'submit_review', arguments: JSON.stringify({ verdict: 'reference_error', reason: '已核对样本数据，提交符合题意，参考结果少了一列。' }) }
+        const call = step ? { name: 'submit_review', arguments: JSON.stringify({ verdict: 'reference_error',
+          reason: failFirstReview && counts.get(1) === 1 ? '' : '已核对样本数据，提交符合题意，参考结果少了一列。' }) }
           : { name: 'query_sqlite', arguments: JSON.stringify({ sql: 'SELECT COUNT(value) FROM sample' }) };
         const chunk = { id: 'review', model: 'synthetic', object: 'chat.completion.chunk', created: 1,
           choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call' + step, type: 'function', function: call }] }, finish_reason: 'tool_calls' }] };
@@ -1825,7 +1826,7 @@ test('locked DSH reviews one question and a whole round with a separate model, r
     dshSessionId: 'fixture', proposer: 'assistant', rationale: '核对值' });
   await writeFile(join(catalog.catalogRoot, 'changes', change.id + '.yaml'), JSON.stringify({ ...change,
     evidence: [{ source: 'query_log', locator: 'query', query_ref: 'q_' + 'a'.repeat(24) }] }));
-  const reviewer = await controlledEvaluationModel([], { review: true });
+  const reviewer = await controlledEvaluationModel([], { review: true, failFirstReview: true });
   t.after(() => reviewer.stop());
   await configureEvaluationModel(home, reviewer);
   const model = await proposalModel(t, {});
@@ -1887,11 +1888,18 @@ test('locked DSH reviews one question and a whole round with a separate model, r
     });
     await button('确认启动复核').click();
     const history = region('复核记录');
+    await history.getByRole('button', { name: /重试未完成的 1 题/ }).click({ timeout: 35_000 });
     await history.getByText(/已完成.*1 \/ 1/).first().waitFor({ timeout: 35_000 });
+    assert.equal(commands[1].action, 'resume-review');
+    assert.equal(commands[1].groupId, commands[0].requestId);
+    assert.ok(commands[1].jobId);
+    assert.equal(commands[0].onlyMissing, true);
     assert.equal(commands[0].targets[0].batchId, first);
     assert.deepEqual(commands[0].targets[0].questionIds, [firstQuestion]);
     assert.notEqual(commands[0].modelId, 'fixture');
     await chooseBatch.selectOption('');
+    await view.getByText('1 个执行 · 1 份答卷', { exact: true }).waitFor();
+    await view.getByRole('checkbox', { name: /同时重新复核已有结论的 1 份/ }).check();
     await view.getByText('2 个执行 · 2 份答卷', { exact: true }).waitFor();
     await chooseReviewer();
     await button('预览复核').click();
@@ -1901,13 +1909,15 @@ test('locked DSH reviews one question and a whole round with a separate model, r
       await Promise.race([gate.arrived, setTimeout(15_000, undefined, { ref: false }).then(() => assert.fail('Missing review request'))]);
       const paused = page.waitForResponse(response => response.url().endsWith('/' + api) &&
         response.request().method() === 'POST' && response.request().postDataJSON().action === 'pause-review');
+      await history.getByText(/正在处理 #/).waitFor();
+      assert.equal(await view.getByRole('checkbox', { name: /同时重新复核/ }).isChecked(), false);
       await button('暂停复核').click();
       assert.equal((await paused).status(), 202);
     } finally { gate.release(); }
     await button('继续复核').click({ timeout: 35_000 });
     await history.getByText(/已完成.*2 \/ 2/).waitFor({ timeout: 35_000 });
     assert.deepEqual(reviewer.errors, []);
-    assert.equal(reviewer.counts.get(0), 3);
+    assert.equal(reviewer.counts.get(0), 4);
     await button('查看结果').click();
     await button('查看 A 逐题结果').click();
     const profile = method.locator('option').filter({ hasText: /Agent 复核.*synthetic/ });
@@ -1924,15 +1934,52 @@ test('locked DSH reviews one question and a whole round with a separate model, r
       response.url().includes('view=review&jobId=' + older + '&questionId=' + firstQuestion) && response.ok());
     await attempts.selectOption({ index: 1 });
     await previous;
-    await view.getByText('复核会话与查询').click();
-    await view.locator('.sw-eval-access pre').filter({ hasText: 'SELECT COUNT(value) FROM sample' }).first().waitFor();
+    assert.match(await attempts.locator('option').first().innerText(), /当前计分/u);
+    await view.getByText(/仅供查阅/).first().waitFor();
+    const replay = page.getByRole('dialog', { name: 'DSH 复核会话' });
+    for (let i = 0; i < 2; i++) {
+      await button('打开复核会话').click();
+      await replay.getByText(/已核对样本数据/).first().waitFor();
+      assert.equal(await replay.locator('[data-composer-input]:visible').count(), 0);
+      await replay.getByRole('tab', { name: '轨迹', exact: true }).click();
+      const trajectory = replay.getByRole('tabpanel', { name: '轨迹' });
+      await trajectory.getByRole('row', { name: /query_sqlite/ }).first().click();
+      await trajectory.getByRole('tab', { name: 'Result', exact: true }).click();
+      await trajectory.getByRole('tabpanel', { name: 'Result' }).getByText(/remainingQueries/).first().waitFor();
+      await replay.getByRole('button', { name: '关闭复核会话' }).click();
+    }
+    assert.equal(await attempts.inputValue(), older);
+    const file = join(runRoot, 'batches', commands[0].targets[0].executionId, 'questions',
+      String(firstQuestion), 'review-' + older + '.json');
+    await rename(file, file + '.held');
+    try {
+      await button('打开复核会话').click();
+      await view.locator('.sw-eval-access [role="alert"]').waitFor();
+      assert.equal(await replay.count(), 0);
+      assert.equal(await view.getByText(/已核对样本数据/).count(), 0);
+      assert.equal(await button('打开复核会话').count(), 0);
+    } finally { await rename(file + '.held', file); }
+    const held = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    await page.route('**/' + api + '?view=review&jobId=' + older + '&*', async route => {
+      started.resolve();
+      await held.promise;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await button('刷新评测').click();
+      await started.promise;
+      assert.equal(await view.getByText(/已核对样本数据/).count(), 0);
+      assert.equal(await button('打开复核会话').count(), 0);
+    } finally { held.resolve(); }
+    await button('打开复核会话').waitFor();
     await page.setViewportSize({ width: 390, height: 850 });
     await page.waitForFunction(() => {
       const pane = document.querySelector('.sw-evaluation').closest('.sw-pane');
       return pane.scrollWidth <= pane.clientWidth && document.documentElement.scrollWidth <= innerWidth;
     });
     await page.setViewportSize({ width: 1440, height: 900 });
-    assert.equal(reviewer.counts.get(0), 3);
+    assert.equal(reviewer.counts.get(0), 4);
     await button('#' + firstQuestion).click();
     await method.selectOption('current');
 
@@ -1948,6 +1995,7 @@ test('locked DSH reviews one question and a whole round with a separate model, r
     });
     await button(`#${tailQuestion}`).press('Enter');
     await view.getByRole('heading', { name: `题目 #${tailQuestion}`, exact: true }).waitFor();
+    await view.locator('.sw-eval-access small').filter({ hasText: /synthetic.*参考错误提交正确/ }).waitFor();
     assert.deepEqual(requests.splice(0), ['question'], 'Expanding a question in the round report');
 
     async function idle(label) {
@@ -2927,14 +2975,17 @@ test('locked DSH previews verified summaries during navigation and refreshes onl
       if (['round-overview', 'overview', 'report'].includes(q.get('view'))) requests.push(q.get('executionId'));
     });
     const item = readItem(run, readPlan(run).questions[0]);
-    const input = { profile: 'fixture', modelLabel: '局部更新', sources: { 37: reviewSource(item) } };
+    const jobId = crypto.randomUUID();
+    const review = JSON.stringify({ verdict: 'correct', reason: '保持这条理由可见', trace: [] });
+    await writeFile(join(item.directory, 'review-' + jobId + '.json'), review);
+    const input = { profile: 'fixture', modelLabel: '局部更新', model: f.model, sources: { 37: reviewSource(item) } };
     const publish = (both = false) => {
       const db = new DatabaseSync(join(f.directory, 'control.sqlite'));
       try {
         db.exec('BEGIN');
         const insert = db.prepare("INSERT INTO jobs(id,batch_id,action,state,input,output) VALUES (?,?,'review','completed',?,?)");
-        const output = JSON.stringify({ 37: { verdict: 'correct' } });
-        insert.run(crypto.randomUUID(), executionId, JSON.stringify(input), output);
+        const output = JSON.stringify({ 37: { verdict: 'correct', digest: createHash('sha256').update(review).digest('hex') } });
+        insert.run(both ? jobId : crypto.randomUUID(), executionId, JSON.stringify(input), output);
         if (both) insert.run(crypto.randomUUID(), second, JSON.stringify({ profile: 'other', modelLabel: '另一侧',
           sources: { 37: reviewSource(readItem(other, plan.questions[0])) } }), output);
         db.exec('COMMIT');
@@ -2947,6 +2998,31 @@ test('locked DSH previews verified summaries during navigation and refreshes onl
     await view.getByLabel('判定方法').locator('option').filter({ hasText: '另一侧' }).waitFor({ state: 'attached', timeout: 25_000 });
     await profile.waitFor({ state: 'attached', timeout: 25_000 });
     assert.deepEqual(requests.splice(0), [executionId, second, executionId]);
+    await view.getByLabel('判定方法').selectOption('review:fixture');
+    await view.getByRole('button', { name: '查看 A 逐题结果' }).click();
+    await view.getByRole('button', { name: '#37', exact: true }).click();
+    const reason = view.getByText(/保持这条理由可见/);
+    await reason.waitFor();
+    assert.equal(await view.getByLabel('复核历史', { exact: true }).count(), 0);
+    assert.equal(await view.getByRole('button', { name: '打开复核会话' }).count(), 0);
+    const reads = [];
+    page.on('request', req => {
+      const name = new URL(req.url()).searchParams.get('view');
+      if (name === 'question' || name === 'review') reads.push(name);
+    });
+    const db = new DatabaseSync(join(f.directory, 'control.sqlite'));
+    try {
+      const next = readItem(run, readPlan(run).questions.find(q => q.question_id === 1));
+      db.prepare("INSERT INTO jobs(id,batch_id,action,state,input,output) VALUES (?,?,'review','completed',?,?)")
+        .run(crypto.randomUUID(), executionId, JSON.stringify({ ...input, profile: 'other-question',
+          modelLabel: '另一题已发布', sources: { 1: reviewSource(next) } }), JSON.stringify({ 1: { verdict: 'correct' } }));
+    } finally { db.close(); }
+    await view.getByLabel('判定方法').locator('option').filter({ hasText: '另一题已发布' }).waitFor({ state: 'attached', timeout: 25_000 });
+    await reason.waitFor();
+    assert.deepEqual(reads, [], 'Another question must not reload the selected review');
+    assert.deepEqual(requests.splice(0), [executionId]);
+    await view.getByLabel('判定方法').selectOption('current');
+    await view.getByRole('button', { name: '返回评测总览', exact: true }).click();
     const score = join(run, 'questions', '37', 'score', 'results.json');
     await rename(score, score + '.held');
     try {
@@ -3287,6 +3363,11 @@ test('locked DSH opens a managed execution, refreshes published scores and prote
       assert.equal(foreign.status(), 403);
       assert.doesNotMatch(await foreign.text(), /SELECT value|验收批次/u);
     }
+    const data = { action: 'review-session', jobId: crypto.randomUUID(), questionId: 37 };
+    const denied = await guestContext.request.post(endpoint.href, { data, maxRedirects: 0 });
+    assert.ok([302, 401, 403].includes(denied.status()));
+    const foreignReplay = await page.request.post(endpoint.href, { data, headers: { Origin: 'https://untrusted.invalid' } });
+    assert.equal(foreignReplay.status(), 403);
     await guestContext.close();
 
     const currentSession = () => page.evaluate(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId);

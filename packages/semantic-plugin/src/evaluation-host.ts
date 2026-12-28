@@ -11,7 +11,7 @@ import { isStrategy, strategyIds, usesTextMaterials } from '../../semantic-eval/
 import { scorer } from '../../semantic-eval/src/run.ts';
 import { checkResult, projectAttempts, projectEvidence, projectReport, reportReason } from '../../semantic-eval/src/report.ts';
 import type { EvaluationOverview, EvaluationExecutions, ExecutionConditions, EvaluationBatch, EvaluationBatches, EvaluationEvidence, EvaluationOptions, EvaluationQuestion, EvaluationReport,
-  EvaluationResult, ReviewTarget, EvaluationResults, EvaluationRoundOverview, EvaluationRoundOption } from './evaluation-api.ts';
+  EvaluationResult, ReviewDetail, ReviewTarget, EvaluationResults, EvaluationRoundOverview, EvaluationRoundOption } from './evaluation-api.ts';
 import { reviewDetail, reviewSummaries } from './evaluation-reviews.ts';
 import { maintenanceAssignment } from './maintenance-documents.ts';
 import { readEvaluationConfig } from './evaluation-config.ts';
@@ -379,7 +379,7 @@ function operationError(error: unknown) {
 type ReportSide = { location: BatchLocation; batch: EvaluationBatch };
 type BatchSource = { parent: Entry; allocation?: ReturnType<EvaluationJobs['allocation']> };
 type OverviewInput = BatchSource & { sides: ReportSide[]; options: Omit<EvaluationOverview, 'observedAt' | 'entries'> };
-type QuestionInput = BatchSource & { entry: ExecutionEntry; questionId: number; reviewId?: string };
+type QuestionInput = BatchSource & { entry: ExecutionEntry; questionId: number; reviewId?: string; replay?: boolean };
 type RoundBatch = { parent: Entry; sides: ReportSide[] };
 type RoundInput = { resultId: string; batches: RoundBatch[]; allocation?: ReturnType<EvaluationJobs['allocation']> };
 type CatalogInput = {
@@ -390,7 +390,8 @@ type CatalogInput = {
 type ListInput = { list: Entry[]; configured: boolean };
 export type BatchReportInput = ListInput | RoundInput | CatalogInput | QuestionInput | OverviewInput |
   (BatchSource & ReportSide);
-type BatchReportRead = { body: string; times?: [string, string][]; fixed?: EvaluationResult[]; invalidated?: string[] } |
+export type ReviewReplay = Pick<ReturnType<typeof reviewDetail>, 'trace' | 'replay'>;
+type BatchReportRead = { review: ReviewReplay } | { body: string; times?: [string, string][]; fixed?: EvaluationResult[]; invalidated?: string[] } |
   { moved: boolean; code?: 'not_found' | 'frozen_batch_unavailable' };
 
 function publishedPlan(location: BatchLocation, files = registeredFiles(location), state = location.managed?.state) {
@@ -790,9 +791,12 @@ export async function readBatchReport(input: BatchReportInput, worker?: URL): Pr
       if (input.reviewId) {
         const detail = readControl(entry, db => reviewDetail(db, entry.id, selected!, registeredFiles(entry), input.reviewId!));
         const redact = textProjection([entry.path, plan.source.dataset, plan.source.databases], [selected!.answer]);
-        detail.reason = redact(detail.reason) ?? '';
-        detail.trace = detail.trace.map(({ role, text }) => ({ role, text: redact(text) ?? '' }));
-        return { body: JSON.stringify(detail) };
+        if (input.replay) {
+          const trace = detail.trace.map(({ role, text }) => ({ role, text: redact(text) ?? '' }));
+          return { review: { replay: detail.replay, trace } };
+        }
+        return { body: JSON.stringify({ ...detail.summary, reason: redact(detail.reason) ?? '',
+          hasReplay: detail.trace.length > 0 } satisfies ReviewDetail) };
       }
       const detail = questionView(entry, plan, selected!, labels);
       detail.question.reviews = readControl(entry, db => reviewSummaries(db, entry.id, [selected!])).get(questionId);
@@ -848,8 +852,11 @@ export class EvaluationReader {
   private readonly completionTimes = new Map<string, string>();
   private catalogRevision = 0;
   private readonly reports: BatchReportReader;
+  private readonly openReview?: (detail: ReviewReplay) => Promise<string>;
 
-  constructor(config?: string, jobs?: EvaluationJobs, reports = new BatchReportReader()) {
+  constructor(config?: string, jobs?: EvaluationJobs, reports = new BatchReportReader(),
+    openReview?: EvaluationReader['openReview']) {
+    this.openReview = openReview;
     this.jobs = jobs;
     this.reports = reports;
     this.configured = config !== undefined && config !== '';
@@ -885,6 +892,11 @@ export class EvaluationReader {
         if ('batch' in input) this.invalidateCompletions([input.batch.executionId!]);
         if (read.code) return operationError(new EvaluationError(read.code));
         return batchUnavailable(read.moved);
+      }
+      if ('review' in read) {
+        if (!read.review.trace.length) return operationError(new EvaluationError('not_found', 404));
+        if (!this.openReview) return operationError(new EvaluationError('evaluation_unavailable', 503));
+        return response({ sessionId: await this.openReview(read.review) });
       }
       this.invalidateCompletions(read.invalidated ?? []);
       // A catalog that started before a withdrawal cannot warm the next one.
@@ -978,6 +990,18 @@ export class EvaluationReader {
     return this.report({ resultId, allocation, batches }, observation);
   }
 
+  private reviewInput(id: string, questionId: number): QuestionInput {
+    const backend = this.backend();
+    const job = backend.job(id);
+    if (!job) throw new EvaluationError('not_found', 404);
+    if (job.action !== 'review' || !Number.isSafeInteger(questionId) || questionId < 0) throw new EvaluationError('invalid_request', 400);
+    const parent = this.managedEntries().find(p => p.id === job.batchId);
+    const entry = parent && this.executions(parent).find(e => e.id === job.executionId);
+    if (!parent || !entry) throw new EvaluationError('batch_unavailable');
+    const allocation = parent.roundId ? backend.allocation(parent.roundId) : undefined;
+    return { parent, entry, allocation, questionId, reviewId: id };
+  }
+
   async operate(request: Request) {
     if (this.startupError) return operationError(this.startupError);
     try {
@@ -988,6 +1012,10 @@ export class EvaluationReader {
       if (!isRecord(body)) throw new EvaluationError('invalid_request', 400);
       const fields = (...names: string[]) => Object.keys(body).length === names.length && names.every((name) => Object.hasOwn(body, name));
       const { action, requestId, batchId, expectedRevision, questionIds, datasetId, modelId, previewId, batchSize } = body;
+      if (action === 'review-session' && fields('action', 'jobId', 'questionId') &&
+          typeof body.jobId === 'string' && uuidPattern.test(body.jobId) && typeof body.questionId === 'number') {
+        return this.report({ ...this.reviewInput(body.jobId, body.questionId), replay: true }, crypto.randomUUID());
+      }
       if (action === 'preview' && fields('action', 'datasetId', 'modelId', 'questionIds') &&
           typeof datasetId === 'string' && typeof modelId === 'string' && Array.isArray(questionIds)) {
         return response(await this.backend().preview({ datasetId, modelId, questionIds }));
@@ -1015,14 +1043,17 @@ export class EvaluationReader {
         return response(await this.backend().previewPlan({ roundId, strategies }));
       }
       if (typeof requestId !== 'string' || !uuidPattern.test(requestId)) throw new EvaluationError('invalid_request', 400);
-      if (action === 'review' && fields('action', 'modelId', 'requestId', 'targets') && typeof modelId === 'string' &&
+      if (action === 'review' && typeof modelId === 'string' &&
+          fields('action', 'modelId', 'requestId', 'targets', ...(body.onlyMissing === true ? ['onlyMissing'] : [])) &&
           Array.isArray(body.targets) && body.targets.length && body.targets.every(validReviewTarget) &&
           new Set(body.targets.map(item => item.executionId)).size === body.targets.length) {
-        return response(await this.backend().review(modelId, body.targets, requestId), 202);
+        return response(await this.backend().review(modelId, body.targets, requestId, body.onlyMissing === true), 202);
       }
-      if ((action === 'pause-review' || action === 'resume-review') && fields('action', 'requestId', 'groupId') &&
+      const retryJob = action === 'resume-review' && typeof body.jobId === 'string' && uuidPattern.test(body.jobId) ? body.jobId : undefined;
+      if ((action === 'pause-review' || action === 'resume-review') &&
+          fields('action', 'requestId', 'groupId', ...(retryJob ? ['jobId'] : [])) &&
           typeof body.groupId === 'string' && uuidPattern.test(body.groupId)) {
-        return response(this.backend().changeReviews(action, body.groupId, requestId), 202);
+        return response(this.backend().changeReviews(action, body.groupId, requestId, retryJob), 202);
       }
       if (action === 'confirm-plan' && fields('action', 'roundId', 'requestId', 'previewId', 'continueIds') && validRound &&
           typeof previewId === 'string' && uuidPattern.test(previewId) && Array.isArray(continueIds) &&
@@ -1070,7 +1101,7 @@ export class EvaluationReader {
     } catch (error) { return operationError(error); }
   }
 
-  private controlView(request: Request) {
+  private controlView(request: Request, observation?: string) {
     if (request.method !== 'GET') return;
     const params = new URL(request.url).searchParams;
     const kind = params.get('view');
@@ -1094,31 +1125,26 @@ export class EvaluationReader {
       if (kind === 'job' || kind === 'review') {
         const id = params.get('jobId');
         if (!id || !uuidPattern.test(id) || params.size !== (kind === 'job' ? 2 : 3)) throw new EvaluationError('invalid_request', 400);
-        const backend = this.backend();
-        const job = backend.job(id);
-        if (!job) throw new EvaluationError('not_found', 404);
-        if (kind === 'job') return response(job);
-        const key = params.get('questionId');
-        if (job.action !== 'review' || !key || !/^(0|[1-9][0-9]*)$/u.test(key) || !Number.isSafeInteger(Number(key))) {
-          throw new EvaluationError('invalid_request', 400);
+        if (kind === 'job') {
+          const job = this.backend().job(id);
+          if (!job) throw new EvaluationError('not_found', 404);
+          return response(job);
         }
-        const parent = this.managedEntries().find(p => p.id === job.batchId);
-        const entry = parent && this.executions(parent).find(e => e.id === job.executionId);
-        if (!parent || !entry) throw new EvaluationError('batch_unavailable');
-        const allocation = parent.roundId ? backend.allocation(parent.roundId) : undefined;
-        return this.report({ parent, entry, allocation, questionId: Number(key), reviewId: id });
+        const key = params.get('questionId');
+        if (!key || !/^(0|[1-9][0-9]*)$/u.test(key)) throw new EvaluationError('invalid_request', 400);
+        return this.report(this.reviewInput(id, Number(key)), observation);
       }
     } catch (error) { return operationError(error); }
   }
 
   fetch(request: Request) {
     if (this.startupError) return operationError(this.startupError);
-    const control = this.controlView(request);
+    const token = request.headers.get(observationHeader);
+    const observation = token && uuidPattern.test(token) ? token : undefined;
+    const control = this.controlView(request, observation);
     if (control) return control;
     const view = query(request);
     if (!view) return response({ code: 'invalid_request', message: '评测查询无效。' }, 400);
-    const token = request.headers.get(observationHeader);
-    const observation = token && uuidPattern.test(token) ? token : undefined;
     if (view.kind === 'results') return this.results(observation).catch(operationError);
     if (view.kind === 'round-overview') return this.roundOverview(view.id, observation).catch(operationError);
     const managed = this.managedEntries();

@@ -1,3 +1,4 @@
+import { reviewSessionId } from '../packages/semantic-plugin/src/evaluation-reviews.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -88,6 +89,8 @@ test('initializing one strategy keeps frozen allocation, other jobs and mixed pl
   const groupId = randomUUID();
   const [reviewA, reviewB] = [a.executionId, b].map(id => store.insertJob(id, 'review',
     { groupId, sources: { 37: 'digest' } }, id === a.executionId ? { requestId: groupId, input: '["review"]' } : undefined, 'completed'));
+  const retryId = randomUUID();
+  store.db.prepare('INSERT INTO receipts VALUES (?,?,?)').run(retryId, JSON.stringify(['resume-review', groupId, reviewA.id]), reviewA.id);
   const obsolete = store.savePreview({ batchId: a.batchId, strategy: 'A' });
   const untouched = store.savePreview({ batchId: a.batchId, strategy: 'C' });
   store.insertJob(a.executionId, 'start', { schedule }, { requestId, input }, 'completed');
@@ -107,6 +110,7 @@ test('initializing one strategy keeps frozen allocation, other jobs and mixed pl
   const after = new EvaluationControl(f.directory);
   try {
     assert.equal(after.job(reviewA.id), undefined);
+    assert.equal(after.db.prepare('SELECT 1 FROM receipts WHERE id=?').get(retryId), undefined);
     assert.deepEqual(after.job(reviewB.id), reviewB);
     assert.equal(after.replay(groupId, '["review"]').id, reviewB.id);
     assert.equal(after.replay(requestId, input).id, remaining.id);
@@ -136,10 +140,14 @@ test('maintenance reset separates archived maintenance from native answer replay
   const ctx = new Context();
   const root = join(home, 'sessions');
   await ctx.plugin(jsonl, { root }).await();
-  const ids = [randomUUID(), randomUUID(), 'session-' + randomUUID()];
+  const store = new EvaluationControl(join(home, 'semantic-eval'));
+  const review = store.insertJob(a.executionId, 'review', {}, undefined, 'completed');
+  store.updateJob(review.id, 'completed', null, { 37: { verdict: 'correct', digest: 'test' } });
+  store.close();
+  const ids = [randomUUID(), randomUUID(), 'session-' + randomUUID(), reviewSessionId(review.id, 37, 'test')];
   for (const id of ids) {
     const handle = await ctx.sessionPersistence.create({ id, version: SESSION_FORMAT_VERSION, isSeeded: false,
-      cwd: join(home, id === ids[2] ? 'semantic-eval-replay' : workspace), createdAt: Date.now() });
+      cwd: join(home, ids.slice(2).includes(id) ? 'semantic-eval-replay' : workspace), createdAt: Date.now() });
     await handle.append([Session.create(id).append('turn/start', { turn: 1 })]);
     await handle.close();
   }
@@ -189,9 +197,9 @@ test('maintenance reset separates archived maintenance from native answer replay
   await reset('knowledge', (await reset('knowledge')).operation);
   assert.equal(readFileSync(policy, 'utf8'), 'owner setting');
   assert.ok(!existsSync(file) && !existsSync(change) && existsSync(a.run));
-  assert.deepEqual(JSON.parse(readFileSync(index)).global.archivedSessionIds, [ids[2]]);
+  assert.deepEqual(JSON.parse(readFileSync(index)).global.archivedSessionIds, ids.slice(2));
   const results = await reset('results');
-  assert.equal(results.sessions, 1);
+  assert.equal(results.sessions, 2);
   await reset('results', results.operation);
   assert.deepEqual(JSON.parse(readFileSync(index)).global.archivedSessionIds, []);
 });

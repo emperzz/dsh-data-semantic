@@ -86,8 +86,8 @@ export function WorkbenchPanel({ environment, startProposal, openConversation, o
         <EvaluationEnvironments active={active} />
       </div>}
       {isDatasetId(mode) && (visited.has('evaluation') || tab === 'evaluation') && <div className="sw-pane" hidden={tab !== 'evaluation'}>
-        <EvaluationPane dataset={mode} active={active && tab === 'evaluation'} renderReplay={(id, onClose) =>
-          <EvaluationReplay key={id} id={id} openReplay={openEvaluationReplay} onClose={onClose}
+        <EvaluationPane dataset={mode} active={active && tab === 'evaluation'} renderReplay={(id, onClose, onRejected) =>
+          <EvaluationReplay id={id} onRejected={onRejected} openReplay={openEvaluationReplay} onClose={onClose}
             SessionProvider={SessionProvider} renderSlot={renderSlot} />} />
       </div>}
       {visited.has('changes') && <div className="sw-pane" hidden={tab !== 'changes'}>

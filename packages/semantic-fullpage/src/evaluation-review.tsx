@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
-import { reviewFor, reviewLabels, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
+import type { ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
 import { strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
-import { evaluationSettingsPath, type EvaluationOverview, type EvaluationRow, type EvaluationSettings,
-  type ReviewDetail, type ReviewJob, type ReviewSummary, type ReviewTarget } from '../../semantic-plugin/src/evaluation-api.ts';
+import { evaluationSettingsPath, type EvaluationOverview, type EvaluationSettings,
+  type ReviewJob, type ReviewSummary, type ReviewTarget } from '../../semantic-plugin/src/evaluation-api.ts';
 import { activeJob, EvaluationError, evaluationRequest, jobStates } from './evaluation-controls.tsx';
-import { requestId, shortId, timeLabel } from './evaluation-identity.ts';
+import { activeQuestions, requestId, shortId, timeLabel } from './evaluation-identity.ts';
 
 type Entries = EvaluationOverview['entries'];
 type AccessLost = (message: string) => void;
-const profileLabel = ({ modelLabel, profile }: ReviewSummary | ReviewJob) => modelLabel + ' · 复核口径 ' + shortId(profile);
+export const profileLabel = ({ modelLabel, profile }: ReviewSummary | ReviewJob) => modelLabel + ' · 复核口径 ' + shortId(profile);
 
 export function ReviewMethod({ entries, basis, onChange }: {
   entries: Entries; basis: ComparisonBasis; onChange: (basis: ComparisonBasis) => void;
@@ -29,57 +29,8 @@ export function ReviewMethod({ entries, basis, onChange }: {
   </label>;
 }
 
-const roles: Record<string, string> = { system: '复核指令', user: '题目与评分信息', assistant: '复核模型', tool: '查询结果' };
-
-export function QuestionReview({ question, basis, onAccessLost }: {
-  question: EvaluationRow; basis: ComparisonBasis; onAccessLost: AccessLost;
-}) {
-  const [selected, select] = useState<string>();
-  const [result, setResult] = useState<{ jobId: string; questionId: number; detail?: ReviewDetail; error?: string }>();
-  const { reviews, questionId } = question;
-  const matching = reviewFor(question, basis);
-  const jobId = reviews?.find(item => item.jobId === selected)?.jobId ?? matching?.jobId;
-  const current = result?.jobId === jobId && result?.questionId === questionId ? result : undefined;
-  useEffect(() => {
-    if (!jobId) return;
-    setResult(undefined);
-    const controller = new AbortController();
-    const { signal } = controller;
-    evaluationRequest<ReviewDetail>({ view: 'review', jobId, questionId: String(questionId) }, signal)
-      .then(detail => { if (!signal.aborted) setResult({ jobId, questionId, detail }); })
-      .catch(error => {
-        if (signal.aborted) return;
-        if (error instanceof EvaluationError && error.status === 401) return onAccessLost(error.message);
-        setResult({ jobId, questionId, error: error instanceof EvaluationError ? error.message : '无法读取复核详情，请刷新。' });
-      });
-    return () => controller.abort();
-  }, [jobId, questionId, onAccessLost, reviews]);
-  if (!reviews?.length) return <small>Agent 复核 · 暂无结论</small>;
-  return <section className="sw-eval-access" aria-label="Agent 复核">
-    <label className="sw-field">复核历史 · {reviews.length} 次
-      <select aria-label="复核历史" value={jobId ?? ''} onChange={event => select(event.target.value)}>
-        {!jobId && <option value="" disabled>选择记录查看理由和会话</option>}
-        {reviews.map(item => <option key={item.jobId} value={item.jobId}>
-          {reviewLabels[item.verdict]} · {profileLabel(item)} · 作业 {shortId(item.jobId)}
-        </option>)}
-      </select>
-    </label>
-    {jobId && !current && <p role="status">正在读取复核详情…</p>}
-    {current?.error && <p className="sw-error" role="alert">{current.error}</p>}
-    {current?.detail && <>
-      <p><strong>{reviewLabels[current.detail.verdict]}</strong> · {current.detail.reason}</p>
-      {current.detail.trace.length > 0 && <details>
-        <summary>复核会话与查询</summary>
-        {current.detail.trace.map(({ role, text }, index) => <div key={index}>
-          <small>{roles[role] ?? role}</small><pre>{text}</pre>
-        </div>)}
-      </details>}
-    </>}
-  </section>;
-}
-
-type ReviewCommand = { action: 'review'; modelId: string; targets: ReviewTarget[] } |
-  { action: 'pause-review' | 'resume-review'; groupId: string };
+type ReviewCommand = { action: 'review'; modelId: string; targets: ReviewTarget[]; onlyMissing?: true } |
+  { action: 'pause-review' | 'resume-review'; groupId: string; jobId?: string };
 type Pending = { request: ReviewCommand & { requestId: string }; label: string };
 
 function readPending(storage: string) {
@@ -94,27 +45,38 @@ function ReviewProgress({ jobs, disabled, submit }: {
 }) {
   const { groupId, createdAt } = jobs[0];
   const active = jobs.some(activeJob);
-  const remaining = jobs.find(job => job.state !== 'completed');
-  const state = active ? '进行中' : remaining ? jobStates[remaining.state] : '已完成';
+  const unfinished = jobs.filter(job => job.state !== 'completed');
+  const failed = unfinished.some(job => job.state === 'failed');
+  const state = active ? '进行中' : !unfinished.length ? '已完成' :
+    failed && unfinished.some(job => job.state === 'paused') ? '已暂停，部分失败' :
+    failed ? '失败' : jobStates[unfinished[0].state];
   const completed = jobs.reduce((total, job) => total + job.completed, 0);
   const total = jobs.reduce((total, job) => total + job.total, 0);
-  const label = active ? '暂停复核' : '继续复核';
+  const label = active ? '暂停复核' : failed ? '继续全部未完成' : '继续复核';
+  const groupAction = unfinished.length > 1 || (unfinished.length === 1 && !failed);
   return <div className="sw-eval-review-group">
     <div className="sw-eval-action-bar">
       <strong>{state} · {completed} / {total} 份答卷</strong>
-      {remaining && <Button size="sm" variant="outline" disabled={disabled}
+      {groupAction && <Button size="sm" variant="outline" disabled={disabled}
         onClick={() => submit({ action: active ? 'pause-review' : 'resume-review', groupId }, label + ' · ' + groupId)}>{label}</Button>}
     </div>
     <progress value={completed} max={total} aria-label="已完成复核" />
     <small>{timeLabel(createdAt)} · {profileLabel(jobs[0])} · 复核 {shortId(groupId)}</small>
-    <details open={!!remaining || undefined}>
-      <summary>本次共 {jobs.length} 个执行，暂停和继续对整组生效</summary>
+    <details open={!!unfinished.length || undefined}>
+      <summary>本次共 {jobs.length} 个执行，暂停和继续对整组生效，重试仅处理对应作业的缺口</summary>
       {jobs.map(job => <div key={job.jobId} className="sw-eval-plan-row">
         <b>{job.strategy} · 批次 {shortId(job.batchId)}</b>
         <span title={job.executionId}>执行 {shortId(job.executionId)}</span>
         <span title={job.jobId}>作业 {shortId(job.jobId)}</span>
         <span>{jobStates[job.state]} · {job.completed} / {job.total}</span>
-        {job.message && <small>{job.message}</small>}
+        {!!job.activeQuestionIds?.length && <small>{activeQuestions(job.activeQuestionIds)}</small>}
+        {(job.message || job.state === 'failed') && <small className="sw-eval-action-bar">
+          {job.message}
+          {job.state === 'failed' && <Button size="sm" variant="outline" disabled={disabled}
+            onClick={() => submit({ action: 'resume-review', groupId, jobId: job.jobId }, '重试失败作业 · ' + job.jobId)}>
+            重试未完成的 {job.total - job.completed} 题
+          </Button>}
+        </small>}
       </div>)}
     </details>
   </div>;
@@ -129,6 +91,11 @@ export function ReviewPanel({ scope, entries, jobs, error, initialStrategy, init
   const [settings, setSettings] = useState<EvaluationSettings>();
   const [modelId, setModel] = useState('');
   const [selection, setSelection] = useState<Strategy[]>(initialStrategy ? [initialStrategy] : [...strategyIds]);
+  const [repeat, setRepeat] = useState(false);
+  function resetSelection() {
+    setRepeat(false);
+    setPreview(undefined);
+  }
   const [ids, setIds] = useState(String(initialQuestion ?? ''));
   const [preview, setPreview] = useState<string>();
   const [failure, setFailure] = useState<string>();
@@ -156,16 +123,21 @@ export function ReviewPanel({ scope, entries, jobs, error, initialStrategy, init
   });
   const requested = ids.trim() ? ids.trim().split(/[\s,，、]+/u).map(id => id.replace(/^#/u, '')) : [];
   const include = new Set(requested.map(Number));
-  const targets = available.flatMap(({ batchId, executionId, strategy, questions }) => {
+  const candidates = available.flatMap(({ batchId, executionId, strategy, questions }) => {
     if (!selection.includes(strategy)) return [];
-    const questionIds = questions.map(row => row.questionId).filter(id => !include.size || include.has(id));
+    return [{ batchId, executionId, rows: questions.filter(row => !include.size || include.has(row.questionId)) }];
+  });
+  const rows = candidates.flatMap(target => target.rows);
+  const reviewed = rows.filter(row => row.reviews?.length).length;
+  const targets = candidates.flatMap(({ batchId, executionId, rows }) => {
+    const questionIds = rows.filter(row => repeat || !row.reviews?.length).map(row => row.questionId);
     return questionIds.length ? [{ batchId, executionId, questionIds }] : [];
   });
-  const chosen = new Set(targets.flatMap(target => target.questionIds));
+  const chosen = new Set(rows.map(row => row.questionId));
   const invalid = requested.filter(id => !/^\d+$/u.test(id) || !chosen.has(Number(id)));
   const count = targets.reduce((total, target) => total + target.questionIds.length, 0);
   const summary = targets.length + ' 个执行 · ' + count + ' 份答卷';
-  const signature = JSON.stringify([modelId, targets]);
+  const signature = JSON.stringify([modelId, targets, reviewed, repeat, settings?.concurrency]);
   const groups = Map.groupBy(jobs ?? [], job => job.groupId);
   const relevant = [...groups.values()].filter(items => items.some(job => entries.some(e => e.batch.executionId === job.executionId)));
   const conflict = jobs?.some(job => activeJob(job) && targets.some(target => target.executionId === job.executionId));
@@ -189,6 +161,7 @@ export function ReviewPanel({ scope, entries, jobs, error, initialStrategy, init
       await evaluationRequest({}, signal, command.request);
       if (signal.aborted) return;
       save();
+      if (command.request.action === 'review') setRepeat(false);
       onRefresh(true);
     } catch (failure) {
       if (signal.aborted) return;
@@ -216,8 +189,9 @@ export function ReviewPanel({ scope, entries, jobs, error, initialStrategy, init
 
   return <section className="sw-index sw-eval-pairs" aria-label="Agent 复核">
     <header><h3>Agent 复核</h3>
-      <small>在原快照上核对答卷，保留原预测和 EX。默认包含已评分的正确和错误答卷，重复复核会保留历次结论。</small>
+      <small>在原快照上核对答卷，保留原预测和 EX。默认只补没有复核结论的答卷。暂停或失败后，请在下方原记录继续或重试。</small>
     </header>
+    {settings && <small>评测设置 · 每个执行最多并行 {settings.concurrency} 题，启动或继续时生效。各执行依次排队。</small>}
     {(failure || error) && <p role="alert" className="sw-error">{failure ?? error}</p>}
     {pending && !busy && <div className="sw-eval-confirm">
       <p>回执待确认 · {pending.label}</p>
@@ -235,17 +209,20 @@ export function ReviewPanel({ scope, entries, jobs, error, initialStrategy, init
         </label>
         <label className="sw-field">复核题号
           <input aria-label="复核题号" value={ids} disabled={locked} placeholder="留空选全部，多题用逗号分隔"
-            onChange={event => { setIds(event.target.value); setPreview(undefined); }} />
+            onChange={event => { setIds(event.target.value); resetSelection(); }} />
         </label>
       </div>
       <div className="sw-eval-actions" role="group" aria-label="复核策略">
         {strategyIds.map(id => {
           const count = available.filter(item => item.strategy === id).reduce((total, item) => total + item.questions.length, 0);
           return <label key={id}><input type="checkbox" checked={!!count && selection.includes(id)} disabled={locked || !count}
-            onChange={event => { setSelection(event.target.checked ? [...selection, id] : selection.filter(key => key !== id)); setPreview(undefined); }} />
+            onChange={event => { setSelection(event.target.checked ? [...selection, id] : selection.filter(key => key !== id)); resetSelection(); }} />
             策略 {id} · 可复核 {count} 题</label>;
         })}
       </div>
+      {reviewed > 0 && <label><input type="checkbox" checked={repeat} disabled={locked}
+        onChange={event => { setRepeat(event.target.checked); setPreview(undefined); }} />
+        同时重新复核已有结论的 {reviewed} 份答卷（含其他模型）</label>}
       {invalid.length > 0 && <small role="alert" className="sw-error">所选策略没有可复核的题号 #{invalid.join('、#')}。</small>}
       {conflict && <small>所选执行有进行中的复核，请先查看下方进度。</small>}
       <div className="sw-eval-actions">
@@ -254,9 +231,10 @@ export function ReviewPanel({ scope, entries, jobs, error, initialStrategy, init
       </div>
       {preview === signature && canStart && <section className="sw-eval-confirm" aria-label="复核预览">
         <strong>将调用 {model.label}，可能产生费用。最多并行 {settings?.concurrency} 题。</strong>
+        {repeat && reviewed > 0 && <small>同一模型配置和规则按最近受理且有结论的记录计分，旧记录保留。</small>}
         {executionList(targets)}
         <div className="sw-eval-actions">
-          <Button size="sm" onClick={() => submit({ action: 'review', modelId, targets }, model.label + ' · ' + summary)}>确认启动复核</Button>
+          <Button size="sm" onClick={() => submit({ action: 'review', modelId, targets, onlyMissing: repeat && reviewed ? undefined : true }, model.label + ' · ' + summary)}>确认启动复核</Button>
           <Button size="sm" variant="outline" onClick={() => setPreview(undefined)}>取消</Button>
         </div>
       </section>}

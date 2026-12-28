@@ -91,11 +91,11 @@ export type EvaluationJob = {
   code?: EvaluationCode; message?: string;
 };
 export type { ReviewSummary };
-export type ReviewDetail = ReviewSummary & { reason: string; trace: { role: string; text: string }[] };
+export type ReviewDetail = ReviewSummary & { reason: string; hasReplay: boolean };
 export type ReviewJob = {
   jobId: string; batchId: string; executionId: string; strategy: Strategy; groupId: string;
   modelLabel: string; profile: string; state: JobState; completed: number; total: number;
-  message?: string; createdAt: string;
+  activeQuestionIds?: number[]; message?: string; createdAt: string;
 };
 export type ReviewTarget = { batchId: string; executionId: string; questionIds: number[] };
 export type EvaluationBatches = {

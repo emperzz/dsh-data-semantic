@@ -35,6 +35,7 @@ export class EvaluationJobs {
   private readonly rounds!: EvaluationRounds;
   private worker?: Worker;
   private nextRead = 0;
+  private readonly reviewing = new Set<Extract<EvaluationHostRequest, { kind: 'review-question' }>>();
   private pending = new Map<number, PromiseWithResolvers<ReadResult>>();
   private online = false;
   private pendingGrades = false;
@@ -99,7 +100,11 @@ export class EvaluationJobs {
   private async serveHostRequest(request: EvaluationHostRequest, models: WorkerOptions['dshModels']) {
     const { port, model } = request;
     const controller = new AbortController();
-    port.once('close', () => controller.abort());
+    if (request.kind === 'review-question') this.reviewing.add(request);
+    port.once('close', () => {
+      if (request.kind === 'review-question') this.reviewing.delete(request);
+      controller.abort();
+    });
     try {
       const result = request.kind === 'resolve-model'
         ? (await models?.prepare(model, controller.signal))?.model
@@ -308,20 +313,27 @@ export class EvaluationJobs {
     return this.receipt(job);
   }
 
-  async review(modelId: string, targets: ReviewTarget[], requestId: string) {
-    const receipt = JSON.stringify(['review', modelId, targets]);
+  async review(modelId: string, targets: ReviewTarget[], requestId: string, onlyMissing = false) {
+    const receipt = JSON.stringify([onlyMissing ? 'review-missing' : 'review', modelId, targets]);
     if (this.store().receiptId(requestId, receipt)) return { groupId: requestId };
     const choice = (await this.models?.options?.())?.find(option => option.id === modelId);
     if (!choice || !this.models?.review) throw new EvaluationError('model_unavailable');
     const { model } = await this.models.prepare(choice.descriptor).catch(() => { throw new EvaluationError('model_unavailable'); });
-    return this.read('review', { requestId, targets, receipt, model, modelLabel: choice.label });
+    return this.read('review', { requestId, targets, receipt, onlyMissing, model, modelLabel: choice.label });
   }
 
-  reviews() { return reviewJobs(this.store()); }
+  reviews() {
+    const jobs = reviewJobs(this.store());
+    for (const job of jobs) {
+      if (job.state === 'running') job.activeQuestionIds = [...this.reviewing]
+        .filter(request => request.jobId === job.jobId).map(request => request.questionId);
+    }
+    return jobs;
+  }
 
-  changeReviews(action: 'pause-review' | 'resume-review', groupId: string, requestId: string) {
+  changeReviews(action: 'pause-review' | 'resume-review', groupId: string, requestId: string, jobId?: string) {
     const worker = this.consumer();
-    const result = controlReviews(this.store(), action, groupId, requestId);
+    const result = controlReviews(this.store(), action, groupId, requestId, jobId);
     if (action === 'resume-review') worker.postMessage({ kind: 'wake' });
     return result;
   }

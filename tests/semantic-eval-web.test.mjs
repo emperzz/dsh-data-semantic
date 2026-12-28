@@ -257,6 +257,19 @@ test('batch report readers share pending work and start fresh after failure and 
   assert.equal(await reads(), 6);
   assert.equal((await round()).status, 200);
   assert.equal(await reads(), 7);
+
+  const jobId = crypto.randomUUID();
+  const db = new DatabaseSync(join(options.directory, 'control.sqlite'));
+  try {
+    db.prepare("INSERT INTO jobs(id,batch_id,action,state,input) VALUES (?,?,'review','completed','{}')")
+      .run(jobId, new URL(url + report).searchParams.get('executionId'));
+  } finally { db.close(); }
+  const review = token => reader.fetch(new Request(url + 'view=review&jobId=' + jobId + '&questionId=37',
+    { headers: { 'X-Evaluation-Observation': token } }));
+  const token = crypto.randomUUID();
+  const results = await Promise.all([review(token), review(token), review(crypto.randomUUID())]);
+  assert.deepEqual(results.map(r => r.status), [404, 404, 404]);
+  assert.equal(await reads(), 9, 'manual refresh must not join an earlier review read');
 });
 
 test('refresh observes new records while one earlier read is held, with sharing inside each observation', async t => {

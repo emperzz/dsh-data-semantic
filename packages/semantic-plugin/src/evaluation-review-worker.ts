@@ -9,7 +9,7 @@ import { EvaluationError, type EvaluationControl, type JobRecord } from './evalu
 import type { EvaluationRounds } from './evaluation-rounds.ts';
 import { requestReview } from './evaluation-answer-rpc.ts';
 import { judgeVersion, type JudgeResult } from './evaluation-judge.ts';
-import { reviewSource, type ReviewInput, type ReviewOutput, type ReviewRequest } from './evaluation-reviews.ts';
+import { reviewSummaries, reviewSource, type ReviewInput, type ReviewOutput, type ReviewRequest } from './evaluation-reviews.ts';
 
 function source(control: EvaluationControl, rounds: EvaluationRounds, batchId: string, executionId: string) {
   const link = control.execution(executionId);
@@ -47,6 +47,9 @@ export function enqueueReviews(control: EvaluationControl, rounds: EvaluationRou
       for (const [index, { executionId, data }] of inputs.entries()) {
         if (control.db.prepare("SELECT 1 FROM jobs WHERE action='review' AND batch_id=? AND state IN ('running','queued')").get(executionId)) {
           throw new EvaluationError('conflict', 409);
+        }
+        if (request.onlyMissing && reviewSummaries(control.db, executionId, data.sources).size) {
+          throw new EvaluationError('review_stale', 409);
         }
         control.insertJob(executionId, 'review', data, index ? undefined : { requestId: groupId, input: receipt });
       }
@@ -92,7 +95,7 @@ export async function runReview(control: EvaluationControl, rounds: EvaluationRo
         if (!target || !prediction || !('sql' in prediction) || !submitted || !('sql' in submitted) ||
             submitted.sql !== prediction.sql || prediction.database_id !== target.database_id ||
             result.selected_database_id !== target.database_id) throw new EvaluationError('invalid_source');
-        const reply = await requestReview(port, input.model, { question: question.question, evidence: question.evidence,
+        const reply = await requestReview(port, job.id, id, input.model, { question: question.question, evidence: question.evidence,
           database: question.db_id, dbRoot, databaseId: target.database_id, referenceSql: question.SQL, sql: prediction.sql,
           ex: result.ex, birdEx: result.bird_ex ?? null, status: result.status, largeResults: !!question.origin });
         if ('error' in reply) {
@@ -115,7 +118,7 @@ export async function runReview(control: EvaluationControl, rounds: EvaluationRo
     await Promise.all(Array.from({ length: concurrency() }, () => next().catch(error => { failure = error; })));
     if (failure) throw failure;
     const complete = Object.keys(output).length === Object.keys(input.sources).length;
-    const state = complete ? 'completed' : paused() ? 'paused' : stopping() ? 'interrupted' : 'failed';
+    const state = complete ? 'completed' : !pending.length ? 'failed' : paused() ? 'paused' : stopping() ? 'interrupted' : 'failed';
     control.updateJob(job.id, state, state === 'failed' ? 'review_failed' : null, output);
   } catch (error) {
     control.updateJob(job.id, 'failed', error instanceof EvaluationError ? error.code : 'review_failed', output);

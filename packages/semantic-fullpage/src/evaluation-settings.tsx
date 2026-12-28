@@ -87,7 +87,7 @@ export function EvaluationSettingsPane({ dataset, onAccessLost, onSaved, onRun }
             <option key={i} value={i + 1}>{i === 0 ? '1 题（串行）' : (i + 1) + ' 题'}</option>)}
         </select>
       </label>
-      <small className="sw-field-description">本环境每次启动或继续执行时生效。每题独占一个答题容器，建议从 2 题开始，遇到模型限流或内存不足时调低。</small>
+      <small className="sw-field-description">答题与 Agent 复核共用，启动或继续执行时生效。答题时每题独占一个容器，建议从 2 题开始，遇到模型限流或内存不足时调低。</small>
       {settings.counts && <p role="status">已保存 · <span>{settings.counts.questions} 题 · {settings.counts.databases} 个候选库</span></p>}
       <div className="sw-eval-actions">
         <Button type="submit" size="sm" disabled={locked || !selected || !settings.available}>{saving ? '正在校验并保存…' : '保存设置'}</Button>

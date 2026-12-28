@@ -3,11 +3,11 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
 import { datasetLabels, type DatasetId, type EvaluationBatch, type EvaluationBatches, type EvaluationComparison, type EvaluationOverview, type EvaluationExecutions, type EvaluationEvidence, type EvaluationQuestion,
   type EvaluationReport, type EvaluationResultReport, type EvaluationResults, type EvaluationRoundOverview,
-  type EvaluationRow, type ReviewJob } from '../../semantic-plugin/src/evaluation-api.ts';
+  type EvaluationRow, type ReviewDetail, type ReviewJob } from '../../semantic-plugin/src/evaluation-api.ts';
 import { activeJob, EvaluationControls, EvaluationError, evaluationRequest as request, pollWhileVisible,
   type EvaluationScreen } from './evaluation-controls.tsx';
 import { defaultPair, isStrategy, strategyIds, type ComparisonPair } from '../../semantic-eval/src/strategies.ts';
-import { comparisonVerdict, reportTotals, reviewLabels, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
+import { comparisonVerdict, reportTotals, reviewFor, reviewLabels, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
 import { BatchOverview, Comparison, Cost, ExecutionSelect, PairJudgment, Pairs } from './evaluation-comparison.tsx';
 import { analyze, batchSegment, groupAnalysis, inMaintenanceGroup, inPairFilter, maintenanceText, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { batchStrategies, roundStrategies, type Drill } from './evaluation-strategies.ts';
@@ -18,7 +18,8 @@ import { revoked, unavailableSources, verifiedEntries, verifiedRound, type Revoc
 import { Conditions } from './evaluation-descriptions.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
 import { AccuracyMetrics, MaintenanceFilter, methodName, VerdictCounts } from './evaluation-report.tsx';
-import { ReviewPanel, ReviewMethod, QuestionReview } from './evaluation-review.tsx';
+import type { ReplayTarget } from './evaluation-replay.tsx';
+import { ReviewPanel, ReviewMethod, profileLabel } from './evaluation-review.tsx';
 
 const pollMs = 5_000;
 const runningPollMs = 2_000;
@@ -211,12 +212,12 @@ function useEvaluationRead<Value>(params: Record<string, string> | undefined, ac
 }
 
 function useQuestion(batchId: string | undefined, id: number | undefined, execution: EvaluationBatch | undefined,
-  active: boolean, revision: number, access: ReturnType<typeof useEvaluationAccess>) {
+  active: boolean, revision: number, access: ReturnType<typeof useEvaluationAccess>, row?: EvaluationRow) {
   const executionId = execution?.executionId;
   const params = useMemo(() => batchId && id !== undefined && executionId ?
     { view: 'question', batchId, questionId: String(id), executionId } : undefined, [batchId, id, executionId]);
   return useEvaluationRead<EvaluationQuestion>(params, active, revision,
-    execution && running(execution) ? runningPollMs : undefined, access, true, execution?.latestJobId);
+    execution && running(execution) ? runningPollMs : undefined, access, true, JSON.stringify([execution?.latestJobId, row?.reviews]));
 }
 
 const filters = {
@@ -244,11 +245,12 @@ function matchesFilters(row: EvaluationRow, criteria: typeof emptyFilters, basis
   return filterKeys.every(key => !criteria[key] || filters[key].value(row, basis) === criteria[key]);
 }
 
-type ReplayAction = (sessionId: string) => void;
+type RenderReplay = (id: ReplayTarget, close: () => void, reject: (error: EvaluationError) => void) => ReactNode;
+type QuestionView = { active: boolean; revision: number; access: ReturnType<typeof useEvaluationAccess>; renderReplay: RenderReplay };
 
 export function EvaluationPane({ dataset, active, renderReplay }: {
   dataset: DatasetId;
-  active: boolean; renderReplay: (sessionId: string, onClose: () => void) => ReactNode;
+  active: boolean; renderReplay: RenderReplay;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsRevision, setSettingsRevision] = useState(0);
@@ -263,7 +265,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const [back, setBack] = useState<RoundReturn>();
   const [navigation, setNavigation] = useState(initialNavigation);
   const { pair, drill, group, pairFilter, basis, criteria, expanded } = navigation;
-  const [replaySession, setReplaySession] = useState<string>();
   // Preserve only navigation, never report or evidence payloads, across a
   // round trip to controls. Re-read the matching scope under current access.
   const returnView = useRef<{ id: string; batchId: string; generation: number; observed: number; sources: (string | undefined)[];
@@ -327,7 +328,8 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const batchParams = useMemo(() => controlId && selectedExecutionId ?
     { view: 'report', batchId: controlId, executionId: selectedExecutionId } : undefined, [controlId, selectedExecutionId]);
   const reportInterval = useCallback(({ batch }: EvaluationReport) => running(batch) ? runningPollMs : undefined, []);
-  const batchQuery = useEvaluationRead<EvaluationReport>(batchParams, readActive, revision, reportInterval, access, true, selected?.latestJobId);
+  const batchQuery = useEvaluationRead<EvaluationReport>(batchParams, readActive, revision, reportInterval, access, true,
+    JSON.stringify([selected?.latestJobId, selectedExecutionId && parent?.reviewChanges?.[selectedExecutionId]]));
   const rejectedControls = !!executionQuery?.unavailable ||
     revoked(access.losses, controlId, executionQuery?.value ? executionQuery.observed : 0);
   const reportObserved = batchQuery?.value ? batchQuery.observed : 0;
@@ -408,16 +410,11 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     }
   }, [drill, current, expanded, activePair, lostSource, membership, visibleReport, expandedRow, single, data]);
   const detailsActive = readActive && screen !== 'review';
-  const changes = batches?.batches.find(item => item.batchId === detailBatch)?.reviewChanges;
-  const reviewVersion = (batch?: EvaluationBatch) => changes?.[batch?.executionId ?? ''] ?? 0;
-  const otherDetail = useQuestion(detailBatch, expanded, otherExecution, detailsActive, revision + reviewVersion(otherExecution), access);
-  const detailQuery = useQuestion(detailBatch, expanded, detailExecution, detailsActive, revision + reviewVersion(detailExecution) + detailRevision, access);
+  const questionView = { active: detailsActive, revision, access, renderReplay };
+  const paired = activePair?.rows.find(row => row.questionId === expanded);
+  const otherDetail = useQuestion(detailBatch, expanded, otherExecution, detailsActive, revision, access, paired?.right);
+  const detailQuery = useQuestion(detailBatch, expanded, detailExecution, detailsActive, revision + detailRevision, access, paired?.left ?? expandedRow);
   const detail = detailQuery?.value;
-  const replayAvailable = readActive && !!replaySession && [detail, otherDetail?.value].some(item =>
-    item?.answer?.sessionId === replaySession || item?.attempts.some(({ evidence }) => evidence?.sessionId === replaySession));
-  useEffect(() => {
-    if (!replayAvailable) setReplaySession(undefined);
-  }, [replayAvailable]);
   function updateNavigation(changes: Partial<ReportNavigation>) {
     setNavigation(previous => ({ ...previous, ...changes }));
   }
@@ -425,7 +422,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   function resetReportSelection() {
     setBack(undefined);
     setPlanRound('');
-    setReplaySession(undefined);
     setNavigation(initialNavigation);
   }
 
@@ -433,7 +429,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     returnView.current = undefined;
     saveExecution(batchId + '/' + id);
     if (screen === 'model') selectScopeBatch(batchId);
-    setReplaySession(undefined);
     updateNavigation({ expanded: undefined });
   }
 
@@ -441,7 +436,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     const strategy = isStrategy(next) ? next : undefined;
     const choice = strategy && strategies?.[strategy];
     if (!batchId && !data) return;
-    setReplaySession(undefined);
     if (batchId && strategy) {
       if (!choice?.batch.executionId) return;
       saveExecution(batchId + '/' + choice.batch.executionId);
@@ -463,7 +457,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     if (!whole || !target) return;
     setBack({ id: whole.resultId, navigation });
     selectScopeBatch(id);
-    setReplaySession(undefined);
     const execution = isStrategy(next) ? target[next]?.batch.executionId : undefined;
     saveExecution(execution ? id + '/' + execution : '');
     updateNavigation({ drill: next, expanded: expanded !== undefined && target.questionIds.includes(expanded) ? expanded : undefined,
@@ -474,7 +467,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     if (!back) return;
     selectScopeBatch('');
     setNavigation(back.navigation);
-    setReplaySession(undefined);
     setBack(undefined);
   }
 
@@ -483,18 +475,15 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
       updateNavigation({ group: next });
       return;
     }
-    setReplaySession(undefined);
     updateNavigation({ group: next, pairFilter: filter, drill: next.key ? 'pairs' : 'overview',
       ...(next.dimension !== group.dimension && { expanded: undefined }) });
   }
 
   const pairPanel = current && <Pairs scope={current} groups={groups} selection={group} onSelect={selectGroup}
     onPair={next => {
-      setReplaySession(undefined);
       updateNavigation({ pair: next, drill: 'overview', group: { dimension: '' }, pairFilter: '', expanded: undefined });
     }}
     filter={pairFilter} drilling={drill === 'pairs'} onFilter={filter => {
-      setReplaySession(undefined);
       updateNavigation({ pairFilter: filter, drill: 'pairs' });
     }}>
     {strategies?.comparison && <Conditions a={strategies.comparison.leftBatch.conditions} b={strategies.comparison.rightBatch.conditions} />}
@@ -508,7 +497,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
         const query = side === 'left' ? detailQuery : otherDetail;
         return <>
           {query?.error && <p className="sw-error" role="alert">{query.value && '上次详情已过时。'}{query.error}</p>}
-          {query?.value && <Question detail={query.value} basis={basis} onReplay={setReplaySession} onAccessLost={access.deny} />}
+          {query?.value && <Question detail={query.value} basis={basis} view={questionView} />}
           {!query && <p>正在读取详情…</p>}
         </>;
       }} />;
@@ -536,7 +525,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   function changeScreen(next: EvaluationScreen) {
     if (next === screen) return;
     if (screen !== 'model' && next !== 'model') {
-      setReplaySession(undefined);
       setScreen(next);
       return;
     }
@@ -614,7 +602,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
       }} />}
       <Button size="sm" type="button" variant="outline" onClick={refresh}>刷新评测</Button>
       {screen === 'report' && basis.startsWith('review:') && <small className="sw-field-description">
-        每题取所选模型和规则最近一次成功复核。三类正确数除以已复核题数，只有「错误」计零。
+        每题取所选模型配置和规则下最近受理且有结论的一次复核。三类正确数除以已复核题数，只有「错误」计零。
       </small>}
       {parent && !overviewId && <small className="sw-field-description">{batchLabel(parent)}{parent.createdAt && ' · 创建 ' + timeLabel(parent.createdAt)}</small>}
     </div>
@@ -685,23 +673,22 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     {((overviewId && !overview) || (batchParams && !report)) && !(reportError || listError) &&
       <p className="sw-loading" role="status">正在读取批次报告…</p>}
     {reportError && <p className="sw-error" role="alert">{(report || overview) && '上次数据已过时。'}{reportError}</p>}
-    {screen !== 'review' && visibleReport && <Report report={visibleReport} membership={membership} basis={basis} onAccessLost={access.deny}
+    {screen !== 'review' && visibleReport && <Report report={visibleReport} membership={membership} basis={basis} view={questionView}
         onGroup={screen === 'report' ? key => updateNavigation({ group: { dimension: 'maintenance', key: key || undefined },
           expanded: undefined, pairFilter: '' }) : undefined}
         onBatch={enterBatch} criteria={criteria}
         onFilter={criteria => updateNavigation({ criteria })} expanded={expanded} onExpand={expandQuestion} detail={detail} detailError={detailQuery?.error}
-        retry={() => setDetailRevision((value) => value + 1)} onReplay={setReplaySession} />}
+        retry={() => setDetailRevision((value) => value + 1)} />}
     </div>
-    {replayAvailable && renderReplay(replaySession, () => setReplaySession(undefined))}
   </section>;
 }
 
-function Report({ report, membership, basis, onGroup, onBatch, criteria, onFilter, expanded, onExpand, detail, detailError, retry, onReplay, onAccessLost }: {
-  basis: ComparisonBasis; onAccessLost: (message: string) => void;
+function Report({ report, membership, basis, onGroup, onBatch, criteria, onFilter, expanded, onExpand, detail, detailError, retry, view }: {
+  basis: ComparisonBasis; view: QuestionView;
   membership: string; onGroup?: (group: string) => void;
   report: EvaluationReport | EvaluationResultReport; onBatch: (id: string, drill: Drill) => void;
   criteria: typeof emptyFilters; onFilter: (criteria: typeof emptyFilters) => void;
-  expanded?: number; onExpand: (id?: number) => void; detail?: EvaluationQuestion; detailError?: string; retry: () => void; onReplay: ReplayAction;
+  expanded?: number; onExpand: (id?: number) => void; detail?: EvaluationQuestion; detailError?: string; retry: () => void;
 }) {
   const round = 'resultId' in report ? report : undefined;
   const { rows, summary } = report;
@@ -775,7 +762,7 @@ function Report({ report, membership, basis, onGroup, onBatch, criteria, onFilte
                   {detailError && <p className="sw-error" role="alert">{detail && '上次详情已过时。'}{detailError}{' '}
                     <Button size="sm" variant="outline" onClick={retry}>重试详情</Button></p>}
                   {!detail && !detailError && <p className="sw-loading" role="status">正在读取题目详情…</p>}
-                  {detail && <Question detail={detail} basis={basis} onReplay={onReplay} onAccessLost={onAccessLost} />}
+                  {detail && <Question detail={detail} basis={basis} view={view} />}
                 </div>
               </td></tr>}
             </Fragment>;
@@ -785,7 +772,30 @@ function Report({ report, membership, basis, onGroup, onBatch, criteria, onFilte
   </>;
 }
 
-function Evidence({ evidence, onReplay }: { evidence: EvaluationEvidence; onReplay: ReplayAction }) {
+const reviewKeyForQuestion = (jobId: string, questionId: number) => jobId + '/' + questionId;
+
+// Withdrawing the evidence also unmounts the dialog and releases the DSH session.
+function ReplayButton({ target, view }: { target: ReplayTarget; view: QuestionView }) {
+  const [opened, open] = useState<ReplayTarget>();
+  const [error, reject] = useState<EvaluationError>();
+  const { deny, revoke } = view.access;
+  const onRejected = useCallback((error: EvaluationError) => {
+    open(undefined);
+    if (unauthorized(error)) deny(error.message);
+    else if (unavailable(error) && opened && typeof opened !== 'string') {
+      revoke([reviewKeyForQuestion(opened.jobId, opened.questionId)]);
+    } else reject(error);
+  }, [deny, revoke, opened]);
+  return <>
+    {error && <p role="alert" className="sw-error">{error.message}</p>}
+    <Button type="button" size="sm" variant="outline" onClick={() => { reject(undefined); open(target); }}>
+      {typeof target === 'string' ? '打开原生会话' : '打开复核会话'}
+    </Button>
+    {opened && view.renderReplay(opened, () => open(undefined), onRejected)}
+  </>;
+}
+
+function Evidence({ evidence, view }: { evidence: EvaluationEvidence; view: QuestionView }) {
   const { usage, diagnostic, sessionId } = evidence;
   return <>
     {diagnostic && <p>{diagnostic}</p>}
@@ -793,13 +803,50 @@ function Evidence({ evidence, onReplay }: { evidence: EvaluationEvidence; onRepl
       {usage.cacheApplicable && <> · 缓存创建 {count(usage.cacheCreation)} · 缓存读取 {count(usage.cacheRead)}</>}</p>
     <p>用量上报 {count(usage.requestsWithUsage)} / {count(usage.requests)} 次请求</p>
     {evidence.materialDigest && <small>本题资料摘要 <code>{evidence.materialDigest}</code></small>}
-    {sessionId ? <Button type="button" size="sm" variant="outline" onClick={() => onReplay(sessionId)}>打开原生会话</Button> :
+    {sessionId ? view.active && <ReplayButton key={sessionId} target={sessionId} view={view} /> :
       <p>未记录答题过程。</p>}
   </>;
 }
 
-function Question({ detail, basis, onReplay, onAccessLost }: {
-  detail: EvaluationQuestion; basis: ComparisonBasis; onReplay: ReplayAction; onAccessLost: (message: string) => void;
+function QuestionReview({ question, basis, view }: {
+  question: EvaluationRow; basis: ComparisonBasis; view: QuestionView;
+}) {
+  const [selected, select] = useState<string>();
+  const { reviews, questionId } = question;
+  const matching = reviewFor(question, basis);
+  const chosen = reviews?.find(item => item.jobId === selected) ?? matching;
+  const jobId = chosen?.jobId;
+  const params = useMemo(() => jobId ? { view: 'review', jobId, questionId: String(questionId) } : undefined, [jobId, questionId]);
+  const result = useEvaluationRead<ReviewDetail>(params, view.active, view.revision, undefined, view.access);
+  const withdrawn = jobId && result?.value && revoked(view.access.losses, reviewKeyForQuestion(jobId, questionId), result.observed);
+  const detail = withdrawn ? undefined : result?.value;
+  if (!reviews?.length) return <small>Agent 复核 · 暂无结论</small>;
+  return <section className="sw-eval-access" aria-label="Agent 复核">
+    {reviews.length === 1 ? <>
+      <small>Agent 复核 · {profileLabel(reviews[0])} · {reviewLabels[reviews[0].verdict]}</small>
+      {!chosen && <Button size="sm" variant="outline" onClick={() => select(reviews[0].jobId)}>查看复核理由</Button>}
+    </> :
+      <label className="sw-field">复核历史 · {reviews.length} 次
+        <select aria-label="复核历史" value={jobId ?? ''} onChange={event => select(event.target.value)}>
+          {!chosen && <option value="" disabled>选择记录查看理由和会话</option>}
+          {reviews.map(item => <option key={item.jobId} value={item.jobId}>
+            {matching === item && '当前计分 · '}{reviewLabels[item.verdict]} · {profileLabel(item)} · 作业 {shortId(item.jobId)}
+          </option>)}
+        </select>
+      </label>}
+    {chosen && matching !== chosen && <small>仅供查阅，切换记录不改变当前判定。</small>}
+    {jobId && !result && <p role="status">正在读取复核详情…</p>}
+    {result?.error && <p className="sw-error" role="alert">{result.error}</p>}
+    {withdrawn && <p className="sw-error" role="alert">复核记录无法核验，请恢复原记录后刷新。</p>}
+    {jobId && detail && <>
+      <p><strong>{reviewLabels[detail.verdict]}</strong> · {detail.reason}</p>
+      {detail.hasReplay && view.active && <ReplayButton key={jobId} view={view} target={{ jobId, questionId }} />}
+    </>}
+  </section>;
+}
+
+function Question({ detail, basis, view }: {
+  detail: EvaluationQuestion; basis: ComparisonBasis; view: QuestionView;
 }) {
   const { question, answer, result, attempts } = detail;
   return <>
@@ -813,7 +860,7 @@ function Question({ detail, basis, onReplay, onAccessLost }: {
     <p><PairJudgment item={question} basis={basis} /></p>
     {question.state !== 'graded' && <p>{states[question.state]} · {question.reason.label}</p>}
     {result?.stage && <p>评分阶段 {stages[result.stage]}</p>}
-    <QuestionReview key={basis} question={question} basis={basis} onAccessLost={onAccessLost} />
+    <QuestionReview key={[detail.executionId, question.questionId, basis].join('/')} question={question} basis={basis} view={view} />
     <div className="sw-eval-comparison">
       <section><h5>预测 SQL</h5><p>预测库 <code>{question.predictedDb ?? missing}</code></p>
         {answer?.discoveryId && <p><code>{answer.discoveryId}</code></p>}
@@ -825,14 +872,14 @@ function Question({ detail, basis, onReplay, onAccessLost }: {
     <h5>答题过程与用量</h5>
     <p>含重试合计 · 输入 {count(question.cost.input)} · 输出 {count(question.cost.output)} · {elapsed(question.cost.durationMs)}</p>
     <p>答题耗时 {elapsed(answer?.durationMs)}{answer?.startedAt && <> · {date(answer.startedAt)} → {date(answer.endedAt)}</>}</p>
-    {answer ? <Evidence evidence={answer} onReplay={onReplay} /> : <p>预测尚未保存。</p>}
+    {answer ? <Evidence evidence={answer} view={view} /> : <p>预测尚未保存。</p>}
     <h5>尝试记录</h5>
     {attempts.length ? <ol className="sw-eval-attempts">{attempts.map((attempt) => <li key={attempt.number}>
       <strong>尝试 {attempt.number} · {attempt.kind === 'score' ? '补评分' : '答题'}</strong>
       <p>{attempt.status ? attemptStates[attempt.status] : '尚无结束记录'}{attempt.stage && <> · {stages[attempt.stage]}</>}
         {attempt.code && <> · <code>{attempt.code}</code></>}</p>
       <p>{date(attempt.startedAt)}{attempt.endedAt && <> → {date(attempt.endedAt)} · {elapsed(attempt.durationMs)}</>}</p>
-      {attempt.evidence && <Evidence evidence={attempt.evidence} onReplay={onReplay} />}
+      {attempt.evidence && <Evidence evidence={attempt.evidence} view={view} />}
     </li>)}</ol> : <p>尚无尝试</p>}
   </>;
 }

@@ -410,7 +410,7 @@ export function apply(ctx: Context): void {
         const reference = sessions.retain(sessionId, { source: 'semanticEvaluation', signal });
         const blocks = scope.conversation.blocks;
         const previous = blocks.storeFor(sessionId).getSnapshot();
-        const block = { reason: '评测答题会话仅供查看。' };
+        const block = { reason: '评测会话仅供查看。' };
         blocks.set(sessionId, block);
         const release = () => {
           signal.removeEventListener('abort', release);

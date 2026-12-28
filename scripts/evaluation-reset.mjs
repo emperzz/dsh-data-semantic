@@ -9,6 +9,7 @@ import * as jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { readBatch, planDigest } from '../packages/semantic-eval/src/batch.ts';
 import { isStrategy, mapStrategies } from '../packages/semantic-eval/src/strategies.ts';
 import { checkEvaluationStore, executionPattern, managedBatchPattern, uuidPattern } from '../packages/semantic-plugin/src/evaluation-control.ts';
+import { reviewSessionId } from '../packages/semantic-plugin/src/evaluation-reviews.ts';
 import { workspace } from '../packages/semantic-plugin/src/evaluation-environment.ts';
 import { busy, exists, fingerprint, json, lastReset, local, lockConsumer, publishReset, recoverReset, requireSafe, save } from './evaluation-reset-storage.mjs';
 
@@ -35,11 +36,19 @@ function inspectResults(home, db, summary, include) {
     const path = local(home, name);
     const original = local(home, join('semantic-eval', 'batches', parent));
     requireSafe(original === link.original);
+    const reviews = db.prepare("SELECT id,output FROM jobs WHERE batch_id=? AND action='review'").all(id);
+    for (const job of reviews) {
+      for (const [question, { digest }] of Object.entries(JSON.parse(job.output ?? '{}'))) {
+        const session = reviewSessionId(job.id, Number(question), digest);
+        requireSafe(!owners.has(session));
+        owners.set(session, id);
+      }
+    }
     if (chosen) {
       summary.executions[strategy]++;
       batches.add(parent);
       selected.add(id);
-      summary.reviews += db.prepare("SELECT count(*) AS n FROM jobs WHERE batch_id=? AND action='review'").get(id).n;
+      summary.reviews += reviews.length;
       for (const job of regrades.all(id)) {
         requireSafe(uuidPattern.test(job.id) && JSON.parse(job.input).source === path);
         include(join('semantic-eval', 'regrades', job.id));
@@ -86,7 +95,8 @@ function prune(file, selected) {
         SELECT j.id FROM jobs j WHERE j.batch_id NOT IN removed AND j.action = 'review'
           AND json_extract(j.input,'$.groupId') = (SELECT json_extract(input,'$.groupId') FROM jobs WHERE id=r.job_id)
         ORDER BY j.rowid LIMIT 1), r.job_id)
-      WHERE job_id IN (SELECT id FROM jobs WHERE batch_id IN removed AND action='review');
+      WHERE job_id IN (SELECT id FROM jobs WHERE batch_id IN removed AND action='review')
+        AND NOT (json_extract(r.input,'$[0]')='resume-review' AND json_array_length(r.input)=3);
       DELETE FROM previews AS p WHERE EXISTS (
         SELECT 1 FROM execution_links e WHERE e.execution_id IN removed AND (
           (json_extract(p.data,'$.batchId') = e.batch_id AND json_extract(p.data,'$.strategy') = e.strategy)

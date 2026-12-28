@@ -77,6 +77,7 @@ export const messages = {
   run_failed: '部分题目遇到基础设施故障，详情见逐题尝试。',
   batch_unavailable: '批次缺失、尚未发布，或记录格式不受支持。',
   frozen_batch_unavailable: '无法核验所属批次的冻结题单，请恢复原题单后刷新。',
+  review_stale: '所选答卷已有新的复核结论，请重新预览剩余范围。',
   review_failed: '复核未完成，请核对复核模型、数据与查询条件后继续。',
   review_pausing: '正在等待已领取的复核题目结束。',
 } as const;

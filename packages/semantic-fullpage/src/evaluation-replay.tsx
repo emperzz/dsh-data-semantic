@@ -3,6 +3,9 @@ import type { ConversationViewsProps } from '@deepseek-ai/dsh-client-ui-conversa
 import { Modal, SegmentedTabs } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { PropsRenderFactories, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots';
 import { useEffect, useState } from 'react';
+import { EvaluationError, evaluationRequest } from './evaluation-controls.tsx';
+
+export type ReplayTarget = string | { jobId: string; questionId: number };
 
 export const replaySlot = 'semantic-workbench.evaluation-replay';
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -13,25 +16,37 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 export type OpenEvaluationReplay = (id: string, signal: AbortSignal) => Promise<SessionReference>;
 type ReplayDialogProps = PropsRenderSlots<typeof replaySlot> & {
-  id: string; openReplay: OpenEvaluationReplay; onClose: () => void;
+  id: ReplayTarget; onRejected: (error: EvaluationError) => void; openReplay: OpenEvaluationReplay; onClose: () => void;
 };
 
-export function EvaluationReplay({ id, openReplay, onClose, SessionProvider, renderSlot }: ReplayDialogProps) {
+export function EvaluationReplay({ id, openReplay, onRejected, onClose, SessionProvider, renderSlot }: ReplayDialogProps) {
   const [reference, setReference] = useState<SessionReference>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
-    void openReplay(id, controller.signal).then(
+    const { signal } = controller;
+    async function open() {
+      const sessionId = typeof id === 'string' ? id :
+        (await evaluationRequest<{ sessionId: string }>({}, signal, { action: 'review-session', ...id })).sessionId;
+      signal.throwIfAborted();
+      return openReplay(sessionId, signal);
+    }
+    void open().then(
       (session) => { if (!controller.signal.aborted) setReference(session); },
-      () => { if (!controller.signal.aborted) setFailed(true); },
+      error => {
+        if (signal.aborted) return;
+        if (error instanceof EvaluationError) return onRejected(error);
+        setFailed(true);
+      },
     );
     return () => controller.abort();
-  }, [id, openReplay]);
-  return <Modal open title="DSH 答题会话" closeLabel="关闭答题会话" onClose={onClose}
+  }, [id, openReplay, onRejected]);
+  const title = typeof id === 'string' ? '答题会话' : '复核会话';
+  return <Modal open title={'DSH ' + title} closeLabel={'关闭' + title} onClose={onClose}
     className="sw-eval-replay" contentClassName="sw-eval-replay-content">
-    {failed ? <p role="alert">无法打开此答题会话。</p> : reference
+    {failed ? <p role="alert">无法打开此{title}。</p> : reference
       ? <SessionProvider session={reference}>{renderSlot(replaySlot, {})}</SessionProvider>
-      : <p role="status">正在打开答题会话…</p>}
+      : <p role="status">正在打开{title}…</p>}
   </Modal>;
 }
 
@@ -45,7 +60,7 @@ const Trajectory = ({ renderSlot }: ConversationViewsProps) => renderSlot('conve
 export function EvaluationReplayBody({ renderFactorySlot }: PropsRenderFactories) {
   const [view, setView] = useState<(typeof tabs)[number]['value']>('chat');
   return <>
-    <SegmentedTabs items={tabs} value={view} onChange={setView} label="答题会话视图" size="sm" />
+    <SegmentedTabs items={tabs} value={view} onChange={setView} label="会话视图" size="sm" />
     <div id="sw-eval-session" className="sw-eval-replay-view" role="tabpanel" aria-labelledby={'sw-eval-' + view}>
       {renderFactorySlot('conversation.content', { variant: 'embedded', phase: 'active', hero: false },
         { slots: { views: view === 'chat' ? Chat : Trajectory } })}
