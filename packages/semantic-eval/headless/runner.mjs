@@ -24,8 +24,10 @@ async function exportSession(sessionId) {
     const handle = await ctx.sessionPersistence.open(sessionId, 'read');
     try {
       const { events } = await handle.read();
-      const line = JSON.stringify({ type: 'native_session', sessionId, createdAt: handle.header.createdAt, events });
-      if (events.length && Buffer.byteLength(line) <= 16 * 1024 * 1024) process.stdout.write(line + '\n');
+      for (const event of events) {
+        if (!emit({ type: 'session_event', event })) await once(process.stdout, 'drain');
+      }
+      emit({ type: 'native_session', sessionId, createdAt: handle.header.createdAt, count: events.length });
     } finally { await handle.close(); }
   } finally { await backend.dispose(); }
 }
@@ -107,15 +109,20 @@ async function start(config) {
       let bytes = 0;
       for await (const chunk of request) {
         bytes += chunk.length;
-        if (bytes > maxRequestBytes) throw new Error('request_limit');
+        if (bytes > maxRequestBytes) {
+          const code = 'model_request_too_large';
+          emit({ type: 'relay_error', code });
+          response.writeHead(413, { 'x-evaluation-error': code }).end();
+          return;
+        }
         chunks.push(chunk);
       }
       emit({ type: 'request', body: Buffer.concat(chunks).toString('utf8') });
       const header = await incoming.next();
       if (header.done) throw new Error('relay_closed');
-      const { status } = JSON.parse(header.value);
+      const { status, code } = JSON.parse(header.value);
       if (status !== 200) {
-        response.writeHead(status, { 'content-type': 'application/json' }).end('{"error":{"message":"Model gateway rejected the request"}}');
+        response.writeHead(status, { 'x-evaluation-error': code }).end();
         return;
       }
       response.writeHead(200, { 'content-type': 'application/x-ndjson' });

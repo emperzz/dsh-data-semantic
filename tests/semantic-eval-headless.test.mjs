@@ -4,6 +4,31 @@ import { test } from 'node:test';
 import { queryReference } from '../packages/semantic-eval/headless/query-reference.ts';
 import { answerContract, prompt, promptVersion } from '../packages/semantic-eval/src/model-gateway.ts';
 import { submittedAnswer } from '../packages/semantic-eval/src/telemetry.ts';
+import { readSessionExport } from '../packages/semantic-eval/src/container.ts';
+import { reportReason } from '../packages/semantic-eval/src/report.ts';
+
+test('only a complete native export for this session is archived, including previously bound images', async () => {
+  const event = { type: 'step/start', seq: 0, data: { turn: 1, step: 1 } };
+  const header = { type: 'native_session', sessionId: 'session-1', createdAt: 42 };
+  const part = JSON.stringify({ type: 'session_event', event });
+  const end = JSON.stringify({ ...header, count: 1 });
+  const read = (...lines) => readSessionExport(lines, 'session-1');
+  const expected = { id: 'session-1', createdAt: 42, events: [event] };
+  assert.deepEqual(await read(JSON.stringify({ ...header, events: [event] })), expected);
+  assert.deepEqual(await read(part, end), expected);
+  assert.equal(await read(part), undefined);
+  assert.equal(await read(part, end.slice(0, -3)), undefined);
+  assert.equal(await read(part, JSON.stringify({ ...header, count: 2 })), undefined);
+  assert.equal(await read(part, part, end), undefined);
+  assert.equal(await read(part, end.replace('session-1', 'other')), undefined);
+});
+
+test('answer relay failures expose a safe reason for current and past attempts', () => {
+  const label = code => reportReason({ state: 'infrastructure_failure', attempts: [{ end: { status: 'host_error', code } }] }).label;
+  assert.match(label('model_request_limit'), /旧版答题中继请求超限/);
+  assert.match(label('model_request_too_large'), /请求超过缓冲上限/);
+  assert.equal(label('model_private_details'), '宿主故障');
+});
 
 test('the evaluation CLI exposes offline commands only', () => {
   const cli = command => execFileSync(process.execPath, ['packages/semantic-eval/src/cli.ts', command], { encoding: 'utf8', stdio: 'pipe' });
@@ -90,4 +115,11 @@ test('native DSH relay binds the route and accepts only the evaluation prompt, q
     { ...valid, messages: [...valid.messages, { role: 'user', content: text('private context') }] },
     { ...valid, tools: [...valid.tools, { name: 'bash' }] },
   ]) assert.throws(() => checkDshModelRequest(request, route, 'session-1', question, true));
+  for (const source of [{ kind: 'user' }, { kind: 'repeat-tool-reminder', form: 'notice', summary: 'query_sqlite × 3' },
+    { kind: 'compact-checkpoint', compactionId: 'unrelated' }]) {
+    const extra = { role: 'user', source, content: text('private context') };
+    assert.throws(() => checkDshModelRequest({ ...valid, messages: [...valid.messages, extra] }, route, 'session-1', question, false));
+  }
+  assert.throws(() => checkDshModelRequest({ ...valid, purpose: 'compaction',
+    messages: [...valid.messages, { role: 'user', content: text('unrelated request') }] }, route, 'session-1', question, false));
 });

@@ -144,6 +144,8 @@ node $cli show --run $run --question-id 0
 
 在工作台的逐题结果中可按目标库、难度、判定或失败原因筛选，展开题目查看 SQL 和答题证据。批次和复核记录含参考答案，请保存在私有位置。
 
+遇到 `Evaluation DSH relay failed` 时，先看该次尝试的错误码。历史记录中的 `model_request_limit` 同时用于调用次数或请求大小超限。新宿主不再按次数中止答题。新镜像的 `model_request_too_large` 表示单次请求超过中继整包缓冲上限，`run_timeout` 表示该题运行超时。续跑仍使用原执行绑定的镜像，原生重复提醒、自动压缩和分段会话导出随[新镜像](../README.md#从工作台运行批次)生效。
+
 ## 给已有 SQL 评分
 
 已有数据时仅需按 README [安装依赖](../README.md#本地开发)，不必启动 Web 或 Docker。以下示例在仓库根目录用 PowerShell 运行，使用[已下载的数据集](../README.md#下载评测数据集)。独立 CLI 也可显式指定其他快照。为 `$out` 选择一个新的私有目录，示例假设其父目录已存在。

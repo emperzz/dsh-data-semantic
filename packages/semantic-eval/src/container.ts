@@ -1,24 +1,23 @@
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { hash, randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { checkDshModelRequest, DshModelBindingError, type DshModelRequest, type DshModelStream } from './dsh-model.ts';
+import { BlockAssembler } from '@deepseek-ai/dsh-llm';
+import { checkDshModelRequest, DshModelBindingError, relayFailureLabels, type DshModelRequest, type DshModelStream } from './dsh-model.ts';
 import type { TokenUsage } from '@deepseek-ai/dsh-llm/types';
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session/types';
 import { isRecord } from './inputs.ts';
-import { answerContract, answerMessage, maxRequestBytes, maxResponseBytes, type DshModelDescriptor } from './model-gateway.ts';
+import { answerContract, answerMessage, type DshModelDescriptor } from './model-gateway.ts';
 import { snapshotMount, type AnswerInput, type AnswerOutcome } from './single.ts';
 import { observeQueryArguments, submittedAnswer } from './telemetry.ts';
 import { semanticMount } from '../headless/semantic-material.ts';
 import { descriptionMount } from '../headless/descriptions.ts';
 import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
 
-export const dshAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-native-v3';
-export const semanticAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-semantic-v4';
+export const dshAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-native-v4';
+export const semanticAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-semantic-v5';
 const timeoutMs = 300_000;
-const maxRequests = 24;
-const maxSessionBytes = 16 * 1024 * 1024;
 const ownerLabel = 'dsh.semantic-eval.attempt';
 type DockerTarget = { args: ['--context' | '--host', string]; daemon: string };
 export type AnswerContainerIdentity = { name: string; token: string; image: string; target: DockerTarget };
@@ -123,6 +122,33 @@ export async function retireAnswerContainer(identity: AnswerContainerIdentity): 
   }
 }
 
+// Only the optional DSH log follows the exit record. Drain it even after malformed data
+// so a broken export cannot block the container or change an already completed answer.
+export async function readSessionExport(lines: AsyncIterable<string>, session: string | undefined): Promise<AnswerSession | undefined> {
+  const events: SessionEvent[] = [];
+  let archive: AnswerSession | undefined;
+  for await (const line of lines) {
+    if (!session) continue;
+    try {
+      const frame = JSON.parse(line);
+      if (!archive && frame.type === 'session_event' && frame.event?.seq === events.length) {
+        events.push(frame.event);
+        continue;
+      }
+      // Previously bound images sent the entire events array with the header.
+      const log = events.length ? frame.count === events.length && events : frame.events;
+      if (!archive && frame.type === 'native_session' && frame.sessionId === session &&
+          Number.isSafeInteger(frame.createdAt) && frame.createdAt >= 0 && Array.isArray(log) && log.length) {
+        archive = { id: session as SessionId, createdAt: frame.createdAt, events: log };
+        continue;
+      }
+    } catch { /* Ignore a truncated export. */ }
+    session = undefined;
+    archive = undefined;
+  }
+  return archive;
+}
+
 export async function answerInContainer(input: AnswerInput, model: DshModelDescriptor, stream: DshModelStream,
   identity: AnswerContainerIdentity, parentSignal: AbortSignal, archiveSession?: (session: AnswerSession) => Promise<void>): Promise<AnswerOutcome> {
   const contract = answerContract(input.promptVersion);
@@ -200,6 +226,8 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   } = { input_tokens: null, output_tokens: null, requests_with_usage: 0 };
   let withInput = 0, withOutput = 0;
   let forwarded = 0;
+  // DSH may retain its earlier checkpoint if a new summary is not smaller.
+  const summaries = new Set<string>();
   let session: string | undefined;
   let nativeSession: AnswerSession | undefined;
   let completion: Record<string, unknown> | undefined;
@@ -227,20 +255,22 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
 
   async function relayDsh(request: DshModelRequest) {
     let latest: TokenUsage | undefined;
+    const checkpoint = request.purpose === 'compaction' ? new BlockAssembler() : undefined;
     dshModelFailure = undefined;
     modelError = undefined;
     try {
       await send({ status: 200 });
-      let bytes = 0;
       for await (const chunk of stream(request, AbortSignal.any([signal, streamClosed.signal]))) {
-        const data = Buffer.from(JSON.stringify(chunk) + '\n');
-        bytes += data.byteLength;
-        if (bytes > maxResponseBytes) throw new Error('response_limit');
+        checkpoint?.push(chunk);
         if (chunk.type === 'usage') latest = chunk.usage;
         if (chunk.type === 'finish' && chunk.reason.kind === 'error') {
           dshModelFailure = chunk.reason.failure.code;
         }
-        await writeData(data);
+        await writeData(Buffer.from(JSON.stringify(chunk) + '\n'));
+      }
+      if (checkpoint?.finish.kind === 'stop') {
+        const summary = checkpoint.blocks().filter(block => block.type === 'text').map(block => block.text).join('');
+        if (summary.trim()) summaries.add(hash('sha256', summary));
       }
       await send({ done: true });
     } catch (error) {
@@ -257,9 +287,8 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     let nativeRequest: DshModelRequest | undefined;
     try {
       if (!evidence.access || !session) throw new Error('missing_probe_or_session');
-      if (forwarded >= maxRequests || Buffer.byteLength(body) > maxRequestBytes) throw new Error('model_request_limit');
       const payload: unknown = JSON.parse(body);
-      nativeRequest = checkDshModelRequest(payload, model, session, question, forwarded === 0, contract);
+      nativeRequest = checkDshModelRequest(payload, model, session, question, forwarded === 0, contract, summaries);
       for (const message of nativeRequest.messages) {
         if (message.role !== 'assistant') continue;
         for (const block of message.content) {
@@ -272,8 +301,10 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
       if (question === input.question) evidence.question_only_verified = true;
       else evidence.question_with_evidence_verified = true;
     } catch (error) {
-      hostError ??= error instanceof SyntaxError ? 'invalid_model_json' : (error as Error).message;
-      await send({ status: 403 });
+      const code = error instanceof SyntaxError ? 'invalid_model_json' :
+        error instanceof Error && Object.hasOwn(relayFailureLabels, error.message) ? error.message : 'invalid_model_request';
+      hostError ??= code;
+      await send({ status: 403, code });
       return;
     }
     forwarded++;
@@ -285,8 +316,9 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
       // The image echoes its version field in the read-only probe. Use the exact file digest.
       ...(input.descriptions && { descriptions: { ...input.descriptions, version: input.descriptions.sha256, file: descriptionMount } }),
       ...(input.semantic && { semantic: { ...input.semantic, version: input.semantic.sha256, file: semanticMount } }),
-      contextWindow: model.contextWindow, retryPolicy: model.retryPolicy });
-    for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+      contextWindow: model.contextWindow, maxTokens: model.maxTokens, retryPolicy: model.retryPolicy });
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
+    for await (const line of lines) {
       const event: unknown = JSON.parse(line);
       if (!isRecord(event)) throw new Error('runner_event');
       switch (event.type) {
@@ -302,14 +334,6 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
           if (session || typeof event.sessionId !== 'string' || !event.sessionId) throw new Error('session_identity');
           session = event.sessionId;
           break;
-        case 'native_session': {
-          if (!nativeSession && session && event.sessionId === session && Buffer.byteLength(line) <= maxSessionBytes &&
-              typeof event.createdAt === 'number' && Number.isSafeInteger(event.createdAt) && event.createdAt >= 0 &&
-              Array.isArray(event.events) && event.events.length) {
-            nativeSession = { id: session as SessionId, createdAt: event.createdAt, events: event.events };
-          }
-          break;
-        }
         case 'tool_call':
           if (typeof event.name !== 'string' || !contract.toolNames.includes(event.name) || typeof event.callId !== 'string') throw new Error('tool_call');
           const submitted = isRecord(event.input) ? event.input : undefined;
@@ -330,9 +354,10 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
         case 'exit':
           reportedExit = event.code;
           headlessFinished = !deadline.aborted;
+          nativeSession = await readSessionExport(lines, archiveSession && session);
           break;
         case 'relay_error':
-          if (!modelError) hostError ??= 'runner_relay';
+          if (!modelError) hostError ??= event.code === 'model_request_too_large' ? event.code : 'runner_relay';
           break;
         case 'runner_error':
           hostError ??= evidence.access ? 'runner_startup' : 'isolation_probe';

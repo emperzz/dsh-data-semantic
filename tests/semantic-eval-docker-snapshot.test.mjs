@@ -153,6 +153,90 @@ test('Docker accepts one complete copy per evaluation snapshot version', {
   assert.equal((await prepare(manifest)).reused, true);
 });
 
+test('DSH can continue past 24 calls with native reminders, compaction and a verified submission', {
+  skip: process.env.EVAL_TEST_CONTAINER !== '1', timeout: 120_000,
+}, async t => {
+  const { dbRoot, dataset, run, model } = await birdFixture(t);
+  const grading = await candidateDatabases(dbRoot, ['db0']);
+  const { manifest } = await fingerprintSnapshot(grading);
+  const identity = await identifyAnswerContainer((await localAnswerImage()).id);
+  t.after(() => retireAnswerContainer(identity));
+  const question = 'List sample values.';
+  let steps = 0, summaries = 0, reminded = false, resumed = false, archive;
+  let dbId;
+  async function* stream({ messages, purpose }) {
+    assert.equal(messages[1].content[0].text, question);
+    if (purpose === 'compaction') {
+      summaries++;
+      const text = 'The sample table is in db0.';
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } };
+      yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 10 } };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+      return;
+    }
+    reminded ||= messages.some(m => m.source?.kind === 'repeat-tool-reminder');
+    resumed ||= messages.some(m => m.source?.kind === 'compact-checkpoint');
+    steps++;
+    if (steps === 2) dbId = JSON.parse(messages.at(-1).content[0].text).databases.find(d => d.path.startsWith('db0/')).id;
+    const name = steps < 24 ? 'list_sqlite_databases' : steps === 24 ? 'query_sqlite' : 'submit_answer';
+    const data = JSON.stringify(steps < 24 ? {} : steps === 24 ? { database_id: dbId, sql: 'SELECT value FROM sample' } :
+      { query_ref: JSON.parse(messages.at(-1).content[0].text).query_ref });
+    const call = { name, id: 'test-' + steps };
+    // Enough history for DSH to retain a recent tail and compact the older prefix.
+    const index = steps === 10 || steps === 14 ? 1 : 0;
+    if (index) {
+      const text = 'sample data '.repeat(9000);
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } };
+    }
+    yield { type: 'block-start', index, blockType: 'tool-call' };
+    yield { type: 'tool-call-delta', index, ...call, argumentsDelta: data };
+    yield { type: 'block-end', index, block: { type: 'tool-call', ...call, arguments: data } };
+    yield { type: 'usage', usage: { inputTokens: steps === 14 ? 98_000 : 200, outputTokens: 10 } };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }
+  const captured = await captureAnswer(question, grading, { dataset, source: dbRoot, score: run },
+    input => answerInContainer(input, { ...model, contextWindow: 100_000 }, stream, identity,
+      new AbortController().signal, async s => { archive = s; }), manifest);
+  assert.equal(captured.status, 'scored', JSON.stringify({ code: captured.code, steps, summaries, reminded, resumed }));
+  assert.equal(captured.submission.sql, 'SELECT value FROM sample');
+  assert.ok(reminded && resumed && summaries > 0, JSON.stringify({ steps, summaries, reminded, resumed }));
+  assert.equal(captured.evidence.model_requests, 25 + summaries);
+  assert.equal(captured.evidence.usage.requests_with_usage, 25 + summaries);
+  assert.ok(archive.events.some(event => event.type === 'compaction/start'));
+});
+
+test('large DSH stream and archive survive the former cap, only the next buffered request is rejected', {
+  skip: process.env.EVAL_TEST_CONTAINER !== '1', timeout: 120_000,
+}, async t => {
+  const { dbRoot, dataset, run, model } = await birdFixture(t);
+  const grading = await candidateDatabases(dbRoot, ['db0']);
+  const { manifest } = await fingerprintSnapshot(grading);
+  const identity = await identifyAnswerContainer((await localAnswerImage()).id);
+  t.after(() => retireAnswerContainer(identity));
+  let archive;
+  async function* stream() {
+    const text = 'x'.repeat(17 * 1024 * 1024);
+    yield { type: 'block-start', index: 0, blockType: 'text' };
+    yield { type: 'text-delta', index: 0, text };
+    yield { type: 'block-end', index: 0, block: { type: 'text', text } };
+    const call = { name: 'list_sqlite_databases', id: 'list' };
+    yield { type: 'block-start', index: 1, blockType: 'tool-call' };
+    yield { type: 'tool-call-delta', index: 1, ...call, argumentsDelta: '{}' };
+    yield { type: 'block-end', index: 1, block: { type: 'tool-call', ...call, arguments: '{}' } };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }
+  const captured = await captureAnswer('Find the sample table.', grading, { dataset, source: dbRoot, score: run },
+    input => answerInContainer(input, model, stream, identity, new AbortController().signal, async s => { archive = s; }), manifest);
+  assert.equal(captured.code, 'model_request_too_large');
+  assert.equal(captured.evidence.model_requests, 1);
+  assert.equal(archive.events.find(e => e.type === 'assistant/message').data.message.content[0].text.length, 17 * 1024 * 1024);
+  assert.match(archive.events.find(e => e.type === 'turn/end').data.reason.error.message, /model_request_too_large/);
+});
+
 test('KaggleDBQA runs isolated A/B/C sessions with eight candidates, no demonstrations and no target hint', {
   skip: process.env.EVAL_TEST_CONTAINER !== '1', timeout: 240_000,
 }, async t => {

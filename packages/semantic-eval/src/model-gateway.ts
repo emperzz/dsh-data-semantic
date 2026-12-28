@@ -46,8 +46,6 @@ export function strategyPrompt(strategy: Strategy) {
   const version = versions[strategies[strategy].contract];
   return { version, text: contracts[version].prompt };
 }
-export const maxRequestBytes = 8 * 1024 * 1024;
-export const maxResponseBytes = 16 * 1024 * 1024;
 
 export type DshModelDescriptor = { protocol: 'dsh'; provider: string; name: string;
   contextWindow?: number; maxTokens?: number; reasoningEffort?: string; retryPolicy?: ResolvedRetryPolicy;

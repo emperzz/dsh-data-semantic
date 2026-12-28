@@ -1,4 +1,5 @@
 import type { readBatch } from './batch.ts';
+import { relayFailureLabels } from './dsh-model.ts';
 import type { MaintenanceLabel } from './maintenance-split.ts';
 import { scorer } from './run.ts';
 import { isRecord } from './inputs.ts';
@@ -32,6 +33,8 @@ export function isSnapshotCheckCode(code: string): code is keyof typeof snapshot
 
 export const outcomeLabels = {
   ...snapshotCheckLabels,
+  ...relayFailureLabels,
+  model_request_limit: '旧版答题中继请求超限',
   graded: '已判定', correct: '正确', pending: '待答题', awaiting_score: '待评分', infrastructure_failure: '基础设施失败',
   missing_submission: '缺少提交', invalid_submission: '提交无效', abstained: '主动弃答',
   unknown_database: '未知数据库', wrong_database: '选错库', result_mismatch: 'SQL 结果不一致',
@@ -69,6 +72,7 @@ export function checkResult(result: Record<string, unknown> | undefined, questio
 
 const knownCodes = new Set([
   ...Object.keys(snapshotCheckLabels),
+  ...Object.keys(relayFailureLabels), 'model_request_limit',
   'snapshot_mismatch', 'orphan_unconfirmed', 'answer_failed', 'score_failed', 'process_interrupted', 'sql_validation_failed', 'model_invalid_stream',
   'model_max_tokens', 'model_request_failed', 'model_unreachable', 'model_timeout', 'model_empty_response', 'host_timeout',
   'container_failed', 'host_model_unavailable', 'model_tool_limit', 'model_turn_limit', 'invalid_model_json',
