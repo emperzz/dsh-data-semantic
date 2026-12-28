@@ -9,7 +9,7 @@ async function fixture(t, dispatch) {
   const databaseId = sqliteDiscoveryId({ kind: 'directory', path: dbRoot }, 'db0/db0.sqlite');
   const input = { question: 'What is the label?', evidence: 'Use title', dbRoot, database: 'db0', databaseId,
     sql: "SELECT 'title' AS label, value FROM sample", referenceSql: 'SELECT "title" AS label FROM sample',
-    ex: 1, birdEx: 0, status: 'correct', largeResults: false };
+    ex: 1, birdEx: 0, status: 'correct' };
   const runtime = {
     listConfigurableProviders: () => [],
     async prepareCall(config) {
@@ -22,7 +22,7 @@ async function fixture(t, dispatch) {
     },
   };
   const models = new DshEvaluationModels(() => runtime, () => undefined);
-  return (changes = {}) => models.review({ ...input, ...changes }, model, new AbortController().signal);
+  return (changes = {}, signal = new AbortController().signal) => models.review({ ...input, ...changes }, model, signal);
 }
 
 test('fresh DSH reviews see both SQL previews, full EX comparison and only this database', async t => {
@@ -85,12 +85,41 @@ test('a broken reference SQL is visible and the judge can verify the submitted a
   assert.equal(result.verdict, 'reference_error');
 });
 
-test('once the query budget is spent the judge can still submit from verified data', async t => {
-  const review = await fixture(t, ({ tools }) => {
-    if (tools.some(tool => tool.name === 'query_sqlite')) return ['query_sqlite', { sql: 'SELECT count(*) FROM sample' }];
-    return ['submit_review', { verdict: 'correct', reason: '已核对样本。' }];
+test('the judge can use evidence from a ninth query after eight unsuccessful checks', async t => {
+  const review = await fixture(t, ({ messages, tools }) => {
+    const checks = messages.filter(m => m.role === 'tool');
+    if (checks.length < 8) return ['query_sqlite', { sql: 'SELECT missing' + checks.length + ' FROM sample' }];
+    if (checks.length === 8) {
+      assert.ok(tools.some(tool => tool.name === 'query_sqlite'));
+      return ['query_sqlite', { sql: 'SELECT count(*) FROM sample' }];
+    }
+    const result = JSON.parse(checks.at(-1).content[0].text);
+    assert.deepEqual(result.rows, [[1]]);
+    assert.ok(!('remainingQueries' in result));
+    return ['submit_review', { verdict: 'correct', reason: '已核对唯一样本。' }];
   });
   assert.equal((await review()).verdict, 'correct');
+});
+
+test('BIRD review compares more than a million rows even when both previews match', async t => {
+  const review = await fixture(t, ({ messages }) => {
+    const { reference, prediction, fullComparison } = JSON.parse(messages[1].content[0].text);
+    assert.deepEqual(reference.preview, prediction.preview);
+    assert.equal(reference.preview.truncated, true);
+    assert.deepEqual(fullComparison, { EX0: false, EX1: false });
+    return ['submit_review', { verdict: 'incorrect', reason: '提交遗漏最后的值。' }];
+  });
+  const sql = 'WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000001) SELECT ';
+  await review({ sql: sql + '0 AS value FROM n', referenceSql: sql + 'i=1000001 AS value FROM n', status: 'result_mismatch', ex: 0 });
+});
+
+test('cancelling a review interrupts a running check without a verdict', async t => {
+  const controller = new AbortController();
+  const review = await fixture(t, () => {
+    setTimeout(() => controller.abort(), 100);
+    return ['query_sqlite', { sql: 'WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n) SELECT sum(i) FROM n' }];
+  });
+  await assert.rejects(review({}, controller.signal), { name: 'AbortError' });
 });
 
 test('database swaps, writes and malformed verdicts cannot produce a review', async t => {

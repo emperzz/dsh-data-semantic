@@ -1945,7 +1945,7 @@ test('locked DSH reviews one question and a whole round with a separate model, r
       const trajectory = replay.getByRole('tabpanel', { name: '轨迹' });
       await trajectory.getByRole('row', { name: /query_sqlite/ }).first().click();
       await trajectory.getByRole('tab', { name: 'Result', exact: true }).click();
-      await trajectory.getByRole('tabpanel', { name: 'Result' }).getByText(/remainingQueries/).first().waitFor();
+      await trajectory.getByRole('tabpanel', { name: 'Result' }).getByText(/returned_rows/).first().waitFor();
       await replay.getByRole('button', { name: '关闭复核会话' }).click();
     }
     assert.equal(await attempts.inputValue(), older);

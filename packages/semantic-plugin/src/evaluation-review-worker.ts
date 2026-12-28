@@ -97,7 +97,7 @@ export async function runReview(control: EvaluationControl, rounds: EvaluationRo
             result.selected_database_id !== target.database_id) throw new EvaluationError('invalid_source');
         const reply = await requestReview(port, job.id, id, input.model, { question: question.question, evidence: question.evidence,
           database: question.db_id, dbRoot, databaseId: target.database_id, referenceSql: question.SQL, sql: prediction.sql,
-          ex: result.ex, birdEx: result.bird_ex ?? null, status: result.status, largeResults: !!question.origin });
+          ex: result.ex, birdEx: result.bird_ex ?? null, status: result.status });
         if ('error' in reply) {
           if (reply.error === 'review_failed') return;
           throw new EvaluationError(reply.error);

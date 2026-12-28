@@ -262,24 +262,24 @@ export class SQLiteSources {
     return snapshotId(snapshotIdentity(this.resolveDatabase(id)));
   }
 
-  async query(id: string, sql: string, { maxRows = sqliteLimits.defaultRows, signal, onSnapshot, scoring }: {
-    maxRows?: number; signal?: AbortSignal; onSnapshot?: (id: string) => void; scoring?: boolean;
+  async query(id: string, sql: string, { maxRows = sqliteLimits.defaultRows, signal, onSnapshot, review }: {
+    maxRows?: number; signal?: AbortSignal; onSnapshot?: (id: string) => void; review?: boolean;
   } = {}): Promise<SQLiteResult> {
     if (typeof sql !== 'string' || !sql.trim() || sql.length > sqliteLimits.sqlLength || sql.includes('\0') ||
         !Number.isInteger(maxRows) || maxRows < 1 || maxRows > sqliteLimits.maxRows) {
       throw new SQLiteSourceError(400, 'SQL 或行数上限无效。请提交单条 SQL，行数上限可设为 1 至 500。');
     }
-    return await this.read(id, { kind: 'query', sql, maxRows, scoring }, signal, requestTimeoutMs, onSnapshot) as SQLiteResult;
+    return await this.read(id, { kind: 'query', sql, maxRows, review }, signal, requestTimeoutMs, onSnapshot) as SQLiteResult;
   }
 
   async compare(id: string, prediction: string, reference: string,
-      { largeResults, timeoutMs = (largeResults ? largeComparisonLimits : sqliteComparisonLimits).timeoutMs, projectColumns, ...handoff }: {
-        timeoutMs?: number; projectColumns?: boolean; largeResults?: boolean;
+      { largeResults, timeoutMs = (largeResults ? largeComparisonLimits : sqliteComparisonLimits).timeoutMs, projectColumns, signal, ...handoff }: {
+        timeoutMs?: number; projectColumns?: boolean; largeResults?: boolean; signal?: AbortSignal;
       } & PredictionHandoff = {}): Promise<SQLiteComparison> {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647) {
       throw new RangeError('SQLite 比较的超时设置无效。');
     }
-    return await this.read(id, { kind: 'compare', prediction, reference, projectColumns, largeResults }, undefined, timeoutMs, undefined, handoff) as SQLiteComparison;
+    return await this.read(id, { kind: 'compare', prediction, reference, projectColumns, largeResults }, signal, timeoutMs, undefined, handoff) as SQLiteComparison;
   }
 
   private async read(id: string, read: SQLiteRead, signal?: AbortSignal,
@@ -303,7 +303,8 @@ export class SQLiteSources {
     return new Promise((resolve, reject) => {
       const failed = new SQLiteSourceError(500, 'SQLite 读取进程未能完成。');
       const timedOut = new SQLiteSourceError(408, 'SQLite 读取超时。');
-      const timer = setTimeout(() => stop(timedOut), timeoutMs);
+      // Review previews and checks share the question's deadline.
+      const timer = read.kind === 'query' && read.review && signal ? undefined : setTimeout(() => stop(timedOut), timeoutMs);
       const abort = () => stop(signal?.reason);
       let response: SQLiteWorkerResult | undefined;
       let failure: unknown;

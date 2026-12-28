@@ -69,22 +69,22 @@ export class DshEvaluationModels {
   }
 
   private async prepareBound(model: DshModelDescriptor, signal: AbortSignal) {
-    const current = await this.prepare(model, AbortSignal.any([signal, AbortSignal.timeout(30_000)]))
+    const current = await this.prepare(model, signal)
       .catch(() => { throw new DshModelBindingError('model_unavailable'); });
     if (JSON.stringify(current.model) !== JSON.stringify(model)) throw new DshModelBindingError('runtime_mismatch');
     return current.call;
   }
 
   async review(input: JudgeInput, model: DshModelDescriptor, signal: AbortSignal): Promise<JudgeResult> {
-    const call = await this.prepareBound(model, signal);
-    return judge(input, model, this.stream(model, call), signal);
+    const stream = await this.stream(model, signal, 'review');
+    return judge(input, model, stream, signal);
   }
 
   async answer(input: AnswerInput, model: DshModelDescriptor, identity: AnswerContainerIdentity,
     signal: AbortSignal): Promise<AnswerOutcome> {
     try {
-      const call = await this.prepareBound(model, signal);
-      return await answerInContainer(input, model, this.stream(model, call), identity, signal, this.archiveSession);
+      const stream = await this.stream(model, signal, 'answer');
+      return await answerInContainer(input, model, stream, identity, signal, this.archiveSession);
     } catch (error) {
       if (error instanceof DshModelBindingError) return { status: 'host_error', code: error.code, evidence: {} };
       throw error;
@@ -93,9 +93,10 @@ export class DshEvaluationModels {
     }
   }
 
-  private stream(model: DshModelDescriptor, firstCall: PreparedLlmCall): DshModelStream {
-    let pending: PreparedLlmCall | undefined = firstCall;
-    const prepare = (signal: AbortSignal) => this.prepareBound(model, signal);
+  private async stream(model: DshModelDescriptor, signal: AbortSignal, purpose: 'answer' | 'review'): Promise<DshModelStream> {
+    const prepare = (cancel: AbortSignal) => this.prepareBound(model, purpose === 'review'
+      ? cancel : AbortSignal.any([cancel, AbortSignal.timeout(30_000)]));
+    let pending: PreparedLlmCall | undefined = await prepare(signal);
     return async function* (request, signal): AsyncGenerator<StreamChunk> {
       // DSH prepares a single dispatch. Each subsequent tool turn binds a fresh call.
       const call = pending ?? await prepare(signal);
