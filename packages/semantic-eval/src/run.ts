@@ -1,10 +1,10 @@
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
-  publishText, SQLiteSources, largeComparisonLimits, sqliteComparisonLimits, sqliteDiscoveryPath, sqliteLimits, type SQLiteComparisonStage, type SQLiteSource, type ValidatedPrediction,
+  publishText, SQLiteSources, largeComparisonLimits, sqliteComparisonLimits, sqliteLimits, type SQLiteComparisonStage, type ValidatedPrediction,
 } from 'dsh-semantic-core';
-import { isRecord, parseJson, parsePredictions, readText, scoringQuestions, submission, type ScoringQuestion } from './inputs.ts';
+import { isRecord, parseJson, parsePredictions, readText, submission, type ScoringQuestion } from './inputs.ts';
 
 export const scorer = {
   version: 'bird-column-projection-ex-v1' as const,
@@ -138,7 +138,7 @@ export function writeJson(file: string, data: unknown): void {
 
 export class ScoreDirectoryChanged extends Error {}
 
-export async function scoreRun(directory: string, input: RunInput, predictionText: string, regradedFrom?: string,
+export async function scoreRun(directory: string, input: RunInput, predictionText: string,
   verifyInputs?: () => void, validated?: ValidatedPrediction) {
   const predictions = parsePredictions(predictionText, input.questions);
   const run = resolve(directory);
@@ -147,8 +147,7 @@ export async function scoreRun(directory: string, input: RunInput, predictionTex
   const originalPath = realpathSync.native(run);
   publishText(join(run, 'predictions.json'), predictionText, 'create');
   writeJson(join(run, 'run.json'), { format_version: 1, scorer: scorerFor(!!input.questions[0]?.origin),
-    ...input, created_at: new Date().toISOString(),
-    ...(regradedFrom && { regraded_from: regradedFrom }) });
+    ...input, created_at: new Date().toISOString() });
   const results = await executeRun(input, predictions, input.questions.length === 1 ? validated : undefined);
   function verifyDirectory() {
     const current = lstatSync(run, { throwIfNoEntry: false });
@@ -160,34 +159,6 @@ export async function scoreRun(directory: string, input: RunInput, predictionTex
   verifyDirectory();
   writeJson(join(run, 'results.json'), results);
   return { run, questions: results.length, results: join(run, 'results.json') };
-}
-
-export async function regradeRun(from: string, directory: string) {
-  const source = resolve(from);
-  const manifest = parseJson(readText(join(source, 'run.json')));
-  if (!isRecord(manifest) || manifest.format_version !== 1 || typeof manifest.db_root !== 'string' ||
-      !isAbsolute(manifest.db_root) || !Array.isArray(manifest.databases)) {
-    throw new Error('评分运行清单无效或版本不受支持。');
-  }
-  const ids = new Set<string>();
-  const paths = new Set<string>();
-  const dbSource: SQLiteSource = { kind: 'directory', path: manifest.db_root };
-  const databases = manifest.databases.map((database: unknown): Database => {
-    if (!isRecord(database) || typeof database.database_id !== 'string' || !database.database_id ||
-        typeof database.path !== 'string' || !database.path || ids.has(database.database_id) || paths.has(database.path) ||
-        sqliteDiscoveryPath(dbSource, database.database_id) !== database.path) {
-      throw new Error('评分运行清单的数据库映射无效。');
-    }
-    const { database_id, path } = database;
-    const db_id = databaseIdFromPath(path);
-    if (database.db_id !== db_id) throw new Error('评分运行清单的数据库 ID 与路径不匹配。');
-    ids.add(database_id);
-    paths.add(path);
-    return { database_id, path, db_id };
-  });
-  const input = { db_root: manifest.db_root, databases, questions: scoringQuestions(manifest.questions),
-    ...(typeof manifest.discovery_warning === 'string' && { discovery_warning: manifest.discovery_warning }) };
-  return await scoreRun(directory, input, readText(join(source, 'predictions.json')), source);
 }
 
 export function showResult(directory: string, id: string): unknown {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { workerData } from 'node:worker_threads';
 import { serveEvaluationWorker } from '../../packages/semantic-plugin/src/evaluation-worker-runtime.ts';
-import { createBatch, regradeBatch } from '../../packages/semantic-eval/src/batch.ts';
+import { createBatch } from '../../packages/semantic-eval/src/batch.ts';
 import { scoreAnswer } from '../../packages/semantic-eval/src/single.ts';
 
 const { root } = workerData;
@@ -55,11 +55,5 @@ serveEvaluationWorker({
       })();
     }
     return { name: 'fixture', token: crypto.randomUUID(), image, target: { args: [], daemon: 'fixture' } };
-  },
-  regrade: async (...args) => {
-    if (await exists('hold-regrade')) {
-      for (let i = 0; i < 250 && !await exists('release-regrade'); i++) await setTimeout(25);
-    }
-    return regradeBatch(...args);
   },
 });

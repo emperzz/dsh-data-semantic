@@ -89,7 +89,7 @@ test('A/B compares six planned rows by ID with independent coverage, costs, vers
     });
     assert.equal(missing.rows[0].birdEx, null);
     assert.equal(compareReports(projected, missing, 'bird').paired, 3);
-    assert.equal(compareReports(projected, missing, 'bird').rows[0].reason, '缺少原版 EX');
+    assert.equal(compareReports(projected, missing, 'bird').rows[0].reason, '缺少 EX0');
     assert.equal(compareReports(projected, missing, 'current').paired, 4);
   }
 });

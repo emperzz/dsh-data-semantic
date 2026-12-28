@@ -1,17 +1,16 @@
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { isBatch, regradeBatch } from './batch.ts';
+import { isBatch } from './batch.ts';
 import { readDataset } from './dataset.ts';
 import { readText } from './inputs.ts';
 import { candidateDatabases } from './snapshot.ts';
-import { discoverDatabases, regradeRun, scoreRun, showResult, writeJson } from './run.ts';
+import { discoverDatabases, scoreRun, showResult, writeJson } from './run.ts';
 
 const options = {
   prepare: ['dataset', 'out'],
   databases: ['db-root'],
   score: ['dataset', 'db-root', 'predictions', 'run'],
   show: ['run', 'question-id'],
-  regrade: ['from', 'run'],
 } as const;
 async function main(command: string | undefined, args: string[]) {
   if (command === undefined || command === '--help' || command === '-h') {
@@ -49,11 +48,6 @@ async function main(command: string | undefined, args: string[]) {
       const id = required('question-id');
       result = showResult(isBatch(run) && /^(?:0|[1-9][0-9]*)$/u.test(id) && Number.isSafeInteger(Number(id))
         ? join(run, 'questions', id, 'score') : run, id);
-      break;
-    }
-    case 'regrade': {
-      const from = required('from');
-      result = await (isBatch(from) ? regradeBatch : regradeRun)(from, required('run'));
       break;
     }
   }

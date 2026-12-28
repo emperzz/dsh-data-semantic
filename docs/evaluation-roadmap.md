@@ -39,7 +39,7 @@ P0、P1、P2、P3 已归档。现行行为见[工作台规格](../openspec/specs
 ### 另一台机器从哪里开始
 
 1. 后续开发遵循 [AGENTS.md](../AGENTS.md)，先检查活动变更和对应的增量规格。归档中的设计可用于定位实现与相邻测试。
-2. 按[本地开发说明](../README.md#本地开发)安装锁定依赖。按 README [构建镜像](../README.md#从工作台运行和重评批次)和[验收容器](../README.md#容器验收)。实际评测从[题集与模型登记](evaluation.md#先跑一道题)开始。新机器请先下载受管数据集，在对应评测实例中配置模型。运行盘、模型凭据和评测数据集均无需放进 Git。合成夹具用临时目录生成，无需复制原机器的历史运行盘。
+2. 按[本地开发说明](../README.md#本地开发)安装锁定依赖。按 README [构建镜像](../README.md#从工作台运行批次)和[验收容器](../README.md#容器验收)。实际评测从[题集与模型登记](evaluation.md#先跑一道题)开始。新机器请先下载受管数据集，在对应评测实例中配置模型。运行盘、模型凭据和评测数据集均无需放进 Git。合成夹具用临时目录生成，无需复制原机器的历史运行盘。
 3. 各阶段优先用可控模型复现预期调用与状态，用真实锁版宿主和容器验证端到端边界。真实模型实测单列数据集版本、配置、样本和费用。合成答案只能验证功能。实际验证后勾选任务，归档时更新本表链接和[现行规格](../openspec/specs/evaluation-web/spec.md)。
 
 归档中的策略编号只适用于当时的版本。
@@ -60,7 +60,7 @@ P0、P1、P2、P3 已归档。现行行为见[工作台规格](../openspec/specs
 
 ## 当前基线
 
-- [离线评测规格](../openspec/specs/evaluation-offline/spec.md) 管理离线评分、受限单题、批次记录、续跑与重评。DSH 版本、安装、启动和容器验收命令见 [README](../README.md)，离线 CLI 用法见[评测指南](evaluation.md#离线重评)。
+- [离线评测规格](../openspec/specs/evaluation-offline/spec.md) 管理离线评分、受限单题、批次记录、续跑与复核。DSH 版本、安装、启动和容器验收命令见 [README](../README.md)，离线 CLI 用法见[评测指南](evaluation.md#查询单题)。
 - 三阶段的既有证据依次为[离线评分](../openspec/changes/archive/2026-12-08-add-bird-offline-evaluation/verification.md)、[受限单题](../openspec/changes/archive/2026-12-08-run-single-bird-headless/verification.md)和[跨库两题续跑与重评](../openspec/changes/archive/2026-12-08-run-bird-batches/verification.md)。批次归档记录了真实数据下两题共用的磁盘规模、模型用量和验收镜像来源。
 - 单题及批次归档后的 [SQL 发布前验证变更](../openspec/changes/archive/2026-12-08-verify-semantic-eval-answers/design.md) 更新了指令和验证要求。实现需以现行规格与代码为准。续跑仍需匹配创建时的运行契约。
 - 普通数据源用于交互式只读查询，继续遵守 [SQLite 数据源规格](../openspec/specs/sqlite-data-source/spec.md)。评测器在稳定快照上比较完整结果，遵守 [完整结果 EX 规格](../openspec/specs/evaluation-offline/spec.md#requirement-full-execution-accuracy)。评测页沿用工作台导航和主题。本功能属现有 评测入口延伸。Myceloom 对照验收适用于迁移批次。见[全页交付路线](workbench-visual-roadmap.md)。

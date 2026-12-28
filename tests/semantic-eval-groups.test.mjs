@@ -57,6 +57,34 @@ test('incremental tokens use all matched outcomes, require full coverage and a p
   assert.equal(compare().right.cost.output.average, null);
 });
 
+test('review uses the latest verdict per profile, keeps selection coverage and pairs only reviewed peers', () => {
+  const first = batch('first', [0, 1, 2, 3, 4], { A: [1, 1, 0, 0, 1], B: [0, 1, 1, 0, 0] });
+  const make = (verdict, profile = 'v1', jobId = 'new') => ({ jobId, profile, modelLabel: '同一模型', verdict });
+  const [a, b] = first.entries.map(entry => entry.report.rows);
+  a[0].reviews = [make('correct', 'v2'), make('incorrect'), make('correct', 'v1', 'old')];
+  a[1].reviews = [make('correct')];
+  a[2].reviews = [make('reference_error')];
+  a[3].reviews = [make('ambiguous')];
+  b[4].reviews = [make('correct')]; // #0, B rows are reversed
+  b[3].reviews = [make('incorrect')];
+  b[1].reviews = [make('unknown'), make('correct', 'v2')];
+  b[0].reviews = [make('correct')];
+  const round = { total: 5, assigned: 5, batches: [first] };
+  const scope = roundStrategies(round, 'review:v1');
+  const { comparison } = scope;
+  assert.deepEqual(comparison.left.formal, {
+    selection: { numerator: 3, denominator: 5 }, sql: { numerator: 1, denominator: 2 }, endToEnd: { numerator: 3, denominator: 4 },
+  });
+  assert.deepEqual(comparison.left.verdicts, { correct: 1, incorrect: 1, reference_error: 1, ambiguous: 1 });
+  assert.deepEqual(comparison.right.overall, { numerator: 2, denominator: 3 });
+  assert.deepEqual(comparison.counts, { both: 0, leftOnly: 1, rightOnly: 1, neither: 0, unpaired: 3 });
+  assert.equal(roundStrategies(round, 'review:v2').comparison.paired, 0);
+  assert.equal(groupAnalysis(scope, 'left').find(g => g.label === '问题模糊同时正确').comparison.counts.unpaired, 1);
+  checkPartition(scope);
+  assert.deepEqual(roundStrategies(round, 'bird').comparison.left.formal.endToEnd, { numerator: 2, denominator: 5 });
+  assert.deepEqual(roundStrategies(round, 'current').comparison.left.formal.endToEnd, { numerator: 3, denominator: 5 });
+});
+
 function checkPartition(scope) {
   const total = scope.comparison;
   for (const dimension of Object.keys(dimensions(scope.pair))) {
@@ -243,7 +271,7 @@ test('all grouping dimensions reconcile 3+4+1 and preserve selected EX, evidence
     assert.deepEqual(even.pairedCost.output, absent);
     assert.deepEqual(even.pairedCost.durationMs, basis === 'bird' ? absent : { count: 1, left: 25, right: 0 });
     const currentSuccess = groupAnalysis(data, 'left').find(g => g.label === '正确');
-    assert.equal(currentSuccess.comparison.counts.rightOnly, basis === 'bird' ? 1 : 0);
+    assert.equal(currentSuccess.comparison.counts.rightOnly, 0);
     assert.equal(groupAnalysis(data, 'right').find(g => g.label === '无覆盖').comparison.counts.unpaired, 4);
     for (const b of batches) checkPartition(analyze([batchSegment(b.parent, batchStrategies(b, basis))], basis));
   }

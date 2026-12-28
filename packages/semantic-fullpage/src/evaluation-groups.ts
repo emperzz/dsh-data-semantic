@@ -1,4 +1,4 @@
-import { comparisonScore, summarizePairs, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
+import { comparisonScore, comparisonVerdict, reviewLabels, summarizePairs, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
 import { defaultPair, type ComparisonPair, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview, EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
 
@@ -44,8 +44,8 @@ export function batchSegment(parent: EvaluationBatch,
 }
 
 export function unpairedReason(row: AnalysisRow, pair: ComparisonPair) {
-  if (!row.left || !row.right || (row.reason !== '缺少有效判分' && row.reason !== '缺少原版 EX')) return row.reason;
-  const basis = row.reason === '缺少原版 EX' ? 'bird' : 'current';
+  if (!row.left || !row.right || (row.reason !== '缺少有效判分' && row.reason !== '缺少 EX0')) return row.reason;
+  const basis = row.reason === '缺少 EX0' ? 'bird' : 'current';
   function missing(id: Strategy, item: EvaluationRow) {
     if (comparisonScore(item, basis) !== null) return '';
     return id + ' ' + (item.ex === null ? item.reason.label : row.reason);
@@ -81,10 +81,11 @@ export function analyze(segments: Segment[], basis: ComparisonBasis, pair = defa
 
 export type Analysis = ReturnType<typeof analyze>;
 
-export function dimensions({ left, right }: ComparisonPair) {
+export function dimensions({ left, right }: ComparisonPair, basis: ComparisonBasis = 'current') {
+  const detail = basis === 'current' ? 'EX1 结果与原因' : basis === 'bird' ? 'EX0 判定' : '复核结论';
   return {
     target: '目标库', difficulty: '难度', evidence: '题目提示（evidence）', maintenance: '维护集归属',
-    left: left + ' 当前失败原因', right: right + ' 当前失败原因',
+    left: left + ' ' + detail, right: right + ' ' + detail,
   };
 }
 export type Dimension = keyof ReturnType<typeof dimensions>;
@@ -100,7 +101,7 @@ export function maintenanceText(label: EvaluationRow['maintenance']) {
   return label ? maintenanceNames[label.group] + ' · 维护比例 ' + label.percent + '%' : maintenanceNames.missing;
 }
 
-function bucket(dimension: Dimension, segment: Segment, row?: AnalysisRow, omitted?: EvaluationRow['maintenance']) {
+function bucket(dimension: Dimension, basis: ComparisonBasis, segment: Segment, row?: AnalysisRow, omitted?: EvaluationRow['maintenance']) {
   const item = row?.left ?? row?.right;
   if (dimension === 'maintenance') {
     const key = (item?.maintenance ?? omitted)?.group ?? 'missing';
@@ -119,7 +120,9 @@ function bucket(dimension: Dimension, segment: Segment, row?: AnalysisRow, omitt
     const unavailable = segment.unavailable?.includes(segment.pair[side]);
     return unavailable ? { key: 'unavailable', label: '来源不可核实' } : { key: 'absent', label: '无覆盖' };
   }
-  return { key: JSON.stringify([source.reason.status, source.reason.key]), label: source.reason.label };
+  if (basis === 'current') return { key: JSON.stringify([source.reason.status, source.reason.key]), label: source.reason.label };
+  const verdict = comparisonVerdict(source, basis);
+  return { key: verdict ?? 'ungraded', label: verdict ? reviewLabels[verdict] : basis === 'bird' ? '缺少 EX0' : '未复核' };
 }
 
 // Partition only after matching. Each segment is visited once and remains scoped to its own batch.
@@ -131,7 +134,7 @@ export function groupAnalysis(scope: Analysis, dimension: Dimension | '') {
   if (dimension) for (const segment of scope.segments) {
     const parts = new Map<string, Segment>();
     const part = (row?: AnalysisRow, omitted?: EvaluationRow['maintenance']) => {
-      const { key, label } = bucket(dimension, segment, row, omitted);
+      const { key, label } = bucket(dimension, scope.comparison.basis, segment, row, omitted);
       let slice = parts.get(key);
       if (!slice) {
         slice = { ...segment, rows: [], ...(segment.unreported && { omitted: 0, unreported: [] }) };

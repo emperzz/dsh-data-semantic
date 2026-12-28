@@ -1,22 +1,23 @@
 import { join, relative } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { type readPlan, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
+import { DshModelBindingError } from '../../semantic-eval/src/dsh-model.ts';
 import { matchesModelReference } from '../../semantic-eval/src/model-gateway.ts';
-import { scorer } from '../../semantic-eval/src/run.ts';
 import { isStrategy, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
 import { managedEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationControl, EvaluationError, messages, openEvaluationRoot, verifyPreview, type EvaluationPair, type JobRecord,
   type PreviewInput, type Strategy } from './evaluation-control.ts';
-import { readPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
+import { controlReviews, reviewJobs, type ReviewRequest } from './evaluation-reviews.ts';
 import { EvaluationRounds, type EvaluationSampling } from './evaluation-rounds.ts';
 import { planRequest } from './evaluation-plan.ts';
 
 import { DshEvaluationModels } from './evaluation-dsh-models.ts';
 import type { EvaluationHostRequest } from './evaluation-answer-rpc.ts';
-import type { EvaluationExecutionPreview, PlanSelection, PlanConfirmation } from './evaluation-api.ts';
+import type { EvaluationExecutionPreview, PlanSelection, PlanConfirmation, ReviewTarget } from './evaluation-api.ts';
 
-type WorkerOptions = { catalogRoot?: string; schemaDir?: string; worker?: URL; sqliteWorker?: URL; dshModels?: Pick<DshEvaluationModels, 'prepare' | 'answer'> };
+type WorkerOptions = { catalogRoot?: string; schemaDir?: string; worker?: URL; sqliteWorker?: URL; dshModels?: Pick<DshEvaluationModels, 'prepare' | 'answer'> & Partial<Pick<DshEvaluationModels, 'options' | 'review'>> };
 type Reads = {
+  review: { input: ReviewRequest; output: { groupId: string } };
   'preview-plan': { input: PlanSelection; output: import('./evaluation-api.ts').PlanPreview };
   'confirm-plan': { input: PlanConfirmation; output: { planId: string; roundId: string } };
   'retry-grades': { input: undefined; output: { pending: boolean } };
@@ -39,10 +40,12 @@ export class EvaluationJobs {
   private pendingGrades = false;
   readonly startupError?: EvaluationError;
   readonly ready: Promise<void>;
+  private readonly models?: WorkerOptions['dshModels'];
   private readonly file: string;
   private readonly home: string;
 
   constructor(file: string, home: string, options: WorkerOptions = {}) {
+    this.models = options.dshModels;
     this.file = file;
     this.home = home;
     const ready = Promise.withResolvers<void>();
@@ -68,7 +71,7 @@ export class EvaluationJobs {
       worker.on('error', offline);
       worker.on('exit', offline);
       worker.on('message', (reply: Reply) => {
-        if (reply.kind === 'resolve-model' || reply.kind === 'answer-question') {
+        if (reply.kind === 'resolve-model' || reply.kind === 'answer-question' || reply.kind === 'review-question') {
           void this.serveHostRequest(reply, options.dshModels);
           return;
         }
@@ -100,10 +103,13 @@ export class EvaluationJobs {
     try {
       const result = request.kind === 'resolve-model'
         ? (await models?.prepare(model, controller.signal))?.model
+        : request.kind === 'review-question' ? await models?.review?.(request.input, model, controller.signal)
         : await models?.answer(request.input, model, request.identity, controller.signal);
       port.postMessage(result ?? null);
-    } catch {
-      port.postMessage(null);
+    } catch (error) {
+      port.postMessage(request.kind === 'review-question'
+        ? { error: error instanceof DshModelBindingError ? error.code : 'review_failed' }
+        : null);
     } finally {
       port.close();
     }
@@ -193,7 +199,6 @@ export class EvaluationJobs {
   resultRounds() { return this.control ? this.rounds.resultRounds() : []; }
   allocations() { return this.control ? this.rounds.allocations() : []; }
   allocation(id: string) { this.store(); return this.rounds.allocation(id); }
-  resultRuns(roundId: string) { this.store(); return this.rounds.resultRuns(roundId); }
   setBatchSize(pair: EvaluationPair, batchSize: number) {
     const config = this.config();
     if (!config.datasets.has(pair.datasetId) || !config.models.has(pair.modelId)) throw new EvaluationError('unknown_option', 404);
@@ -303,34 +308,22 @@ export class EvaluationJobs {
     return this.receipt(job);
   }
 
-  regrade(batchId: string, requestId: string, source: () => Pick<RegradeInput, 'source' | 'ids'>) {
-    const control = this.store();
-    const input = JSON.stringify(['regrade', batchId]);
-    const prior = control.replay(requestId, input);
-    if (prior) return this.receipt(prior);
-    const worker = this.consumer();
-    if (!control.execution(batchId)) throw new EvaluationError('execution_required', 409);
-    const selected = source();
-    if (!selected.ids.length) throw new EvaluationError('no_predictions', 409);
-    const job = control.transaction(() => {
-      const existing = control.replay(requestId, input);
-      if (existing) return existing;
-      if (control.activeRegrade(batchId)) throw new EvaluationError('conflict', 409);
-      return control.insertJob(batchId, 'regrade', { ...selected, scoring: scorer.version }, { requestId, input });
-    });
-    worker.postMessage({ kind: 'wake' });
-    return this.receipt(job);
+  async review(modelId: string, targets: ReviewTarget[], requestId: string) {
+    const receipt = JSON.stringify(['review', modelId, targets]);
+    if (this.store().receiptId(requestId, receipt)) return { groupId: requestId };
+    const choice = (await this.models?.options?.())?.find(option => option.id === modelId);
+    if (!choice || !this.models?.review) throw new EvaluationError('model_unavailable');
+    const { model } = await this.models.prepare(choice.descriptor).catch(() => { throw new EvaluationError('model_unavailable'); });
+    return this.read('review', { requestId, targets, receipt, model, modelLabel: choice.label });
   }
 
-  regradeResult(id: string, plan?: ReturnType<typeof readPlan>) {
-    const control = this.store();
-    const job = control.job(id);
-    if (!job || job.action !== 'regrade') throw new EvaluationError('not_found', 404);
-    if (job.state !== 'completed') throw new EvaluationError('conflict', 409);
-    try {
-      return { ...readPublishedRegrade(control.root, job.id, job.batch_id, JSON.parse(job.input), plan), ...this.identity(job) };
-    }
-    catch { throw new EvaluationError('regrade_failed'); }
+  reviews() { return reviewJobs(this.store()); }
+
+  changeReviews(action: 'pause-review' | 'resume-review', groupId: string, requestId: string) {
+    const worker = this.consumer();
+    const result = controlReviews(this.store(), action, groupId, requestId);
+    if (action === 'resume-review') worker.postMessage({ kind: 'wake' });
+    return result;
   }
 
   private identity(job: JobRecord) {
@@ -345,10 +338,8 @@ export class EvaluationJobs {
 
   job(id: string) {
     const job = this.store().job(id);
-    if (!job) return;
-    return { ...this.receipt(job), ...(job.reason && { code: job.reason, message: messages[job.reason] }),
-      ...(job.output && { result: { regradeId: job.id, counts: JSON.parse(job.output) as ReturnType<typeof readPublishedRegrade>['counts'] } }),
-    };
+    if (!job || String(job.action) === 'regrade') return;
+    return { ...this.receipt(job), ...(job.reason && { code: job.reason, message: messages[job.reason] }) };
   }
 
   batches() {
@@ -359,10 +350,6 @@ export class EvaluationJobs {
   get busy() {
     // Once the worker exits, only startup recovery can settle these rows.
     return this.online && !!this.control?.db.prepare("SELECT 1 FROM jobs WHERE state IN ('queued', 'running') LIMIT 1").get();
-  }
-
-  regrades(batchId: string) {
-    return this.store().regrades(batchId);
   }
 
   batchPath(id: string) {

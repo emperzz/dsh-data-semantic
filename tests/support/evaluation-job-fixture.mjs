@@ -69,7 +69,7 @@ export async function fixture(t, synthetic = false, prepareModel = model => mode
   };
   await restart();
   const preview = (questionIds = [37, 1]) => jobs.preview({ datasetId: 'dev', modelId: 'fixture', questionIds });
-  return { ...source, runRoot, jobs, preview, config, file, save, restart };
+  return { ...source, runRoot, jobs, preview, config, file, save, restart, dshModels };
 }
 
 export async function frozen(fixture, questionIds) {

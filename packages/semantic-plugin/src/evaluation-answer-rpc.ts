@@ -3,8 +3,10 @@ import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.
 import { snapshotPublicationTimeoutMs } from '../../semantic-eval/src/docker-snapshot.ts';
 import type { DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import type { AnswerInput, AnswerOutcome } from '../../semantic-eval/src/single.ts';
+import type { JudgeInput, JudgeResult } from './evaluation-judge.ts';
 
 type Request =
+  | { kind: 'review-question'; model: DshModelDescriptor; input: JudgeInput }
   | { kind: 'resolve-model'; model: DshModelDescriptor }
   | { kind: 'answer-question'; model: DshModelDescriptor; input: AnswerInput; identity: AnswerContainerIdentity };
 export type EvaluationHostRequest = Request & { port: MessagePort };
@@ -34,6 +36,11 @@ async function request<Result>(host: Endpoint, input: Request, timeout: number):
 
 export function resolveDshModel(host: Endpoint, model: DshModelDescriptor) {
   return request<DshModelDescriptor>(host, { kind: 'resolve-model', model }, 30_000);
+}
+
+export function requestReview(host: Endpoint, model: DshModelDescriptor, input: JudgeInput) {
+  return request<JudgeResult | { error: 'review_failed' | 'runtime_mismatch' | 'model_unavailable' }>(
+    host, { kind: 'review-question', model, input }, 600_000);
 }
 
 export function requestAnswer(host: Endpoint, model: DshModelDescriptor, input: AnswerInput, identity: AnswerContainerIdentity) {

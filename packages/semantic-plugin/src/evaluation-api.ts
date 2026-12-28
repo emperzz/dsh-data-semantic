@@ -1,4 +1,4 @@
-import type { compareReports, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
+import type { ReviewSummary, compareReports, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
 import type { Strategy, BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
 import type { ScoringVersion } from '../../semantic-eval/src/run.ts';
 import type { SemanticPreview } from '../../semantic-eval/src/semantic.ts';
@@ -33,7 +33,7 @@ export type EvaluationEntry = { port: number; ticket: string };
 export type ResetScope = 'knowledge' | 'results' | Strategy;
 export type ResetSummary = {
   operation: string; scope: ResetScope; sessions: number; batches: number; executions: Record<Strategy, number>;
-  regrades: number; documents: number; proposals: number; changes: number; pausedC: boolean; empty: boolean;
+  reviews: number; documents: number; proposals: number; changes: number; pausedC: boolean; empty: boolean;
   state: 'preview' | 'completed' | 'rolled-back';
 };
 export const observationHeader = 'X-Evaluation-Observation';
@@ -73,7 +73,6 @@ export type EvaluationBatch = {
   latestJobId?: string;
   modelLabel?: string;
   roundId?: string;
-  regrades?: Pick<EvaluationJob, 'jobId' | 'state'>[];
 };
 export type EvaluationOptions = {
   configured: boolean; available: boolean;
@@ -89,25 +88,20 @@ export type EvaluationExecutionPreview = {
 export type EvaluationSamplePreview = EvaluationPreview & { available: number };
 export type EvaluationJob = {
   jobId: string; batchId: string; executionId?: string; action: EvaluationAction; state: JobState; revision: number | null;
-  code?: EvaluationCode; message?: string; result?: { regradeId: string; counts: EvaluationRegrade['counts'] };
+  code?: EvaluationCode; message?: string;
 };
-export type EvaluationRegrade = {
-  jobId: string; batchId: string; executionId: string; rows: {
-    questionId: number; ex: 0 | 1 | null; birdEx: 0 | 1 | null; scorerVersion: ScoringVersion; status: string; label: string;
-    maintenance?: EvaluationRow['maintenance']; selectedTarget: boolean;
-  }[];
-  counts: { planned: number; scorable: number; correct: number };
-  summary: ReturnType<typeof summarizeBatch>;
+export type { ReviewSummary };
+export type ReviewDetail = ReviewSummary & { reason: string; trace: { role: string; text: string }[] };
+export type ReviewJob = {
+  jobId: string; batchId: string; executionId: string; strategy: Strategy; groupId: string;
+  modelLabel: string; profile: string; state: JobState; completed: number; total: number;
+  message?: string; createdAt: string;
 };
-export type EvaluationResultRegrade = {
-  strategy?: Strategy;
-  summary: EvaluationRegrade['summary']; rows: (EvaluationRegrade['rows'][number] & { batchId: string; executionId: string; jobId: string })[];
-};
+export type ReviewTarget = { batchId: string; executionId: string; questionIds: number[] };
 export type EvaluationBatches = {
   configured: boolean; observedAt: string;
   batches: (EvaluationBatch & {
-    executionJobs: number;
-    regradeCounts: Partial<Record<Strategy, { started: number; settled: number }>>;
+    executionJobs: number; reviewRevision: number;
   })[];
 };
 export type EvaluationResult = {
@@ -141,9 +135,6 @@ export type EvaluationRoundOverview = EvaluationRoundOption & {
   plans?: RoundPlan[];
   observedAt: string; assigned: number;
   batches: { parent: EvaluationBatch; questionIds: number[]; questionGroups?: EvaluationOverview['questionGroups']; entries: EvaluationOverview['entries'] }[];
-};
-export type EvaluationAllocations = {
-  resultId: string; assigned: number; total: number; allocations: { batchId: string; questionIds: number[] }[];
 };
 export type EvaluationResultReport = { resultId: string; strategy?: Strategy; summary: EvaluationReport['summary']; mixedVersions: boolean;
   observedAt: string; rows: (EvaluationRow & { batchId: string; executionId: string })[] };

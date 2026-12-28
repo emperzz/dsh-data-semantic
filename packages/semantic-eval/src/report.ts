@@ -6,6 +6,10 @@ import { scoreSummary } from './report-comparison.ts';
 
 type Item = ReturnType<typeof readBatch>['items'][number];
 type Databases = ReturnType<typeof readBatch>['plan']['snapshot'];
+export type ReviewSummary = {
+  jobId: string; profile: string; modelLabel: string;
+  verdict: 'correct' | 'incorrect' | 'reference_error' | 'ambiguous';
+};
 
 type SummaryItem = { state: Item['state']; result?: Pick<NonNullable<Item['result']>, 'ex' | 'selected_db_id' | 'target_db_id'> };
 
@@ -106,12 +110,14 @@ function predictedDatabase(item: Item, databases: Databases) {
   return databases.find(({ db_id }) => db_id !== null && db_id === selected)?.db_id ?? undefined;
 }
 
-export function projectReport(items: Item[], databases: Databases, maintenance?: Map<number, MaintenanceLabel>) {
+export function projectReport(items: Item[], databases: Databases, maintenance?: Map<number, MaintenanceLabel>,
+  reviews?: Map<number, ReviewSummary[]>) {
   return {
     summary: summarizeBatch(items),
     rows: items.map(item => ({
       questionId: item.question.question_id, targetDb: item.question.db_id, difficulty: item.question.difficulty,
       maintenance: maintenance?.get(item.question.question_id),
+      ...(reviews && { reviews: reviews.get(item.question.question_id) }),
       selectedTarget: item.result && item.result.selected_db_id === item.result.target_db_id,
       ...(item.question.origin && { origin: item.question.origin }),
       hasEvidence: Boolean(item.question.evidence?.trim()),

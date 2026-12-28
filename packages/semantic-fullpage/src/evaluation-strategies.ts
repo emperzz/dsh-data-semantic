@@ -17,7 +17,7 @@ export function batchStrategies(overview: Pick<EvaluationOverview, 'entries' | '
   // A verified question list can show coverage gaps even before either side exists.
   const unreported = !left?.report && !right?.report && overview.questionIds?.length
     ? overview.questionIds.map((questionId, i) => ({ questionId, maintenance: overview.questionGroups?.[i] })) : undefined;
-  return { ...entries, pair, comparison, unreported };
+  return { ...entries, basis, pair, comparison, unreported };
 }
 
 export function roundStrategies(round: EvaluationRoundOverview, basis: ComparisonBasis, pair = defaultPair) {

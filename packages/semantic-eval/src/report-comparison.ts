@@ -1,11 +1,32 @@
-import type { projectReport } from './report.ts';
+import type { projectReport, ReviewSummary } from './report.ts';
 
 type Report = ReturnType<typeof projectReport>;
-export type ComparisonBasis = 'current' | 'bird';
+export type ComparisonBasis = 'current' | 'bird' | `review:${string}`;
+export const reviewLabels = {
+  correct: '正确', incorrect: '错误', reference_error: '参考错误提交正确', ambiguous: '问题模糊同时正确',
+} satisfies Record<ReviewSummary['verdict'], string>;
 
-export function comparisonScore(row: Report['rows'][number], basis: ComparisonBasis) {
+type Row = Report['rows'][number];
+
+// Each history is newest first. A fresh review supersedes only the same model and rule set.
+export function reviewFor(row: Row, basis: ComparisonBasis) {
+  const review = row.reviews?.find(review => 'review:' + review.profile === basis);
+  if (review && Object.hasOwn(reviewLabels, review.verdict)) return review;
+}
+
+export function comparisonVerdict(row: Row, basis: ComparisonBasis) {
+  if (basis !== 'current' && basis !== 'bird') return reviewFor(row, basis)?.verdict;
   const value = basis === 'bird' ? row.birdEx : row.ex;
-  return row.scorerVersion && (value === 0 || value === 1) ? value : null;
+  if (!row.scorerVersion) return;
+  return value === 1 ? 'correct' : value === 0 ? 'incorrect' : undefined;
+}
+
+function score(verdict?: ReviewSummary['verdict']) {
+  return verdict === undefined ? null : verdict === 'incorrect' ? 0 : 1;
+}
+
+export function comparisonScore(row: Row, basis: ComparisonBasis) {
+  return score(comparisonVerdict(row, basis));
 }
 
 type Rows = Pick<Report, 'rows'>;
@@ -38,8 +59,13 @@ export function reportTotals(report: Rows, basis: ComparisonBasis) {
     const total = values.length ? values.reduce((a, b) => a + b) : null;
     return { count: values.length, total, average: total === null ? null : total / values.length };
   }
-  const valid = report.rows.flatMap(row => comparisonScore(row, basis) ?? []);
-  return { formal: formalAccuracy(report.rows), overall: { numerator: valid.filter(Boolean).length, denominator: valid.length },
+  const verdicts = { correct: 0, incorrect: 0, reference_error: 0, ambiguous: 0 };
+  const formal = formalAccuracy(report.rows.map(row => {
+    const verdict = comparisonVerdict(row, basis);
+    if (verdict) verdicts[verdict]++;
+    return { selectedTarget: row.selectedTarget, ex: score(verdict) };
+  }));
+  return { formal, overall: formal.endToEnd, verdicts,
     cost: { input: cost('input'), output: cost('output'), durationMs: cost('durationMs') } };
 }
 
@@ -51,8 +77,9 @@ function matchQuestions(left: Report, right: Report, basis: ComparisonBasis) {
     const x = comparisonScore(a, basis), y = comparisonScore(b, basis);
     const unknownVersion = a.unknownScorer || b.unknownScorer ||
       (!a.scorerVersion && a.ex !== null) || (!b.scorerVersion && b.ex !== null);
-    const reason = unknownVersion ? '评分版本未知' :
-      x === null || y === null ? (basis === 'bird' ? '缺少原版 EX' : '缺少有效判分') :
+    const reason = basis.startsWith('review:') ? (x === null || y === null ? '缺少对应复核结论' : undefined) :
+      unknownVersion ? '评分版本未知' :
+      x === null || y === null ? (basis === 'bird' ? '缺少 EX0' : '缺少有效判分') :
       basis === 'current' && a.scorerVersion !== b.scorerVersion ? '评分版本不一致' : undefined;
     const outcome: 'unpaired' | 'both' | 'leftOnly' | 'rightOnly' | 'neither' = reason ? 'unpaired' :
       x ? y ? 'both' : 'leftOnly' : y ? 'rightOnly' : 'neither';

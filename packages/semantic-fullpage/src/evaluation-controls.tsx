@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { strategies, strategyIds, type Strategy, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
-import { RegradeReport } from './evaluation-report.tsx';
 import { activeQuestions, shortId } from './evaluation-identity.ts';
 import { ExecutionPreview } from './evaluation-descriptions.tsx';
 import type { EvaluationExecutionPreview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { evaluationPath, observationHeader, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
-  type EvaluationRegrade, type EvaluationReport, type EvaluationRound, type EvaluationSamplePreview,
+  type EvaluationRound, type EvaluationSamplePreview,
   type EvaluationSampling } from '../../semantic-plugin/src/evaluation-api.ts';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
 
@@ -42,7 +41,7 @@ export const states = {
   completed: '已完成', completed_with_failures: '已结束，有基础设施失败', interrupted: '宿主已中断', blocked: '运行受阻',
 };
 export const jobStates = { queued: '已排队', running: '运行中', completed: '已完成', failed: '失败', paused: '已暂停', interrupted: '已中断' };
-const screens = { report: '查看结果', regrade: '离线重评', model: '运行模型' };
+const screens = { report: '查看结果', review: 'Agent 复核', model: '运行模型' };
 export type EvaluationScreen = keyof typeof screens;
 const errorText = (error: unknown) => error instanceof EvaluationError ? error.message : '与宿主的连接中断，请重试。';
 export const activeJob = ({ state }: Pick<EvaluationJob, 'state'>) => state === 'queued' || state === 'running';
@@ -51,15 +50,14 @@ const savedCommand = 'semantic-workbench.evaluation-pending';
 type Command =
   { action: 'create' | 'sample-confirm'; previewId: string } |
   ({ action: 'add-execution'; batchId: string } & StrategySelection) |
-  { action: 'start' | 'pause' | 'resume'; batchId: string; executionId?: string; expectedRevision: number } |
-  { action: 'regrade'; batchId: string; executionId: string };
+  { action: 'start' | 'pause' | 'resume'; batchId: string; executionId?: string; expectedRevision: number };
 type PendingCommand = {
   request: Command & { requestId: string };
   strategy?: Strategy; datasetId?: string; modelId?: string;
 };
 const actionLabels = {
   create: '创建固定批次', 'sample-confirm': '生成抽样批次', 'add-execution': '创建策略执行',
-  start: '启动模型答题', pause: '暂停', resume: '继续', regrade: '离线重评',
+  start: '启动模型答题', pause: '暂停', resume: '继续',
 };
 
 function pendingCommand(): PendingCommand | undefined {
@@ -137,7 +135,6 @@ function useEvaluationProgress<Value>(onAccessLost: AccessLost, params: Record<s
       try {
         const value = await evaluationRequest<Value>(params, signal);
         if (!signal.aborted) setResult({ params, revision, value });
-        if (params.view === 'regrade') return;
       } catch (failure) {
         if (signal.aborted) return;
         setResult({ params, revision, error: errorText(failure) });
@@ -145,7 +142,6 @@ function useEvaluationProgress<Value>(onAccessLost: AccessLost, params: Record<s
           onAccessLost(failure.message);
           return;
         }
-        if (params.view === 'regrade' && failure instanceof EvaluationError && [404, 422].includes(failure.status)) return;
       }
       return 2500;
     });
@@ -182,12 +178,12 @@ function AllocationProgress({ round, selectedBatch, onSelect, disabled, times, o
   </div>;
 }
 
-export function EvaluationControls({ times, onPlan, previewSource, hasExecutions, active, batch, report, disabled, executionIssue, availableStrategies, screen, onScreenChange, settingsRevision, reportRevision, onAccepted, onAccessLost }: {
+export function EvaluationControls({ times, onPlan, previewSource, hasExecutions, active, batch, disabled, executionIssue, availableStrategies, screen, onScreenChange, settingsRevision, onAccepted, onAccessLost }: {
   onPlan: (id: string) => void;
   times: Map<string, string>;
   previewSource?: EvaluationBatch['conditions']; hasExecutions: boolean;
-  active: boolean; batch?: EvaluationBatch; report?: EvaluationReport; disabled: boolean;
-  screen: EvaluationScreen; onScreenChange: (screen: EvaluationScreen) => void; settingsRevision: number; reportRevision: number;
+  active: boolean; batch?: EvaluationBatch; disabled: boolean;
+  screen: EvaluationScreen; onScreenChange: (screen: EvaluationScreen) => void; settingsRevision: number;
   executionIssue?: string; availableStrategies: Strategy[];
   onAccepted: (id: string, executionId?: string) => void;
   onAccessLost: AccessLost;
@@ -211,16 +207,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
   const [pending, setPending] = useState(pendingCommand);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
-  const [regradeSelection, setRegradeSelection] = useState<{ executionId: string; jobId: string }>();
   const control = useJob(onAccessLost, active && screen === 'model' ? batch?.latestJobId : undefined);
-  const regrades = report?.batch.regrades ?? [];
-  const regradeId = (regradeSelection?.executionId === batch?.executionId && regradeSelection?.jobId) || regrades[0]?.jobId;
-  const offline = useJob(onAccessLost, active && screen === 'regrade' ? regradeId : undefined);
-  const completedRegradeId = offline.job?.result?.regradeId;
-  const regradeParams = useMemo(() => completedRegradeId ? { view: 'regrade', jobId: completedRegradeId } : undefined,
-    [completedRegradeId]);
-  const regraded = useEvaluationProgress<EvaluationRegrade>(onAccessLost, regradeParams, reportRevision);
-  const predictions = report?.rows.filter(({ predictionSaved }) => predictionSaved).length ?? 0;
   const datasetSelected = options?.datasets.some(({ id }) => id === datasetId);
   const modelSelected = options?.models.some(({ id }) => id === modelId);
   const configuredPair = datasetSelected && modelSelected;
@@ -324,9 +311,8 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
       return screen === 'model' && saved.datasetId === datasetId && saved.modelId === modelId;
     }
     if (!batch || batch.batchId !== request.batchId) return false;
-    if (request.action === 'add-execution') return screen !== 'regrade' && saved.strategy === request.strategy;
-    return screen === (request.action === 'regrade' ? 'regrade' : 'model') &&
-      executionId === request.executionId && batch.conditions?.strategy === saved.strategy;
+    if (request.action === 'add-execution') return screen !== 'review' && saved.strategy === request.strategy;
+    return screen === 'model' && executionId === request.executionId && batch.conditions?.strategy === saved.strategy;
   }
 
   function submit(command: Command | PendingCommand) {
@@ -357,7 +343,6 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
           setSamplePreview(undefined);
           setSamplingRevision((value) => value + 1);
         }
-        if (receipt.action === 'regrade' && receipt.executionId) setRegradeSelection({ executionId: receipt.executionId, jobId: receipt.jobId });
         onAccepted(receipt.batchId, receipt.executionId);
       } catch (failure) {
         if (failure instanceof EvaluationError && failure.status !== 401 && failure.status < 500) {
@@ -416,7 +401,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
           {screens[mode]}
         </Button>)}
       </div>
-      {canAdd && batch && screen !== 'regrade' && !executionIssue && batch.controlState !== 'preparing' &&
+      {canAdd && batch && screen !== 'review' && !executionIssue && batch.controlState !== 'preparing' &&
         <div className="sw-eval-actions" role="group" aria-label="选择答题策略">
           {availableStrategies.map(id => <Button key={id} size="sm" variant="outline" disabled={locked}
             onClick={() => previewExecution(batch, id)}>{inspecting === id ? '正在核验策略 ' + id + '…' : '策略 ' + id + ' · ' + strategies[id].name}</Button>)}
@@ -428,10 +413,10 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
         {batch.controlState === 'preparing' && <> · {batch.planned} 题</>}
       </p>}
     </div>
-    {!hasExecutions && batch?.controlState === 'frozen' && <p>尚无策略执行。{screen === 'regrade' ? '请先运行策略并保存预测。' : '选择策略并确认创建，单独启动后才会答题。'}</p>}
-    {executionIssue && screen !== 'regrade' && <small className="sw-field-description">暂不能新增执行。{executionIssue}</small>}
+    {!hasExecutions && batch?.controlState === 'frozen' && screen !== 'review' && <p>尚无策略执行。选择策略并确认创建，单独启动后才会答题。</p>}
+    {executionIssue && screen !== 'review' && <small className="sw-field-description">暂不能新增执行。{executionIssue}</small>}
     {previewStrategy && availableStrategies.includes(previewStrategy) &&
-      executionPreview && batch && !executionIssue && screen !== 'regrade' && <section className="sw-eval-confirm" aria-label={previewStrategy + ' 执行预检'}>
+      executionPreview && batch && !executionIssue && screen !== 'review' && <section className="sw-eval-confirm" aria-label={previewStrategy + ' 执行预检'}>
       <ExecutionPreview planned={batch.planned} value={executionPreview} current={previewSource ?? batch.conditions} />
       <div className="sw-eval-actions">
         <Button size="sm" disabled={locked || !executionPreview.usable} onClick={() =>
@@ -443,7 +428,7 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
     {(error || control.error) && <p className="sw-error" role="alert">{error ?? control.error}</p>}
     {pending && <div className="sw-eval-actions" role="group" aria-label="待确认的评测操作">
       <small>宿主回执待确认。{retryTarget(pending)}</small>
-      {!matchesTarget(pending) && <small>请在「{pending.request.action === 'regrade' ? '离线重评' : '运行模型'}」中选回上述对象后重试。</small>}
+      {!matchesTarget(pending) && <small>请在「运行模型」中选回上述对象后重试。</small>}
       <Button type="button" variant="outline" size="sm" disabled={!active || busy || disabled || !matchesTarget(pending)}
         onClick={() => submit(pending)}>重试上次提交</Button>
     </div>}
@@ -531,23 +516,5 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
         </form>
       </>}
     </>}
-    {screen === 'regrade' && batch && executionId && <div className="sw-eval-regrade">
-      <p>已保存预测 {predictions} / {report?.rows.length ?? batch.planned ?? 0} 题。重评使用原批次快照。</p>
-      <div className="sw-eval-actions">
-        <Button size="sm" disabled={locked || !batch || !report?.batch.actions?.includes('regrade') ||
-          regrades.some(activeJob) || !!(offline.job && activeJob(offline.job))}
-          onClick={() => batch && submit({ action: 'regrade', batchId: batch.batchId, executionId })}>发起离线重评</Button>
-
-        {!!regrades.length && <label className="sw-field">重评记录<select value={regradeId}
-          onChange={(event) => batch && setRegradeSelection({ executionId, jobId: event.target.value })}>
-          {regrades.map(({ jobId, state }) => <option key={jobId} value={jobId}>重评 {shortId(jobId)} · {jobStates[state]}</option>)}
-        </select></label>}
-      </div>
-      {offline.job && <p role="status">重评{jobStates[offline.job.state]}{offline.job.message && ' · ' + offline.job.message}</p>}
-      {offline.error && <p role="alert" className="sw-error">{offline.error}</p>}
-      {!regrades.length && <p>暂无已发布的重评结果。</p>}
-      {regraded?.error && <p role="alert" className="sw-error">{regraded.error}</p>}
-      {regraded?.value && <RegradeReport key={regraded.value.jobId} report={regraded.value} />}
-    </div>}
   </section>;
 }

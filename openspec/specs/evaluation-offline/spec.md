@@ -2,7 +2,7 @@
 
 ## Purpose
 
-评估各数据集的开放选库与 SQL 执行准确率，支持独立离线评分和基于冻结题单的策略执行，保留可查询、可重评的逐题记录。
+评估各数据集的开放选库与 SQL 执行准确率，支持独立离线评分和基于冻结题单的策略执行，保留可查询的逐题成绩，并为受管执行提供基于原快照的业务复核。
 
 ## Requirements
 
@@ -38,19 +38,19 @@
 
 ### Requirement: Full execution accuracy
 
-选库正确时评分器 SHALL 复用 SQLite 领域层的只读执行边界，在同一连接和同一稳定快照上执行预测与参考 SQL。原版 BIRD EX SHALL 遵循原版 BIRD Dev 的完整结果行集合相等语义。行顺序、重复次数与列别名不参与比较，列位置、空值、文本、BLOB 和精确数值参与比较，其中相等的整数和浮点数视为同值。原版 EX 按结果等价性记录为一或零。新版当前判定按列映射规则产生。交互查询的预览截断 MUST NOT 用于任一判分。
+选库正确时评分器 SHALL 复用 SQLite 领域层的只读执行边界，在同一连接和同一稳定快照上执行预测与参考 SQL。EX0 SHALL 遵循原版 BIRD Dev 的完整结果行集合相等语义。行顺序、重复次数与列别名不参与比较，列位置、空值、文本、BLOB 和精确数值参与比较，其中相等的整数和浮点数视为同值。EX0 按结果等价性记录为一或零。EX1 按列映射规则产生。交互查询的预览截断 MUST NOT 用于任一判分。
 
 #### Scenario: Compare equivalent and different SQL
 
 - **WHEN** 两条 SQL 的结果只在行顺序或重复次数上有差异
-- **THEN** 原版 EX 判定正确
+- **THEN** EX0 判定正确
 - **WHEN** 交换一行中两个不同值的列位置
-- **THEN** 原版 EX 判定结果不一致
+- **THEN** EX0 判定结果不一致
 
 #### Scenario: Compare beyond the preview
 
 - **WHEN** 两个完整结果有相同的 500 行前缀或相同的交互查询体积前缀，但后续有差异
-- **THEN** 原版 EX 判定结果不一致
+- **THEN** EX0 判定结果不一致
 
 ### Requirement: Execution diagnostics
 
@@ -68,19 +68,12 @@
 
 ### Requirement: Run recording and regrading
 
-每次运行 SHALL 先保存原始预测和包含版本、评分元数据、数据库根目录及发现映射的私有清单，再开始逐题评分。结果 SHALL 包含题目标识、目标和选择的数据库信息、状态、EX 和评分版本，且能按 `question_id` 从命令行查询。重评 SHALL 从已保存的预测和评分元数据重算，以新的运行目录输出并保留原运行。重评 SHALL 在记录中引用来源运行。
+每次运行 SHALL 先保存原始预测和包含版本、评分元数据、数据库根目录及发现映射的私有清单，再开始逐题评分。结果 SHALL 包含题目标识、目标和选择的数据库信息、状态、EX 和评分版本，且能按 `question_id` 从命令行查询。独立 CLI MUST 保留首次评分和查询，拒绝旧 regrade 命令。
 
-重评 MUST 校验已保存的发现 ID 与对应目录和相对路径一致。
+#### Scenario: 查阅已发布结果
 
-#### Scenario: Regrade without original input files
-
-- **WHEN** 原始预测文件或原始题集 已移除，已保存运行和数据库快照仍可读取
-- **THEN** 操作者能从保存的记录离线重评，并查询新旧运行的同一道题
-
-#### Scenario: Reject a mismatched database mapping
-
-- **WHEN** 两个保存的发现 ID 被互换而对应路径保持原样
-- **THEN** 重评拒绝该运行清单并报告映射错误
+- **WHEN** 原输入已移除，操作者按题号查询已保存的评分
+- **THEN** 返回该题记录，查询不重新执行 SQL 或调用模型
 
 ### Requirement: Single-question restricted DSH run
 
@@ -119,7 +112,7 @@
 
 ### Requirement: Persist and score the selected question
 
-调度器 SHALL 从完成的 headless 运行中按批次协议确认提交并关联操作者选中的题号。它 MUST 使用成功的 `submit_answer` 工具调用作为提交来源。调度器 MUST 校验完整候选集合的路径映射并将发现 ID 转为评分侧 ID。它 SHALL 先保存最终文本、有效提交和运行证据，再调用现有评分器。评分 SHALL 只包含选中的题目，且可通过既有命令查询和重评。运行证据 SHALL 区分模型或宿主故障、无有效提交和正常评分结果。
+调度器 SHALL 从完成的 headless 运行中按批次协议确认提交并关联操作者选中的题号。它 MUST 使用成功的 `submit_answer` 工具调用作为提交来源。调度器 MUST 校验完整候选集合的路径映射并将发现 ID 转为评分侧 ID。它 SHALL 先保存最终文本、有效提交和运行证据，再调用现有评分器。评分 SHALL 只包含选中的题目，且可通过既有命令查询。运行证据 SHALL 区分模型或宿主故障、无有效提交和正常评分结果。
 
 #### Scenario: Score using different discovery IDs
 
@@ -135,7 +128,7 @@
 
 ### Requirement: Verify managed answers before publication
 
-受限 DSH 的新协议 SHALL 让 Agent 使用 `submit_answer` 引用成功的 `query_sqlite` 调用，或以 `abstain: true` 弃答。成功试查 SHALL 返回由运行器生成的会话内查询引用。提交工具 MUST 拒绝未知、失败或其他会话的引用，同题只接受首次有效提交，并 SHALL 结束答题。调度器 MUST 从匹配的成功调用取得原样 SQL 和发现 ID。预测发布前 MUST 在所选只读候选库的快照上，按完整评分的执行预算实际执行该 SQL 并完成验证。验证 MUST 独立于参考 SQL 和目标库。验证失败的 SQL MUST NOT 进入预测。原始答题文本和诊断 SHALL 留在私有运行记录。操作者提供的离线预测和独立重评 SHALL 使用版本化评分规则，并记录原版 BIRD EX。
+受限 DSH 的新协议 SHALL 让 Agent 使用 `submit_answer` 引用成功的 `query_sqlite` 调用，或以 `abstain: true` 弃答。成功试查 SHALL 返回由运行器生成的会话内查询引用。提交工具 MUST 拒绝未知、失败或其他会话的引用，同题只接受首次有效提交，并 SHALL 结束答题。调度器 MUST 从匹配的成功调用取得原样 SQL 和发现 ID。预测发布前 MUST 在所选只读候选库的快照上，按完整评分的执行预算实际执行该 SQL 并完成验证。验证 MUST 独立于参考 SQL 和目标库。验证失败的 SQL MUST NOT 进入预测。原始答题文本和诊断 SHALL 留在私有运行记录。操作者提供的离线预测 SHALL 使用版本化评分规则，并记录 EX0。
 
 #### Scenario: Report that no answer is available
 
@@ -161,7 +154,7 @@
 
 ### Requirement: Reuse Docker-local candidate database snapshots
 
-答题器 SHALL 在批次首个待答题前，从该批次绑定的宿主快照验证并发布候选库到 Docker Linux 本地卷。卷 MUST 绑定完整快照的内容标识，同一 Docker daemon 上同版本的题目、批次以及重启后的继续执行 SHALL 复用已发布内容。答题容器 MUST 只读挂载该版本的候选库目录并继续使用既有发现 ID。SQL 验证、评分和重评 SHALL 使用绑定的宿主快照。
+答题器 SHALL 在批次首个待答题前，从该批次绑定的宿主快照验证并发布候选库到 Docker Linux 本地卷。卷 MUST 绑定完整快照的内容标识，同一 Docker daemon 上同版本的题目、批次以及重启后的继续执行 SHALL 复用已发布内容。答题容器 MUST 只读挂载该版本的候选库目录并继续使用既有发现 ID。SQL 验证、评分和复核 SHALL 使用绑定的宿主快照。
 
 #### Scenario: Reuse one published version
 
@@ -231,30 +224,21 @@
 - **WHEN** 某题出现单题失败、模型阻断或执行完整性错误
 - **THEN** 单题失败独立记录。模型阻断后停止新答题并允许补评分，发现快照变化等执行完整性错误后停止领取，快照变化时保留已开始题目的失败记录并报告快照不匹配。等待已领取题收尾后才释放写锁
 
-### Requirement: Offline batch regrade
-
-批次 SHALL 支持使用保存的有效与无效预测离线重评，包括尚未完成评分的预测。重评 SHALL 校验批次快照并在新目录生成独立评分，记录来源批次。
-
-#### Scenario: Regrade the saved subset of a batch
-
-- **WHEN** 原始数据和模型服务不可用，批次快照及部分预测仍完整
-- **THEN** 重评为已有预测的题目生成可查询的评分，原批次可继续使用
-
 ### Requirement: Versioned column projection equivalence
 
-新评测与离线重评 SHALL 使用列映射判定。选库正确且两条 SQL 均成功执行时，按 SQLite 返回的列数判断。提交列少于参考列时判定不一致。列数相等时允许整张提交结果统一重排列。提交列更多时允许选取与参考列数相等的一组提交列后重排。每个候选使用固定的一一列映射，按完整行集合比较，沿用原版行顺序、重复次数、列别名和精确值的口径。存在等价候选时判为正确，排除全部候选后才判为不一致。达到资源或时间上限且无法完成比较时 SHALL 给出诊断。
+新评测 SHALL 使用列映射判定。选库正确且两条 SQL 均成功执行时，按 SQLite 返回的列数判断。提交列少于参考列时判定不一致。列数相等时允许整张提交结果统一重排列。提交列更多时允许选取与参考列数相等的一组提交列后重排。每个候选使用固定的一一列映射，按完整行集合比较，沿用原版行顺序、重复次数、列别名和精确值的口径。存在等价候选时判为正确，排除全部候选后才判为不一致。达到资源或时间上限且无法完成比较时 SHALL 给出诊断。
 
 #### Scenario: Compare with a fixed mapping for all rows
 
 - **WHEN** 两边列数相等且统一交换提交列可以使完整行集合相等，或列数更多且存在等价列子集
-- **THEN** 列映射重评判为正确
+- **THEN** 列映射判为正确
 - **WHEN** 提交缺列，或所有固定的列映射仍有行值或字段配对差异
-- **THEN** 列映射重评判为不一致
+- **THEN** 列映射判为不一致
 
 #### Scenario: Preserve the BIRD baseline
 
-- **WHEN** 同一预测在原版 BIRD EX 与列映射重评使用不同的比较规则
-- **THEN** 两种判分分别记录，新判定包含专用评分版本。独立重评须保留原判分和原预测
+- **WHEN** 同一预测在 EX0 与列映射判定使用不同的比较规则
+- **THEN** 两种判分分别记录，新判定包含专用评分版本。复核须保留原判分和原预测
 
 ### Requirement: Prepare current BIRD native descriptions for B
 
@@ -273,7 +257,7 @@
 
 ### Requirement: Freeze batch inputs in the shared snapshot store
 
-工作台 SHALL 按非空、唯一且有序的有效题号清单创建固定批次。批次 SHALL 保存所选题的操作者元数据、登记模型配对以及该数据集完整候选库快照的可校验绑定。工作台新计划 MUST 可在没有执行、策略指令、答题镜像及逐题尝试时发布。执行计划 SHALL 绑定解析后的模型调用控制、指令原文与版本、答题镜像标识及评分版本。批次计划 SHALL 含候选库的数据库映射和文件指纹，并引用宿主发布的不可变共享版本。答题、SQL 验证、评分、续跑和离线重评 MUST 使用批次绑定的同一快照版本。续跑 SHALL 核对当前运行契约，逐题记录实际评分版本。每次答题 MUST 复用既有受限单题契约，启动独立 DSH 会话。批次凭据和报告文件 MUST 留在答题环境之外。
+工作台 SHALL 按非空、唯一且有序的有效题号清单创建固定批次。批次 SHALL 保存所选题的操作者元数据、登记模型配对以及该数据集完整候选库快照的可校验绑定。工作台新计划 MUST 可在没有执行、策略指令、答题镜像及逐题尝试时发布。执行计划 SHALL 绑定解析后的模型调用控制、指令原文与版本、答题镜像标识及评分版本。批次计划 SHALL 含候选库的数据库映射和文件指纹，并引用宿主发布的不可变共享版本。答题、SQL 验证、评分、续跑和 Agent 复核 MUST 使用批次绑定的同一快照版本。续跑 SHALL 核对当前运行契约，逐题记录实际评分版本。每次答题 MUST 复用既有受限单题契约，启动独立 DSH 会话。批次凭据和报告文件 MUST 留在答题环境之外。
 
 #### Scenario: Plan a fixed selection across databases
 
@@ -293,17 +277,17 @@
 #### Scenario: Reject a missing or modified shared snapshot
 
 - **WHEN** 绑定的共享版本缺失、被篡改，或者其引用越出受信存储边界
-- **THEN** 运行和重评拒绝使用该引用，保留先前已发布的批次结果
+- **THEN** 运行和复核拒绝使用该引用，保留先前已发布的批次结果
 
 ### Requirement: Bind one answer execution per strategy to a frozen batch
 
-评测器 SHALL 在同一批次上使用相同的有序题号、冻结题干、私有评分输入及可校验的全体候选库快照创建独立执行。每次执行 MUST 绑定所属批次、执行标识、策略、模型与调用控制、提示词及镜像身份、评分版本。每题尝试、预测、判分、重评与回放 MUST 可定位到所属执行。A 使用已有四个答题工具。执行 MUST NOT 绑定或恢复历史说明和知识版本。
+评测器 SHALL 在同一批次上使用相同的有序题号、冻结题干、私有评分输入及可校验的全体候选库快照创建独立执行。每次执行 MUST 绑定所属批次、执行标识、策略、模型与调用控制、提示词及镜像身份、评分版本。每题尝试、预测、判分、复核与回放 MUST 可定位到所属执行。A 使用已有四个答题工具。执行 MUST NOT 绑定或恢复历史说明和知识版本。
 
 #### Scenario: Create independent executions in either order
 
 - **WHEN** 冻结批次上任一策略已有预测和正式评分，所有者选择另一策略
 - **THEN** 两次题号、顺序、题干、候选映射和快照一致，新执行从未答开始并生成独立尝试
-- **AND** 已有执行的产物和重评来源可核查，同批不能重复创建已发布的策略执行
+- **AND** 已有执行的产物和复核来源可核查，同批不能重复创建已发布的策略执行
 
 #### Scenario: Resume the selected execution at its own publication boundary
 
@@ -318,7 +302,7 @@
 #### Scenario: Reject an incompatible binding
 
 - **WHEN** 准备执行时策略未知、新答题缺少必需资料、临时文件校验失败，或续跑时指令与选定策略不符
-- **THEN** 拒绝发布或请求答题，不回退其他策略。已保存预测仍按原有补评和独立重评规则处理
+- **THEN** 拒绝发布或请求答题，不回退其他策略。已保存预测仍按原有补评和复核规则处理
 
 #### Scenario: Share inputs without sharing attempts
 
@@ -328,7 +312,7 @@
 #### Scenario: Reject retired strategy plans
 
 - **WHEN** 直接读取旧格式的冻结题单或执行，包括同名但输入不同的 B 或 C
-- **THEN** 不接入现行成绩、不续跑或重评，不改写旧文件
+- **THEN** 不接入现行成绩、不续跑或复核，不改写旧文件
 
 ### Requirement: Preserve saved work when a prediction is unavailable
 
@@ -361,7 +345,7 @@
 
 ### Requirement: Bind question evidence to B alone
 
-B SHALL 按需查阅原生说明，仅 BIRD Dev 随题提供本题非空 evidence。每次答题 MUST 只从本批已核验的冻结题目生成用户消息，逐次核对消息和工具，保留可核查的输入类型。评分、重评、SQL 验证和基础题干不变。
+B SHALL 按需查阅原生说明，仅 BIRD Dev 随题提供本题非空 evidence。每次答题 MUST 只从本批已核验的冻结题目生成用户消息，逐次核对消息和工具，保留可核查的输入类型。评分、复核、SQL 验证和基础题干不变。
 
 #### Scenario: Supply just the selected hint
 
@@ -403,7 +387,7 @@ C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve
 
 ### Requirement: KaggleDBQA 完整题集与私有评分
 
-系统 SHALL 原位读取固定版本的八个无后缀题集，每题一次，冻结稳定整数题号、文件和记录位置、划分、目标库与 query 参考 SQL。沿用本项目的选库、SQLite EX、列投影和离线重评。MUST NOT 把解析结构 sql 当答案或将 fewshot 用作示例。
+系统 SHALL 原位读取固定版本的八个无后缀题集，每题一次，冻结稳定整数题号、文件和记录位置、划分、目标库与 query 参考 SQL。沿用本项目的选库、SQLite EX、列投影和 Agent 复核。MUST NOT 把解析结构 sql 当答案或将 fewshot 用作示例。
 
 #### Scenario: 复用已有安装
 
@@ -411,16 +395,16 @@ C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve
 - **THEN** 评测 272 题，可核对 test 185 和 fewshot 87，重开后题号稳定，原文件与清单不变
 - **AND** 题目重复、缺失、划分错配、候选库缺失或预检后输入变化均阻止使用失效输入
 
-#### Scenario: 独立选库和重评
+#### Scenario: 独立选库和复核
 
 - **WHEN** 受限答题会话处理一题
 - **THEN** 各策略均从同一八库快照自主选择，只给原题，隐藏题号、划分、目标库、参考答案、其他题和回放
-- **AND** 错库单独判定，重评使用冻结快照和已保存预测，不调用模型
+- **AND** 错库单独判定，复核使用冻结快照和已保存预测，由所有者选择模型
 
 #### Scenario: 大结果题沿用完整行集合比较
 
 - **WHEN** 对固定版本第 42、137、148 题使用参考 SQL 自校验
-- **THEN** KaggleDBQA 的提交验证、评分与重评使用同一有界大结果预算，完整执行时得到 EX 1，不截断或跳过题目
+- **THEN** KaggleDBQA 的提交验证、评分与复核使用同一有界大结果预算，完整执行时得到 EX 1，不截断或跳过题目
 - **AND** 预算写入运行契约，超限沿用已有阶段诊断，BIRD Dev 和交互式 SQLite 查询的上限保持不变
 
 ### Requirement: KaggleDBQA 原生说明与知识边界
@@ -440,7 +424,7 @@ C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve
 
 ### Requirement: 同题小结果复用
 
-预测发布前 SHALL 在所选快照上按原预算独立完成验证。宿主 MAY 把完整验证所得的小结果用于该题同一次连续执行的正式评分。复用 MUST 绑定数据库、快照、原样 SQL 和评分预算，保持原版 EX、列投影、参考 SQL 检查和超时预算。复用数据仅驻留内存。
+预测发布前 SHALL 在所选快照上按原预算独立完成验证。宿主 MAY 把完整验证所得的小结果用于该题同一次连续执行的正式评分。复用 MUST 绑定数据库、快照、原样 SQL 和评分预算，保持EX0、列投影、参考 SQL 检查和超时预算。复用数据仅驻留内存。
 
 #### Scenario: 验证后发布并评分
 
@@ -449,7 +433,7 @@ C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve
 
 #### Scenario: 完整执行或重新评分
 
-- **WHEN** 结果超出复用上限、不能确认函数稳定、绑定不匹配，或从中断恢复、离线重评
+- **WHEN** 结果超出复用上限、不能确认函数稳定、绑定不匹配，或从中断恢复
 - **THEN** 使用原评分路径重新执行预测，继续执行快照校验和原有资源限制
 
 ### Requirement: 维护问答与答题输入隔离
@@ -468,8 +452,8 @@ A、B、C 的答题进程 MUST NOT 获得维护工作区、维护问答索引、
 
 #### Scenario: 为两个数据集追加执行和恢复
 
-- **WHEN** 对 BIRD Dev 或 KaggleDBQA 的固定或抽样批次追加策略、恢复或独立重评
-- **THEN** 保持原题号、题序与原始划分。B 使用当前原生说明，C 使用当前已发布知识。仅补评分和独立重评不依赖资料、当前授权、维护题集或在线模型，不改写原预测和判分
+- **WHEN** 对 BIRD Dev 或 KaggleDBQA 的固定或抽样批次追加策略或恢复
+- **THEN** 保持原题号、题序与原始划分。B 使用当前原生说明，C 使用当前已发布知识。仅补评分不依赖资料、当前授权、维护题集或在线模型，不改写原预测和判分
 
 #### Scenario: 拒绝错配题集
 
@@ -484,3 +468,27 @@ A、B、C 的答题进程 MUST NOT 获得维护工作区、维护问答索引、
 
 - **WHEN** B 或 C 答题结束、暂停或失败
 - **THEN** 正常退出路径清理临时文件。后续运行无需恢复文件，不读取上次遗留内容。容器只能读取本题允许的资料，校验失败不得答题
+
+### Requirement: 业务答案复核
+
+系统 SHALL 保留 EX0 原始判定和 EX1 扩展判定的二元口径。复核 Agent 看原题、已有提示、双方选库与 SQL、EX0 和 EX1，通过原快照数据核对题意、指标粒度、SQL 和结果。仅在缺少其他依据时默认参考正确。
+
+#### Scenario: 分别核对题意和两侧 SQL
+
+- **WHEN** 参考或提交使用了题干未明确限定的业务条件，或者双方得到相同结果
+- **THEN** 分清题目要求、数据事实和口径假设，逐侧核实指标是否回答原问题。不得从参考 SQL 倒推必选条件，不得由参考错误推断提交正确，也不得以结果相同替代语义判断。两种不同解释均有依据且分别成立时允许同时正确。
+
+#### Scenario: 发布四种结论
+
+- **WHEN** 查证完成
+- **THEN** 仅发布正确、错误、参考错误提交正确、问题模糊同时正确和中文理由。仅错误计零。明确包含所求第一名的正确排行可判正确，参考和提交都错误计错误。替代解释须有证据
+
+#### Scenario: 同一提交的复核
+
+- **WHEN** 选库正确且有可执行 SQL
+- **THEN** 每题独立使用该库，核对完整结果并标明预览截断。推翻参考或接受两种不同口径须另有查证支持。不能用无序包含、漏掉所求对象或碰巧相同的值掩盖关键逻辑错误
+
+#### Scenario: 无可用的本题 SQL
+
+- **WHEN** 已判错库、主动弃答或没有有效提交
+- **THEN** 保留错误计分，无需向模型发送无效 SQL

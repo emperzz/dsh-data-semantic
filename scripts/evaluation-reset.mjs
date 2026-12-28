@@ -39,9 +39,9 @@ function inspectResults(home, db, summary, include) {
       summary.executions[strategy]++;
       batches.add(parent);
       selected.add(id);
+      summary.reviews += db.prepare("SELECT count(*) AS n FROM jobs WHERE batch_id=? AND action='review'").get(id).n;
       for (const job of regrades.all(id)) {
         requireSafe(uuidPattern.test(job.id) && JSON.parse(job.input).source === path);
-        summary.regrades++;
         include(join('semantic-eval', 'regrades', job.id));
       }
     }
@@ -82,6 +82,11 @@ function prune(file, selected) {
         ORDER BY j.rowid LIMIT 1), r.job_id)
       WHERE job_id IN (SELECT id FROM jobs WHERE batch_id IN removed)
         AND json_extract(input,'$[0]') IN ('confirm-plan','pause-plan');
+      UPDATE receipts AS r SET job_id = COALESCE((
+        SELECT j.id FROM jobs j WHERE j.batch_id NOT IN removed AND j.action = 'review'
+          AND json_extract(j.input,'$.groupId') = (SELECT json_extract(input,'$.groupId') FROM jobs WHERE id=r.job_id)
+        ORDER BY j.rowid LIMIT 1), r.job_id)
+      WHERE job_id IN (SELECT id FROM jobs WHERE batch_id IN removed AND action='review');
       DELETE FROM previews AS p WHERE EXISTS (
         SELECT 1 FROM execution_links e WHERE e.execution_id IN removed AND (
           (json_extract(p.data,'$.batchId') = e.batch_id AND json_extract(p.data,'$.strategy') = e.strategy)
@@ -182,7 +187,7 @@ async function inspect(home, scope) {
     if (exists(path)) entries.set(name, fingerprint(path));
   }
   const summary = { scope, documents: 0, changes: 0, proposals: 0, sessions: 0, batches: 0,
-    executions: mapStrategies(() => 0), regrades: 0, pausedC: false };
+    executions: mapStrategies(() => 0), reviews: 0, pausedC: false };
   const file = local(home, control);
   const version = ['.semantic-environment.json', '.running'].map(name => {
     const path = local(home, name);

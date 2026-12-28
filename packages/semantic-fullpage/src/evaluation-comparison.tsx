@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
-import { reportTotals, comparisonScore, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
+import { reportTotals, comparisonVerdict, reviewLabels, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
+import { methodName, VerdictCounts } from './evaluation-report.tsx';
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { comparisonPairs, type ComparisonPair, strategies as definitions, strategyIds, type Strategy as StrategyId } from '../../semantic-eval/src/strategies.ts';
 import { type batchStrategies, type Drill } from './evaluation-strategies.ts';
@@ -50,13 +51,14 @@ export function Cost({ cost, strategy }: { cost: ReturnType<typeof reportTotals>
   </details>;
 }
 
-function Strategy({ id, entry, planned, open }: {
-  id: StrategyId; entry?: Entry; planned?: number; open: () => void;
+function Strategy({ id, entry, planned, open, basis }: {
+  id: StrategyId; entry?: Entry; planned?: number; open: () => void; basis: ComparisonBasis;
 }) {
   const batch = entry?.batch, report = entry?.report;
   const summary = report?.summary;
   const status = batch?.availability === 'unavailable' ? '报告不可用' : batch?.controlState ? states[batch.controlState] : '未创建执行';
-  const cost = report && reportTotals(report, 'current').cost;
+  const totals = report && reportTotals(report, basis);
+  const rates = totals?.formal;
   return <section className="sw-eval-side" aria-label={'策略 ' + id}>
     <header className="sw-eval-action-bar">
       <h4>{id} · {definitions[id].name}</h4>
@@ -67,15 +69,16 @@ function Strategy({ id, entry, planned, open }: {
     {batch?.message && <p role="alert" className="sw-error">{batch.message}</p>}
     <dl>
       <div><dt>已判分 / 计划</dt><dd>{summary?.graded ?? (batch ? '—' : 0)} / {summary?.planned ?? planned ?? '—'}</dd></div>
-      <div><dt>选库准确率</dt><dd>{summary ? rate(summary.selection) : '—'}</dd></div>
-      <div><dt>选对库后的 SQL 准确率</dt><dd>{summary ? rate(summary.sql) : '—'}</dd></div>
-      <div><dt>端到端 EX</dt><dd><strong>{summary ? rate(summary.endToEnd) : '—'}</strong></dd></div>
+      <div><dt>选库准确率</dt><dd>{rates ? rate(rates.selection) : '—'}</dd></div>
+      <div><dt>选对库后的 SQL 准确率</dt><dd>{rates ? rate(rates.sql) : '—'}</dd></div>
+      <div><dt>端到端准确率</dt><dd><strong>{rates ? rate(rates.endToEnd) : '—'}</strong></dd></div>
     </dl>
     {summary && <>
       <small>已发布评分 {summary.published} · 未完成 {summary.incomplete} · 基础设施失败 {summary.infrastructure}</small>
       <button type="button" className="sw-eval-filter" onClick={open}>查看 {id} 逐题结果</button>
     </>}
-    {cost && <Cost cost={cost} />}
+    {totals && basis.startsWith('review:') && <VerdictCounts counts={totals.verdicts} />}
+    {totals && <Cost cost={totals.cost} />}
     {batch?.conditions && report && <details>
       <summary>执行来源与版本</summary>
       <small>{batch.executionId}</small>
@@ -107,7 +110,7 @@ function GroupTable({ pair, groups, selection, onSelect }: {
   }
   return <section className="sw-eval-groups" aria-label="分组对照">
     <div className="sw-eval-action-bar">
-      <div><h4>按{selection.dimension && dimensions(pair)[selection.dimension]}分组 · {groups.length} 组</h4>
+      <div><h4>按{selection.dimension && dimensions(pair, groups[0]?.comparison.basis)[selection.dimension]}分组 · {groups.length} 组</h4>
         <small>点击组名或题数查看明细。成本变化只计双方都对且该项记录齐全的题。</small></div>
       <label className="sw-field">分组成本
         <select aria-label="分组成本" value={metric} onChange={event => onSelect({ ...selection, metric: event.target.value as typeof metric })}>
@@ -151,9 +154,9 @@ function MaintenanceScope({ scope, groups, selected }: { scope: Analysis; groups
       {groups.some(group => group.key === 'missing') && <p>未分配或无法核实划分的题目单列，保留可用成绩。</p>}
     </div>
     {selected && scope.segments.some(segment => segment.rows.length > 0) && <>
-      <h4>组内正式成绩 · 当前 EX</h4>
-      <table className="sw-eval-table" aria-label="组内正式成绩">
-        <thead><tr><th>策略</th><th>选库准确率</th><th>选对库后的 SQL 准确率</th><th>端到端 EX</th></tr></thead>
+      <h4>组内成绩 · {methodName(comparison.basis)}</h4>
+      <table className="sw-eval-table" aria-label="组内成绩">
+        <thead><tr><th>策略</th><th>选库准确率</th><th>选对库后的 SQL 准确率</th><th>端到端准确率</th></tr></thead>
         <tbody>{(['left', 'right'] as const).map(side => {
           const { formal } = comparison[side];
           return <tr key={side}><th scope="row">{pair[side]}</th><td>{rate(formal.selection)}</td>
@@ -179,10 +182,10 @@ function IncrementalCost({ scope }: { scope: Analysis }) {
   </details>;
 }
 
-export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, onBasis, onPair, drilling, children }: {
+export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, onPair, drilling, children }: {
   onPair: (pair: ComparisonPair) => void;
   scope: Analysis; groups: Groups; selection: GroupSelection; onSelect: (selection: GroupSelection, filter?: string) => void;
-  filter: string; onFilter: (filter: string) => void; onBasis: (basis: ComparisonBasis) => void;
+  filter: string; onFilter: (filter: string) => void;
   drilling: boolean; children?: ReactNode;
 }) {
   const { comparison: report, reasons, pair } = scope;
@@ -206,20 +209,16 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
             {option.right} 相对 {option.left}
           </option>)}
         </select></label>
-        <label className="sw-field">配对口径<select value={basis}
-          onChange={event => onBasis(event.target.value === 'bird' ? 'bird' : 'current')}>
-          <option value="current">当前 EX（同版本）</option><option value="bird">原版 BIRD EX</option>
-        </select></label>
         <label className="sw-field">分组分析<select aria-label="分组分析" value={selection.dimension}
           onChange={event => onSelect({ dimension: event.target.value as GroupSelection['dimension'] })}>
           <option value="">不分组</option>
-          {Object.entries(dimensions(pair)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          {Object.entries(dimensions(pair, basis)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
       </div>
     </div>
     {selection.key && <div className="sw-eval-actions">
       <button type="button" className="sw-eval-filter" onClick={() => onSelect({ ...selection, key: undefined })}>返回分组</button>
-      <strong>{selection.dimension && dimensions(pair)[selection.dimension]} · {selected?.label ?? '该组已无匹配题目'}</strong>
+      <strong>{selection.dimension && dimensions(pair, basis)[selection.dimension]} · {selected?.label ?? '该组已无匹配题目'}</strong>
     </div>}
     {hasRows ? <section className="sw-eval-pair-summary" aria-label="同题结论">
       <strong>可比 {paired} / {total} 题 · 净变化 {delta}</strong>
@@ -233,8 +232,6 @@ export function Pairs({ scope, groups, selection, onSelect, filter, onFilter, on
       <small>B 可查阅原生说明，并接收本题的非空提示。策略间的差异无法单独归因于说明或提示。</small>}
     {selection.dimension === 'evidence' && <small>按题集是否提供非空 evidence 分组。仅 B 随题接收提示。</small>}
     {selection.dimension === 'maintenance' && <MaintenanceScope scope={scope} groups={groups} selected={!!selected} />}
-    {(selection.dimension === 'left' || selection.dimension === 'right') &&
-      <small>分组依据是该策略的当前正式判定和运行状态，切换原版 EX 只改变同题比较。</small>}
     {selection.dimension && !selection.key && <GroupTable pair={pair} groups={groups} selection={selection} onSelect={onSelect} />}
     {hasRows && <div className="sw-eval-actions" role="group" aria-label="配对分类">
       {['', ...Object.keys(labels)].map(key =>
@@ -282,11 +279,11 @@ export function BatchOverview({ parent, overview, strategies, drill, onDrill, pa
       {!comparison && <p>{baseline} 和 {candidate} 均有可读报告时才能计算同题变化。</p>}
       {!!overview.questionIds?.length && !overview.entries.some(entry => entry.report) &&
         <small>已冻结题号 {overview.questionIds.map(id => '#' + id).join('、')}</small>}
-      <h3>各策略正式成绩 · 当前 EX</h3>
+      <h3>各策略成绩 · {methodName(strategies.basis)}</h3>
       <div className="sw-eval-comparison">
-        {strategyIds.map(id => <Strategy key={id} id={id} entry={strategies[id]} planned={parent.planned} open={() => onDrill(id)} />)}
+        {strategyIds.map(id => <Strategy key={id} id={id} entry={strategies[id]} basis={strategies.basis} planned={parent.planned} open={() => onDrill(id)} />)}
       </div>
-      <small>选库按已发布评分统计，SQL 仅计选对库且有 EX 的题。用量含重试，各项附记录完整的题数。</small>
+      <small>选库按已发布评分统计，SQL 仅计选对库且有所选判定的题。答题用量含重试，各项附记录完整的题数。</small>
     </> : <nav className="sw-eval-actions" aria-label="批次结果层级">
       <button type="button" className="sw-eval-filter" onClick={() => onDrill('overview')}>返回批次总览</button>
       {strategyIds.map(id => strategies[id]?.report && <button type="button" key={id}
@@ -303,12 +300,11 @@ export function BatchOverview({ parent, overview, strategies, drill, onDrill, pa
 }
 
 export function PairJudgment({ item, basis }: { item: Pair['left']; basis: ComparisonBasis }) {
-  const score = comparisonScore(item, basis);
+  const verdict = comparisonVerdict(item, basis);
+  const score = basis === 'bird' ? item.birdEx : item.ex;
   return <>
-    <strong>{basis === 'bird' ? '原版 BIRD EX' : '当前 EX'} {score ?? '—'} · {score === null ? '无可用判定' : score ? '正确' : '错误'}</strong>
-    {basis === 'bird'
-      ? <small>当前正式判定 · {item.reason.label} · EX {item.ex ?? '—'}</small>
-      : <small>{item.reason.label} · 原版 BIRD EX {item.birdEx ?? '—'}</small>}
+    <strong>{methodName(basis)}{!basis.startsWith('review:') && ' ' + (verdict ? score : '—')} · {verdict ? reviewLabels[verdict] : '无可用判定'}</strong>
+    <small>{basis !== 'bird' && <>EX0 {item.birdEx ?? '—'} · </>}EX1 {item.ex ?? '—'} · {item.reason.label}</small>
   </>;
 }
 

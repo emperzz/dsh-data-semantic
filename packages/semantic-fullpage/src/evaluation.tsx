@@ -1,13 +1,13 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useSelection } from '../../semantic-plugin/src/browser-state.ts';
-import { datasetLabels, type DatasetId, type EvaluationAllocations, type EvaluationBatch, type EvaluationBatches, type EvaluationComparison, type EvaluationOverview, type EvaluationExecutions, type EvaluationEvidence, type EvaluationQuestion,
-  type EvaluationReport, type EvaluationResult, type EvaluationResultRegrade, type EvaluationResultReport, type EvaluationResults, type EvaluationRoundOverview,
-  type EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
+import { datasetLabels, type DatasetId, type EvaluationBatch, type EvaluationBatches, type EvaluationComparison, type EvaluationOverview, type EvaluationExecutions, type EvaluationEvidence, type EvaluationQuestion,
+  type EvaluationReport, type EvaluationResultReport, type EvaluationResults, type EvaluationRoundOverview,
+  type EvaluationRow, type ReviewJob } from '../../semantic-plugin/src/evaluation-api.ts';
 import { activeJob, EvaluationControls, EvaluationError, evaluationRequest as request, pollWhileVisible,
   type EvaluationScreen } from './evaluation-controls.tsx';
 import { defaultPair, isStrategy, strategyIds, type ComparisonPair } from '../../semantic-eval/src/strategies.ts';
-import { reportTotals } from '../../semantic-eval/src/report-comparison.ts';
+import { comparisonVerdict, reportTotals, reviewLabels, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
 import { BatchOverview, Comparison, Cost, ExecutionSelect, PairJudgment, Pairs } from './evaluation-comparison.tsx';
 import { analyze, batchSegment, groupAnalysis, inMaintenanceGroup, inPairFilter, maintenanceText, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { batchStrategies, roundStrategies, type Drill } from './evaluation-strategies.ts';
@@ -17,14 +17,17 @@ import { RoundPlanner } from './evaluation-plan.tsx';
 import { revoked, unavailableSources, verifiedEntries, verifiedRound, type Revocations } from './evaluation-sources.ts';
 import { Conditions } from './evaluation-descriptions.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
-import { AccuracyMetrics, AllocationReport, MaintenanceFilter, RegradeReport, roundSource } from './evaluation-report.tsx';
+import { AccuracyMetrics, MaintenanceFilter, methodName, VerdictCounts } from './evaluation-report.tsx';
+import { ReviewPanel, ReviewMethod, QuestionReview } from './evaluation-review.tsx';
 
 const pollMs = 5_000;
 const runningPollMs = 2_000;
 const batchesParams = { view: 'batches' };
 const resultsParams = { view: 'results' };
 const missing = '未取得';
-const verdicts = { correct: '正确', incorrect: '错误', ungraded: '未判定' };
+const reviewParams = { view: 'reviews' };
+const reviewInterval = ({ jobs }: { jobs: ReviewJob[] }) => jobs.some(activeJob) ? runningPollMs : undefined;
+const verdicts = { ...reviewLabels, ungraded: '未判定' };
 const states = { pending: '待答题', awaiting_score: '待评分', infrastructure_failure: '基础设施失败', graded: '已判定' };
 const attemptStates = { scored: '已发布评分', interrupted: '执行中断', host_error: '宿主故障', model_error: '模型故障' };
 const stages: Record<string, string> = { answer: '答题', score: '评分', prediction: '预测 SQL', reference: '参考 SQL', infrastructure: '基础设施' };
@@ -44,7 +47,7 @@ const running = ({ controlState }: EvaluationBatch) =>
 const batchActive = (batch: EvaluationBatch) => running(batch) || batch.hasActiveExecution;
 // Only a new admission wakes a settled report. A later list confirming that
 // the same execution has stopped must not duplicate the report's final read.
-const batchKey = (batch: EvaluationBatches['batches'][number]) => [batch.batchId, batch.controlState, batch.executionJobs].join('/');
+const batchKey = (batch: EvaluationBatches['batches'][number]) => [batch.batchId, batch.controlState, batch.executionJobs, batch.reviewRevision].join('/');
 const activeEntries = (overview: Pick<EvaluationOverview, 'entries'>) => overview.entries.some(({ batch }) => running(batch));
 const executionInterval = (value: EvaluationExecutions) => value.executions.some(running) ? runningPollMs : undefined;
 const roundInterval = (round: EvaluationRoundOverview) =>
@@ -144,8 +147,8 @@ const filters = {
   target: { label: '目标库', value: (row: EvaluationRow) => row.targetDb, text: (row: EvaluationRow) => row.targetDb },
   split: { label: '原始划分', value: (row: EvaluationRow) => row.origin?.split ?? '', text: (row: EvaluationRow) => row.origin?.split ?? '' },
   difficulty: { label: '难度', value: (row: EvaluationRow) => row.difficulty, text: (row: EvaluationRow) => row.difficulty },
-  verdict: { label: '判定', value: (row: EvaluationRow) => row.verdict ?? 'ungraded',
-    text: (row: EvaluationRow) => verdicts[row.verdict ?? 'ungraded'] },
+  verdict: { label: '判定', value: (row: EvaluationRow, basis: ComparisonBasis) => comparisonVerdict(row, basis) ?? 'ungraded',
+    text: (row: EvaluationRow, basis: ComparisonBasis) => verdicts[comparisonVerdict(row, basis) ?? 'ungraded'] },
   reason: { label: '失败原因', value: (row: EvaluationRow) => row.ex === 0 || row.state === 'infrastructure_failure' ? row.reason.key : '',
     text: (row: EvaluationRow) => row.reason.label },
 };
@@ -161,8 +164,8 @@ const initialNavigation: ReportNavigation = {
 };
 type RoundReturn = { id: string; navigation: ReportNavigation };
 
-function matchesFilters(row: EvaluationRow, criteria: typeof emptyFilters) {
-  return filterKeys.every(key => !criteria[key] || filters[key].value(row) === criteria[key]);
+function matchesFilters(row: EvaluationRow, criteria: typeof emptyFilters, basis: ComparisonBasis) {
+  return filterKeys.every(key => !criteria[key] || filters[key].value(row, basis) === criteria[key]);
 }
 
 type ReplayAction = (sessionId: string) => void;
@@ -179,7 +182,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const batchId = screen === 'model' ? runBatchId : scopeBatchId;
   const [executionKey, saveExecution] = useSelection('evaluation-execution');
   const savedId = executionKey.startsWith(batchId + '/') ? executionKey.slice(batchId.length + 1) : '';
-  const [resultKey, selectResult] = useState('');
   const [scopeKey, selectScope] = useState('');
   const [planRound, setPlanRound] = useState('');
   const [back, setBack] = useState<RoundReturn>();
@@ -207,8 +209,8 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   // A fresh list can revoke a parent before the independent report request settles.
   // Dropping the params also prevents a cached report from reappearing on recovery.
   const parentUnavailable = parent?.availability === 'unavailable';
-  const overviewId = !parentUnavailable && screen === 'report' ? selectedId : undefined;
-  const controlId = !parentUnavailable && screen !== 'report' ? selectedId : undefined;
+  const overviewId = !parentUnavailable && screen !== 'model' ? selectedId : undefined;
+  const controlId = !parentUnavailable && screen === 'model' ? selectedId : undefined;
   const overviewParams = useMemo(() => overviewId ? { view: 'overview', batchId: overviewId } : undefined, [overviewId]);
   const overviewPoll = useCallback((value: EvaluationOverview) =>
     parent?.controlState === 'preparing' || activeEntries(value) ? runningPollMs : undefined, [parent?.controlState]);
@@ -235,12 +237,8 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     ? selected?.executionId : undefined;
   const batchParams = useMemo(() => controlId && selectedExecutionId ?
     { view: 'report', batchId: controlId, executionId: selectedExecutionId } : undefined, [controlId, selectedExecutionId]);
-  const selectedStrategy = selected?.conditions?.strategy;
-  const regrades = screen === 'regrade' && selectedStrategy ? parent?.regradeCounts[selectedStrategy] : undefined;
-  const reportInterval = useCallback(({ batch }: EvaluationReport) =>
-    running(batch) || (screen === 'regrade' && batch.regrades?.some(activeJob)) ? runningPollMs : undefined, [screen]);
-  const batchQuery = useEvaluationRead<EvaluationReport>(batchParams, readActive, revision, reportInterval, access, true,
-    [selected?.latestJobId, regrades?.started].join('/'));
+  const reportInterval = useCallback(({ batch }: EvaluationReport) => running(batch) ? runningPollMs : undefined, []);
+  const batchQuery = useEvaluationRead<EvaluationReport>(batchParams, readActive, revision, reportInterval, access, true, selected?.latestJobId);
   const rejectedControls = !!executionQuery?.unavailable ||
     revoked(access.losses, controlId, executionQuery?.value ? executionQuery.observed : 0);
   const reportObserved = batchQuery?.value ? batchQuery.observed : 0;
@@ -252,9 +250,8 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const options = overview ?? executionQuery?.value;
   const showScopes = screen !== 'model' && !!batches?.configured;
   const aggregateView = showScopes && !batchId;
-  const menuOnly = screen === 'report' && !!batchId;
-  // Single-batch browsing needs only the list of scopes. Keep this read separate
-  // so it cannot supply stale scores or regrade sources when opening a summary.
+  const menuOnly = showScopes && !!batchId;
+  // Single-batch browsing needs only the list of scopes.
   const menuKey = menuOnly && batches?.batches.map(b => [b.batchId, b.createdAt, b.availability].join('/')).join();
   const catalogParams = useMemo(() => menuKey ? { view: 'results' } : resultsParams, [menuKey]);
   const catalog = useEvaluationRead<EvaluationResults>(showScopes ? catalogParams : undefined, readActive, revision,
@@ -262,11 +259,8 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     showScopes && !menuOnly ? batches.batches.map(batch => [batchKey(batch), batch.hasActiveExecution, batch.availability].join('/')).join() : undefined,
     menuOnly);
   const choices = [...(catalog?.value?.completed ?? []), ...(catalog?.value?.inProgress ?? [])];
-  const resultValue = (result: EvaluationResult) => result.resultId + '/' + (result.strategy ?? '');
   const times = useMemo(() => roundTimes(batches?.batches ?? []), [batches]);
-  // A full fixed batch without a published source is still available as a single batch.
-  const sourcesByScope = screen === 'regrade' ? new Set(choices.map(scopeId)) : undefined;
-  const scopes = catalog?.value?.scopes.filter(item => !sourcesByScope || sourcesByScope.has(item.resultId)) ?? [];
+  const scopes = catalog?.value?.scopes ?? [];
   const latest = batches?.batches.find(batch => batch.roundId)?.roundId ?? scopes[0]?.resultId;
   const optionValue = (id: string) => id === latest ? '' : 'all/' + id;
   const scope = scopes.find(item => item.resultId === (scopeKey || latest));
@@ -275,7 +269,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     if (aggregateView && !scopeKey && scope) selectScope(scope.resultId);
   }, [aggregateView, scopeKey, scope]);
   const inScope = choices.filter(item => scopeId(item) === scope?.resultId);
-  const roundId = aggregateView && screen === 'report' ? scope?.resultId : undefined;
+  const roundId = aggregateView ? scope?.resultId : undefined;
   const roundParams = useMemo(() => roundId ? { view: 'round-overview', resultId: roundId } : undefined, [roundId]);
   const roundActivity = roundId && batches && [
     ...batches.batches.filter(batch => (batch.roundId ?? batch.batchId) === roundId).map(batchKey),
@@ -285,27 +279,15 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const whole = useMemo(() => roundReport?.value && verifiedRound(roundReport.value, batches, access.losses,
     roundReport.observed), [roundReport, batches, access.losses]);
   const data = useMemo(() => whole && roundStrategies(whole, basis, pair), [whole, basis, pair]);
-  const selectedSource = inScope.find(item => resultValue(item) === resultKey);
-  const defaultSource = inScope.find(item => !item.unavailable) ?? inScope[0];
-  const round = resultKey ? selectedSource : defaultSource;
-  const source = aggregateView && screen === 'regrade' ? round : undefined;
-  const sourceBatches = new Set(source?.batchIds);
-  const sources = source ? batches?.batches.filter(batch => sourceBatches.has(batch.batchId)) ?? [] : [];
-  const sourceUnavailable = sourceBatches.size !== sources.length || sources.some(batch => batch.availability === 'unavailable');
-  const sourceId = !source?.unavailable && !sourceUnavailable ? source?.resultId : undefined;
-  const strategy = round?.strategy;
-  const regradeParams = useMemo(() => sourceId ?
-    { view: 'result-regrade', resultId: sourceId, ...(strategy && { strategy }) } : undefined, [sourceId, strategy]);
-  const sourceJobs = strategy ? sources.flatMap(batch => batch.regradeCounts[strategy] ?? []) : [];
-  const regradeReport = useEvaluationRead<EvaluationResultRegrade | EvaluationAllocations>(regradeParams, readActive, revision,
-    sourceJobs.some(job => job.started > job.settled) ? pollMs : undefined, access, true,
-    strategy ? sourceJobs.map(job => job.settled).join() : sources.map(batchKey).join());
+  const entries = useMemo(() => overview?.entries ?? whole?.batches.flatMap(batch => batch.entries) ?? [], [overview, whole]);
+  const reviewQuery = useEvaluationRead<{ jobs: ReviewJob[] }>(screen === 'review' ? reviewParams : undefined,
+    readActive, revision, reviewInterval, access, false, batchActivity ?? roundActivity);
   const roundGrades = data && isStrategy(drill) && data[drill].rows.length ? data[drill] : undefined;
-  const visibleReport = screen === 'regrade' ? undefined : screen === 'model' ? report : !batchId ? roundGrades :
+  const visibleReport = screen === 'model' ? report : !batchId ? roundGrades :
     single?.report && overview ? { ...single.report, batch: single.batch, observedAt: overview.observedAt } : undefined;
-  const membership = screen === 'report' && group.dimension === 'maintenance' ? group.key ?? '' : '';
+  const membership = screen !== 'model' && group.dimension === 'maintenance' ? group.key ?? '' : '';
   const expandedRow = visibleReport?.rows.find(row => row.questionId === expanded &&
-    inMaintenanceGroup(row, membership) && matchesFilters(row, criteria));
+    inMaintenanceGroup(row, membership) && matchesFilters(row, criteria, basis));
   const analysis = data ?? batchAnalysis;
   const groups = useMemo(() => analysis ? groupAnalysis(analysis, group.dimension) : [], [analysis, group.dimension]);
   const current = group.key && analysis ? groups.find(item => item.key === group.key) ?? analyze([], basis, pair) : analysis;
@@ -326,8 +308,10 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
       setNavigation(previous => ({ ...previous, expanded: undefined }));
     }
   }, [drill, current, expanded, activePair, lostSource, membership, visibleReport, expandedRow, single, data]);
-  const otherDetail = useQuestion(detailBatch, expanded, otherExecution, readActive, revision, access);
-  const detailQuery = useQuestion(detailBatch, expanded, detailExecution, readActive, revision + detailRevision, access);
+  const detailsActive = readActive && screen !== 'review';
+  const observation = batches?.batches.find(item => item.batchId === detailBatch)?.reviewRevision ?? 0;
+  const otherDetail = useQuestion(detailBatch, expanded, otherExecution, detailsActive, revision + observation, access);
+  const detailQuery = useQuestion(detailBatch, expanded, detailExecution, detailsActive, revision + observation + detailRevision, access);
   const detail = detailQuery?.value;
   const replayAvailable = readActive && !!replaySession && [detail, otherDetail?.value].some(item =>
     item?.answer?.sessionId === replaySession || item?.attempts.some(({ evidence }) => evidence?.sessionId === replaySession));
@@ -412,7 +396,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     filter={pairFilter} drilling={drill === 'pairs'} onFilter={filter => {
       setReplaySession(undefined);
       updateNavigation({ pairFilter: filter, drill: 'pairs' });
-    }} onBasis={basis => updateNavigation({ basis })}>
+    }}>
     {strategies?.comparison && <Conditions a={strategies.comparison.leftBatch.conditions} b={strategies.comparison.rightBatch.conditions} />}
   </Pairs>;
 
@@ -424,14 +408,13 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
         const query = side === 'left' ? detailQuery : otherDetail;
         return <>
           {query?.error && <p className="sw-error" role="alert">{query.value && '上次详情已过时。'}{query.error}</p>}
-          {query?.value && <Question detail={query.value} basis={basis} onReplay={setReplaySession} />}
+          {query?.value && <Question detail={query.value} basis={basis} onReplay={setReplaySession} onAccessLost={access.deny} />}
           {!query && <p>正在读取详情…</p>}
         </>;
       }} />;
   }
 
   function chooseSummary(id: string) {
-    if (scopeKey !== id) selectResult('');
     selectScope(id);
     selectScopeBatch('');
   }
@@ -452,38 +435,25 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
 
   function changeScreen(next: EvaluationScreen) {
     if (next === screen) return;
-    if (aggregateView && next === 'regrade' && scope) {
-      const target = isStrategy(drill) ? inScope.find(item => item.strategy === drill) :
-        selectedSource ?? defaultSource;
-      // A full fixed selection may have only a partial execution. Its offline
-      // records belong to that batch even before it has a completed source.
-      if (!target && scope.resultId.startsWith('batch-')) {
-        const execution = roundGrades?.rows[0]?.executionId;
-        selectScopeBatch(scope.resultId);
-        saveExecution(execution ? scope.resultId + '/' + execution : '');
-      }
-      selectResult(target?.strategy ? resultValue(target) : '');
+    if (screen !== 'model' && next !== 'model') {
+      setReplaySession(undefined);
+      setScreen(next);
+      return;
     }
-    if (next === 'model' && scopeBatchId) selectRunBatch(scopeBatchId);
-    if (screen === 'report') {
+    if (next === 'model') {
+      if (scopeBatchId) selectRunBatch(scopeBatchId);
       const id = batchId || roundId;
-      returnView.current = id && (next === 'model' || back || pair !== defaultPair || group.dimension || drill === 'pairs' || basis !== 'current' ||
-        expanded !== undefined || Object.values(criteria).some(Boolean))
-        ? { id, batchId, generation: access.state.generation, observed: access.observation.current.number,
-          sources: [detailBatch, detailExecution?.executionId, otherExecution?.executionId], back, navigation }
-        : undefined;
+      returnView.current = id ? { id, batchId, generation: access.state.generation, observed: access.observation.current.number,
+        sources: [detailBatch, detailExecution?.executionId, otherExecution?.executionId], back, navigation } : undefined;
     }
     // The run screen has its own persisted selection. Only explicit navigation
     // or a command changes the report scope while that screen is open.
     if (screen === 'model' && selectedId && !returnView.current) selectScopeBatch(selectedId);
     resetReportSelection();
-    if (next === 'report') {
+    if (screen === 'model') {
       const saved = returnView.current;
       returnView.current = undefined;
-      const target = screen === 'model' ? saved?.id : batchId || (round && scopeId(round));
-      const source = selected?.conditions?.strategy ?? round?.strategy;
-      if (saved && !access.state.error && saved.generation === access.state.generation && saved.id === target &&
-          (screen === 'model' || !isStrategy(saved.navigation.drill) || saved.navigation.drill === source)) {
+      if (saved && !access.state.error && saved.generation === access.state.generation) {
         selectScopeBatch(saved.batchId);
         setBack(saved.back);
         const sourceRevoked = saved.sources.some(id => revoked(access.losses, id, saved.observed));
@@ -492,9 +462,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     }
     setScreen(next);
   }
-
-  const roundQuery = screen === 'regrade' ? regradeReport : roundReport;
-  const selectedRound = screen === 'regrade' ? round : scope;
 
   function scopeStatus(item: EvaluationResults['scopes'][number]) {
     const live = item.resultId === whole?.resultId && data;
@@ -538,20 +505,17 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
           </option>)}
         </select>
       </label>
-      {aggregateView && screen === 'regrade' && (inScope.length > 1 || !round && resultKey) && <label className="sw-field sw-eval-source">重评策略
-        <select aria-label="重评策略" value={round ? resultValue(round) : ''} onChange={event => {
-          returnView.current = undefined;
-          selectResult(event.target.value);
-          resetReportSelection();
-        }}>
-          {!round && <option value="" disabled>所选来源暂不可用</option>}
-          {inScope.map(item => <option key={resultValue(item)} value={resultValue(item)}>
-            {roundSource(item)}
-            {item.unavailable ? '（不可用）' : item.unstarted ? '' : item.completedAt ? '（已判完）' : '（进行中）'}
-          </option>)}
-        </select>
-      </label>}
+      {screen === 'report' && (overview || whole) && <ReviewMethod entries={entries} basis={basis} onChange={next => {
+        const byOutcome = group.dimension === 'left' || group.dimension === 'right';
+        const reviewChange = next.startsWith('review:') || basis.startsWith('review:');
+        updateNavigation({ basis: next, criteria: { ...criteria, verdict: '', reason: '' },
+          ...(byOutcome && { group: { dimension: group.dimension }, drill: 'overview', expanded: undefined }),
+          ...((byOutcome || reviewChange) && { pairFilter: '' }) });
+      }} />}
       <Button size="sm" type="button" variant="outline" onClick={refresh}>刷新评测</Button>
+      {screen === 'report' && basis.startsWith('review:') && <small className="sw-field-description">
+        每题取所选模型和规则最近一次成功复核。三类正确数除以已复核题数，只有「错误」计零。
+      </small>}
       {parent && !overviewId && <small className="sw-field-description">{batchLabel(parent)}{parent.createdAt && ' · 创建 ' + timeLabel(parent.createdAt)}</small>}
     </div>
     {screen === 'report' && back && batches && <nav className="sw-eval-actions" aria-label="所属范围">
@@ -571,11 +535,11 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
         setPlanRound(id);
         setScreen('report');
       }}
-      batch={parentUnavailable || rejectedBatch || rejectedControls ? undefined : overviewId || rejectedReport ? parent : selected} report={report}
+      batch={parentUnavailable || rejectedBatch || rejectedControls ? undefined : overviewId || rejectedReport ? parent : selected}
       disabled={parentUnavailable || rejectedBatch || rejectedControls || !!listError || !!executionQuery?.error || !!overviewQuery?.error}
       executionIssue={options?.issue} availableStrategies={options?.availableStrategies ?? []}
       previewSource={strategies?.[pair.left]?.batch.conditions} hasExecutions={!options || !!overview?.entries.length}
-      screen={screen} onAccessLost={access.deny} onScreenChange={changeScreen} settingsRevision={settingsRevision} reportRevision={revision}
+      screen={screen} onAccessLost={access.deny} onScreenChange={changeScreen} settingsRevision={settingsRevision}
       onAccepted={(id, execution) => {
         if (screen === 'model') returnView.current = undefined;
         if (screen === 'model' || execution) {
@@ -597,31 +561,30 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     {batches?.configured && !batches.batches.length && <div className="sw-index sw-eval-empty">
       <h3>暂无评测批次</h3><p>选择「运行模型」创建批次。</p>
     </div>}
+    {screen === 'review' && readActive && (overview || whole) && <ReviewPanel key={batchId || roundId}
+      scope={batchId || roundId!} entries={entries} jobs={reviewQuery?.value?.jobs} error={reviewQuery?.error}
+      initialStrategy={isStrategy(drill) ? drill : undefined} initialQuestion={drill === 'overview' ? undefined : expanded}
+      disabled={!!(listError || catalog?.error || roundReport?.error || reportError)}
+      onRefresh={refresh} onAccessLost={access.deny} />}
     {aggregateView && <>
-      {(!catalog || ((roundId || sourceId) && !roundQuery)) && <p className="sw-loading" role="status">正在读取汇总报告…</p>}
-      {catalog?.value && !selectedRound && !!batches?.batches.length &&
+      {(!catalog || (roundId && !roundReport)) && <p className="sw-loading" role="status">正在读取汇总报告…</p>}
+      {catalog?.value && !scope && !!batches?.batches.length &&
         <p className="sw-loading">{screen === 'report' && scopeKey ? '所选范围暂不可用，请刷新或选择其他批次。' : '请选择一个批次查看结果。'}</p>}
-      {screen === 'regrade' && (round?.unavailable || sourceUnavailable) &&
-        <p className="sw-error" role="alert">{round?.message ?? '所选范围的批次记录不可用。'}</p>}
-      {(catalog?.error || roundQuery?.error) && <p className="sw-error" role="alert">
-        {roundQuery?.value && '上次数据已过时。'}{catalog?.error ?? roundQuery?.error}</p>}
-      {whole && data && <RoundOverview round={whole} data={data} drill={drill} filter={pairFilter} membership={membership}
+      {(catalog?.error || roundReport?.error) && <p className="sw-error" role="alert">
+        {roundReport?.value && '上次数据已过时。'}{catalog?.error ?? roundReport?.error}</p>}
+      {screen === 'report' && whole && data && <RoundOverview round={whole} data={data} drill={drill} filter={pairFilter} membership={membership}
         planner={readActive && <RoundPlanner key={whole.resultId} round={whole} data={data}
-          disabled={!!(listError || catalog?.error || roundQuery?.error)} initialOpen={planRound === whole.resultId}
+          disabled={!!(listError || catalog?.error || roundReport?.error)} initialOpen={planRound === whole.resultId}
           onRefresh={refresh} onAccessLost={access.deny} onRevoke={access.revoke} />}
         onDrill={openDrill} panel={pairPanel} segments={current?.segments ?? []} onBatch={enterBatch} renderComparison={renderComparison} />}
-      {round && regradeReport?.value && 'allocations' in regradeReport.value &&
-        <AllocationReport round={round} report={regradeReport.value} />}
-      {screen === 'regrade' && round && regradeReport?.value && 'summary' in regradeReport.value &&
-        <RegradeReport key={resultValue(round)} report={regradeReport.value} round={round} />}
     </>}
-    {overviewId && parent && overview && strategies && <BatchOverview parent={parent} overview={overview} strategies={strategies}
+    {screen === 'report' && overviewId && parent && overview && strategies && <BatchOverview parent={parent} overview={overview} strategies={strategies}
       drill={drill} onDrill={openDrill} panel={pairPanel} segment={current?.segments[0]} />}
-    {batchAnalysis && drill === 'pairs' && !!current?.segments[0]?.rows.length && renderComparison(current.segments[0])}
+    {screen === 'report' && batchAnalysis && drill === 'pairs' && !!current?.segments[0]?.rows.length && renderComparison(current.segments[0])}
     {((overviewId && !overview) || (batchParams && !report)) && !(reportError || listError) &&
       <p className="sw-loading" role="status">正在读取批次报告…</p>}
     {reportError && <p className="sw-error" role="alert">{(report || overview) && '上次数据已过时。'}{reportError}</p>}
-    {visibleReport && <Report report={visibleReport} membership={membership}
+    {screen !== 'review' && visibleReport && <Report report={visibleReport} membership={membership} basis={basis} onAccessLost={access.deny}
         onGroup={screen === 'report' ? key => updateNavigation({ group: { dimension: 'maintenance', key: key || undefined },
           expanded: undefined, pairFilter: '' }) : undefined}
         onBatch={enterBatch} criteria={criteria}
@@ -632,7 +595,8 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   </section>;
 }
 
-function Report({ report, membership, onGroup, onBatch, criteria, onFilter, expanded, onExpand, detail, detailError, retry, onReplay }: {
+function Report({ report, membership, basis, onGroup, onBatch, criteria, onFilter, expanded, onExpand, detail, detailError, retry, onReplay, onAccessLost }: {
+  basis: ComparisonBasis; onAccessLost: (message: string) => void;
   membership: string; onGroup?: (group: string) => void;
   report: EvaluationReport | EvaluationResultReport; onBatch: (id: string, drill: Drill) => void;
   criteria: typeof emptyFilters; onFilter: (criteria: typeof emptyFilters) => void;
@@ -641,8 +605,8 @@ function Report({ report, membership, onGroup, onBatch, criteria, onFilter, expa
   const round = 'resultId' in report ? report : undefined;
   const { rows, summary } = report;
   const grouped = membership ? rows.filter(row => inMaintenanceGroup(row, membership)) : rows;
-  const totals = onGroup && reportTotals({ rows: grouped }, 'current');
-  const visible = grouped.filter(row => matchesFilters(row, criteria));
+  const totals = reportTotals({ rows: grouped }, basis);
+  const visible = grouped.filter(row => matchesFilters(row, criteria, basis));
   const title = round ? '策略进度' : '批次进度';
   const published = round ? summary.graded : summary.published;
   return <>
@@ -656,19 +620,21 @@ function Report({ report, membership, onGroup, onBatch, criteria, onFilter, expa
       {'mixedVersions' in report && report.mixedVersions && <small>各批次的模型设置、镜像、答题指令或评分规则存在版本差异。</small>}
       <small>观察时间 {date(report.observedAt)}</small>
     </section>
-    {onGroup && totals && <div className="sw-index sw-eval-action-bar">
+    {onGroup && <div className="sw-index sw-eval-action-bar">
       <MaintenanceFilter rows={rows} group={membership} onChange={onGroup} />
-      <small>当前范围 {grouped.length} 题 · 有效 EX {totals.formal.endToEnd.denominator}{!grouped.length && ' · 无样本'}</small>
+      <small>当前范围 {grouped.length} 题 · 有效 {methodName(basis)} {totals.formal.endToEnd.denominator}{!grouped.length && ' · 无样本'}</small>
       <Cost cost={totals.cost} />
     </div>}
-    <AccuracyMetrics summary={totals?.formal ?? summary} />
+    <AccuracyMetrics summary={totals.formal} basis={basis} />
     <section className="sw-index sw-eval-records" aria-label="逐题记录">
       <header><h3>逐题记录</h3><p role="status">{visible.length} / {grouped.length} 题</p></header>
+      {basis.startsWith('review:') && <VerdictCounts counts={totals.verdicts} selected={criteria.verdict}
+        filter={verdict => onFilter({ ...criteria, verdict })} />}
       <div className="sw-eval-filters">
         {filterKeys.map((key) => {
-          if (key === (rows[0]?.origin ? 'difficulty' : 'split')) return null;
+          if (key === (rows[0]?.origin ? 'difficulty' : 'split') || (basis !== 'current' && key === 'reason')) return null;
           const filter = filters[key];
-          const values = new Map(grouped.flatMap((row) => filter.value(row) ? [[filter.value(row), filter.text(row)] as const] : []));
+          const values = new Map(grouped.flatMap((row) => filter.value(row, basis) ? [[filter.value(row, basis), filter.text(row, basis)] as const] : []));
           if (criteria[key] && !values.has(criteria[key])) values.set(criteria[key], '当前筛选（无匹配）');
           return <label key={key} className="sw-field">{filter.label}
             <select aria-label={filter.label} value={criteria[key]} onChange={(event) => onFilter({ ...criteria, [key]: event.target.value })}>
@@ -698,8 +664,9 @@ function Report({ report, membership, onGroup, onBatch, criteria, onFilter, expa
                 </small>}</th>
                 <td><code>{row.targetDb}</code>{row.predictedDb && <small>预测 {row.predictedDb}</small>}</td>
                 <td>{row.origin?.split ?? row.difficulty}{onGroup && <small>{maintenanceText(row.maintenance)}</small>}</td>
-                <td data-outcome={row.verdict ?? row.state}><span>{row.reason.label}</span>
-                  <small>EX {row.ex ?? '—'}{row.ex !== row.birdEx && <> · 原版 BIRD EX {row.birdEx ?? '—'}</>}</small></td>
+                <td data-outcome={comparisonVerdict(row, basis) ?? row.state}>
+                  {basis === 'current' ? <><span>{row.reason.label}</span><small>EX0 {row.birdEx ?? '—'} · EX1 {row.ex ?? '—'}</small></> :
+                    <PairJudgment item={row} basis={basis} />}</td>
                 <td>{row.predictionSaved ? '已保存' : '未保存'}</td>
               </tr>
               {open && <tr><td colSpan={5} className="sw-eval-detail">
@@ -707,7 +674,7 @@ function Report({ report, membership, onGroup, onBatch, criteria, onFilter, expa
                   {detailError && <p className="sw-error" role="alert">{detail && '上次详情已过时。'}{detailError}{' '}
                     <Button size="sm" variant="outline" onClick={retry}>重试详情</Button></p>}
                   {!detail && !detailError && <p className="sw-loading" role="status">正在读取题目详情…</p>}
-                  {detail && <Question detail={detail} onReplay={onReplay} />}
+                  {detail && <Question detail={detail} basis={basis} onReplay={onReplay} onAccessLost={onAccessLost} />}
                 </div>
               </td></tr>}
             </Fragment>;
@@ -730,8 +697,8 @@ function Evidence({ evidence, onReplay }: { evidence: EvaluationEvidence; onRepl
   </>;
 }
 
-function Question({ detail, basis, onReplay }: {
-  detail: EvaluationQuestion; basis?: EvaluationComparison['basis']; onReplay: ReplayAction;
+function Question({ detail, basis, onReplay, onAccessLost }: {
+  detail: EvaluationQuestion; basis: ComparisonBasis; onReplay: ReplayAction; onAccessLost: (message: string) => void;
 }) {
   const { question, answer, result, attempts } = detail;
   return <>
@@ -742,10 +709,10 @@ function Question({ detail, basis, onReplay }: {
       <h5>题目提示（evidence）</h5>
       {question.questionEvidence ? <pre>{question.questionEvidence}</pre> : <p>无题目提示，按原题作答。</p>}
     </section>}
-    {basis ? <p><PairJudgment item={question} basis={basis} /></p> :
-      <p>{states[question.state]} · {question.reason.label} · EX {question.ex ?? '—'}
-        {question.ex !== question.birdEx && <> · 原版 BIRD EX {question.birdEx ?? '—'}</>}</p>}
-    {result?.stage && <p>{basis === 'bird' && '当前'}评分阶段 {stages[result.stage]}</p>}
+    <p><PairJudgment item={question} basis={basis} /></p>
+    {question.state !== 'graded' && <p>{states[question.state]} · {question.reason.label}</p>}
+    {result?.stage && <p>评分阶段 {stages[result.stage]}</p>}
+    <QuestionReview key={basis} question={question} basis={basis} onAccessLost={onAccessLost} />
     <div className="sw-eval-comparison">
       <section><h5>预测 SQL</h5><p>预测库 <code>{question.predictedDb ?? missing}</code></p>
         {answer?.discoveryId && <p><code>{answer.discoveryId}</code></p>}

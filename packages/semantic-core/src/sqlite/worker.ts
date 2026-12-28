@@ -146,7 +146,8 @@ function run({ path, snapshot, read }: SQLiteWorkerRequest): SQLiteWorkerResult 
     const uri = pathToFileURL(path);
     uri.search = 'mode=ro&immutable=1';
     const db = new DatabaseSync(uri.href, {
-      readOnly: true, allowExtension: false, enableDoubleQuotedStringLiterals: read.kind === 'compare',
+      readOnly: true, allowExtension: false,
+      enableDoubleQuotedStringLiterals: read.kind === 'compare' || (read.kind === 'query' && read.scoring === true),
     });
     let data;
     try {

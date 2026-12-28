@@ -56,7 +56,6 @@ try {
   assert.deepEqual(calls.map(input => input.question), parent.questions.map(q => q.question));
   assert.ok(calls.every(input => input.descriptions.sha256 === calls[0].descriptions.sha256 && input.promptVersion === plan.prompt.version));
   assert.deepEqual(calls.map(input => input.questionEvidence), parent.questions.map(q => q.evidence));
-  await settle(await post({ action: 'regrade', executionId: right }));
   await jobs.close();
   jobs = new EvaluationJobs(file, dirname(file), options);
   await jobs.ready;
@@ -76,9 +75,7 @@ try {
   assert.equal(whole.comparison.paired, 2);
   assert.equal(whole.comparison.net, 1);
   assert.equal(groupAnalysis(whole, 'target').find(g => g.label === 'db0').comparison.net, 1);
-  for (const report of [whole.B, await get({ view: 'result-regrade', resultId, strategy: 'B' })]) {
-    assert.equal(report.rows.length, 2);
-    assert.ok(report.rows.every(row => row.executionId === right));
-  }
+  assert.equal(whole.B.rows.length, 2);
+  assert.ok(whole.B.rows.every(row => row.executionId === right));
   assert.equal(calls.length, 2);
 } finally { await jobs.close(); }

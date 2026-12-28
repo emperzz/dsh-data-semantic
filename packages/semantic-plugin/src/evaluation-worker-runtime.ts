@@ -4,7 +4,7 @@ import { loadSchemaBundle, type SchemaBundle } from 'dsh-semantic-core';
 import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import { BatchExecutionError, batchRuntime, createBatch, createExecution, planDigest, inspectBatchSource, inspectRoundSource, publishedGrades, readPlan, reconcilePublishedAttempts,
-  executionIssue, readBatch, regradeBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
+  executionIssue, readBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer, semanticAnswerImage } from '../../semantic-eval/src/container.ts';
 import { answerMaterials, previewMaterial, requireMaterial } from './evaluation-material.ts';
 import { maintenanceAssignment } from './maintenance-documents.ts';
@@ -17,7 +17,7 @@ import { scoreAnswer } from '../../semantic-eval/src/single.ts';
 import { managedEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
 import { checkedPlan, executionConditions, indexAssignments, managedParentPlan, registeredFiles, roundParent } from './evaluation-host.ts';
 import { confirmPlan, previewPlan, type Schedule } from './evaluation-plan.ts';
-import { finishPublishedRegrade, type RegradeInput } from './evaluation-regrade.ts';
+import { enqueueReviews, runReview } from './evaluation-review-worker.ts';
 import { EvaluationControl, EvaluationError, verifyPreview, type BatchState, type EvaluationCode, type JobRecord, type JobState,
   type ExecutionTarget, type PreviewData } from './evaluation-control.ts';
 import { requestAnswer, resolveDshModel } from './evaluation-answer-rpc.ts';
@@ -25,7 +25,7 @@ import type { EvaluationReadRequest } from './evaluation-jobs.ts';
 import { EvaluationRounds, roundScope } from './evaluation-rounds.ts';
 
 export function serveEvaluationWorker({
-  prepareBatch = createBatch, image = localAnswerImage, score = scoreAnswer, recoverContainer = retireAnswerContainer, regrade = regradeBatch,
+  prepareBatch = createBatch, image = localAnswerImage, score = scoreAnswer, recoverContainer = retireAnswerContainer,
   identifyContainer = identifyAnswerContainer,
 } = {}) {
   type Request = { kind: 'wake' | 'stop' } | EvaluationReadRequest;
@@ -123,6 +123,12 @@ export function serveEvaluationWorker({
 
   async function read({ id, input, kind }: EvaluationReadRequest) {
     try {
+      if (kind === 'review') {
+        const data = enqueueReviews(control, rounds, input);
+        port.postMessage({ kind: 'read', id, data });
+        void pump();
+        return;
+      }
       if (kind === 'preview-plan' || kind === 'confirm-plan') {
         const context = { control, rounds, image, resolveModel, config, semantic };
         const data = kind === 'preview-plan' ? await previewPlan(context, input) : await confirmPlan(context, input);
@@ -429,29 +435,6 @@ export function serveEvaluationWorker({
     });
   }
 
-  function regradeEntry(job: JobRecord, input: RegradeInput) {
-    const entry = { path: checkedRun(job.batch_id) };
-    if (relative(entry.path, input.source) !== '') throw new EvaluationError('batch_unavailable');
-    return entry;
-  }
-
-  async function runRegrade(job: JobRecord) {
-    try {
-      const input = JSON.parse(job.input) as RegradeInput;
-      const entry = regradeEntry(job, input);
-      const regrades = join(root, 'regrades');
-      mkdirSync(regrades, { recursive: true, mode: 0o700 });
-      if (relative(regrades, realpathSync.native(regrades)) !== '') throw new EvaluationError('regrade_failed');
-      await regrade(input.source, join(regrades, job.id), {
-        questionIds: input.ids, files: registeredFiles(entry),
-      });
-      finishPublishedRegrade(control, job);
-    } catch (error) {
-      const code = error instanceof EvaluationError || error instanceof BatchExecutionError ? error.code : 'regrade_failed';
-      control.updateJob(job.id, 'failed', code);
-    }
-  }
-
   async function verifyPreparation(job: JobRecord) {
     if (job.action === 'add-execution') return verifyBatchSnapshot(checkedRun(job.batch_id));
     const run = managedRun(job.batch_id);
@@ -484,9 +467,8 @@ export function serveEvaluationWorker({
     for (const job of control.unsettled()) {
       // Settling an interrupted preparation can also withdraw its pending start.
       if (!['running', 'queued'].includes(control.job(job.id)!.state)) continue;
-      if (job.action === 'regrade') {
-        try { finishPublishedRegrade(control, job); }
-        catch { control.updateJob(job.id, 'failed', 'regrade_failed'); }
+      if (job.action === 'review' || String(job.action) === 'regrade') {
+        control.db.prepare("UPDATE jobs SET state='interrupted',reason='process_interrupted' WHERE id=?").run(job.id);
       } else if (control.batch(job.batch_id)?.state === 'preparing') {
         const sampled = !!rounds.roundId(job.batch_id);
         try {
@@ -520,8 +502,8 @@ export function serveEvaluationWorker({
     pumping = true;
     try {
       for (let job = control.claim(); job && !stopping; job = stopping ? undefined : control.claim()) {
-        if (job.action === 'regrade') {
-          await runRegrade(job);
+        if (job.action === 'review') {
+          await runReview(control, rounds, job, port, () => stopping, () => config().concurrency);
           continue;
         }
         if (control.batch(job.batch_id)?.state !== 'preparing') {

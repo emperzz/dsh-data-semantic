@@ -8,10 +8,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { SQLiteSources } from 'dsh-semantic-core';
-import { createBatch, batchSnapshotDirectory, readPlan, readBatch, regradeBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
+import { createBatch, batchSnapshotDirectory, readPlan, readBatch, runBatch, verifyBatchSnapshot } from '../packages/semantic-eval/src/batch.ts';
 import { createTestExecution } from './support/evaluation-fixture.mjs';
 import { prompt } from '../packages/semantic-eval/src/model-gateway.ts';
-import { showResult } from '../packages/semantic-eval/src/run.ts';
 
 const model = { protocol: 'dsh', provider: 'fixture-provider', name: 'fixture' };
 const image = { tag: 'fixture-image', id: 'sha256:' + 'a'.repeat(64) };
@@ -117,10 +116,6 @@ test('a fixed batch stops at a question boundary and resumes without rerunning a
   assert.equal(await readFile(join(options.run, 'questions', '37', 'answer.json'), 'utf8'), first);
   assert.deepEqual(readBatch(options.run).items.map(({ result, attempts }) => [result.question_id, result.ex, attempts.length]),
     [[37, 1, 1], [1, 1, 1]]);
-  const regraded = join(options.directory, 'regraded');
-  await regradeBatch(options.run, regraded);
-  assert.equal(showResult(regraded, '1').ex, 1);
-  assert.equal(JSON.parse(await readFile(join(regraded, 'run.json'), 'utf8')).regraded_from, await realpath(options.run));
 });
 
 test('batch grading distinguishes verified SQL, invalid submissions and abstention', async (t) => {
@@ -164,7 +159,7 @@ test('batch grading distinguishes verified SQL, invalid submissions and abstenti
   }
 });
 
-test('column projection regrade requires one complete mapping and retains the original BIRD EX', async (t) => {
+test('column projection requires one complete mapping and retains the original BIRD EX', async (t) => {
   const options = await fixture(t, [37, 1, 2, 3, 4, 5, 6]);
   const dataset = JSON.parse(await readFile(options.dataset, 'utf8'));
   const cases = [
@@ -189,15 +184,9 @@ test('column projection regrade requires one complete mapping and retains the or
   const original = readBatch(options.run).items.map(({ result }) => [result.ex, result.bird_ex]);
   assert.ok(readBatch(options.run).items.every(({ result }) => result.scorer_version === 'bird-column-projection-ex-v1'));
   assert.deepEqual(original, cases.map((entry) => [entry[3], entry[2]]));
-  const output = join(options.directory, 'projected');
-  await regradeBatch(options.run, output);
-  const results = JSON.parse(await readFile(join(output, 'results.json'), 'utf8'));
-  assert.deepEqual(results.map(({ ex }) => ex), cases.map((entry) => entry[3]));
-  assert.ok(results.every(({ scorer_version }) => scorer_version === 'bird-column-projection-ex-v1'));
-  assert.deepEqual(readBatch(options.run).items.map(({ result }) => [result.ex, result.bird_ex]), original);
 });
 
-test('a self-contained snapshot or run with no execution binding cannot be read or regraded as a managed batch', async t => {
+test('a self-contained snapshot or run with no execution binding cannot be read as a managed batch', async t => {
   const f = await fixture(t);
   await createTestExecution(f);
   const file = join(f.run, 'batch.json');
@@ -213,7 +202,6 @@ test('a self-contained snapshot or run with no execution binding cannot be read 
     const text = JSON.stringify(plan);
     await writeFile(file, text);
     assert.throws(() => readBatch(f.run));
-    await assert.rejects(regradeBatch(f.run, join(f.directory, 'invalid')));
     assert.equal(await readFile(file, 'utf8'), text);
   }
 });
@@ -250,9 +238,6 @@ test('an exited writer leaves its prediction recoverable and a fully generated s
   }
   await exitDuringScore(false);
   assert.equal(readBatch(options.run).items[0].state, 'awaiting_score');
-  const regraded = join(options.directory, 'prior-to-score');
-  await regradeBatch(options.run, regraded);
-  assert.equal(showResult(regraded, '37').ex, 1);
   await exitDuringScore(true);
   await runBatch(options.run, () => assert.fail('The prediction already exists'),
     { score: () => assert.fail('The finished score already exists') });
@@ -304,7 +289,6 @@ test('batch validation rejects invalid IDs, a modified snapshot and an incompati
   await chmod(file, 0o600);
   await appendFile(file, 'changed');
   await assert.rejects(runBatch(options.run, unreachable), /快照/u);
-  await assert.rejects(regradeBatch(options.run, join(options.directory, 'fail')), /快照/u);
 });
 
 test('shared publication survives process exits and concurrent creators only copy one version', async (t) => {
@@ -419,7 +403,7 @@ test('shared batches reject forged references, external links and changed manife
   const file = join(version, 'databases', 'db0', 'db0.sqlite');
   await rm(file);
   await link(join(options.dbRoot, 'db0', 'db0.sqlite'), file);
-  await assert.rejects(regradeBatch(run, join(options.directory, 'broken-regrade')), { code: 'snapshot_mismatch' });
+  await assert.rejects(verifyBatchSnapshot(run), { code: 'snapshot_mismatch' });
   assert.equal(readBatch(run).items[0].result.ex, 1);
 });
 
@@ -440,7 +424,7 @@ test('shared preparation refuses noncanonical managed directory spellings on Win
   assert.deepEqual(await readdir(join(sharedRunRoot, 'batches')), []);
 });
 
-test('CLI regrades a shared plan and shows the saved prediction score without model credentials', async (t) => {
+test('CLI shows a recovered score from a shared plan without model credentials', async (t) => {
   const options = await fixture(t, [37]);
   const sharedRunRoot = await realpath(options.directory);
   const run = join(sharedRunRoot, 'batches', 'managed');
@@ -450,9 +434,8 @@ test('CLI regrades a shared plan and shows the saved prediction score without mo
   await rm(options.dbRoot, { recursive: true });
   const invoke = async (...args) => JSON.parse((await promisify(execFile)(process.execPath,
     ['packages/semantic-eval/src/cli.ts', ...args])).stdout);
-  const output = join(options.directory, 'cli-regrade');
-  await invoke('regrade', '--from', run, '--run', output);
-  assert.equal((await invoke('show', '--run', output, '--question-id', '37')).ex, 1);
+  await runBatch(run, () => assert.fail('Recovery must reuse the saved prediction'));
+  assert.equal((await invoke('show', '--run', run, '--question-id', '37')).ex, 1);
 });
 
 test('snapshot drift stops parallel admission, drains active attempts and cannot publish a prediction', async t => {

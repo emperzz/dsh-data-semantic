@@ -80,7 +80,7 @@ function Preview({ preview, ids, onChange }: { preview: PlanPreview; ids: string
         return <div className="sw-eval-plan-row" key={batchId + strategy}>
           <b>{strategy} · 批次 {shortId(batchId)} · {row.planned} 题</b>
           <span>{stateNames[state]}{executionId && ' · 执行 ' + shortId(executionId)}</span>
-          <span>当前 EX {row.graded ? row.correct + ' / ' + row.graded : '—'}</span>
+          <span>EX1 {row.graded ? row.correct + ' / ' + row.graded : '—'}</span>
           {optional(row) ? <label><input type="checkbox" checked={ids.includes(executionId!)}
             onChange={event => onChange(event.target.checked ? [...ids, executionId!] : ids.filter(id => id !== executionId))} />
             {choices[action]} {strategy} · {shortId(batchId)}</label> : <b>{choices[action]}</b>}

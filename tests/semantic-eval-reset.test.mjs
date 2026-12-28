@@ -74,8 +74,8 @@ test('initializing one strategy keeps frozen allocation, other jobs and mixed pl
   const store = new EvaluationControl(f.directory);
   const plan = randomUUID(), round = randomUUID(), requestId = randomUUID();
   const input = JSON.stringify(['confirm-plan', round, plan, []]);
-  const regrade = store.insertJob(a.executionId, 'regrade', { source: a.run }, undefined, 'completed');
-  const output = join(f.directory, 'regrades', regrade.id);
+  const legacy = store.insertJob(a.executionId, 'regrade', { source: a.run }, undefined, 'completed');
+  const output = join(f.directory, 'regrades', legacy.id);
   mkdirSync(output, { recursive: true });
   store.db.prepare("INSERT INTO batches SELECT ?, 'B',planned,model_id,model_label,model,'paused',1,NULL,latest_job,NULL,1,NULL FROM batches WHERE id=?")
     .run(b, a.executionId);
@@ -85,6 +85,9 @@ test('initializing one strategy keeps frozen allocation, other jobs and mixed pl
   store.db.prepare('INSERT INTO sample_questions VALUES (?,37,?)').run(round, a.batchId);
   store.db.prepare('INSERT INTO sample_grades VALUES (?,37),(?,37)').run(a.executionId, b);
   const schedule = { planId: plan, roundId: round };
+  const groupId = randomUUID();
+  const [reviewA, reviewB] = [a.executionId, b].map(id => store.insertJob(id, 'review',
+    { groupId, sources: { 37: 'digest' } }, id === a.executionId ? { requestId: groupId, input: '["review"]' } : undefined, 'completed'));
   const obsolete = store.savePreview({ batchId: a.batchId, strategy: 'A' });
   const untouched = store.savePreview({ batchId: a.batchId, strategy: 'C' });
   store.insertJob(a.executionId, 'start', { schedule }, { requestId, input }, 'completed');
@@ -93,7 +96,7 @@ test('initializing one strategy keeps frozen allocation, other jobs and mixed pl
   assert.equal((await reset('C')).empty, true);
   const first = await reset('A');
   assert.deepEqual(first.executions, { A: 1, B: 0, C: 0 });
-  assert.equal(first.regrades, 1);
+  assert.equal(first.reviews, 1);
   await assert.rejects(reset('results', first.operation), /失效/u);
   assert.ok(existsSync(a.run));
   const { operation } = await reset('A');
@@ -103,6 +106,9 @@ test('initializing one strategy keeps frozen allocation, other jobs and mixed pl
   assert.ok(!existsSync(a.run) && !existsSync(output) && existsSync(run));
   const after = new EvaluationControl(f.directory);
   try {
+    assert.equal(after.job(reviewA.id), undefined);
+    assert.deepEqual(after.job(reviewB.id), reviewB);
+    assert.equal(after.replay(groupId, '["review"]').id, reviewB.id);
     assert.equal(after.replay(requestId, input).id, remaining.id);
     assert.throws(() => after.executionTarget(obsolete.previewId, a.batchId, 'A'));
     assert.equal(after.executionTarget(untouched.previewId, a.batchId, 'C').strategy, 'C');

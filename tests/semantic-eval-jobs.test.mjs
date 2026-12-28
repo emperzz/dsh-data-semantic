@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, chmod, cp, mkdir, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -57,7 +57,6 @@ test('a restarted store retains sampling settings, strategy results and incomple
   const round = await get({ view: 'round-overview', resultId });
   assert.equal(round.batches[0].entries[0].batch.executionId, b);
   assert.equal(round.batches[0].entries[0].batch.activeQuestionIds, undefined);
-  await get({ view: 'result-regrade', resultId }, 400);
   assert.equal(roundStrategies(round, 'current').B.summary.graded, 2);
   const a = await runStrategy(jobs, batchId);
   const report = await get({ view: 'overview', batchId });
@@ -351,9 +350,6 @@ test('sampled preparation and scoring failures keep the same reservation and pub
   const failed = await overview();
   assert.deepEqual([failed.frozen, failed.A.summary.infrastructure, failed.A.summary.graded], [2, 2, 0]);
   assert.deepEqual(savedPredictionIds(jobs.batchPath(execution.id)).sort((a, b) => a - b), [1, 37]);
-  const regraded = jobs.regrade(execution.id, randomUUID(), () => ({ source: jobs.batchPath(execution.id), ids: [37] }));
-  assert.equal((await settled(jobs, regraded.jobId)).state, 'completed');
-  assert.equal(jobs.round(roundId).graded.A, 0);
   await rm(join(f.runRoot, 'null-score'));
   await writeFile(join(f.runRoot, 'exit-after-score'), '');
   resume();
@@ -559,12 +555,7 @@ test('managed batches reuse the fixed source and keep using the original version
     `http://localhost/api?view=report&batchId=${row.batch_id}&executionId=${row.id}`));
   assert.deepEqual((await (await report()).json()).rows.map(({ questionId, ex }) => [questionId, ex]), [[37, 1], [1, 1]]);
   assert.deepEqual((await (await report(subset)).json()).rows.map(({ questionId, ex }) => [questionId, ex]), [[1, 1]]);
-  const regrade = jobs.regrade(first.id, randomUUID(), () => ({ source: run, ids: [37, 1] }));
-  assert.equal((await settled(jobs, regrade.jobId)).state, 'completed');
-  assert.deepEqual(jobs.regradeResult(regrade.jobId).rows.map(({ questionId, ex }) => [questionId, ex]), [[37, 1], [1, 1]]);
   await rm(file);
-  const failed = jobs.regrade(first.id, randomUUID(), () => ({ source: run, ids: [37, 1] }));
-  assert.equal((await settled(jobs, failed.jobId)).code, 'snapshot_mismatch');
   assert.equal((await report()).status, 200);
 });
 
@@ -770,46 +761,6 @@ test('restart reconciles a published preparation and keeps a failed reservation 
     new Map([[pending.batchId, 'prepare_failed'], [published.batchId, 'frozen']]));
 });
 
-test('regrading uses exactly the published predictions at acceptance and retains independently readable results', async (t) => {
-  const f = await fixture(t, true);
-  const batch = await prepared(f);
-  const { jobs, runRoot } = f;
-  const run = jobs.batchPath(batch.id);
-  const submission = async () => ({ status: 'completed', text: '', submission: { abstain: true }, evidence: {} });
-  assert.throws(() => jobs.regrade(batch.id, randomUUID(), () => ({ source: run, ids: [] })), { code: 'no_predictions' });
-  await runBatch(run, submission, { limit: 1 });
-  await rm(f.dataset);
-  await writeFile(join(runRoot, 'hold-regrade'), '');
-  const requestId = randomUUID();
-  const selected = jobs.regrade(batch.id, requestId, () => ({ source: run, ids: savedPredictionIds(run) }));
-  assert.throws(() => jobs.regrade(batch.id, randomUUID(), () => ({ source: run, ids: [37] })), { code: 'conflict' });
-  await runBatch(run, submission, { limit: 1 });
-  await writeFile(join(runRoot, 'release-regrade'), '');
-  const job = await settled(jobs, selected.jobId);
-  assert.equal(job.state, 'completed');
-  assert.equal(jobs.regrade(batch.id, requestId, () => assert.fail('Replay must use prior input')).jobId, selected.jobId);
-  const output = jobs.regradeResult(selected.jobId);
-  assert.equal(output.batchId, batch.batch_id);
-  assert.equal(output.executionId, batch.id);
-  assert.deepEqual(output.rows.map(({ questionId, ex }) => [questionId, ex]), [[37, 0]]);
-  assert.deepEqual(savedPredictionIds(run), [37, 1]);
-  await assert.rejects(access(join(runRoot, 'entered-37')));
-  const db = new DatabaseSync(join(runRoot, 'control.sqlite'));
-  db.prepare("UPDATE jobs SET state = 'running', output = NULL WHERE id = ?").run(selected.jobId);
-  db.close();
-  const reopened = await f.restart();
-  assert.equal(reopened.job(selected.jobId).state, 'completed');
-  assert.deepEqual(reopened.regradeResult(selected.jobId), output);
-  const modified = join(runRoot, 'snapshots', readPlan(run).snapshot_id, 'databases', 'db1', 'db1.sqlite');
-  await chmod(modified, 0o600);
-  const sqlite = new DatabaseSync(modified);
-  sqlite.exec('UPDATE sample SET value = 99');
-  sqlite.close();
-  const drift = reopened.regrade(batch.id, randomUUID(), () => ({ source: run, ids: savedPredictionIds(run) }));
-  assert.equal((await settled(reopened, drift.jobId)).code, 'snapshot_mismatch');
-  assert.deepEqual(reopened.regradeResult(selected.jobId), output);
-});
-
 test('restart closes the attempt when the final score already published before its receipt', async (t) => {
   const f = await fixture(t, true);
   const batch = await prepared(f);
@@ -957,33 +908,26 @@ for (const firstRead of ['sampling', 'results', 'round-overview']) {
   });
 }
 
-test('Web reports and regrades require the current frozen parent and recover without touching other sources', async t => {
+test('Web reports require the current frozen parent and recover without touching other sources', async t => {
   const f = await fixture(t, true);
   const { jobs } = f;
   const pair = { datasetId: 'dev', modelId: 'fixture' };
   const sample = await jobs.sampleConfirm((await jobs.samplePreview(pair)).previewId, randomUUID());
   await settled(jobs, sample.jobId);
   const fixed = await frozen(f);
-  const { get, post } = executionApi(f);
+  const { get } = executionApi(f);
   const sets = [];
   for (const batchId of [sample.batchId, fixed.id]) {
     const a = await runStrategy(jobs, batchId);
     const b = await runStrategy(jobs, batchId, await nativePreview(f, batchId));
-    const resultId = jobs.roundId(batchId) ?? a;
-    const { jobId } = await post({ action: 'regrade', batchId, executionId: a });
-    await settled(jobs, jobId);
     const queries = [
       { view: 'overview', batchId },
       { view: 'executions', batchId },
       { view: 'report', batchId, executionId: a },
       { view: 'question', batchId, executionId: b, questionId: 37 },
       { view: 'report', batchId, executionId: b },
-      { view: 'result-regrade', resultId, strategy: 'A' },
-      { view: 'regrade', jobId },
-      { view: 'regrade', jobId, questionId: 37 },
-      { view: 'job', jobId },
     ];
-    sets.push({ batchId, a, b, resultId, queries });
+    sets.push({ batchId, a, queries });
   }
   const catalog = async () => (await get({ view: 'results' })).completed;
   assert.equal((await catalog()).length, 4);
@@ -992,13 +936,12 @@ test('Web reports and regrades require the current frozen parent and recover wit
   await f.save();
   const before = await Promise.all(f.ids.map(id => readFile(join(f.runRoot, 'entered-' + id))));
   for (const set of sets) {
-    const { batchId, a, b, queries } = set;
+    const { batchId, a, queries } = set;
     const other = sets.find(item => item !== set);
     const path = join(jobs.batchPath(batchId), 'batch.json');
     const bytes = await readFile(path);
     const original = JSON.parse(bytes);
     original.questions[0].question += ' (changed)';
-    const regrades = jobs.regrades(a);
     for (const fault of ['missing', 'changed']) {
       if (fault === 'missing') await rename(path, path + '.held');
       else await writeFile(path, JSON.stringify(original));
@@ -1013,13 +956,9 @@ test('Web reports and regrades require the current frozen parent and recover wit
           assert.match(failure.message, /冻结题单/);
           assert.deepEqual(Object.keys(failure).sort(), ['code', 'message']);
         }
-        await get({ view: 'result-regrade', resultId: jobs.roundId(batchId) ?? b, strategy: 'B' }, 422);
-        await post({ action: 'regrade', batchId, executionId: a }, 422);
-        assert.deepEqual(jobs.regrades(a), regrades);
         const otherBatch = batchStrategies(await get({ view: 'overview', batchId: other.batchId }), 'current');
         assert.equal(otherBatch.comparison.paired, 2);
         assert.equal(otherBatch.A.report.summary.graded, 2);
-        assert.equal((await get({ view: 'result-regrade', resultId: other.resultId, strategy: 'A' })).summary.graded, 2);
       } finally {
         if (fault === 'missing') await rename(path + '.held', path);
         else await writeFile(path, bytes);

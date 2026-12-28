@@ -4,12 +4,12 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { publishText, snapshotIdentity, sqliteDiscoveryId, type ValidatedPrediction } from 'dsh-semantic-core';
 import { completeCandidates, datasetInput, datasetKind, kaggleTotal, readDataset } from './dataset.ts';
-import { isRecord, parseJson, readText, scoringQuestions, submission, type ScoringQuestion, type Submission } from './inputs.ts';
+import { isRecord, parseJson, readText, scoringQuestions, submission, type ScoringQuestion } from './inputs.ts';
 import { canonicalModel, strategyPrompt, type DshModelDescriptor } from './model-gateway.ts';
 import { isStrategy, needsMaterial, usesSemantic, usesTextMaterials, type Strategy } from './strategies.ts';
 import { validConcurrency } from './concurrency.ts';
 import { temporaryMaterial } from './material.ts';
-import { scoreRun, scorer, scorerFor, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
+import { scorer, scorerFor, ScoreDirectoryChanged, writeJson, type ScoreResult } from './run.ts';
 import { captureAnswer, scoreAnswer, type Answerer, type PublishedAnswer } from './single.ts';
 import { candidateDatabases, fingerprintSnapshot, publishSharedSnapshot, readSharedSnapshot, snapshotVersion,
   validSnapshotVersion, type SnapshotFingerprint } from './snapshot.ts';
@@ -390,7 +390,7 @@ function publishAnswer(directory: string, prediction: NonNullable<ReturnType<typ
   publishText(checkpoint, JSON.stringify(receipt) + '\n', 'replace');
 }
 
-export function readItem(run: string, question: Question, files = batchFiles) {
+export function readItem(run: string, question: Question, files = batchFiles, verifyPrediction = false) {
   const directory = itemDirectory(run, question.question_id);
   const numbers = files.attempts(join(directory, 'attempts')).filter((name) => /^[1-9][0-9]*$/u.test(name)).map(Number).filter(Number.isSafeInteger).sort((a, b) => a - b);
   const attempts: Attempt[] = [];
@@ -400,7 +400,7 @@ export function readItem(run: string, question: Question, files = batchFiles) {
     if (start) attempts.push({ number, start, end: optionalJson<AttemptEnd>(join(path, 'end.json'), files) });
   }
   const result = readPublishedScore(run, question.question_id, files);
-  const answer = readAnswer(directory, question.question_id, files, !result);
+  const answer = readAnswer(directory, question.question_id, files, verifyPrediction || !result);
   if (!answer && (result || attempts.some(({ start, end }) => start.kind === 'score' || end?.stage === 'score'))) {
     throw new Error('已进入评分的题目缺少原预测，请恢复原记录。');
   }
@@ -723,28 +723,4 @@ export function isBatch(run: string): boolean {
 export function savedPredictionIds(run: string, files = batchFiles) {
   return runPlan(run, files).questions.flatMap(({ question_id }) =>
     readAnswer(itemDirectory(run, question_id), question_id, files) ? [question_id] : []);
-}
-
-export async function regradeBatch(from: string, directory: string,
-  { questionIds, files = batchFiles }: { questionIds?: number[]; files?: BatchFiles } = {}) {
-  const run = realpathSync.native(from);
-  const plan = runPlan(run, files);
-  const fixed = questionIds && new Set(questionIds);
-  const questions: ScoringQuestion[] = [];
-  const predictions: Record<string, Submission | null> = {};
-  for (const question of plan.questions) {
-    if (fixed && !fixed.has(question.question_id)) continue;
-    const answer = readAnswer(itemDirectory(run, question.question_id), question.question_id, files);
-    if (!answer) continue;
-    const { question_id, db_id, SQL, evidence, difficulty } = question;
-    questions.push({ question_id, db_id, SQL, evidence, difficulty, origin: question.origin });
-    predictions[question_id] = answer.scoring_submission;
-  }
-  if (questionIds && (questions.length !== questionIds.length ||
-      questions.some(({ question_id }, index) => question_id !== questionIds[index]))) {
-    throw new Error('本次选定的预测记录缺失或与批次计划不符。');
-  }
-  if (!questions.length) throw new Error('批次中没有可离线重评的预测。');
-  const { grading, verifyStable } = await checkedSnapshot(run, plan);
-  return await scoreRun(directory, { ...grading, questions }, JSON.stringify(predictions, null, 2) + '\n', run, verifyStable);
 }

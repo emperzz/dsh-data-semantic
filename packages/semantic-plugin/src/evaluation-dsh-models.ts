@@ -7,6 +7,7 @@ import { answerInContainer, retireAnswerContainer, type AnswerContainerIdentity,
 import { DshModelBindingError, type DshModelStream } from '../../semantic-eval/src/dsh-model.ts';
 import type { AnswerInput, AnswerOutcome } from '../../semantic-eval/src/single.ts';
 import { dshModel, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
+import { judge, type JudgeInput, type JudgeResult } from './evaluation-judge.ts';
 
 function binding(model: DshModelDescriptor, call: PreparedLlmCall, settingsFingerprint?: string): DshModelDescriptor {
   return { ...dshModel(model.provider, model.name),
@@ -72,6 +73,11 @@ export class DshEvaluationModels {
       .catch(() => { throw new DshModelBindingError('model_unavailable'); });
     if (JSON.stringify(current.model) !== JSON.stringify(model)) throw new DshModelBindingError('runtime_mismatch');
     return current.call;
+  }
+
+  async review(input: JudgeInput, model: DshModelDescriptor, signal: AbortSignal): Promise<JudgeResult> {
+    const call = await this.prepareBound(model, signal);
+    return judge(input, model, this.stream(model, call), signal);
   }
 
   async answer(input: AnswerInput, model: DshModelDescriptor, identity: AnswerContainerIdentity,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -92,13 +92,12 @@ test('identifies failures by side, keeps the database read-only and requires a s
   await assert.rejects(sources.compare(id, one, one), /快照.*日志/u);
 });
 
-test('projects question text, scores each saved submission and regrades from the stored inputs', async (t) => {
+test('projects question text, scores each saved submission and shows results offline', async (t) => {
   const { home, root, id } = await fixture(t);
   const dataset = join(home, 'dev.json');
   const questions = join(home, 'questions.json');
   const predictionsPath = join(home, 'predictions.json');
   const first = join(home, 'first');
-  const second = join(home, 'second');
   const cases = [
     [10, 'alpha', 'SELECT x FROM t', { database_id: id, sql: 'SELECT DISTINCT x FROM t' }, 'correct', 1],
     [21, 'beta', 'SELECT x FROM t', { database_id: id, sql: 'SELECT x FROM t' }, 'wrong_database', 0],
@@ -142,25 +141,7 @@ test('projects question text, scores each saved submission and regrades from the
 
   await rm(dataset);
   await rm(predictionsPath);
-  await run('regrade', '--from', first, '--run', second);
-  assert.equal((await readJson(join(second, 'run.json'))).regraded_from, first);
-  assert.deepEqual(await readJson(join(second, 'results.json')), results);
-  await assert.rejects(run('regrade', '--from', first, '--run', first));
-  assert.deepEqual(await readJson(join(first, 'results.json')), results);
-
-  const edited = join(home, 'edited');
-  await mkdir(edited);
-  const [alpha, beta] = manifest.databases;
-  await writeFile(join(edited, 'run.json'), JSON.stringify({ ...manifest, databases: [
-    { ...alpha, database_id: beta.database_id }, { ...beta, database_id: alpha.database_id },
-  ] }));
-  await writeFile(join(edited, 'predictions.json'), predictionBytes);
-  await assert.rejects(run('regrade', '--from', edited, '--run', join(home, 'rejected')),
-    (error) => /数据库映射/u.test(error.stderr));
-
-  await rename(root, `${root}-missing`);
-  const third = join(home, 'third');
-  await run('regrade', '--from', first, '--run', third);
-  assert.equal((await output('show', '--run', third, '--question-id', '10')).status, 'infrastructure_error');
-  await assert.rejects(run('show', '--run', third, '--question-id', '999'));
+  await rm(root, { recursive: true });
+  assert.deepEqual(await output('show', '--run', first, '--question-id', '10'), results[0]);
+  await assert.rejects(run('show', '--run', first, '--question-id', '999'));
 });

@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react';
-import { formalAccuracy, reportTotals } from '../../semantic-eval/src/report-comparison.ts';
+import { reportTotals } from '../../semantic-eval/src/report-comparison.ts';
 import { isStrategy, strategies as definitions, strategyIds, type Strategy } from '../../semantic-eval/src/strategies.ts';
 import type { EvaluationRoundOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { Cost, pairLabels, rate } from './evaluation-comparison.tsx';
+import { methodName, VerdictCounts } from './evaluation-report.tsx';
 import { states } from './evaluation-controls.tsx';
 import { activeQuestions, roundLabel, shortId, timeLabel } from './evaluation-identity.ts';
 import { Conditions } from './evaluation-descriptions.tsx';
@@ -18,18 +19,19 @@ function StrategyCard({ id, data, open }: { id: Strategy; data: Round; open: () 
   const { summary, rows, unavailable, preparing, missing } = side;
   const status = unavailable ? '部分来源不可用' : summary.graded === summary.planned ? '完整判分' :
     rows.length ? '尚未判完' : preparing ? '尚未就绪' : '未运行';
-  const cost = reportTotals(side, 'current').cost;
+  const { formal, cost, verdicts } = reportTotals(side, data.comparison.basis);
   return <section className="sw-eval-side" aria-label={'策略 ' + id}>
     <header className="sw-eval-action-bar"><h4>{id} · {definitions[id].name}</h4><span className="sw-eval-state">{status}</span></header>
     <dl>
       <div><dt>正式判分 / 总题数</dt><dd>{summary.graded} / {summary.planned}</dd></div>
-      <div><dt>选库准确率</dt><dd>{rows.length ? rate(summary.selection) : '—'}</dd></div>
-      <div><dt>选对库后的 SQL 准确率</dt><dd>{rows.length ? rate(summary.sql) : '—'}</dd></div>
-      <div><dt>端到端 EX</dt><dd><strong>{rows.length ? rate(summary.endToEnd) : '—'}</strong></dd></div>
+      <div><dt>选库准确率</dt><dd>{rows.length ? rate(formal.selection) : '—'}</dd></div>
+      <div><dt>选对库后的 SQL 准确率</dt><dd>{rows.length ? rate(formal.sql) : '—'}</dd></div>
+      <div><dt>端到端准确率</dt><dd><strong>{rows.length ? rate(formal.endToEnd) : '—'}</strong></dd></div>
     </dl>
     <small>已发布评分 {summary.published} · 待答题 {side.pending} · 待评分 {side.awaiting} · 基础设施失败 {summary.infrastructure}</small>
     <small>未创建执行 {missing} · 尚未就绪 {preparing} · 不可核实 {unavailable} · 未分配 {data.unassigned}</small>
     {rows.length ? <>
+      {data.comparison.basis.startsWith('review:') && <VerdictCounts counts={verdicts} />}
       <button type="button" className="sw-eval-filter" onClick={open}>查看 {id} 逐题结果</button>
       <Cost cost={cost} />
     </> : <small>暂无可读成绩</small>}
@@ -42,8 +44,7 @@ function StrategyCard({ id, data, open }: { id: Strategy; data: Round; open: () 
 function BatchSide({ batch, id, open, membership }: { batch: Batch; id: Strategy; open: OpenBatch; membership: string }) {
   const entry = batch[id];
   const summary = entry?.report?.summary;
-  const rates = membership && entry?.report
-    ? formalAccuracy(entry.report.rows.filter(row => inMaintenanceGroup(row, membership))) : summary;
+  const rates = entry?.report && reportTotals({ rows: entry.report.rows.filter(row => inMaintenanceGroup(row, membership)) }, batch.basis).formal;
   const status = entry?.batch.availability === 'unavailable' ? '报告不可用' :
     entry?.batch.controlState ? states[entry.batch.controlState] : batch.questionIds.length ? '未创建执行' : '—';
   return <div>
@@ -52,7 +53,7 @@ function BatchSide({ batch, id, open, membership }: { batch: Batch; id: Strategy
     {entry?.batch.activeQuestionIds && <small>{activeQuestions(entry.batch.activeQuestionIds)}</small>}
     {entry?.batch.message && <p role="alert" className="sw-error">{entry.batch.message}</p>}
     {summary && rates && <>
-      <small>判分 {summary.graded} / {summary.planned} · {membership && '组内 '}EX {rate(rates.endToEnd)}</small>
+      <small>判分 {summary.graded} / {summary.planned} · {membership && '组内 '}{methodName(batch.basis)} {rate(rates.endToEnd)}</small>
       <button type="button" className="sw-eval-filter" onClick={() => open(batch.parent.batchId, id)}>本批 {id} 逐题</button>
     </>}
     {!entry && !!batch.questionIds.length &&
@@ -136,11 +137,11 @@ export function RoundOverview({ round, data, drill, filter, membership, onDrill,
     {!single && panel}
     {drill === 'overview' && <>
       {planner}
-      <h3>各策略正式成绩 · 当前 EX</h3>
+      <h3>各策略成绩 · {methodName(data.comparison.basis)}</h3>
       <div className="sw-eval-comparison">
         {strategyIds.map(id => <StrategyCard key={id} id={id} data={data} open={() => onDrill(id)} />)}
       </div>
-      <small>选库按已发布评分统计，SQL 仅计选对库且有 EX 的题。用量含重试，各项附记录完整的题数。不可核实的批次或执行不计成绩。</small>
+      <small>选库按已发布评分统计，SQL 仅计选对库且有所选判定的题。答题用量含重试，各项附记录完整的题数。不可核实的批次或执行不计成绩。</small>
     </>}
     {!single && <>
       <h3>批次覆盖与效果{pairs && ' · ' + category}</h3>

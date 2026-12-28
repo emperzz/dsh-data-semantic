@@ -32,8 +32,13 @@
 .sw-eval-progress small { grid-column: 1 / -1; }
 .sw-eval-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .sw-eval-metric { display: grid; gap: 6px; align-content: start; }
-.sw-eval-regrade-report { display: grid; gap: 12px; }
-.sw-eval-regrade-report .sw-eval-progress, .sw-eval-regrade-report .sw-eval-metrics { margin-bottom: 0; }
+.sw-eval-review-jobs, .sw-eval-review-group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.sw-eval-review-group { border-top: 1px solid var(--sw-border); padding-top: 12px; container-type: inline-size; }
+.sw-eval-review-group progress { width: 100%; height: 6px; accent-color: var(--sw-accent); }
+.sw-eval-records > .sw-eval-actions { margin-bottom: 12px; }
+.sw-eval-access select, .sw-eval-options :is(input, select) { min-width: 0; width: 100%; max-width: 100%; }
+.sw-eval-options > label { min-width: 0; }
+.sw-eval-actions label:has(input[type=checkbox]) { display: inline-flex; align-items: center; gap: 4px; accent-color: var(--sw-accent); }
 .sw-eval-records header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
 .sw-eval-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
 .sw-eval-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 0.875rem; overflow-wrap: anywhere; }
@@ -62,7 +67,7 @@
 .sw-eval-action-bar, .sw-eval-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .sw-eval-action-bar { justify-content: space-between; }
 .sw-eval-control-state { color: var(--sw-accent); }
-.sw-eval-create, .sw-eval-run-panel, .sw-eval-regrade { display: grid; gap: 12px; padding-top: 12px; border-top: 1px solid var(--sw-border); }
+.sw-eval-create, .sw-eval-run-panel { display: grid; gap: 12px; padding-top: 12px; border-top: 1px solid var(--sw-border); }
 .sw-eval-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
 .sw-eval-settings { display: grid; gap: 14px; }
 .sw-eval-settings-form { display: grid; gap: 12px; max-width: 44rem; }

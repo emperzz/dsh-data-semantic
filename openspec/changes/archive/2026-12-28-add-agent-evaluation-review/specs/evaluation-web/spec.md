@@ -1,0 +1,660 @@
+## ADDED Requirements
+
+### Requirement: Agent 复核与判定方法
+
+工作台 SHALL 允许所有者独立选择 DSH 复核模型，在单批或汇总对一个或多个策略明确启动单题或批量复核，默认包括 EX 判对和判错的已评分题。保留原预测、成绩、复核历史与逐题理由、查询和会话。使用已有并行设置，支持暂停、继续及中断恢复。
+
+#### Scenario: 启动和继续复核
+
+- **WHEN** 已选择模型、执行和题号并确认启动后暂停或重启
+- **THEN** 已完成题保留，显式继续时只处理未完成部分。单题查证失败不阻塞后续题目，失败项可继续。模型或工具运行失败不计入结论，浏览不调用模型
+
+#### Scenario: 同题比较
+
+- **WHEN** 选择 EX0 原始判定、EX1 扩展判定或指定模型和规则的 Agent 复核
+- **THEN** 单策略、分组、同题比较和明细按所选方法展示，保留选库口径，复核正确率按三类正确数除以完成数，只配对同源同题双方均有判定的结果。明细可查三种结果与四类复核结论
+
+## REMOVED Requirements
+
+### Requirement: Regrade saved predictions from the web without a model
+
+**Reason**: 停用独立离线重评。
+**Migration**: 在原执行使用 Agent 复核。
+
+### Requirement: Publish independent column projection regrades
+
+**Reason**: EX1 已在原执行发布。
+**Migration**: 直接查看 EX1。
+
+## MODIFIED Requirements
+
+### Requirement: Display current evaluation progress and question diagnostics
+
+工作台 SHALL 按评测批次的逐题判定汇总，显示计划数、已发布数、有 EX1 数、未完成数和基础设施失败数。切换判定方法保留原执行进度与选库统计。三项准确率 SHALL 显示分子和分母，分母为零时显示不可用。选库准确率以有已发布评分的题目为分母，以选中目标库的题目为分子。选对库后的 SQL 准确率以选对库且所选方法有判定的题目为分母。端到端准确率以所有在所选方法下有判定的题目为分母。两个 SQL 指标的分子均为对应集合中该方法计为正确的题目。操作者 SHALL 能按目标库、难度、判定和失败原因筛选，展开题干、预测与目标库、预测与参考 SQL、尝试、诊断及已有用量。可用的答题过程 SHALL 从 DSH 会话记录加载。
+
+#### Scenario: Observe progress while a batch runs
+
+- **WHEN** 操作者打开工作台正在运行的批次，宿主先后发布一题预测与评分
+- **THEN** 页面在刷新后逐步显示已保存的预测与已发布评分，未完成题及无 EX 的基础设施失败可与答错区分
+- **AND** 未结束的尝试显示其记录状态，只有持有可信运行状态时才显示正在执行
+
+#### Scenario: Show denominators with mixed outcomes
+
+- **WHEN** 同一批次含选错库、选对库但 SQL 错误、基础设施失败、未完成或缺失用量
+- **THEN** 页面按以上口径汇总，区分基础设施失败、答错和未完成，明确标示缺失的准确率或用量
+- **AND** 多项筛选取交集，展开记录以文本呈现 SQL，无匹配时显示空态
+
+#### Scenario: Restore the selected report after a transient failure
+
+- **WHEN** 在已选批次上刷新临时失败，之后宿主恢复可读
+- **THEN** 页面标示上次数据已过时，恢复后更新当前批次并保留适用的筛选和详情选择
+- **AND** 认证失效时清除受保护的详情
+
+#### Scenario: Return to an earlier sampled batch from the results page
+
+- **WHEN** 同一评测范围已有多个完成的批次，操作者正在查看最新批次
+- **THEN** 「评测批次」显示各工作台批次的创建时间和批次短号，操作者可选回较早的批次
+- **AND** 页面显示所选批次的统计和逐题详情，查看过程不会触发模型请求或重新判分
+
+### Requirement: Reuse versioned database snapshots across workbench batches
+
+工作台宿主 SHALL 按候选库内容在评测运行目录内发布版本化的只读快照。同一数据集、同一版本的受管批次 SHALL 引用同一套已发布的完整候选库快照。宿主 MUST 校验源数据及共享版本，确保并发请求、重试和宿主重启均使用完整发布的快照。浏览器 SHALL 继续通过登记选项创建批次。
+
+#### Scenario: Share unchanged databases between batches
+
+- **WHEN** 所有者基于同一套候选库创建两个不同题目清单的管理批次
+- **THEN** 两个计划绑定同一个共享快照版本，且各自记录所选题及独立结果
+- **AND** 运行目录只保留该版本的一份持久数据库文件
+
+#### Scenario: Publish a new version after the source changes
+
+- **WHEN** 已登记源库内容发生变更，且所有者重新预检并创建批次
+- **THEN** 新批次绑定对应的新快照版本
+- **AND** 历史批次在答题、续跑和复核时继续使用原数据库快照版本
+
+#### Scenario: Recover shared snapshot preparation
+
+- **WHEN** 多个批次请求同一新版本，或宿主在该版本发布前后退出
+- **THEN** 重试后只发布一个完整版本，批次仅在快照可校验时进入可启动状态
+- **AND** 预检与快照准备阶段不请求模型
+
+### Requirement: Recover and display sampled round progress without duplicate allocation
+
+宿主 SHALL 在同一事务中保存题目顺序、分配、批次受理与回执。上批冻结前 MUST 阻止后续分配。页面 SHALL 区分已分配题数与各策略在汇总和单批的已判分数。每个策略仅对其已发布 EX 为零或一的题计一次。
+
+#### Scenario: Reject conflicting previews and replay the same request safely
+
+- **WHEN** 两个客户端确认相同位置的预检，或客户端重放确认请求
+- **THEN** 仅受理一次分配，重放得到原回执，冲突或过期提示重新预检
+
+#### Scenario: Recover a reservation without starting a model
+
+- **WHEN** 准备失败或宿主在计划发布前后退出
+- **THEN** 未冻结时可按原分配重试，已发布时核验恢复为冻结状态，两者均不启动答题
+
+#### Scenario: Restore allocations and reconcile a partial batch after interruption
+
+- **WHEN** 某执行暂停、发生基础设施故障或在判分发布后尚未更新进度时退出
+- **THEN** 同一题的独立执行按自己的发布记录恢复，待评分、基础设施失败和 Agent 复核不增加任何策略的已判分数
+
+#### Scenario: Retry an unavailable grade checkpoint on demand
+
+- **WHEN** 正式评分已落盘但记账前中断，重启时父目录暂不可读，随后恢复原目录
+- **THEN** 后续读取评测范围进度或成绩时 SHALL 按需复核未成功核对的执行，补记缺少的 EX，目录、进度和报告一致
+- **AND** 不要求再重启或答题，不改写已有预测和评分，不反复扫描已成功核对的历史执行
+
+### Requirement: Native DSH model routes for evaluation
+
+工作台 SHALL 从宿主 DSH 的模型目录提供可选择的模型。新登记使用 DSH 提供商和模型引用。策略执行 MUST 记录解析后的调用控制与答题镜像，并通过宿主 DSH 模型服务执行调用。答题容器 MUST 保持受限会话和只读候选库，模型凭据 MUST 留在宿主。宿主 SHALL 启动答题容器并处理 DSH 原生模型流。worker MUST 按题请求答题，在收到最终证据后持久化与评分。独立 CLI 提供题干导出、候选库发现、离线评分和逐题查询。
+
+#### Scenario: DSH configured model drives a new batch
+
+- **WHEN** 实例所有者选中具有显式输出上限的宿主 DSH 模型并为批次创建及启动执行
+- **THEN** 评测使用该模型及 DSH 解析的输出上限，容器仅获得答题所需配置和模型流
+
+#### Scenario: Evaluation worker exits while the host answers
+
+- **WHEN** worker 在单题请求尚未结束时退出
+- **THEN** 宿主取消该请求，继续时根据已记录的容器身份核验其退出状态
+- **AND** 同一批次的已发布预测及评分保持可恢复
+
+#### Scenario: Model call returns a truncated response
+
+- **WHEN** DSH 报告模型输出达到上限
+- **THEN** 逐题记录显示可重试的模型故障及原始终止原因
+
+#### Scenario: Retire independently configured model execution
+
+- **WHEN** 操作者尝试用原来的供应商地址、密钥或协议提交模型运行
+- **THEN** 工作台仅接受已配置的 DSH 模型引用，离线评分和查询可独立运行
+
+### Requirement: Refresh visible evaluation data independently
+
+工作台 SHALL 独立刷新批次列表、所选范围的报告与当前展开的题目详情。工作台 SHALL 仅在评测内容可见时轮询。仍有相关工作在准备、排队、执行或请求暂停时，工作台 SHALL 更新进度并在工作结束后显示最终结果。已完成的报告及对应题目详情 SHALL 停止自动刷新。操作者仍可手动刷新列表、报告和已展开的详情。
+
+#### Scenario: Open or switch a question without reloading its report
+
+- **WHEN** 操作者在已选批次或汇总报告中展开、切换或收起题目
+- **THEN** 展开或切换只立即读取当前题目的详情，收起不发起读取
+- **AND** 过时的详情响应不会显示在新题目中或恢复已收起的详情
+
+#### Scenario: Suspend report polling while settings are visible
+
+- **WHEN** 操作者从评测结果、运行模型或 Agent 复核打开评测设置
+- **THEN** 隐藏的评测视图停止轮询
+- **AND** 返回评测时立即读取当前视图，包括仍展开的详情
+
+#### Scenario: Follow the selected batch when polling the batch list
+
+- **WHEN** 评测内容可见且操作者所选批次正在准备，或该批次有处于准备、排队、运行或请求暂停状态的策略执行
+- **THEN** 批次列表在每次读取完成 2 秒后轮询。已冻结的父题单保持冻结状态
+- **AND** 未选批次、执行暂停或结束且所选批次没有其他活动时使用 5 秒间隔，后台其他批次的状态不影响该间隔
+
+#### Scenario: Stop after reading the final result
+
+- **WHEN** 操作者打开已完成的汇总、单批、单次执行或复核报告，或所查看的任务刚刚结束，且该范围没有其他活动任务
+- **THEN** 工作台取得最终结果后停止该报告和已展开详情的定时请求。仅切换窗口焦点或列表按期刷新不会重复读取这些内容
+- **AND** 点击「刷新评测」仍可重新核验当前报告和已展开的详情，完成后保持停止
+
+#### Scenario: Keep the active part of a comparison current
+
+- **WHEN** 同一评测范围的策略 A 已完成，策略 B 仍在运行
+- **THEN** 评测总览与 B 的活动进度继续更新，A 已展开的独立题目详情不跟随 B 重复请求
+- **AND** 其他评测范围或批次中的无关活动不会重新启动已完成报告的轮询
+
+#### Scenario: Resume only the affected reads
+
+- **WHEN** 工作台确认当前范围有新策略启动、已有执行继续或新的复核作业开始
+- **THEN** 恢复受影响数据的更新，同一查询上一轮自动读取未结束时不会发起重叠的定时请求
+- **AND** 切换范围时旧响应不得覆盖当前内容。收到权限或来源失效结果时清除相应的受保护数据
+
+#### Scenario: Observe a review that finishes between list reads
+
+- **WHEN** 另一页面为当前汇总范围中的一个执行发起复核，且作业在两次列表读取之间结束
+- **THEN** 批次列表按所属批次标记复核进度变化，复核记录按执行标明策略，不携带作业正文或逐题结果
+- **AND** 受影响的报告刷新复核进度和结果，不触发模型
+
+#### Scenario: Keep activity consistent when work starts during a list read
+
+- **WHEN** 另一个客户端在批次列表读取期间启动执行，且该执行可能在下次列表读取前结束
+- **THEN** 同一份列表中的执行活动标记和作业数反映同一时刻的状态，目录能显示最终结果
+- **AND** 列表统计临时失败时保留上次数据并标明过时，后续读取可恢复
+
+#### Scenario: Withdraw a failed source discovered by a directory refresh
+
+- **WHEN** 另一批次活动导致目录刷新，目录发现当前已结束评测的某个执行不可用
+- **THEN** 页面立即撤下该执行的旧成绩和证据，重新核验当前评测范围，保留其他可核实的执行
+- **AND** 仅其他评测范围状态变化时不重读这份已完成报告
+
+#### Scenario: Retry sampling after temporary model unavailability
+
+- **WHEN** 运行模型页正在读取抽样进度，宿主暂时无法解析所选模型，随后恢复
+- **THEN** 页面自动重试并恢复抽样进度和预检入口，不要求操作者重新选择模型
+
+### Requirement: Compare two executions question by question
+
+工作台 SHALL 在同一批次对照所选两种策略的执行，显示全题覆盖、可用判分的分子分母、评分口径、运行条件和按题配对结果。报告 SHALL 区分双方皆对、仅基准侧对、仅观察侧对、双方皆错，以及不可配对的原因。逐题支持核对两侧选库、SQL、诊断、耗时和 token，可用统计须说明样本数。
+
+#### Scenario: Compare mixed outcomes
+
+- **WHEN** 两侧结果覆盖四种同口径配对，另有基础设施故障、未完成或评分版本不一致的题
+- **THEN** 每道计划题恰有一行，四格仅计双方均有同口径判分者，其余显示两侧状态和原因。可从行进入相应尝试
+- **AND** 缺失用量显示未知，零分母显示不可用，不触发模型或复核
+
+#### Scenario: Identify changes in the comparison conditions
+
+- **WHEN** 两种策略的模型、调用限制、镜像、指令或逐题评分版本存在差异或未知
+- **THEN** 报告展示差异。EX1 只配对双方可核验的相同评分版本。EX0 必须来自双方可核验的现行评分记录，未知版本、缺失原版值或损坏记录不得直接配对，也不得从 EX1 推断EX0
+
+#### Scenario: Explain each judgment using the selected pairing basis
+
+- **WHEN** A 的 EX1 为 1、EX0 为 0，B 的两种 EX 均为 1
+- **THEN** 选原版后该题为仅 B 对，配对表及两侧展开详情均以EX0 标明 A 错、B 对。另列当前正式原因时明确标注所属口径
+- **AND** 切回 EX1 后该题为双方都对。缺失所选判定时显示不可用，不用其他口径填补
+
+#### Scenario: Count a verified original comparison even when current grading failed later
+
+- **WHEN** 现行评分器已对两侧产生 EX0，A 为 0 且随后列映射失败使 EX1 为空，B 两种 EX 均为 1
+- **THEN** 原版口径的两侧各有一道有效题，配对为仅 B 对。当前口径缺少有效判分，不计入可比题，正式覆盖不变
+
+### Requirement: Open a batch at its strategy overview
+
+「查看结果」选中批次 SHALL 默认显示批次、题数、数据集、模型、评分口径和策略来源。A 基础工具、B 额外文本资料和 C 本地 Semantic 知识 SHALL 并列展示状态、已判分与计划题数、选库准确率、选对库后的 SQL 准确率、端到端准确率、可获得的用量。每项准确率 SHALL 可查分子分母，成本包含重试并逐项列有效题数。不得把缺失数据、无有效判分或未知来源解释为错误答案、零成本或零准确率。
+
+#### Scenario: Open an empty or partially executed batch
+
+- **WHEN** 只冻结题单、只运行 B、只运行 A，或执行处于准备、暂停、中断或故障状态
+- **THEN** 各策略的状态清晰可辨，未运行的策略无冒用成绩，可查看已有结果与缺失说明，仍可按原规则单独准备尚未创建的策略
+- **AND** 无执行不读取虚构的执行报告，不产生模型调用或判分
+- **AND** 真实报告中分母为零的准确率展示实际分子、分母和无有效题提示，不显示零准确率。没有执行时保持无成绩
+
+#### Scenario: Read a paired result without selecting an execution
+
+- **WHEN** 同一批次的 A、B 各有一份可核实的执行，无论谁先运行或各自判分多少
+- **THEN** 默认按 B 相对 A 展示双方各自有效题与同口径可比题的分子分母、仅 B 对、仅 A 对、双方对、双方错、不可比及其原因，净变化以可比题为分母，零可比时无变化率
+- **AND** 可核对条件差异和双方均正确的同题成本，切换 EX1 与 EX0 时按对应口径重算同题统计
+
+#### Scenario: Isolate unreadable executions
+
+- **WHEN** 一侧的执行计划或逐题记录无法读取，包括已完成执行缺失正式 EX
+- **THEN** 单侧读取故障有提示且不遮蔽另一侧，已占用但关联失效的策略不显示为未创建，刷新可恢复，不同冻结来源不可配对，运行或暂停中的部分成绩仍可查看
+
+#### Scenario: Verify the frozen parent on every report read
+
+- **WHEN** 固定或抽样批次已发布执行和成绩，磁盘上的冻结题单丢失、被替换、变为链接或不再匹配控制库冻结摘要
+- **THEN** 批次总览、单执行报告、题目详情和复核均拒绝返回成绩，说明冻结题单无法核验。评测总览排除该批，成绩和对照不计入该批的任何一侧。直接按作业查询的复核及其成绩摘要也不得绕过检查。不得受理新的复核
+- **AND** 结果目录按受影响的来源标记不可用，缓存完成时间不能跳过核验。无关批次和其他抽样范围可读。恢复原题单后，同一读取器刷新即恢复，不需要原始数据集、在线模型、重新评分或重启
+
+### Requirement: Drill down from a batch to its answer evidence
+
+总览 SHALL 支持进入单策略逐题记录、全部配对、四种配对结果与不可比原因，逐题核对两侧 SQL、判定、用量、实际说明、尝试与原生会话。控制和复核 SHALL 标明实际执行。浏览 MUST 只使用经过所有者授权的受检报告和所选题目详情，不请求模型、不写历史文件、不在宿主主线程逐题扫描整个批次。
+
+#### Scenario: Navigate without losing the selected scope
+
+- **WHEN** 从单侧或差异分类进入一题，切换策略、口径、关闭回放、返回上层或等待刷新
+- **THEN** 保留批次和仍适用的筛选与题目选择，详情和会话与所示执行一致。前一批次、前一执行和已收起题目的响应不覆盖当前选择
+- **AND** 切换批次后重置旧筛选，运行、暂停、继续和复核只作用于明确显示的执行，窄屏可核对两侧
+- **AND** 在仅 B 对的分类中展开一题，返回总览后进入全部，该题仍展开。切换到不含此题的分类时收起
+
+#### Scenario: Read only the evidence in view
+
+- **WHEN** 页面打开批次、切换配对分类、展开或切换题目
+- **THEN** 批次总览复用已投影的逐题摘要，分类切换不批量取详情，展开仅取对应题号的单侧或双侧详情
+- **AND** 同上下文的重叠整批读取共享工作，权限失效清空受保护报告、证据和回放
+
+#### Scenario: Preserve the last authorized report only during a transient service failure
+
+- **WHEN** 报告 worker 启动、通信或运行临时失败，随后恢复
+- **THEN** 宿主返回不披露内部错误的 503，页面标记上次数据已过时并保留同一范围的筛选和展开，刷新恢复。真实来源缺失或校验失败时拒绝继续展示该来源成绩
+- **AND** 401 或 403 清空受保护的报告、详情、回放与操作。重新获得授权后只按当前范围重新读取
+
+### Requirement: Show strategy results across round batches
+
+「查看结果」与「Agent 复核」SHALL 共用批次范围选择，默认全部批次。「查看结果」SHALL 按所选范围汇总，显示题集、模型、来源、评分口径、范围、分配和可核验冻结题数，直接并列显示 A 基础工具、B 额外文本资料和 C 本地 Semantic 知识的状态、正式覆盖、三项准确率、用量。每个策略的完整成绩 MUST 由同一范围预定题集每题恰一个该策略的正式 EX 组成。未运行、未分配、待答题、待评分、基础设施故障、不可读取和无有效分母必须可辨。不得合并不同策略填空。
+
+各方法的成绩 SHALL 以所选判定和批次报告规则逐题累计分子分母，零分母明示不可用。用量逐项列含重试的可用题数与合计，缺失不计零。复核 SHALL 按同模型配置和规则取每个执行每道题最近受理且有结论的一次。读报告 MUST 沿用所有者保护，不启动模型、不判分或改写成绩。
+
+#### Scenario: Publish the same scores as one batch and as multiple batches
+
+- **WHEN** 两份评测以相同的正式逐题判分覆盖相同题集，其中一份拆成不同大小的多个批次
+- **THEN** 两份评测三项准确率的分子和分母分别相同，尾批与其他批次中的每题权重相同
+
+#### Scenario: Switch between aggregate and batch reports
+
+- **WHEN** 操作者在查看结果或 Agent 复核中从全部批次切换到一批，再返回
+- **THEN** 查看结果可从汇总成绩进入批次总览或相应策略、同题差异，Agent 复核显示范围内的执行、记录及发起入口，返回时恢复适用的抽样范围和来源
+- **AND** 逐题详情及回放定位至实际批次、执行及题目
+- **AND** 切换视图不会自动提交复核请求
+
+#### Scenario: Keep sources separate when strategies cover different batches
+
+- **WHEN** 两批分别只测 A 和 B，且均已复核
+- **THEN** 各策略只有自身一批的成绩，均无完整覆盖，可比为零，复核不混用
+- **AND** 在另一批补齐 B 后只有 B 可能完整，A 的成绩保持原样
+
+#### Scenario: 只用批次选择器切换范围
+
+- **WHEN** 同一输入分配了三批，另有独立固定批次或其他模型的数据
+- **THEN** 新打开页面默认汇总最近分配的抽样范围，批次选择器可直接切换全部批次或单批。不同输入独立标识，固定批次不混入汇总。没有抽样时可默认查看全量固定批次
+- **AND** Agent 复核只列所选范围的策略，成绩完成或故障不触发跨范围跳转。页面不提供轮次选择或新建轮次。重新打开页面时按当前输入重新选择默认范围
+
+#### Scenario: Browse assigned batches before the first execution
+
+- **WHEN** 当前范围已有冻结题单，尚无任何策略执行
+- **THEN** 目录与总览显示来源、已分配数、总题数和已冻结的有序题号，明示未运行、无成绩
+- **AND** 不产生任何策略执行、预测、判分、复核或答题调用
+
+#### Scenario: Check availability on each catalog refresh
+
+- **WHEN** 上次已查过完成时间，刷新时完整抽样范围的执行计划暂时不可读
+- **THEN** 目录标识受影响来源，保留当前范围并提示故障，恢复后可读
+- **AND** 缓存完成时间不能绕过计划核验，轮询无需重新扫描所有历史逐题文件
+- **AND** 全量固定批次已确认归属而执行计划无法读取时，首次查目录与缓存预热后均标明该来源不可用
+
+#### Scenario: Browse independently recorded and unavailable results
+
+- **WHEN** 有可核实全题集覆盖的独立固定批次和部分覆盖的固定批次
+- **THEN** 全量固定批次以自身为独立范围，本批各策略同属一项，不与抽样范围或其他固定批次合并。部分批次只在批次入口浏览，故障有明确反馈。Agent 复核沿用已选范围，仅允许对可核实的已有答卷启动复核
+
+#### Scenario: Detect an unavailable score in an earlier batch
+
+- **WHEN** 一个早期批次的已发布评分暂时不可读
+- **THEN** 单执行报告不可用。评测总览标明故障并排除该批该侧成绩，保留其他受检结果。父题单不可核实时排除该批双方，不能继续标为完整，原位恢复后刷新可读
+- **AND** 总览已发现唯一完整策略缺分时，批次选择器不能继续以缓存完成时间标记完整。另有完整可读策略时保留其完成状态
+
+#### Scenario: Apply the same source check to all reports
+
+- **WHEN** 某批受理记录与抽样范围身份、分配题号、模型、快照或冻结题单不符，或批次计划数与实际分配数不符
+- **THEN** 目录标记相关来源不可用，跨批复核拒绝该来源。总览按实际分配计算范围，仅排除该批成绩，不挤占后续批次的位置
+- **AND** 已占用策略的执行关联无法核实时，标为不可核实，不作为未创建策略推荐补测，不通过失效关联读取详情或控制。原位恢复后刷新可读
+
+#### Scenario: Aggregate reviews without filling missing coverage
+
+- **WHEN** 同一范围的部分批次已有复核，其中一批重复复核
+- **THEN** 按判定方法列出覆盖和逐题结果，同题重复复核不重复计数
+- **AND** 选择批次可查看该批各次复核记录，Agent 复核保留当前判定和原预测
+
+### Requirement: Browse managed batches in the configured evaluation store
+
+「语义工作台 → 评测」 SHALL 仅从当前管理目录读取冻结批次和所属执行，以稳定的批次 ID 和执行 ID 定位。列表和详情 MUST 受 DSH 所有者认证保护。浏览器不得提供报告路径。读取不改变批次或发起答题、评分和复核。
+
+#### Scenario: Refuse incompatible evaluation storage without migration
+
+- **WHEN** 登记包含外部旧批次、存有批次记录却没有控制库，或控制库使用旧策略定义（包括原 A/B/C 与 A/B/C/D）、含多余的 graded 列、缺少策略非空约束或父批次外键，或存在无绑定执行
+- **THEN** 宿主明确拒绝启用，不升级、清空、改写旧记录或启动作业。现用登记可省略 `legacyBatches` 或保留空数组。
+
+#### Scenario: Check required control and sampling structures before any write
+
+- **WHEN** 已有运行盘缺少控制或抽样必需表、字段（包括 `execution_links.plan_digest`）、主键或单写者唯一约束、外键数据不一致，或定义与现行结构不符
+- **THEN** 在更改日志模式、建表、开启消费或恢复作业之前以只读方式拒绝，返回不支持该运行盘的诊断，控制库字节与目录清单保持原样
+- **AND** 合法空目录或空白数据库可初始化，现行 A/B/C 控制库可以重开并保留设置、题目分配、批次、执行及判分，不依赖逐题结果文件可用或联网
+
+#### Scenario: Refuse requests outside the operator boundary
+
+- **WHEN** 未认证浏览器或非所有者身份访问评测接口，或所有者请求未登记的 ID、直接路径、路径穿越或已换成链接的批次记录
+- **THEN** 宿主拒绝请求，且不披露路径、参考答案、轨迹、凭据或未授权批次的存在
+
+#### Scenario: Handle absence and incompatible records
+
+- **WHEN** 实例尚未配置评测、尚未生成批次，或某个管理批次缺失、尚未发布或格式无法读取
+- **THEN** 页面区分该状态并给出可理解的反馈，其他可用批次仍可浏览
+- **AND** 已移动的批次不会被自动迁移或重绑发现 ID
+
+### Requirement: Manage one execution per strategy within the selected batch
+
+工作台 SHALL 在固定与抽样批次提供一致的策略选择。A、B、C 都须显式选择。单批统一预检并确认创建，准备后单独启动，已选评测范围也可在单独预检后显式确认计划，授权宿主逐项准备并启动。每个批次每个策略在当前结果中最多保留一份成功发布的执行。只有所有者完成对应结果初始化后，才可替换曾经成功发布的执行。新执行 MUST 复用冻结输入，不分配新题。控制、报告、复核、详情与回放 SHALL 校验所属关系和权限。
+
+#### Scenario: Add an execution to a fixed or sampled batch
+
+- **WHEN** 在单批入口对零执行批次选择 A、B 或 C，核对预检的运行条件和适用资料，确认创建，随后显式启动
+- **THEN** 只有所选策略产生执行和答题请求，重放准备请求返回同一回执，重复新建同策略不会产生第二份执行
+- **AND** 可再选择其他策略，暂停、失败重试、补评分和 Agent 复核沿用各自执行
+
+#### Scenario: Replay only an identical preparation request
+
+- **WHEN** 同一请求 ID 在当前宿主或重启后再次准备执行，且对应执行未经初始化
+- **THEN** A、B、C 都按动作、批次、明确策略和预检 ID 核对回执。全部一致才返回原作业
+- **AND** 更换策略或预检 ID、沿用未绑定策略的旧请求 ID 均返回冲突，不新增执行，不影响原批次和执行回查
+
+#### Scenario: Keep controls and evidence associated with the active selection
+
+- **WHEN** 两次执行包含相同题号和尝试序号，操作者切换运行状态、详情、回放或 Agent 复核
+- **THEN** 所示内容、控制动作和复核来源都匹配所选执行，旧响应不得覆盖当前选择
+- **AND** 跨批次错配标识、直接路径及非所有者请求被拒绝
+
+#### Scenario: Keep an unacknowledged command bound to its original target
+
+- **WHEN** 启动、暂停、继续或复核提交后回执不确定，随后切换到另一执行、批次、页面或重新载入
+- **THEN** 显示未决动作和原批次、策略及执行标识，只有在原操作页面重新核实原目标后才可由操作者显式重试。重试复用原请求 ID、动作、目标与原参数，绝不自动重放或改绑
+- **AND** 无执行的生成与准备命令标明预检或批次和拟建策略。授权失效时隐藏受保护内容和重试入口，恢复授权后仍须匹配原目标
+
+#### Scenario: Recover an execution whose source is temporarily unavailable
+
+- **WHEN** 执行目录已发布且准备作业尚未结算，宿主重启时所属批次暂时不可读取
+- **THEN** 宿主 MUST 保留执行 ID 和策略占用，标明受阻并拒绝重复创建，恢复原目录后同一执行可显式继续，重启本身不发起答题
+- **AND** 若能确认中断发生在执行目录发布前，该策略仍可重新准备
+
+#### Scenario: 仅在显式初始化后重新创建同策略
+
+- **WHEN** 原成功执行已按所有者确认的范围初始化，在同一冻结批次重新预检并确认相同策略
+- **THEN** 按当前模型、镜像及资料要求核验，使用全新的执行标识和空进度。单批仍须另行启动，跨批执行仍须明确确认计划。同一策略再次创建仍受唯一性限制
+- **AND** 初始化取消、失败回滚、仅清空知识、暂时无法读取结果或普通重启均不解除已有成功执行的占用
+
+### Requirement: Compare matched questions across frozen batches of one round
+
+工作台 SHALL 仅在同一抽样范围的同一冻结题单内按题号匹配所选两侧，再跨批汇总。不得跨评测范围、题集版本、抽样模型配置或数据库快照拼接成绩。比较 SHALL 沿用所选方向，默认 B 相对 A，分别列出各自有效题和双方可比题的正确率、覆盖、四种结果及不可比原因，明确条件差异、混合或未知版本。净变化为仅观察侧对数减仅基准侧对数后除以可比题数，以百分点展示，零可比时不可用。
+
+#### Scenario: Reverse the apparent direction under unequal coverage
+
+- **WHEN** A 各自答对 5/8、B 答对 2/4，在四道可比题中 A 答对 1 道、B 答对 2 道
+- **THEN** 同时看到各自正确率、可比题正确率和 B 相对 A 净增 25 个百分点，剩余四题可按原因定位
+- **AND** 双方均正确的题按输入、输出、工具和耗时分别取两侧都有完整记录的题，标明实际样本数
+
+#### Scenario: Change the comparison basis
+
+- **WHEN** 在 EX1 和 EX0 之间切换，存在不同评分版本、缺失原版值或原版已完成但 EX1 为空的题
+- **THEN** 当前只比可核实的同版本判定。原版仅要求两侧有可核实的原版判定。各自有效、配对、分类、成本和逐题展示随口径更新，正式覆盖与成绩保持原样
+- **AND** 已发布的评分版本未知时，即使 EX1 为空也显示版本未知及不可比原因，不将待评分题当作未知版本
+
+#### Scenario: Inspect coverage gaps without filling in answers
+
+- **WHEN** 仍有未分配题、未冻结批次、未测策略、执行中断、暂停或不可读
+- **THEN** 总题数、可比数、四种结果和各类缺口可核对，缺口不计错题或零费用，未分配不捏造题号，可定位缺失策略对应的批次
+
+### Requirement: Navigate from round results to authorized evidence
+
+评测总览 SHALL 显示各批次的覆盖、成绩与缺少的策略。操作者 SHALL 能按策略、差异或不可比原因进入相应批次与题目，核对两侧判定、SQL、用量、说明、尝试与 DSH 会话。仅使用当前明确目标进行控制与重试。
+
+#### Scenario: Return to a filtered round
+
+- **WHEN** 从指定评测范围、策略或分类下钻，关闭回放、返回或刷新
+- **THEN** 保留仍适用的评测范围、策略、筛选和比较口径。切换范围后旧名单、进度、详情和回放不得覆盖当前选择，窄屏也可查看
+- **AND** 批内修改判定方法后返回，恢复进入批次前的汇总口径、分类和仍匹配的展开题目。
+- **AND** 缺少策略时可定位到该批，也可进入当前评测范围的策略计划。浏览、定位和预检不触发批量执行。只有明确确认计划才授权其中列明的操作，单批控制和 Agent 复核仍须独立确认
+
+#### Scenario: Read round summaries once and protect evidence
+
+- **WHEN** 打开总览、切换分类和口径或展开一题
+- **THEN** 汇总报告的文件扫描与投影在宿主主线程外进行，相同上下文的重叠读取共享工作，不为比较重复扫描同一执行。分类和口径使用已读摘要，展开只取目标题详情
+- **AND** 临时服务故障标明同范围上次数据过时。来源失效移除受影响成绩。401 或 403 清除受保护的报告、详情、回放及操作，授权恢复后重新读取
+
+### Requirement: Analyze matched results by group
+
+汇总与批次 SHALL 在同题差异中按目标库、难度、题目有无 evidence、指定策略在所选方法下的判定原因分组。每个维度 MUST 覆盖所选范围一次。只在同一冻结批次按题号配对后累计，组内明示口径、方向、可比与总数、改善、退化、不可比、双方可比正确数及净变化。净变化以可比数为分母。用量 SHALL 逐项仅取同口径双方都对且两侧完整的样本，显示有效数、合计和观察侧减基准侧的差值。
+
+#### Scenario: Compare unequal batches and coverage
+
+- **WHEN** 同一题集按 3、4、1 题分批，A 正式正确 5/8，B 为 2/4，四道可比题中当前 A 对 1 题、B 对 2 题，原版 A 对 0 题、B 对 2 题
+- **THEN** 各维度组内四格、缺口和有效用量可合回总计。EX1 净增 25 个百分点，切换原版后净增 50 个百分点，正式成绩不变
+- **AND** 单批使用同样算法，真实零值计入，少一侧记录的指标剔除该题，零样本不展示零成本或差值
+
+#### Scenario: Retain gaps without inventing scores or metadata
+
+- **WHEN** 某组缺一侧、零可比、来源损坏、未知版本、尚未分配或没有可读题目摘要
+- **THEN** 保留可核实侧及不可比原因，零可比无净变化率。缺少分组依据的范围单列，不推断题号、目标或判定。损坏父题单排除双方，损坏执行仅排除该侧
+- **AND** 已发布状态与 EX1 矛盾的执行不能进入组内成绩、比较或详情。允许已产生原版判定后当前列映射失败的合法记录
+
+#### Scenario: Relate changes to observed diagnostics
+
+- **WHEN** 查看任一侧的失败原因，且存在重试、未尝试和未创建执行
+- **THEN** 分组标明策略和判定方法，原始诊断保留。
+- **AND** 已保存预测的答题尝试号断档或类型不符时，不能把剩余记录当完整成本。
+- **AND** 提示分组仅描述观察结果，不把整体策略差异单独归因于提示或说明。改变判定方法不改写诊断证据
+
+### Requirement: Drive selection and reporting from built-in strategies
+
+工作台 SHALL 以同一组内置策略确定可选项、顺序、预检要求、执行身份、正式进度、统计与下钻。比较方向 MUST 由明确的策略对确定。仅内置 A、B、C，按声明顺序以较早一侧为基准。未知策略和不符合策略要求的预检 MUST 拒绝。
+
+#### Scenario: Add C to a current store with existing results
+
+- **WHEN** 在现行控制库有 A 或 B 成绩的批次准备 C
+- **THEN** 原题单、快照、原执行及判分保持，C 可独立启动、统计、定向对照和复核，同策略不可重复创建
+
+#### Scenario: Check the selected execution before creation
+
+- **WHEN** 请求单批执行预检、确认创建或准备已受理的执行
+- **THEN** 三种策略共用执行预检入口。必须明确指定内置策略，核对预检与确认、准备的批次、策略、模型和镜像。拒绝路径、资料版本、缺失或未知策略，不发布不匹配的执行或请求答题
+
+### Requirement: Keep refreshed reports consistent with verified evidence
+
+工作台 SHALL 区分主动刷新的新观测与此前的在途读取。同一观测下等价的重叠读取 MUST 继续共享。已确认失效的来源 SHALL 立即退出总览、分组、统计、证据、回放和相关操作。更早的读取不得重新启用该来源。
+
+#### Scenario: Refresh while a previous observation is pending
+
+- **WHEN** 旧总览仍在读取，已展开题的执行记录失效，操作者再次主动刷新
+- **THEN** 新刷新可获得新的受检观测。详情确认执行不可用时排除该执行，迟到的旧总览不会复活其成绩。恢复原记录后新的核验可使其重新可用
+- **AND** 等价并发报告仍共享读取，一个客户端取消不破坏其他客户端
+
+#### Scenario: Revoke a parent while the round and evidence are stale
+
+- **WHEN** 汇总及详情读取临时失败，批次列表已证实其中的父题单不可用
+- **THEN** 移除该批双方的成绩、题号、详情、回放和操作，保留实际分配缺口和其他可核实批次。仅恢复列表不会恢复旧证据
+- **AND** 单纯临时故障继续保留并标记同范围上次结果，401 或 403 清除受保护内容
+
+#### Scenario: Return from another view after a source fails verification
+
+- **WHEN** 汇总、单批、执行报告或题目已确认某执行失效，先前读取的目录或其他范围报告仍在途中
+- **THEN** 返回原范围必须重新核验，迟到的目录不得回填已失效的完成时间。未取得新的有效报告前不提供该执行的继续或复核操作，其他来源和未冻结批次的准备恢复不受影响
+
+### Requirement: Verify the entire execution before serving one question
+
+单题查询 MUST 遵从总览的执行级来源和判分完整性核验。整批检查 SHALL 在报告 worker 中完成，详情只投影和返回请求的那一题。不得依赖先前是否打开过总览。
+
+#### Scenario: Refuse an adjacent question on a damaged execution
+
+- **WHEN** 两侧均有成绩，一侧某题正式状态与 EX1 矛盾或丢失应有记录
+- **THEN** 该执行的本题和相邻题都不能取得详情，另一策略可读，恢复后同一读取器可重新取得目标题。合法的 EX1 为空而原版有效的记录仍可读
+- **AND** 准备中或准备失败的执行即使已有磁盘记录也不提供报告、对照或证据
+
+### Requirement: Lead overviews with the matched conclusion
+
+汇总和单批总览 SHALL 在独立成绩前标明所选范围、对照方向、判定方法、可比题数与总数、双方可比正确率及分子分母、改善、退化、净改善题数与百分点。原始答题进度始终使用 EX1，各策略展示的正确率使用所选判定方法。无可比题不得给出虚构的变化或成本。
+
+#### Scenario: Explain gains under unequal coverage
+
+- **WHEN** 八题按 3、4、1 冻结，A 正式正确 5/8，B 正式正确 2/4，当前可比 A 为 1/4、B 为 2/4，原版 A 为 0/4、B 为 2/4
+- **THEN** 当前结论为 B 相对 A 净增 1 题和 25 个百分点，切换原版后净增 2 题和 50 个百分点，正式成绩不变。切换及分组不额外请求报告或详情
+
+#### Scenario: Inspect a gap or return from evidence
+
+- **WHEN** 只读到单侧或尚未运行，或从分组进入批次后返回
+- **THEN** 显示可核实的成绩、缺口与适用入口。桌面和窄屏均可查看结论，保留适用的来源、筛选、口径、分组及展开目标
+
+### Requirement: Identify sources consistently across screens
+
+运行、结果、批次及复核 SHALL 对同一对象使用一致的短标识和可核对的题数、已有时间。复核作业和策略执行来源必须可区分，选择与操作依旧按完整标识绑定。
+
+#### Scenario: Trace a batch through execution and reviews
+
+- **WHEN** 从运行页面核对某一范围的批次及策略，再看结果与复核
+- **THEN** 同一批次短号一致，时间说明实际含义。全量固定批次用父批次标识，复核标明实际策略和可用的执行来源
+
+#### Scenario: Return from model controls without choosing another target
+
+- **WHEN** 操作者在汇总页使用EX0、目标库分组和仅 B 对分类展开一题，切到运行页再直接返回
+- **THEN** 无论运行页没有批次还是记着别的批次，仍回到原范围、分组、口径和分类，只在重新核实题目归属后展开。浏览不发起控制请求
+- **AND** 明确选择批次或执行、创建或进入计划后以新选择为准。已撤销的来源和失效授权不能恢复旧证据或回放
+
+### Requirement: Select a matched comparison in the workbench
+
+单批和汇总 SHALL 默认 B 相对 A，仅可切换 C 相对 A、C 相对 B。比较反映策略整体差异，MUST NOT 分别归因于说明或提示。所选方向 MUST 统一约束统计、成本、分组、缺口、分类、详情与回放。宿主 SHALL 对每个执行核验所属冻结批次。页面只从同一批次的受检摘要按内置方向配对，不能选择同侧、反向或跨来源组合。
+
+#### Scenario: Change the two sides
+
+- **WHEN** 选择另一对策略
+- **THEN** 沿用已核实摘要和当前评分口径，重置分组、分类和展开项。缺侧时只报缺口，不借用第三侧，切换不触发模型或复核
+- **AND** 可按 B、C 各自的失败原因分组，展开只读取所选双方的对应题目，各策略成绩使用所选判定方法
+
+#### Scenario: Return from another comparison
+
+- **WHEN** 从汇总对照进入批次，修改批次对照，再返回汇总
+- **THEN** 进入时沿用汇总方向，返回时恢复原方向、口径、分组、分类和仍匹配的展开题目，旧请求不得覆盖当前选择
+
+#### Scenario: 查询可核验的成绩与复核
+
+- **WHEN** 所有者从结果目录查看单批或汇总成绩、切换评分口径或查看复核
+- **THEN** 页面使用 `overview` 与 `round-overview` 的逐题摘要计算成绩和对照，保留 `results`、`executions`、`report`、`question` 及 `reviews`、`review` 查询，拒绝原 regrade 和 result-regrade 接口
+- **AND** 已移除的 `view=result` 和 `view=compare` 返回 400。失效的执行不能参与对照，其他可核验侧仍可查看
+
+### Requirement: Schedule and compare Semantic strategy C
+
+独立评测工作台 SHALL 提供单批和跨批 C 预检、确认、暂停、继续、复核和与 A、B 的同题对照。模型、镜像和策略 MUST 一致，沿用单策略唯一性、显式确认、回执与题间恢复边界。
+
+#### Scenario: Preview and confirm C
+
+- **WHEN** 所有者从冻结批次或汇总选择 C
+- **THEN** 展示本实例已发布知识的各类数量、可见范围和阻塞原因。不得接受用户提交的目录或与 B 互换执行预检，预检不会调用模型。单批确认时再次核实原批次的候选库快照，快照缺失或不一致时不得受理
+
+#### Scenario: Compare Semantic results
+
+- **WHEN** 查看 C 汇总、同题对照、分组或逐题尝试
+- **THEN** 独立显示 C 的成绩、成本和同题配对结果。
+
+#### Scenario: 原始数据基线和追加 C
+
+- **WHEN** 本环境知识为空或知识根缺失、错绑、不可核实
+- **THEN** A、B 仍能在该数据集的全部候选库上按各自资料契约运行，不读取知识。单批及跨批计划新增 C 均受阻，MUST NOT 回退至其他目录
+- **AND** 本环境发布知识后可以向同一冻结批次追加 C，新答题查询当时已发布的知识，补评分、复核与同题比较不依赖当前知识
+
+### Requirement: 在 KaggleDBQA 实例完成工作台评测
+
+独立工作台 SHALL 显示当前数据集身份与真实评测数量，复用固定批次、分批不重复抽样、策略调度、暂停恢复、复核和报告。BIRD Dev 保持既有三策略口径。
+
+#### Scenario: 固定批次及跨批汇总
+
+- **WHEN** 所有者在 KaggleDBQA 实例选择模型并预检或创建批次
+- **THEN** 设置显示 272 题和 8 库，抽样范围包含所有题，批次按同一题单和快照安排 A/B/C，重启恢复不重复分配
+- **AND** 正式工作台和其他数据集不能混用该实例的运行与资料
+
+#### Scenario: 同题分析
+
+- **WHEN** 在单批或汇总查看策略结果
+- **THEN** 可分别配对 C 与 B、C 与 A，核对原始划分、来源和逐题改善退化，明确项目评分与官方设置差异
+
+### Requirement: 在评测报告按维护集归属分析
+
+宿主 SHALL 在一次读取内复用按环境固定比例和完整受管题集生成的题号索引，按受检题单投影归属。MUST NOT 向浏览器发送私有索引，按批重新切分，按当前授权、C 执行或其他批次推断归属。所有者可在单批与汇总选择全部、维护集或留出集，保留原始划分和实际执行条件差异。
+
+#### Scenario: 单策略和同题对照
+
+- **WHEN** 仅 A、仅 B、仅 C、没有 C、追加 C 或 C 失效时查看各策略或三种同题对照，切换分组并下钻
+- **THEN** 按组更新选库、选对库后的 SQL、端到端 EX、有效题数、对照、用量及逐题记录，整体进度不变。未授权库也参与分组，归属不表示模型读过该题
+- **AND** 按同批同题匹配，保留各自正式分母。仅双方可比题进入得失，配对成本仅计双方都对且该项齐全的题。下钻核对原判定与证据，可返回原范围，不触发控制动作
+
+#### Scenario: 各策略的复核
+
+- **WHEN** 在单次或汇总查看 A、B 或 C 的复核并筛选维护集归属
+- **THEN** 只统计已发布的所选复核题，缺少依据时明确不可用。切换不改变整体复核进度、正式成绩和原预测
+- **AND** 复核的题目来源、目标库或状态与判定不符时拒绝该来源，恢复原记录后可重查
+
+#### Scenario: 部分覆盖和零执行
+
+- **WHEN** 评测范围含未分配题、尚未冻结或零执行批次、单侧成绩或缺失和无效判分
+- **THEN** 保留单侧成绩和未配对原因。可核实题单即使没有执行仍按组计缺口。无可靠依据的范围单列，不能虚构题号、成绩或重复计数
+
+#### Scenario: 空组及来源失效
+
+- **WHEN** 维护比例为 0% 或 100%，本批没有某组题目，或完整题集、授权依据或批次摘要无法核实
+- **THEN** 空组明确无样本，零分母不显示正确率、净变化率或虚构成本。归属不可核实时只撤回受影响的归属，保留可用成绩和复核
+- **AND** 刷新时撤回失效归属和不再匹配的展开项，恢复原文件后可重查，不迁移或回填历史记录
+
+### Requirement: 按待办工作检查答题条件
+
+单批及跨批计划 SHALL 仅对需要新答题的策略要求有效资料和可用的在线模型及镜像。MUST 保持题单、快照、已有工作核验及单写者边界。
+
+#### Scenario: 只有待评分预测
+
+- **WHEN** B 或 C 已有预测，原生说明或知识失效且在线模型不可用
+- **THEN** 跨批预检显示零次答题和实际待评分数。可显式继续补评分、浏览成绩与回放，不请求答题、不改变预测或已发布成绩
+
+#### Scenario: 同一执行既有待答题也有待评分
+
+- **WHEN** 缺少可用答题资料、镜像或在线模型，前题尚无预测，后题有待评分的预测
+- **THEN** 单批继续仍可补评已有预测。跨批预检列出新答题阻塞原因及仅补评分数量，允许明确选择继续。只授权补评分后即使答题条件恢复也不得新增答题，检查点仍覆盖原执行。后续作业完成其他题目不计作历史计划已完成工作
+
+#### Scenario: 同范围策略独立检查
+
+- **WHEN** 只有 B 缺少有效说明或只有 C 知识不可用
+- **THEN** 仅阻塞该策略待答题项，仍可对其余可执行项预检并明确确认。保留预计调用数、待评分数和阻塞诊断
+
+### Requirement: 在原题单上初始化全部或单个策略结果
+
+结果初始化 MUST 覆盖所选数据集的所有模型、所有抽样范围和全部固定批次。「全部策略结果」包含 A、B、C，「单个策略结果」仅包含指定策略。系统 SHALL 保留抽样范围及顺序、题目分配、批次及原始受理依据、冻结题单、模型绑定和共享快照。知识、提案、变更与维护会话保持不变。
+
+#### Scenario: 清空全部策略后仍按原题重跑
+
+- **WHEN** 已有多个模型和抽样范围、部分分配的抽样范围、固定批次以及没有执行的批次，所有者确认「全部策略结果」后重开
+- **THEN** 原抽样范围和批次仍可选择。各批标识、已分配与未分配题数、题号、顺序、快照和下一批抽样位置不变。各策略回到未创建、未运行状态，已判题数为零，不显示旧完成标记、准确率、对照或费用
+- **AND** 重新预检只安排所选的已冻结范围。条件满足时，原来已完成或只差评分的题都需从头答题，不新建批次、不自动补齐未分配题、不自动启动
+
+#### Scenario: 仅初始化 C，保留 A 与 B
+
+- **WHEN** 同一环境的固定批次和不同范围中同时存在已完成、暂停、中断、失败、仅准备或从未创建的 C，所有者确认「单个策略结果」并选择 C
+- **THEN** 移出全部 C 执行及其策略占用、尝试、预测与发布凭据、判分、复核、专属答题回放和作业。不存在 C 的批次不新增执行
+- **AND** A、B 的执行标识、已答与已判进度、成绩、用量、回放、复核和可继续状态保持。A 与 B 的同题对照仍可用，涉及 C 的对照显示缺侧。选择 A 或 B 时遵守同一范围规则
+
+#### Scenario: 混合计划和旧入口
+
+- **WHEN** 同一历史计划包含多个策略，只初始化其中一个，且计划回执原来关联该策略的作业
+- **THEN** 剩余作业保留原计划关联与可回查的受理依据，进度只计保留项。没有保留项的计划不再列出。不得把旧计划重放成新执行
+- **AND** 旧预检不能重新受理已清除的目标。旧执行标识、回执、未决重试、详情、回放及复核入口不能恢复目标、读取其内容或指向后来新建的执行。其他策略原有命令的幂等性保持

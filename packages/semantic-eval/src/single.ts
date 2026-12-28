@@ -59,5 +59,5 @@ export function scoreAnswer(score: string, grading: Discovery, question: Scoring
   verifyInputs?: () => void, validated?: ValidatedPrediction) {
   const { question_id, db_id, SQL, evidence, difficulty } = question;
   return scoreRun(score, { ...grading, questions: [{ question_id, db_id, SQL, evidence, difficulty, origin: question.origin }] },
-    JSON.stringify({ [question_id]: prediction }, null, 2) + '\n', undefined, verifyInputs, validated);
+    JSON.stringify({ [question_id]: prediction }, null, 2) + '\n', verifyInputs, validated);
 }

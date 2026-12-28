@@ -52,7 +52,7 @@ export class SQLiteSourceError extends Error {
   }
 }
 
-export type SQLiteRead = { kind: 'metadata'; table?: string } | { kind: 'query'; sql: string; maxRows: number } |
+export type SQLiteRead = { kind: 'metadata'; table?: string } | { kind: 'query'; sql: string; maxRows: number; scoring?: boolean } |
   { kind: 'compare'; prediction: string; reference: string; projectColumns?: boolean; largeResults?: boolean;
     captureSmall?: boolean; validated?: SmallPrediction };
 export type SQLiteWorkerRequest = { path: string; snapshot: string; read: SQLiteRead };

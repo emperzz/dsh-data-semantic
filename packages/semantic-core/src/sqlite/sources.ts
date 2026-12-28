@@ -262,14 +262,14 @@ export class SQLiteSources {
     return snapshotId(snapshotIdentity(this.resolveDatabase(id)));
   }
 
-  async query(id: string, sql: string, { maxRows = sqliteLimits.defaultRows, signal, onSnapshot }: {
-    maxRows?: number; signal?: AbortSignal; onSnapshot?: (id: string) => void;
+  async query(id: string, sql: string, { maxRows = sqliteLimits.defaultRows, signal, onSnapshot, scoring }: {
+    maxRows?: number; signal?: AbortSignal; onSnapshot?: (id: string) => void; scoring?: boolean;
   } = {}): Promise<SQLiteResult> {
     if (typeof sql !== 'string' || !sql.trim() || sql.length > sqliteLimits.sqlLength || sql.includes('\0') ||
         !Number.isInteger(maxRows) || maxRows < 1 || maxRows > sqliteLimits.maxRows) {
       throw new SQLiteSourceError(400, 'SQL 或行数上限无效。请提交单条 SQL，行数上限可设为 1 至 500。');
     }
-    return await this.read(id, { kind: 'query', sql, maxRows }, signal, requestTimeoutMs, onSnapshot) as SQLiteResult;
+    return await this.read(id, { kind: 'query', sql, maxRows, scoring }, signal, requestTimeoutMs, onSnapshot) as SQLiteResult;
   }
 
   async compare(id: string, prediction: string, reference: string,

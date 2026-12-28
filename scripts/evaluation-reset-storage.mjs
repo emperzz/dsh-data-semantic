@@ -111,12 +111,12 @@ export function lastReset(home) {
     }
   }
   if (!last) return null;
-  const { operation, scope, sessions, batches, executions, regrades, documents, proposals, changes, pausedC } = last.summary;
+  const { operation, scope, sessions, batches, executions, reviews = 0, documents, proposals, changes, pausedC } = last.summary;
   requireSafe(scope === 'knowledge' || scope === 'results' || isStrategy(scope), unsafe);
   const counts = mapStrategies(id => executions[id]);
-  requireSafe([sessions, batches, ...Object.values(counts), regrades, documents, proposals, changes]
+  requireSafe([sessions, batches, ...Object.values(counts), reviews, documents, proposals, changes]
     .every(n => Number.isSafeInteger(n) && n >= 0), unsafe);
-  return { operation, scope, sessions, batches, executions: counts, regrades, documents, proposals, changes,
+  return { operation, scope, sessions, batches, executions: counts, reviews, documents, proposals, changes,
     pausedC: pausedC === true, empty: false, state: last.state };
 }
 

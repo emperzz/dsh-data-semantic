@@ -3,7 +3,7 @@ import { chmod, link, mkdir, readFile, rename, writeFile } from 'node:fs/promise
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { createBatch, createExecution, planDigest, readPlan, runBatch, regradeBatch } from '../packages/semantic-eval/src/batch.ts';
+import { createBatch, createExecution, planDigest, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { inspectDescriptions } from '../packages/semantic-eval/src/descriptions.ts';
 import { birdFixture, fixtureAnswer, installFixture } from './support/evaluation-fixture.mjs';
 import { loadDescriptions } from '../packages/semantic-eval/headless/descriptions.ts';
@@ -174,7 +174,6 @@ test('B stages once per run, checks its input on reuse and refreshes on resume w
   }
   await assert.rejects(runBatch(run, answer, { prepareMaterial }), { code: 'material_mismatch' });
   assert.equal(scans, 1);
-  await regradeBatch(run, join(directory, 'regraded'));
   await update('second');
   await runBatch(run, answer, { prepareMaterial });
   assert.deepEqual(seen, ['first', 'second']);

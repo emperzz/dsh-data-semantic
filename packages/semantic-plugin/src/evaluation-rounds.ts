@@ -204,13 +204,6 @@ export class EvaluationRounds {
     });
   }
 
-  resultRuns(roundId: string) {
-    return this.db.prepare(`SELECT DISTINCT p.batch_id AS batchId, p.execution_id AS executionId, p.strategy
-      FROM sample_progress p LEFT JOIN sample_batches b ON b.batch_id = p.batch_id
-      WHERE p.round_id = ? ORDER BY b.rowid, p.execution_id`)
-      .all(roundId) as (RoundRun & { strategy: Strategy | null })[];
-  }
-
   // Include reservations and frozen batches without an execution. The original
   // acceptance records bind the allocation to the dataset digest and model.
   allocations(id?: string) {

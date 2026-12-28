@@ -4,7 +4,7 @@ import { access, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/pro
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { KnowledgeStore } from 'dsh-semantic-core';
-import { createBatch, createExecution, planDigest, readBatch, readPlan, regradeBatch, runBatch } from '../packages/semantic-eval/src/batch.ts';
+import { createBatch, createExecution, planDigest, readBatch, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { inspectSemantic } from '../packages/semantic-eval/src/semantic.ts';
 import { loadSemantic } from '../packages/semantic-eval/headless/semantic-material.ts';
 import { answerContract, answerMessage, strategyPrompt } from '../packages/semantic-eval/src/model-gateway.ts';
@@ -117,5 +117,4 @@ test('C isolates a question from live edits and uses the new published content o
   assert.notEqual(seen[0].binding.sha256, seen[1].binding.sha256);
   assert.deepEqual(readBatch(run).items.map(i => i.answer.evidence.material_sha256), seen.map(s => s.binding.sha256));
   for (const s of seen) await assert.rejects(access(s.binding.file), { code: 'ENOENT' });
-  await regradeBatch(run, join(directory, 'regraded'));
 });

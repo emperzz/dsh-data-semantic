@@ -103,8 +103,8 @@ function ResetPanel({ item, busy, setBusy, close }: {
         {summary.pausedC && <p>暂停的 C 将保留旧预测，继续时可能使用新知识。整批重跑请另行初始化 C 并重新预检。</p>}
       </> : <>
         <p>所有模型的抽样批次和固定批次中涉及 {summary.batches} 批 · {strategyIds.filter(id => summary.scope === 'results' || id === summary.scope)
-          .map(id => id + ' 执行 ' + summary.executions[id] + ' 次').join(' · ')} · 重评 {summary.regrades} 次 · 答题回放 {summary.sessions} 个</p>
-        <small>清空所选执行、预测、评分、重评及回放。保留题单、知识、维护会话和未选策略。重新答题须另行确认。</small>
+          .map(id => id + ' 执行 ' + summary.executions[id] + ' 次').join(' · ')} · 复核 {summary.reviews} 次 · 答题回放 {summary.sessions} 个</p>
+        <small>清空所选执行、预测、评分、复核及回放。保留题单、知识、维护会话和未选策略。重新答题须另行确认。</small>
       </>}
       {summary.empty ? <p>没有需要初始化的内容。</p> : <>
         <small>保留数据集、配置与授权历史。旧数据保存在本机私有备份中，仍占用磁盘空间。</small>

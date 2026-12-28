@@ -26,7 +26,7 @@ export type ExecutionTarget = {
   batchId: string; sourceDigest: string; strategy: Strategy;
   model: DshModelDescriptor; image: { id: string; tag: string };
 };
-export type EvaluationAction = 'create' | 'add-execution' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'regrade';
+export type EvaluationAction = 'create' | 'add-execution' | 'sample-confirm' | 'start' | 'pause' | 'resume' | 'review';
 export type JobState = 'queued' | 'running' | 'completed' | 'failed' | 'paused' | 'interrupted';
 export type BatchState = 'frozen' | 'preparing' | 'ready' | 'prepare_failed' | 'queued' | 'running' | 'pause_requested' |
   'paused' | 'completed' | 'completed_with_failures' | 'interrupted' | 'blocked';
@@ -75,10 +75,10 @@ export const messages = {
   orphan_unconfirmed: '无法确认原答题容器已停止，请检查宿主 Docker 后继续。',
   process_interrupted: '宿主已中断执行。检查进度后可显式继续。',
   run_failed: '部分题目遇到基础设施故障，详情见逐题尝试。',
-  no_predictions: '批次中没有已保存的预测。',
   batch_unavailable: '批次缺失、尚未发布，或记录格式不受支持。',
   frozen_batch_unavailable: '无法核验所属批次的冻结题单，请恢复原题单后刷新。',
-  regrade_failed: '离线重评未完整发布，请检查原批次和宿主磁盘后重新发起。',
+  review_failed: '复核未完成，请核对复核模型、数据与查询条件后继续。',
+  review_pausing: '正在等待已领取的复核题目结束。',
 } as const;
 export type EvaluationCode = keyof typeof messages;
 export class EvaluationError extends Error {
@@ -325,7 +325,7 @@ export class EvaluationControl {
   claim() {
     return this.transaction(() => {
       const job = this.db.prepare("SELECT * FROM jobs WHERE state = 'queued' ORDER BY rowid LIMIT 1").get() as JobRecord | undefined;
-      if (job) this.updateJob(job.id, 'running');
+      if (job) this.db.prepare("UPDATE jobs SET state='running' WHERE id=?").run(job.id);
       return job;
     });
   }
@@ -333,15 +333,6 @@ export class EvaluationControl {
   activeModel(batchId: string) {
     return this.db.prepare("SELECT id, batch_id, state FROM jobs WHERE batch_id = ? AND action IN ('sample-confirm', 'start', 'resume') AND state IN ('queued', 'running')")
       .get(batchId) as Pick<JobRecord, 'id' | 'batch_id' | 'state'> | undefined;
-  }
-
-  activeRegrade(batchId: string) {
-    return this.db.prepare("SELECT id FROM jobs WHERE batch_id = ? AND action = 'regrade' AND state IN ('queued', 'running')").get(batchId);
-  }
-
-  regrades(batchId: string) {
-    return this.db.prepare("SELECT id AS jobId, state FROM jobs WHERE batch_id = ? AND action = 'regrade' ORDER BY rowid DESC")
-      .all(batchId) as { jobId: string; state: JobState }[];
   }
 
   waitingPause(batchId: string) {

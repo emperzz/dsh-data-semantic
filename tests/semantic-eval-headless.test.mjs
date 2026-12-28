@@ -8,7 +8,8 @@ import { submittedAnswer } from '../packages/semantic-eval/src/telemetry.ts';
 test('the evaluation CLI exposes offline commands only', () => {
   const cli = command => execFileSync(process.execPath, ['packages/semantic-eval/src/cli.ts', command], { encoding: 'utf8', stdio: 'pipe' });
   assert.deepEqual([...cli('--help').matchAll(/^  (\S+) /gmu)].map(match => match[1]),
-    ['prepare', 'databases', 'score', 'show', 'regrade']);
+    ['prepare', 'databases', 'score', 'show']);
+  assert.throws(() => cli('regrade'), { status: 1, stderr: /未知命令 "regrade"/u });
   assert.throws(() => cli('batch-dashboard'), { status: 1, stderr: /未知命令 "batch-dashboard"/u });
 });
 
