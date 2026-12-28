@@ -53,6 +53,7 @@ export const messages = {
   not_found: '未找到该评测批次或作业。',
   conflict: '该操作已提交，或批次状态已变化。请刷新后重试。',
   image_unavailable: '本地缺少此批次锁定的答题镜像。',
+  retired_image: '旧版镜像不支持续答。已保存的答卷可补评分，需重新答题时请另建固定批次。',
   prepare_failed: '批次尚未完整发布。请检查配置和磁盘，重新预检并创建。',
   writer_busy: 'CLI 或另一进程正在写入此批次。等待写入结束后继续。',
   round_model_mismatch: '当前 DSH 模型配置与已冻结的抽样配置不符。请恢复原模型设置后重试，或按新设置分配题目。',

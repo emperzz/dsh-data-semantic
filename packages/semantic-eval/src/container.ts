@@ -14,9 +14,12 @@ import { observeQueryArguments, submittedAnswer } from './telemetry.ts';
 import { semanticMount } from '../headless/semantic-material.ts';
 import { descriptionMount } from '../headless/descriptions.ts';
 import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
+import { usesSemantic, type Strategy } from './strategies.ts';
 
 export const dshAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-native-v4';
 export const semanticAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-semantic-v5';
+export const answerImageTag = (strategy: Strategy) => usesSemantic(strategy) ? semanticAnswerImage : dshAnswerImage;
+
 const timeoutMs = 300_000;
 const ownerLabel = 'dsh.semantic-eval.attempt';
 type DockerTarget = { args: ['--context' | '--host', string]; daemon: string };
@@ -135,11 +138,9 @@ export async function readSessionExport(lines: AsyncIterable<string>, session: s
         events.push(frame.event);
         continue;
       }
-      // Previously bound images sent the entire events array with the header.
-      const log = events.length ? frame.count === events.length && events : frame.events;
       if (!archive && frame.type === 'native_session' && frame.sessionId === session &&
-          Number.isSafeInteger(frame.createdAt) && frame.createdAt >= 0 && Array.isArray(log) && log.length) {
-        archive = { id: session as SessionId, createdAt: frame.createdAt, events: log };
+          Number.isSafeInteger(frame.createdAt) && frame.createdAt >= 0 && events.length && frame.count === events.length) {
+        archive = { id: session as SessionId, createdAt: frame.createdAt, events };
         continue;
       }
     } catch { /* Ignore a truncated export. */ }

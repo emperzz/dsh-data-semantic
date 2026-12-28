@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { batchSnapshotDirectory, executionIssue, planDigest, type readPlan } from '../../semantic-eval/src/batch.ts';
-import { semanticAnswerImage } from '../../semantic-eval/src/container.ts';
+import { answerImageTag } from '../../semantic-eval/src/container.ts';
 import { previewMaterial, requireMaterial, type SemanticInput } from './evaluation-material.ts';
 import { canonicalModel, matchesModelReference, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import { readSharedSnapshot, snapshotVersion } from '../../semantic-eval/src/snapshot.ts';
@@ -63,15 +63,16 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
 
   async function answerConditions(plan: Plan, strategy: Strategy, modelId?: string) {
     const local = plan.execution ? plan.image : undefined;
+    const tag = answerImageTag(strategy);
+    if (local && local.tag !== tag) throw new EvaluationError('retired_image');
     const model = plan.execution ? config.models.get(modelId!) :
       [...config.models.values()].find(m => matchesModelReference(m.descriptor, plan.model));
     if (!model || !matchesModelReference(model.descriptor, plan.model)) throw new EvaluationError('execution_model');
     if (!models.has(model.id)) models.set(model.id, resolveModel(model));
     const descriptor = canonicalModel(await models.get(model.id)!);
     if ((plan.sampled || plan.execution) && !same(descriptor, plan.model)) throw new EvaluationError('round_model_mismatch');
-    const tag = local?.tag ?? (usesSemantic(strategy) ? semanticAnswerImage : undefined);
-    if (!images.has(tag ?? '')) images.set(tag ?? '', image(tag));
-    const found = await images.get(tag ?? '')!.catch(() => {
+    if (!images.has(tag)) images.set(tag, image(tag));
+    const found = await images.get(tag)!.catch(() => {
       throw new EvaluationError(usesSemantic(strategy) ? 'semantic_image' : 'image_unavailable');
     });
     if (local && (local.id !== found.id || local.tag !== found.tag)) throw new EvaluationError('image_unavailable');

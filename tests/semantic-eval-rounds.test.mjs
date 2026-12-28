@@ -255,7 +255,7 @@ test('complete evaluation results aggregate unequal batches and isolate differen
     const response = await reader.fetch(new Request('http://localhost/evaluation?' + query));
     assert.equal(response.status, status);
     const report = await response.json();
-    assert.doesNotMatch(JSON.stringify(report), /private evidence|dev\.json|fixture-image|referenceSql/u);
+    assert.doesNotMatch(JSON.stringify(report), /private evidence|dev\.json|dsh-semantic-eval:|referenceSql/u);
     return report;
   };
   const run = async (size) => {

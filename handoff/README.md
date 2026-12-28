@@ -27,15 +27,9 @@ KaggleDBQA 的抽样分配标识为 `074cddb3-6c2f-497b-9d9e-7fe5d7254fb6`。272
 ## 接着做什么
 
 - **补 B**。在[安排评测](../docs/evaluation.md#安排评测)中预检 B，前两批已判完，第三批应待答 72 题。题目已全部分配，直接使用现有批次。
-- **补 A**。第三批第 171 题最后一次答题超时。预检 A 时勾选继续原执行，应只补 1 题。原执行要求下文的镜像身份。
+- **查看 A**。第三批第 171 题最后一次答题超时。原执行已停止续答，如需重答可[另建固定批次](../README.md#从工作台运行批次)。
 - **准备 C**。交接时尚未创建 C。核对上面的知识清单后即可[使用已发布知识创建 C](../docs/evaluation.md#使用本地-semantic-知识)。如需[继续维护](../docs/evaluation.md#在评测环境维护知识)，请重新获取本机的数据库标识和查询证据。
 - 继续按原题单答题需在新实例配置 `minimax-cn` 的 `MiniMax-M3.1-Flash`，模型设置需与冻结记录匹配。包内无凭据。交接时源实例启用了自动审批，接手机默认关闭。
-
-### 补 A 所需的镜像
-
-原标签为 `dsh-semantic-eval:0.2.2-rc.5-native-v3`，镜像 ID 为 `sha256:25ce70afd518025910a00d3f9d69a3dba3cfb3cb6a5f0e143e05c7c66885956b`。可以在接手机执行 `docker image inspect dsh-semantic-eval:0.2.2-rc.5-native-v3 --format '{{.Id}}'` 核对。重新构建可能得到不同 ID。
-
-若需要原镜像，从 12 月 25 日的交接机单独复制 `.semantic-evaluations/handoff-20261225/native-v3.tar`。Git 不包含该文件。文件 SHA-256 为 `5581c641886386ab295c66565c9335e02b0e2ce5b26be0f8552f93b17853e1fb`。核对后先保留本机同名镜像，再用 `docker image load -i native-v3.tar` 导入并复查 ID。随后构建 C 镜像时复用这个基础镜像，避免重建覆盖标签。没有原镜像仍可查看已有结果和创建新执行。
 
 ## 数据边界
 

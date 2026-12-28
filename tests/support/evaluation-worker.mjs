@@ -17,7 +17,7 @@ serveEvaluationWorker({
     }
     return createBatch(options);
   },
-  image: async () => {
+  image: async tag => {
     if (await exists('exit-before-prepare')) {
       // The same image is checked at preflight and confirmation. Exit only after admission.
       const db = new DatabaseSync(join(root, 'control.sqlite'), { readOnly: true });
@@ -29,7 +29,7 @@ serveEvaluationWorker({
       }
     }
     if (await exists('image-unavailable')) throw new Error('Synthetic image unavailable');
-    return { tag: 'fixture-image', id: 'sha256:' + 'a'.repeat(64) };
+    return { tag, id: 'sha256:' + 'a'.repeat(64) };
   },
   score: async (...args) => {
     if (await exists('exit-before-score')) {

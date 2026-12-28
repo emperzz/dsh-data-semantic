@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import { BatchExecutionError, batchRuntime, createBatch, createExecution, planDigest, inspectBatchSource, inspectRoundSource, publishedGrades, readPlan, reconcilePublishedAttempts,
   executionIssue, readBatch, runBatch, verifyBatchSnapshot, verifySourceInventory } from '../../semantic-eval/src/batch.ts';
-import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer, semanticAnswerImage } from '../../semantic-eval/src/container.ts';
+import { answerImageTag, identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../../semantic-eval/src/container.ts';
 import { answerMaterials, previewMaterial, requireMaterial } from './evaluation-material.ts';
 import { maintenanceAssignment } from './maintenance-documents.ts';
 import { maintenanceIndex } from '../../semantic-eval/src/maintenance-split.ts';
@@ -47,7 +47,7 @@ export function serveEvaluationWorker({
     return { catalogRoot, bundle: bundle ??= loadSchemaBundle(schemaDir), copied, exposed };
   }
   function localImage(strategy: Strategy) {
-    return image(usesSemantic(strategy) ? semanticAnswerImage : undefined).catch(() => {
+    return image(answerImageTag(strategy)).catch(() => {
       throw new EvaluationError(usesSemantic(strategy) ? 'semantic_image' : 'image_unavailable');
     });
   }
@@ -379,7 +379,11 @@ export function serveEvaluationWorker({
         ordinaryHome: home, prepareMaterial: answerMaterials(config, semantic),
         score,
         files, checkpoints: schedule?.checkpoints, gradedIds: sampled ? rounds.gradedIds(batch.id) : undefined,
-        canAnswer: () => !blocked && schedule?.answers.length !== 0,
+        canAnswer: () => {
+          if (schedule?.answers.length === 0) return false;
+          if (link && runtime.image.tag !== answerImageTag(link.strategy)) blocked ??= 'retired_image';
+          return !blocked;
+        },
         concurrency: config().concurrency,
         beforeQuestion: (id) => {
           if (stopping || !control.admitQuestion(batch.id, [...active, id])) return false;

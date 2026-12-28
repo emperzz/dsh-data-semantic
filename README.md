@@ -183,7 +183,7 @@ KaggleDBQA 的题集和数据库分站提供。若 `databases.zip` 下载失败�
 1. 在新检出中按[本地开发](#本地开发)安装、构建并启动正式工作台。在「评测」中[下载 KaggleDBQA](#下载评测数据集)，等到「已就绪」，**暂时不要点「进入」**。为恢复的共享快照另留约 400 MB。
 2. 在仓库根目录另开终端，执行 `node handoff/restore.mjs`。程序先检查包摘要、题集和 8 个库的指纹，随后在当前检出路径恢复知识、变更、提案批次、会话和评测进度。只需恢复 BIRD Dev 的空环境时，单独执行 `node handoff/restore.mjs bird-dev`，可稍后再下载 BIRD。
 3. 出现「已恢复」后，在正式工作台刷新并点「进入」。按[交接清单](handoff/README.md)核对汇总结果。查看报告、打开已有会话无需模型。若中途退出，未登记目录不会被启动器接管。确认没有进程在写入后，将本次未完成的目录移出，保留已下载的 `datasets/` 再试。
-4. 需要答题时，在独立评测实例内配置原模型，按[交接清单](handoff/README.md)选择原镜像或[构建新执行所需的镜像](#从工作台运行批次)。先预检，核对待答题数再确认。需要自动审批时，由接手机所有者单独启用。
+4. 需要答题时，在独立评测实例内配置原模型并[构建新执行所需的镜像](#从工作台运行批次)。先预检，核对待答题数再确认。需要自动审批时，由接手机所有者单独启用。
 
 ### 命令行管理同一环境
 
@@ -204,7 +204,7 @@ npm run eval -- start
 
 ### 从工作台运行批次
 
-两套数据集共用下列镜像。新执行使用 `dsh-semantic-eval` 镜像名。升级时请保留旧标签和镜像，未完成的执行会按原标签和镜像 ID 续跑。
+两套数据集共用下列镜像。仅当前策略镜像支持答题，续答还须匹配执行绑定的镜像 ID。旧版执行可查看成绩和回放、复核和补评分。需要重新答题时可另建固定批次。
 
 仅在需要让模型答题或验证容器时准备镜像。Docker CLI 和 Linux 引擎均需 26.0 或更高版本，以支持[命名卷子路径](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)。Windows 可用 Docker Desktop 的 Linux 容器模式。
 
@@ -212,7 +212,7 @@ npm run eval -- start
 docker build -t dsh-semantic-eval:0.2.2-rc.5-native-v4 -f packages/semantic-eval/headless/Dockerfile .
 ```
 
-使用 C 时，另外构建支持绑定与依赖展开的 Semantic 答题镜像。复用上一步的基础镜像。下面这一步不需要实例知识或网络。旧版 C 执行无法换用新指令续答。
+使用 C 时，另外构建支持绑定与依赖展开的 Semantic 答题镜像。复用上一步的基础镜像。下面这一步不需要实例知识或网络。
 
 ```sh
 docker build --network=none --pull=false -t dsh-semantic-eval:0.2.2-rc.5-semantic-v5 -f packages/semantic-eval/headless/Dockerfile.semantic .

@@ -147,7 +147,7 @@ export function executionApi(f, jobs = f.jobs) {
     const checked = JSON.stringify(data, function (key, value) {
       return this === data.question && key === 'questionEvidence' ? undefined : value;
     });
-    assert.doesNotMatch(checked, /private evidence|dev\.json|fixture-image|SENTINEL/u);
+    assert.doesNotMatch(checked, /private evidence|dev\.json|dsh-semantic-eval:|SENTINEL/u);
     return data;
   }
   return {
