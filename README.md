@@ -93,7 +93,7 @@ npm run dev -- --port 0
 | 核心 | `npm run test:core` | 快测中的知识、助手和样式检查，另含 SQLite 只读查询、取消与文件边界 |
 | 存储与审批 | `npm run test:storage` | 写入、并发、证据、审批、重试和完整中断恢复矩阵 |
 | 宿主 | `npm run test:host` | DSH 装配、端口冲突、重启、接口与会话权限 |
-| 评测 | `npm run test:eval` | 离线评分、报告、作业、Worker 和恢复。耗时较长，默认跳过整轮规模验收 |
+| 评测 | `npm run test:eval` | 离线评分、报告、作业、Worker 和恢复。耗时较长，默认跳过全量规模验收 |
 | 浏览器 | `npm run test:browser` | 全部 Playwright 文件，含评测页面 |
 | 完整回归 | `npm run test:all` | 依次运行核心、存储、宿主、评测、浏览器，规模验收按需开启。每组末尾显示耗时，失败即停 |
 
@@ -111,7 +111,7 @@ node --test --test-name-pattern="resumes a partially|diverged published" tests/a
 npm run test:eval -- --test-name-pattern="round plan binds only"
 ```
 
-只检查评测报告分组计算可运行 `node --test tests/semantic-eval-groups.test.mjs`。评测组和完整回归默认检查 1,534 个题号的分配与计数，用 13 题验证整轮补跑。改动调度、存储或容量相关逻辑时，可在新 PowerShell 终端单独验收 1,534 题落盘补跑。该用例使用合成成绩，确认计划后立即暂停，答题调用次数为零。开关也适用于 评测组和完整回归。
+只检查评测报告分组计算可运行 `node --test tests/semantic-eval-groups.test.mjs`。评测组和完整回归默认检查 1,534 个题号的分配与计数，用 13 题验证跨批补跑。改动调度、存储或容量相关逻辑时，可在新 PowerShell 终端单独验收 1,534 题落盘补跑。该用例使用合成成绩，确认计划后立即暂停，答题调用次数为零。开关也适用于 评测组和完整回归。
 
 ```powershell
 $env:EVAL_TEST_SCALE = '1'
@@ -182,7 +182,7 @@ KaggleDBQA 的题集和数据库分站提供。若 `databases.zip` 下载失败�
 
 1. 在新检出中按[本地开发](#本地开发)安装、构建并启动正式工作台。在「评测」中[下载 KaggleDBQA](#下载评测数据集)，等到「已就绪」，**暂时不要点「进入」**。为恢复的共享快照另留约 400 MB。
 2. 在仓库根目录另开终端，执行 `node handoff/restore.mjs`。程序先检查包摘要、题集和 8 个库的指纹，随后在当前检出路径恢复知识、变更、提案批次、会话和评测进度。只需恢复 BIRD Dev 的空环境时，单独执行 `node handoff/restore.mjs bird-dev`，可稍后再下载 BIRD。
-3. 出现「已恢复」后，在正式工作台刷新并点「进入」。按[交接清单](handoff/README.md)核对整轮结果。查看报告、打开已有会话和离线重评无需模型。若中途退出，未登记目录不会被启动器接管。确认没有进程在写入后，将本次未完成的目录移出，保留已下载的 `datasets/` 再试。
+3. 出现「已恢复」后，在正式工作台刷新并点「进入」。按[交接清单](handoff/README.md)核对汇总结果。查看报告、打开已有会话和离线重评无需模型。若中途退出，未登记目录不会被启动器接管。确认没有进程在写入后，将本次未完成的目录移出，保留已下载的 `datasets/` 再试。
 4. 需要答题时，在独立评测实例内配置原模型，按[交接清单](handoff/README.md)选择原镜像或[构建新执行所需的镜像](#从工作台运行和重评批次)。先预检，核对待答题数再确认。需要自动审批时，由接手机所有者单独启用。
 
 ### 命令行管理同一环境
@@ -218,15 +218,15 @@ docker build -t dsh-semantic-eval:0.2.2-rc.5-native-v3 -f packages/semantic-eval
 docker build --network=none --pull=false -t dsh-semantic-eval:0.2.2-rc.5-semantic-v4 -f packages/semantic-eval/headless/Dockerfile.semantic .
 ```
 
-在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/evaluation.md#先跑一道题)，再[设置并行题数](docs/evaluation.md#同时评测多道题)、[用 B 对照额外文本资料](docs/evaluation.md#在已有批次对照额外文本资料)、[用 C 查本地 Semantic 知识](docs/evaluation.md#使用本地-semantic-知识)或[安排整轮策略](docs/evaluation.md#安排整轮策略)。确认启动后会请求模型，可能产生费用。
+在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/evaluation.md#先跑一道题)，再[设置并行题数](docs/evaluation.md#同时评测多道题)、[用 B 对照额外文本资料](docs/evaluation.md#在已有批次对照额外文本资料)、[用 C 查本地 Semantic 知识](docs/evaluation.md#使用本地-semantic-知识)或[安排评测](docs/evaluation.md#安排评测)。确认启动后会请求模型，可能产生费用。
 
 ### 在工作台浏览评测批次
 
-从「评测 → 查看结果」进入[整轮或单批结果](docs/evaluation.md#在工作台浏览评测批次)，按[分组与逐题证据](docs/evaluation.md#从同题差异定位改善和退化)定位改善与退化。也可用命令行[查询单题或重评批次](docs/evaluation.md#查询单题或重评批次)。
+从「评测 → 查看结果」进入[汇总或单批结果](docs/evaluation.md#在工作台浏览评测批次)，按[分组与逐题证据](docs/evaluation.md#从同题差异定位改善和退化)定位改善与退化。也可用命令行[查询单题或重评批次](docs/evaluation.md#查询单题或重评批次)。
 
 ### 离线重评与备份
 
-已有预测可以[离线评分或重评](docs/evaluation.md#离线重评)，无需调用模型。运行 `node packages/semantic-eval/src/cli.ts --help` 查看离线命令。升级前请[核对策略格式并备份登记文件和运行目录](docs/evaluation.md#运行目录与备份)。
+已有预测可以[离线评分或重评](docs/evaluation.md#离线重评)，无需调用模型。运行 `node packages/semantic-eval/src/cli.ts --help` 查看离线命令。升级前请[核对评测记录格式并备份登记文件和运行目录](docs/evaluation.md#运行目录与备份)。
 
 ### 容器验收
 

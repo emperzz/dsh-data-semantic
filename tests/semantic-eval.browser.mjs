@@ -501,7 +501,7 @@ test('locked DSH strategy C consults the isolated current Semantic catalog and s
     await batch.selectOption('');
     await button('补齐 C · 缺 1 题').click();
     await button('预检执行计划').click();
-    const planner = view.getByRole('region', { name: '整轮执行计划' });
+    const planner = view.getByRole('region', { name: '评测执行计划' });
     await planner.getByText(/已发布知识 · 资产 1 · 字段 3/).waitFor();
     await planner.getByText(/待答 1 题.*待评分 0 题/).waitFor();
     assert.equal(model.counts.size, 0);
@@ -626,13 +626,13 @@ test('locked DSH strategy B sends only the current hint and keeps the selected c
     await hint.waitFor();
     assert.doesNotMatch(await view.getByRole('region', { name: 'A 详情' }).innerText(), /Green = 0/);
     await button('本批对照 · 匹配 1 题').click();
-    await button('返回整轮结果').waitFor();
+    await button('返回汇总结果').waitFor();
     await hint.waitFor();
     await pair.selectOption({ label: 'C 相对 A' });
     await view.getByText('A 和 C 均有可读报告时才能计算同题变化。').waitFor();
     assert.equal(await group.inputValue(), '');
     assert.equal(await table.count(), 0);
-    await button('返回整轮结果').click();
+    await button('返回汇总结果').click();
     await hint.waitFor();
     assert.equal(await pair.locator('option:checked').textContent(), 'B 相对 A');
     assert.equal(await group.inputValue(), 'evidence');
@@ -786,11 +786,11 @@ test('locked DSH samples B first then A, compares both sessions and restores the
     assert.deepEqual([...model.counts].sort(([a], [b]) => b - a), [[37, 6], [1, 6]]);
     await button('查看结果').click();
     await view.getByLabel('评测批次', { exact: true }).selectOption('');
-    const source = view.getByLabel('评测轮次', { exact: true });
-    const round = view.getByRole('region', { name: '整轮进度' });
+    assert.equal(await view.getByLabel('评测轮次').count(), 0);
+    const round = view.getByRole('region', { name: '评测汇总' });
     for (const [strategy, expected] of [['B', nativeId], ['A', executionId]]) {
       await round.getByText(/可比 2 \/ 2 题/).waitFor();
-      assert.equal(await source.locator('option').filter({ hasText: '合成模型' }).count(), 1);
+      await round.getByText(/模型 合成模型/).waitFor();
       await button('查看 ' + strategy + ' 逐题结果').click();
       await round.getByText(new RegExp('策略 ' + strategy)).waitFor();
       const detail = page.waitForResponse(response => {
@@ -800,7 +800,7 @@ test('locked DSH samples B first then A, compares both sessions and restores the
       await button('#37').click();
       assert.equal((await (await detail).json()).executionId, expected);
       await button('#37').click();
-      await button('返回整轮总览').click();
+      await button('返回评测总览').click();
     }
     await button('双方都对 2').click();
     await button('#37').click();
@@ -812,7 +812,7 @@ test('locked DSH samples B first then A, compares both sessions and restores the
       await page.keyboard.press('Escape');
       await dialog.waitFor({ state: 'hidden' });
     }
-    await button('返回整轮总览').click();
+    await button('返回评测总览').click();
     const selectedPlan = join(runRoot, 'batches', executionId, 'batch.json');
     await rename(selectedPlan, selectedPlan + '.held');
     try {
@@ -1254,7 +1254,7 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     const batchSize = () => view.getByLabel('每批题数', { exact: true });
     const progress = (name, graded, total) => view.getByRole('region', { name, exact: true })
       .getByText(`已判分 · A 0 / ${total} · B ${graded} / ${total} · C 0 / ${total}`, { exact: true }).waitFor({ timeout: 60_000 });
-    const waitForRound = (graded) => progress('本轮进度', graded, 3);
+    const waitForRound = (graded) => progress('分配进度', graded, 3);
     async function setSize(size) {
       await batchSize().fill(String(size));
       const response = page.waitForResponse((reply) => reply.url() === new URL(api, url).href &&
@@ -1270,7 +1270,7 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     }
     async function preview(expected, available) {
       await button('预检下一批').click();
-      await view.getByText(`预计抽样 ${expected} 题 · 本轮可分配 ${available} 题`, { exact: true }).waitFor();
+      await view.getByText(`预计抽样 ${expected} 题 · 剩余可分配 ${available} 题`, { exact: true }).waitFor();
     }
     function holdNext() {
       const pending = model.hold();
@@ -1298,11 +1298,11 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     assert.deepEqual(await executions(frozen.batchId), []);
     await button('查看结果').click();
     const empty = view.getByRole('region', { name: '批次策略总览' });
-    await empty.getByText(/轮次 .* · 批次 .* · 2 题/).waitFor();
+    await empty.getByText(/批次 .* · 2 题/).waitFor();
     assert.equal(await empty.getByText('未创建执行', { exact: true }).count(), 3);
     assert.doesNotMatch(await empty.innerText(), /0\.0%/);
     await view.getByLabel('评测批次', { exact: true }).selectOption('');
-    const allocation = view.getByRole('region', { name: '整轮进度', exact: true });
+    const allocation = view.getByRole('region', { name: '评测汇总', exact: true });
     await allocation.getByText('尚未运行策略，暂无成绩。').waitFor();
     await allocation.getByText('2 / 3', { exact: true }).waitFor();
     await allocation.getByText('已冻结题号 ' + ids(frozen.batchId).map(id => '#' + id).join('、')).waitFor();
@@ -1408,8 +1408,8 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
         '\n' + await view.innerText(), { cause: error });
     });
     await progress('最近批次进度', 1, 1);
-    await view.getByRole('region', { name: '本轮进度', exact: true })
-      .getByText('本轮已分配完毕', { exact: true }).waitFor();
+    await view.getByRole('region', { name: '分配进度', exact: true })
+      .getByText('全部题目已分配', { exact: true }).waitFor();
     const finished = (await sampling()).current;
     assert.equal(finished.roundId, initial.roundId);
     assert.equal(finished.remaining, 0);
@@ -1425,16 +1425,18 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
     }
     assert.deepEqual(model.errors, []);
     const finalRequests = [...model.counts];
-    await preview(1, 3);
-    await view.getByText('确认后将开启新一轮。只冻结题单和快照，不启动模型。', { exact: true }).waitFor();
+    assert.equal(await button('预检下一批').isEnabled(), false);
+    assert.equal(await view.getByLabel('轮次记录').count(), 0);
     assert.equal((await sampling()).current.roundId, initial.roundId);
     assert.deepEqual([...model.counts], finalRequests);
 
     await button('查看结果').click();
     await batchSelector.selectOption('');
-    const roundProgress = view.getByRole('region', { name: '整轮进度', exact: true });
+    const roundProgress = view.getByRole('region', { name: '评测汇总', exact: true });
     const endToEnd = view.getByRole('region', { name: '端到端准确率', exact: true });
-    await roundProgress.getByText('已分配 3 / 3 题', { exact: false }).waitFor({ timeout: 35_000 });
+    await roundProgress.getByText('已分配 3 / 3 题', { exact: false }).waitFor({ timeout: 35_000 }).catch(async error => {
+      throw new Error(String(error) + '\n' + await view.innerText(), { cause: error });
+    });
     assert.equal(await batchSelector.inputValue(), '');
     await roundProgress.getByRole('region', { name: '策略 B' }).getByText('完整判分').waitFor();
     await button('查看 B 逐题结果').click();
@@ -1461,43 +1463,25 @@ test('locked DSH freezes samples without executions, runs B alone and restores s
 
     await batchSelector.selectOption('');
     await button('运行模型').click();
-    await preview(1, 3);
-    const nextRound = holdNext();
-    await button('确认生成批次').click();
-    await view.getByText(/尚无策略执行/).waitFor({ timeout: 30_000 });
-    await selectStrategy(view, 'B');
-    await button('启动模型答题').click();
-    await button('确认启动').click();
-    await arrive(nextRound);
+    assert.equal(await button('预检下一批').isEnabled(), false);
     await button('查看结果').click();
-    await batchSelector.selectOption('');
-    await roundProgress.getByText('已分配 3 / 3 题', { exact: false }).waitFor({ timeout: 35_000 });
     await roundProgress.getByRole('region', { name: '策略 B' }).getByText('完整判分').waitFor();
-    assert.match(await roundProgress.innerText(), new RegExp(initial.roundId.slice(-8)));
-    await button('运行模型').click();
-    await view.getByLabel('轮次记录').locator('option[value="' + initial.roundId + '"]')
-      .filter({ hasText: '轮次 ' + initial.roundId.slice(-8) }).waitFor({ state: 'attached' });
-    await button('查看结果').click();
-    await view.getByLabel('评测批次').selectOption('');
-    await roundProgress.getByText(new RegExp('轮次 ' + initial.roundId.slice(-8))).waitFor();
-    // Completed reports stop polling. Pin the round and explicitly recheck
-    // an externally removed score, independently of the next round's activity.
-    await view.getByLabel('评测轮次', { exact: true }).selectOption(initial.roundId);
-    nextRound.release();
+    assert.equal(await view.getByLabel('评测轮次').count(), 0);
     const earlyScore = join(batchPath(firstRun), 'questions', String(firstQuestion), 'score', 'results.json');
     await rename(earlyScore, earlyScore + '.held');
     try {
       await button('刷新评测').click();
       await view.getByRole('alert').filter({ hasText: /批次缺失/u }).waitFor({ timeout: 35_000 });
       await roundProgress.getByText('部分来源不可用').waitFor();
+      const label = await batchSelector.locator('option:checked').innerText();
+      assert.match(label, /有不可用来源/);
+      assert.doesNotMatch(label, /有完整成绩/);
       await roundProgress.getByRole('region', { name: '策略 B' }).getByText('1 / 3', { exact: true }).waitFor();
-      assert.doesNotMatch(await view.getByLabel('评测轮次').locator('option[value="' + initial.roundId + '"]').innerText(), /有完整成绩/);
     } finally {
       await rename(earlyScore + '.held', earlyScore);
     }
     await button('刷新评测').click();
     await roundProgress.getByText('完整判分').waitFor({ timeout: 35_000 });
-    await view.getByLabel('评测轮次').locator('option[value="' + initial.roundId + '"]').filter({ hasText: '有完整成绩' }).waitFor({ state: 'attached' });
     t.diagnostic(JSON.stringify({ image, roundId: initial.roundId, firstBatch, tailBatch, assigned, tailIds }));
   } finally {
     gates.forEach(({ release }) => release());
@@ -1589,7 +1573,7 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
       if (pathname.endsWith('/' + api)) reads.push([req.method(), searchParams.get('view'), searchParams.get('questionId')]);
     });
     // A gives this round a completion date while B is still publishing.
-    const round = view.getByRole('region', { name: '整轮进度' });
+    const round = view.getByRole('region', { name: '评测汇总' });
     await round.getByText('B · 正在运行', { exact: true }).waitFor();
     const pair = round.getByLabel('对照策略', { exact: true });
     assert.deepEqual(await pair.locator('option').allTextContents(), ['B 相对 A', 'C 相对 A', 'C 相对 B']);
@@ -1833,7 +1817,6 @@ test('locked DSH switches one round or batch report for results and offline regr
       async answer(input) { return fixtureAnswer(input, { sql: 'SELECT 99, value FROM sample' }); } },
   });
   const batches = [];
-  let shortId;
   try {
     await jobs.ready;
     jobs.setBatchSize(pair, 1);
@@ -1852,7 +1835,6 @@ test('locked DSH switches one round or batch report for results and offline regr
       };
       const ready = await waitForJob(created);
       await waitForJob(jobs.change('start', ready.executionId, ready.revision, crypto.randomUUID()));
-      shortId = jobs.roundId(receipt.batchId).slice(-8);
       batches.push(receipt.batchId);
     }
   } finally { await jobs.close(); }
@@ -1878,10 +1860,10 @@ test('locked DSH switches one round or batch report for results and offline regr
     const button = (name) => view.getByRole('button', { name, exact: true });
     const region = (name) => view.getByRole('region', { name, exact: true });
     const reportProgress = region('批次进度');
-    const roundProgress = region('整轮进度');
+    const roundProgress = region('评测汇总');
     const endToEnd = region('端到端准确率');
     const [first, tail] = batches;
-    await roundProgress.getByText(new RegExp('轮次 ' + shortId)).waitFor({ timeout: 35_000 });
+    await roundProgress.getByText('全部批次 · 2 题 · 2 批').waitFor({ timeout: 35_000 });
     const firstQuestion = readPlan(join(runRoot, 'batches', first)).questions[0].question_id;
     const tailQuestion = readPlan(join(runRoot, 'batches', tail)).questions[0].question_id;
     await roundProgress.getByText('已分配 2 / 2 题', { exact: false }).waitFor({ timeout: 35_000 });
@@ -1902,7 +1884,7 @@ test('locked DSH switches one round or batch report for results and offline regr
 
     await button('离线重评').click();
     const batchRegrade = region('独立重评结果');
-    const roundRegrade = region('整轮重评结果');
+    const roundRegrade = region('汇总重评结果');
     await button('发起离线重评').click();
     await batchRegrade.getByText('已重评 1 / 1 题', { exact: true }).waitFor({ timeout: 40_000 });
     await batchRegrade.getByRole('columnheader', { name: '原版 BIRD EX' }).waitFor();
@@ -1922,7 +1904,7 @@ test('locked DSH switches one round or batch report for results and offline regr
     await chooseBatch.selectOption('');
     await roundRegrade.getByText('已重评 1 / 2 题', { exact: true }).waitFor();
     await roundRegrade.getByText(/BIRD Dev · 合成模型/u).waitFor();
-    await roundRegrade.getByText(new RegExp('轮次 ' + shortId + ' · 2 题 .*策略 A')).waitFor();
+    await roundRegrade.getByText(/全部批次 · 2 题 .*策略 A/).waitFor();
     await roundRegrade.getByText(new RegExp('批次 ' + first.slice(6, 14) + ' · 执行 [a-f0-9]{8} · 重评 ' + regradeId.slice(0, 8))).waitFor();
     assert.equal(await batchRegrade.count(), 0);
     await chooseBatch.selectOption(tail);
@@ -2009,13 +1991,13 @@ test('locked DSH switches one round or batch report for results and offline regr
     let sampling = 0;
     await page.route('**/' + api + '?view=sampling&*', route => ++sampling === 1
       ? route.fulfill({ status: 422, json: { code: 'model_unavailable', message: '模型暂不可用' } })
-      : route.fulfill({ json: { batchSize: 2, rounds: [] } }));
+      : route.fulfill({ json: { batchSize: 2 } }));
     await button('运行模型').press('Enter');
     await view.getByLabel('数据集', { exact: true }).selectOption('dev');
     await view.getByLabel('模型', { exact: true }).selectOption('fixture');
     await view.getByText('模型暂不可用', { exact: true }).waitFor();
     await page.clock.runFor(2500);
-    await view.getByText('当前输入尚未开始抽样轮次。', { exact: true }).waitFor();
+    await view.getByText('当前输入尚未分配题目。', { exact: true }).waitFor();
     assert.equal(await button('预检下一批').isEnabled(), true);
     assert.equal(sampling, 2);
     t.diagnostic('10 s after completion: list only. External regrade: one aggregate read with the new job ID.');
@@ -2107,7 +2089,7 @@ test('locked DSH groups by environment maintenance membership and withdraws stal
     await button('本批对照 · 匹配 1 题').click();
     await view.getByRole('region', { name: '批次下钻' }).waitFor();
     assert.equal(await group.inputValue(), 'maintenance');
-    await button('返回整轮结果').click();
+    await button('返回汇总结果').click();
     await detail.waitFor();
     await page.setViewportSize({ width: 390, height: 850 });
     await page.waitForFunction(() => {
@@ -2152,7 +2134,7 @@ test('locked DSH groups by environment maintenance membership and withdraws stal
     await rename(score, score + '.held');
     try {
       await button('刷新评测').click();
-      await view.getByText('所选策略没有可读报告，请刷新或返回整轮总览。').waitFor();
+      await view.getByText('所选策略没有可读报告，请刷新或返回评测总览。').waitFor();
     } finally { await rename(score + '.held', score); }
     await button('刷新评测').click();
     assert.equal(await button('#' + held).getAttribute('aria-expanded'), 'false');
@@ -2169,7 +2151,7 @@ test('locked DSH groups by environment maintenance membership and withdraws stal
       await accuracy.getByText('100.0%', { exact: true }).waitFor();
       await result.getByRole('rowheader', { name: new RegExp('#' + held + '.*留出集') }).waitFor();
     };
-    await checkRegrade('整轮重评结果', 2);
+    await checkRegrade('汇总重评结果', 2);
     await view.getByLabel('评测批次', { exact: true }).selectOption(selectedBatch);
     await view.getByLabel('评测执行', { exact: true }).selectOption(selectedC);
     await checkRegrade('独立重评结果', 1);
@@ -2198,7 +2180,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
   await mkdir(csv);
   const pair = { datasetId: 'dev', modelId: 'fixture' };
   await writeFile(config, JSON.stringify({ version: 1, runRoot,
-    models: [{ id: 'fixture', label: '合成模型', ...f.model }],
+    models: [{ id: 'fixture', label: '合成模型', ...f.model }, { ...f.model, id: 'other', label: '另一模型' }],
   }));
   const order = [], batches = [];
   const jobs = new EvaluationJobs(config, home, {
@@ -2220,6 +2202,9 @@ test('locked DSH compares an eight-question round by matched scope and returns t
   let id, next, fixed, subset;
   try {
     await jobs.ready;
+    pair.modelId = 'other';
+    next = 'all/' + jobs.roundId(await allocate(2));
+    pair.modelId = 'fixture';
     for (const size of [3, 4, 4]) {
       const batchId = await allocate(size);
       const original = jobs.batchPath(batchId);
@@ -2251,8 +2236,6 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     }
     completeSampledExecutions(runRoot);
     id = jobs.roundId(batches[0].batchId);
-    next = jobs.roundId(await allocate(2));
-    assert.notEqual(id, next);
     const freeze = async questionIds => {
       const preview = await jobs.preview({ ...pair, questionIds });
       return (await done(jobs.create(preview.previewId, crypto.randomUUID()))).batchId;
@@ -2270,8 +2253,8 @@ test('locked DSH compares an eight-question round by matched scope and returns t
   try {
     await page.clock.install();
     const view = await openEvaluation(page, await host.ready);
-    const round = view.getByRole('region', { name: '整轮进度', exact: true });
-    const select = view.getByLabel('评测轮次', { exact: true });
+    const round = view.getByRole('region', { name: '评测汇总', exact: true });
+    const select = view.getByLabel('评测批次', { exact: true });
     const button = name => view.getByRole('button', { name, exact: true });
     const batch = n => round.getByRole('region', { name: '批次 ' + batches[n].batchId.slice(6, 14) });
     const basis = view.getByLabel('配对口径');
@@ -2292,15 +2275,31 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await strategyA.getByRole('table', { name: '含重试的策略用量' }).getByText('每题平均').waitFor();
     await averages.click();
     assert.doesNotMatch(await round.innerText(), /说明版本|知识版本/);
-    assert.deepEqual(await select.locator('option').evaluateAll(options => options.map(option => option.value)), ['', id, next, fixed]);
-    assert.equal(await view.getByLabel('评测批次').locator(`option[value="${subset}"]`).count(), 1);
+    assert.equal(await view.getByLabel('评测轮次').count(), 0);
+    assert.equal(await select.inputValue(), '');
+    assert.match(await select.locator('option:checked').innerText(), /全部批次.*8 题/);
+    assert.equal(await select.locator('option').filter({ hasText: /全部批次.*另一模型/ }).count(), 1);
+    assert.equal(await select.locator('option').filter({ hasText: '有完整成绩' }).count(), 1);
+    await select.selectOption(next);
+    await round.getByText('已分配 2 / 8 题', { exact: false }).waitFor();
+    await openEvaluation(page, await host.ready, false);
+    await round.getByText('已分配 8 / 8 题', { exact: false }).waitFor();
+    assert.equal(await select.inputValue(), '');
+    assert.equal(await select.locator('option[value="' + subset + '"]').count(), 1);
     await batch(1).getByText('B · 未创建执行').waitFor();
     await batch(2).getByText('第 3 批 · 1 题').waitFor();
     await button('离线重评').click();
-    const source = view.getByLabel('整轮报告来源', { exact: true });
+    const source = view.getByLabel('重评策略', { exact: true });
     await source.selectOption(id + '/B');
-    const regrade = view.getByRole('region', { name: '整轮重评结果' });
-    await regrade.getByText(new RegExp('轮次 ' + id.slice(-8) + '.*策略 B')).waitFor();
+    assert.equal(await select.locator('option[value="all/' + fixed + '"]').count(), 0);
+    assert.equal(await select.locator('option[value="' + fixed + '"]').count(), 1);
+    const regrade = view.getByRole('region', { name: '汇总重评结果' });
+    await regrade.getByText(/全部批次.*策略 B/).waitFor();
+    await select.selectOption(batches[0].batchId);
+    await view.getByLabel('评测执行', { exact: true }).waitFor();
+    await select.selectOption('');
+    await regrade.waitFor();
+    assert.equal(await source.inputValue(), id + '/B', 'Returning from one batch keeps the selected aggregate strategy');
     await button('查看结果').click();
     await round.getByText(/净变化 \+25/).waitFor();
     await button('离线重评').click();
@@ -2313,7 +2312,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     assert.equal(await source.inputValue(), id + '/A');
     await button('查看结果').click();
     await button('查看 B 逐题结果').click();
-    await button('返回整轮总览').click();
+    await button('返回评测总览').click();
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1000));
     assert.ok(requests.every(([method]) => method === 'GET'));
     requests.length = 0;
@@ -2369,7 +2368,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await view.getByRole('region', { name: '批次下钻' }).waitFor();
     assert.equal(await groupBy.inputValue(), 'difficulty');
     await basis.selectOption('bird');
-    await button('返回整轮结果').click();
+    await button('返回汇总结果').click();
     await round.getByRole('region', { name: 'B 详情' }).getByText('题目 #' + order[1], { exact: true }).waitFor();
     assert.equal(await groupBy.inputValue(), 'difficulty');
     assert.equal(await basis.inputValue(), 'current');
@@ -2437,8 +2436,8 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     assert.equal(await modelBatch.inputValue(), batches[2].batchId);
     await button('查看结果').click();
     await evidenceB.getByText('题目 #' + order[1], { exact: true }).waitFor();
-    assert.deepEqual([await select.inputValue(), await modelBatch.inputValue(), await basis.inputValue(),
-      await groupBy.inputValue(), await button('仅 B 对 1').getAttribute('aria-pressed')], [id, '', 'bird', 'difficulty', 'true']);
+    assert.deepEqual([await modelBatch.inputValue(), await basis.inputValue(),
+      await groupBy.inputValue(), await button('仅 B 对 1').getAttribute('aria-pressed')], ['', 'bird', 'difficulty', 'true']);
     await button('返回分组').click();
     await groupBy.selectOption('');
     assert.ok(requests.every(([method]) => method === 'GET'));
@@ -2467,12 +2466,12 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     assert.equal(await basis.inputValue(), 'bird');
     await view.getByText('SELECT 99, value FROM sample', { exact: true }).waitFor();
     await basis.selectOption('current');
-    await button('返回整轮结果').click();
+    await button('返回汇总结果').click();
     await round.getByText('SELECT 99, value FROM sample', { exact: true }).waitFor();
     assert.equal(await basis.inputValue(), 'bird');
     assert.equal(await button('仅 B 对 2').getAttribute('aria-pressed'), 'true');
-    assert.equal(await select.inputValue(), id);
-    await button('返回整轮总览').click();
+    assert.equal(await select.inputValue(), '');
+    await button('返回评测总览').click();
     await page.setViewportSize({ width: 390, height: 850 });
     await narrow();
     await button('B 未创建执行 4').click();
@@ -2517,19 +2516,19 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await button('刷新评测').click();
     await only.waitFor();
     assert.equal(await only.getAttribute('aria-expanded'), 'false');
-    await button('返回整轮结果').click();
+    await button('返回汇总结果').click();
     await button('定位缺少 B 的批次').waitFor();
-    await button('返回整轮总览').click();
+    await button('返回评测总览').click();
     await button('查看 A 逐题结果').click();
     await view.getByLabel('目标库', { exact: true }).selectOption('db0');
     await button('#' + order[7]).click();
     await view.getByRole('heading', { name: '题目 #' + order[7] }).waitFor();
     await button('批次 ' + batches[2].batchId.slice(6, 14)).click();
     await view.getByRole('region', { name: '批次进度' }).waitFor();
-    await button('返回整轮结果').click();
+    await button('返回汇总结果').click();
     await view.getByRole('heading', { name: '题目 #' + order[7] }).waitFor();
     assert.equal(await view.getByLabel('目标库', { exact: true }).inputValue(), 'db0');
-    await button('返回整轮总览').click();
+    await button('返回评测总览').click();
     assert.equal(await basis.inputValue(), 'bird');
     const url = '**/' + api + '?view=round-overview&resultId=' + id;
     const active = '正在处理 #' + order.slice(0, 2).join('、#');
@@ -2548,7 +2547,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     }, { times: 1 });
     await button('刷新评测').click();
     await batch(0).getByText(active, { exact: true }).waitFor();
-    const planner = round.getByRole('region', { name: '整轮执行计划' });
+    const planner = round.getByRole('region', { name: '评测执行计划' });
     await planner.getByText(active, { exact: true }).waitFor();
     assert.equal(await planner.getByText(active, { exact: true }).count(), 1);
     await button('刷新评测').click();
@@ -2589,7 +2588,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     }
     await button('返回分组').click();
     assert.deepEqual(requests.slice(emptyReads), []);
-    await select.selectOption(fixed);
+    await select.selectOption('all/' + fixed);
     await round.getByText(new RegExp('全量固定批次 ' + fixed.slice(6, 14))).waitFor();
     await round.getByText('尚未运行策略，暂无成绩。').waitFor();
     await round.getByText('已冻结题号 ' + order.map(id => '#' + id).join('、')).waitFor();
@@ -2624,9 +2623,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
       assert.doesNotMatch(await view.innerText(), /净变化|0\.0%|0 \/ 0|SELECT|不可比 · 0 题|此类别没有题目/);
       assert.deepEqual(requests.slice(damagedReads), []);
     } finally { await rename(singleScore + '.held', singleScore); }
-    await view.getByLabel('评测批次').selectOption('');
-    await select.waitFor();
-    await select.selectOption(id);
+    await select.selectOption('');
     await round.getByText(/净变化 \+25/).waitFor();
     await groupBy.selectOption('difficulty');
     await button('题组 ' + order[1] + ' · 仅 B 对 1').click();
@@ -2772,7 +2769,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await button('刷新评测').click();
     await view.getByRole('alert').filter({ hasText: '评测访问已失效' }).waitFor();
     assert.equal(await round.count(), 0);
-    assert.equal(await select.count(), 0);
+    assert.equal(await select.locator('option[value]').filter({ hasText: '合成模型' }).count(), 0);
     assert.equal(await readEvidence.count(), 0);
     await button('刷新评测').click();
     await round.getByText(/净变化 \+100/).waitFor();
@@ -2791,7 +2788,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
       await batch(0).getByRole('button', { name: '进入批次总览' }).click();
       await view.getByRole('region', { name: '策略 B', exact: true }).getByText('报告不可用').waitFor();
       const backToRound = page.waitForRequest(cachedRound.href);
-      await button('返回整轮结果').click();
+      await button('返回汇总结果').click();
       assert.notEqual((await backToRound).headers()['x-evaluation-observation'], abandoned);
       await round.getByText(/可比 1 \/ 8 题/).waitFor();
       await batch(0).getByText('B · 报告不可用').waitFor();
@@ -3019,12 +3016,13 @@ test('locked DSH refreshes evaluation reports independently of question clicks a
     const job = control.insertJob(executionId, 'start', {}, undefined, 'running');
     control.updateBatch(executionId, 'running', null, job.id);
     const started = page.waitForRequest(reportUrl);
-    const resumedDetail = page.waitForResponse(response => response.url().includes('questionId=1'));
+    let resumedDetail;
     try {
       await page.clock.runFor(5001);
       await started;
       assert.deepEqual(takeRequests(), ['batches', 'overview']);
       await onlyList(() => page.clock.runFor(5001), 'Slow overview has a single request in flight');
+      resumedDetail = page.waitForResponse(response => response.url().includes('questionId=1'));
     } finally { gate.resolve(); }
     await (await resumedDetail).finished();
     assert.deepEqual(takeRequests(), ['question:1']);
@@ -3320,7 +3318,7 @@ test('locked DSH round plan previews once, replays a lost receipt, pauses and co
   let page = await context.newPage();
   let view;
   const button = name => view.getByRole('button', { name, exact: true });
-  const plan = () => view.getByRole('region', { name: '整轮执行计划' });
+  const plan = () => view.getByRole('region', { name: '评测执行计划' });
   const first = model.hold();
   const posts = [], details = [];
   const capture = req => {
@@ -3344,9 +3342,11 @@ test('locked DSH round plan previews once, replays a lost receipt, pauses and co
       await page.waitForFunction(last => document.querySelector('[aria-label="评测批次"]').value !== last, last);
       await view.getByText(/尚无策略执行/).waitFor({ timeout: 30_000 });
     }
-    await view.getByRole('region', { name: '本轮进度', exact: true }).getByText(/已分配 2 \/ 2/).waitFor();
+    await view.getByRole('region', { name: '分配进度', exact: true }).getByText(/已分配 2 \/ 2/).waitFor();
     page.on('request', capture);
-    await button('安排本轮策略').click();
+    assert.equal(await button('预检下一批').isEnabled(), false);
+    assert.equal(await view.getByLabel('轮次记录').count(), 0);
+    await button('安排评测').click();
     await plan().getByText('A · 基础工具').waitFor();
     assert.deepEqual(await plan().locator('label:has(input[type=checkbox])').allTextContents(),
       ['A · 基础工具', 'B · 额外文本资料', 'C · 本地 Semantic 知识']);
@@ -3389,7 +3389,7 @@ test('locked DSH round plan previews once, replays a lost receipt, pauses and co
     // The queued start can pause while its execution is still preparing.
     await view.getByText('B · 已暂停', { exact: true }).waitFor({ timeout: 30_000 });
     assert.deepEqual([...model.counts], [[firstId, 3]]);
-    await button('安排整轮策略').click();
+    await button('安排评测').click();
     await plan().getByRole('checkbox', { name: /B ·/ }).check();
     await button('预检执行计划').click();
     await plan().getByText('请勾选要继续的执行。').waitFor({ timeout: 30_000 });
@@ -3426,7 +3426,7 @@ test('locked DSH round plan previews once, replays a lost receipt, pauses and co
     await plan().getByText('历史执行计划 · 1 份').click();
     await plan().getByText(/完成 1 \/ 2 项.*暂停或中断 1/).waitFor();
     await plan().getByText(/计划答题 2 题 · 仅补评分 0 题/).waitFor({ state: 'attached' });
-    await button('安排整轮策略').click();
+    await button('安排评测').click();
     await plan().getByRole('checkbox', { name: /B ·/ }).check();
     await button('预检执行计划').click();
     await plan().getByText('没有可启动的工作。').waitFor({ timeout: 30_000 });

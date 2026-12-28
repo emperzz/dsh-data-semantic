@@ -16,8 +16,8 @@ export function RoundIdentity({ round }: { round: EvaluationResult }) {
 }
 
 export function AllocationReport({ round, report }: { round: EvaluationResult; report: EvaluationAllocations }) {
-  return <section className="sw-index sw-eval-progress" aria-label="整轮进度">
-    <div><h3>整轮进度</h3><strong>{report.assigned} / {report.total}</strong> 题已分配</div>
+  return <section className="sw-index sw-eval-progress" aria-label="评测汇总">
+    <div><h3>评测汇总</h3><strong>{report.assigned} / {report.total}</strong> 题已分配</div>
     <p>尚未运行策略，暂无成绩。</p>
     <RoundIdentity round={round} />
     {report.allocations.map(({ batchId, questionIds }) => <small key={batchId}>
@@ -63,7 +63,7 @@ export function RegradeReport({ report, round }: {
   const [group, setGroup] = useState('');
   const { summary } = report;
   const rows: Array<(typeof report.rows)[number]> = report.rows.filter(row => inMaintenanceGroup(row, group));
-  const title = round ? '整轮重评结果' : '独立重评结果';
+  const title = round ? '汇总重评结果' : '独立重评结果';
   return <section className="sw-index sw-eval-regrade-report" aria-label={title}>
     <h3>{title}</h3>
     {round && <>

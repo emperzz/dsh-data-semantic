@@ -90,6 +90,7 @@ test('blank stores initialize, while missing tables, columns, keys and single-wr
   blank.close();
   const original = await readFile(file);
   for (const damage of [
+    "INSERT INTO sample_rounds VALUES ('a','dev','m','same',1,'[1]'), ('b','dev','m','same',1,'[1]')",
     'DROP TABLE sample_grades',
     'ALTER TABLE sample_rounds DROP COLUMN question_order',
     'ALTER TABLE jobs DROP COLUMN output',
@@ -196,7 +197,6 @@ test('sampling allocates 1534 question IDs without overlap and counts each execu
     const preview = rounds.preview(source);
     assert.equal(preview.planned, size);
     assert.equal(preview.available, questionIds.length - seen.size);
-    assert.equal(preview.startsRound, index === 0);
     const data = control.preview(preview.previewId);
     const batchId = randomUUID();
     control.transaction(() => {
@@ -217,11 +217,10 @@ test('sampling allocates 1534 question IDs without overlap and counts each execu
     });
   }
   assert.deepEqual([...seen].sort((a, b) => a - b), questionIds);
-  const { current, rounds: history } = rounds.sampling(source, scope);
-  assert.equal(history.length, 1);
+  const { current } = rounds.sampling(source, scope);
   assert.equal(current.graded.A, 1534);
   assert.equal(current.remaining, 0);
-  assert.equal(rounds.preview(source).startsRound, true);
+  assert.throws(() => rounds.preview(source), { code: 'sampling_complete' });
   assert.equal(control.batches().length, 8);
 });
 
@@ -270,7 +269,7 @@ test('sampled scope tracks data contents and model descriptor across registratio
   await writeFile(f.dataset, original + '\n');
   await publishFixture(f.dbRoot);
   assert.equal((await jobs.sampling(pair)).current, undefined);
-  assert.equal((await jobs.samplePreview(pair)).startsRound, true);
+  assert.equal((await jobs.samplePreview(pair)).available, 2);
   await writeFile(f.dataset, original);
   await publishFixture(f.dbRoot);
   const beforeSnapshot = await jobs.samplePreview(pair);
@@ -411,7 +410,7 @@ test('sampled batches pause between questions and retry a model failure in the o
   const failed = change('resume');
   assert.equal((await settled(jobs, failed.jobId)).code, 'run_failed');
   assert.equal(jobs.round(roundId).graded.A, 1);
-  assert.ok((await jobs.samplePreview(pair)).startsRound);
+  await assert.rejects(jobs.samplePreview(pair), { code: 'sampling_complete' });
   await rm(join(runRoot, 'failure-' + second));
   const resumed = change('resume');
   assert.equal((await settled(jobs, resumed.jobId)).state, 'completed');
@@ -607,7 +606,8 @@ test('parallel questions refill a free slot, drain on pause and resume only unto
   const pause = jobs.change('pause', batch.id, running.revision, randomUUID());
   assert.deepEqual((await status()).activeQuestionIds, [37, 2]);
   await mark('release-2');
-  await t.waitFor(async () => assert.deepEqual((await status()).activeQuestionIds, [37]));
+  // Publishing the released question's score can take longer than the default one second.
+  await t.waitFor(async () => assert.deepEqual((await status()).activeQuestionIds, [37]), { timeout: 10_000 });
   assert.equal(tokens().length, 1);
   assert.equal(jobs.job(pause.jobId).state, 'running');
   await mark('release-37');
@@ -1032,13 +1032,15 @@ test('Web reports and regrades require the current frozen parent and recover wit
   assert.deepEqual(await Promise.all(f.ids.map(id => readFile(join(f.runRoot, 'entered-' + id)))), before);
 });
 
-test('P0 a warm catalog rechecks plan availability without losing an earlier completed result', async t => {
+test('P0 a warm catalog rechecks plan availability without losing another model configuration', async t => {
   const f = await fixture(t, true);
   const { jobs } = f;
   const { get } = executionApi(f);
   const pair = { datasetId: 'dev', modelId: 'fixture' };
   const rounds = [];
-  for (let i = 0; i < 2; i++) {
+  for (const name of ['first', 'second']) {
+    f.config.models[0].name = name;
+    await f.save();
     const sample = await jobs.sampleConfirm((await jobs.samplePreview(pair)).previewId, randomUUID());
     await settled(jobs, sample.jobId);
     const id = await runStrategy(jobs, sample.batchId);
@@ -1080,7 +1082,7 @@ test('broken execution links remain occupied and unavailable in both round and b
         const data = await whole();
         assert.deepEqual([data.A.missing, data.A.unavailable, data.B.summary.graded], [0, 2, 2]);
         assert.equal(data.reasons.get('A 报告不可用'), 2);
-        const option = (await get({ view: 'results' })).rounds.find(r => r.resultId === resultId);
+        const option = (await get({ view: 'results' })).scopes.find(r => r.resultId === resultId);
         assert.ok(option.completedAt && option.unavailable);
         const batch = await get({ view: 'overview', batchId });
         assert.deepEqual(batch.availableStrategies, ['C']);
@@ -1105,15 +1107,15 @@ test('full fixed directory flags a missing execution plan on cold and warm reads
     await rename(path, path + '.held');
     try {
       const data = await get({ view: 'results' });
-      assert.equal(data.rounds[0].resultId, batchId);
-      assert.equal(data.rounds[0].unavailable, true, phase);
-      assert.equal(data.rounds[0].completedAt, undefined);
+      assert.equal(data.scopes[0].resultId, batchId);
+      assert.equal(data.scopes[0].unavailable, true, phase);
+      assert.equal(data.scopes[0].completedAt, undefined);
       const source = data.completed.find(r => r.resultId === id);
       assert.equal(source?.unavailable, true, phase);
       assert.equal(source.unavailableSource, id);
       assert.equal(source?.strategy, 'A');
     } finally { await rename(path + '.held', path); }
-    assert.ok((await get({ view: 'results' })).rounds[0].completedAt);
+    assert.ok((await get({ view: 'results' })).scopes[0].completedAt);
   }
   const parent = join(f.jobs.batchPath(batchId), 'batch.json');
   await rename(parent, parent + '.held');

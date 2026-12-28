@@ -43,8 +43,9 @@ export const messages = {
   unknown_option: '未找到所选数据集或模型配置。',
   preview_expired: '预检已过期，请重新预检。',
   preview_stale: '题集、候选库或模型配置已发生变化，请重新预检。',
-  plan_stale: '计划目标、已有成果或运行条件已变化。请重新预检整轮策略。已保存的工作不会重做。',
-  sampling_stale: '抽样设置或轮次进度已发生变化，请重新预检。',
+  plan_stale: '计划目标、已有成果或运行条件已变化。请重新预检评测计划。已保存的工作不会重做。',
+  sampling_stale: '抽样设置或分配进度已发生变化，请重新预检。',
+  sampling_complete: '全部题目已分配，请使用已有批次执行评测。',
   sampling_pending: '上一批题单尚未冻结，请先完成批次准备。',
   sampling_prepare_failed: '抽样批次尚未完整发布。请检查原配置和磁盘，再继续原批次。',
   evaluation_unavailable: '评测后台不可用，请检查宿主配置和运行目录。',
@@ -54,7 +55,7 @@ export const messages = {
   image_unavailable: '本地缺少此批次锁定的答题镜像。',
   prepare_failed: '批次尚未完整发布。请检查配置和磁盘，重新预检并创建。',
   writer_busy: 'CLI 或另一进程正在写入此批次。等待写入结束后继续。',
-  round_model_mismatch: '当前 DSH 模型配置与抽样轮次不符。请恢复该轮次的模型设置后重试，或按新设置生成新轮次。',
+  round_model_mismatch: '当前 DSH 模型配置与已冻结的抽样配置不符。请恢复原模型设置后重试，或按新设置分配题目。',
   execution_unavailable: '执行已保留，暂时无法核实所属批次或执行记录。请恢复原目录后继续此执行。',
   runtime_mismatch: '当前模型、指令或评分版本与批次计划不符。请恢复原配置和版本后继续。',
   snapshot_mismatch: '批次 SQLite 快照缺失或与计划不符。请恢复原位快照。',
@@ -148,7 +149,8 @@ export function checkEvaluationStore(root: string) {
         OR (b.frozen_digest IS NOT NULL AND e.execution_id IS NOT NULL) LIMIT 1`).get(...strategyIds);
     const repeated = db.prepare(`SELECT 1 FROM execution_links e JOIN batches b ON b.id = e.execution_id
       WHERE b.state != 'prepare_failed' GROUP BY e.batch_id, e.strategy HAVING COUNT(*) > 1 LIMIT 1`).get();
-    if (unbound || repeated) throw new EvaluationError('unsupported_store');
+    const duplicateScope = db.prepare('SELECT 1 FROM sample_rounds GROUP BY scope HAVING COUNT(*) > 1 LIMIT 1').get();
+    if (unbound || repeated || duplicateScope) throw new EvaluationError('unsupported_store');
   } catch (error) {
     // SQLITE_ERROR, SQLITE_CORRUPT and SQLITE_NOTADB. Leave I/O and lock failures retryable.
     const code = ((error as { errcode?: number }).errcode ?? 0) & 0xff;

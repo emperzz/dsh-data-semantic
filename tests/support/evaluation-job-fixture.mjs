@@ -139,7 +139,7 @@ export function executionApi(f, jobs = f.jobs) {
   const url = 'http://localhost/evaluation';
   async function result(response, status) {
     const data = await (await response).json();
-    assert.equal((await response).status, status, JSON.stringify(data));
+    assert.equal((await response).status, typeof status === 'function' ? status(data) : status, JSON.stringify(data));
     // Only the B detail may return the fixture hint. Keep checking the rest of the response.
     if (data.question?.questionEvidence !== undefined) {
       assert.equal(jobs.executions(data.batchId).find(row => row.id === data.executionId)?.strategy, 'B');

@@ -625,8 +625,8 @@ function readCatalog({ catalog, allocations, parents, executions, times, known }
   }
   const recent = (a: EvaluationRoundOption, b: EvaluationRoundOption) => (b.completedAt ?? '').localeCompare(a.completedAt ?? '');
   completed.sort(recent);
-  return { body: JSON.stringify({ completed, inProgress, current: inProgress[0],
-    rounds: [...rounds.values()].sort(recent) } satisfies EvaluationResults), times: newTimes, fixed: [...fixed.values()] };
+  return { body: JSON.stringify({ completed, inProgress,
+    scopes: [...rounds.values()] } satisfies EvaluationResults), times: newTimes, fixed: [...fixed.values()] };
 }
 
 export function expectedGrades(allocation?: RoundInput['allocation']) {
@@ -1118,12 +1118,6 @@ export class EvaluationReader {
         const modelId = params.get('modelId');
         if (params.size !== 3 || !datasetId || !modelId) throw new EvaluationError('invalid_request', 400);
         return this.backend().sampling({ datasetId, modelId }).then((data) => response(data), operationError);
-      }
-      if (kind === 'round') {
-        const id = params.get('roundId');
-        if (params.size !== 2 || !id || !uuidPattern.test(id)) throw new EvaluationError('invalid_request', 400);
-        const jobs = this.backend();
-        return jobs.retryGrades().then(() => response(jobs.round(id))).catch(operationError);
       }
       if (kind === 'job' || kind === 'regrade') {
         const id = params.get('jobId');

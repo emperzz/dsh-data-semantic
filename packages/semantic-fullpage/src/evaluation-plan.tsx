@@ -92,10 +92,10 @@ function Preview({ preview, ids, onChange }: { preview: PlanPreview; ids: string
   </>;
 }
 
-export function RoundPlanner({ round, data, disabled, onSelect, onRefresh, onAccessLost, onRevoke, initialOpen }: {
+export function RoundPlanner({ round, data, disabled, onRefresh, onAccessLost, onRevoke, initialOpen }: {
   onRevoke: (ids: string[]) => void;
   round: EvaluationRoundOverview; data: Round; disabled: boolean; initialOpen: boolean;
-  onSelect: () => void; onRefresh: () => void; onAccessLost: (message: string) => void;
+  onRefresh: () => void; onAccessLost: (message: string) => void;
 }) {
   const roundId = round.resultId;
   const storage = 'semantic-workbench.round-plan.' + roundId;
@@ -172,7 +172,6 @@ export function RoundPlanner({ round, data, disabled, onSelect, onRefresh, onAcc
     }
   }
   function choose(next: Strategy[]) {
-    onSelect();
     setSelection(next);
     setPreview(undefined);
     setIds([]);
@@ -181,10 +180,10 @@ export function RoundPlanner({ round, data, disabled, onSelect, onRefresh, onAcc
   }
   const plans = round.plans ?? [];
   const history = plans.slice(1).filter(plan => !plan.items.some(activeJob));
-  return <section className="sw-eval-planner" aria-label="整轮执行计划">
+  return <section className="sw-eval-planner" aria-label="评测执行计划">
     <div className="sw-eval-actions">
       <Button size="sm" variant="outline" disabled={locked} onClick={() => open ? setOpen(false) : choose([])}>
-        {open ? '收起计划' : '安排整轮策略'}</Button>
+        {open ? '收起计划' : '安排评测'}</Button>
       {!open && strategyIds.map(id => data[id].missing > 0 && <button key={id} type="button" className="sw-eval-filter"
         disabled={locked} onClick={() => choose([id])}>补齐 {id} · 缺 {data[id].missing} 题</button>)}
       {busy && <small role="status">{pending ? '正在提交计划…' : '正在核验执行、模型和材料…'}</small>}
@@ -195,7 +194,7 @@ export function RoundPlanner({ round, data, disabled, onSelect, onRefresh, onAcc
       <Button size="sm" variant="outline" disabled={disabled} onClick={() => submit(pending)}>重试原计划请求</Button>
     </div>}
     {open && !pending && <div className="sw-eval-confirm">
-      <h4>整轮执行计划 · {roundLabel(roundId)} · {round.datasetLabel} · {round.modelLabel}</h4>
+      <h4>评测执行计划 · {roundLabel(roundId)} · {round.datasetLabel} · {round.modelLabel}</h4>
       <p>只使用已冻结批次。已完成和运行中的执行将跳过，预检不请求答题模型。</p>
       <div className="sw-eval-actions">
         {strategyIds.map(id => <label key={id}><input type="checkbox" disabled={locked} checked={selection.includes(id)}

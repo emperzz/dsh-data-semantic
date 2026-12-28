@@ -88,11 +88,13 @@ function useEvaluationAccess() {
 function useEvaluationRead<Value>(params: Record<string, string> | undefined, active: boolean, revision: number,
   interval: number | undefined | ((value: Value) => number | undefined),
   { state, latest, update, deny, observation, revoke }: ReturnType<typeof useEvaluationAccess>,
-  retainOnError = false, activity?: string) {
+  retainOnError = false, activity?: string, readOnce = false) {
   const [result, setResult] = useState<{ params: typeof params; generation: number; observed: number; value?: Value;
     error?: string; unavailable?: boolean }>();
+  const current = result?.params === params && result?.generation === state.generation && !state.error ? result : undefined;
+  const loaded = readOnce && !!current?.value;
   useEffect(() => {
-    if (!active || !params) return;
+    if (!active || !params || loaded) return;
     const isList = params === batchesParams;
     return pollWhileVisible(async signal => {
       const access = latest.current;
@@ -125,8 +127,8 @@ function useEvaluationRead<Value>(params: Record<string, string> | undefined, ac
         if (isList || !unavailable(error)) return pollMs;
       }
     });
-  }, [active, activity, deny, interval, latest, observation, params, retainOnError, revision, revoke, update]);
-  return result?.params === params && result?.generation === state.generation && !state.error ? result : undefined;
+  }, [active, activity, deny, interval, latest, loaded, observation, params, retainOnError, revision, revoke, update]);
+  return current;
 }
 
 function useQuestion(batchId: string | undefined, id: number | undefined, execution: EvaluationBatch | undefined,
@@ -178,9 +180,8 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const [executionKey, saveExecution] = useSelection('evaluation-execution');
   const savedId = executionKey.startsWith(batchId + '/') ? executionKey.slice(batchId.length + 1) : '';
   const [resultKey, selectResult] = useState('');
-  const [roundKey, selectRound] = useSelection('evaluation-round');
+  const [scopeKey, selectScope] = useState('');
   const [planRound, setPlanRound] = useState('');
-  const [failedScopes, setFailedScopes] = useState<string[]>([]);
   const [back, setBack] = useState<RoundReturn>();
   const [navigation, setNavigation] = useState(initialNavigation);
   const { pair, drill, group, pairFilter, basis, criteria, expanded } = navigation;
@@ -249,20 +250,32 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const reportError = parentUnavailable || rejectedBatch || rejectedControls ? '无法核验所属批次的冻结题单，请恢复原题单后刷新。' :
     batchQuery?.error ?? overviewQuery?.error ?? (rejectedReport ? '无法核验该执行，请恢复记录后刷新。' : undefined);
   const options = overview ?? executionQuery?.value;
-  const roundScope = screen !== 'model' && !batchId && !!batches?.configured;
-  const catalog = useEvaluationRead<EvaluationResults>(roundScope ? resultsParams : undefined, readActive, revision,
-    batches?.batches.some(batchActive) ? pollMs : undefined, access, true,
-    roundScope ? batches?.batches.map(batch => [batchKey(batch), batch.hasActiveExecution, batch.availability].join('/')).join() : undefined);
-  const completed = catalog?.value?.completed ?? [];
-  const choices = [...completed, ...(catalog?.value?.inProgress ?? [])];
+  const showScopes = screen !== 'model' && !!batches?.configured;
+  const aggregateView = showScopes && !batchId;
+  const menuOnly = screen === 'report' && !!batchId;
+  // Single-batch browsing needs only the list of scopes. Keep this read separate
+  // so it cannot supply stale scores or regrade sources when opening a summary.
+  const menuKey = menuOnly && batches?.batches.map(b => [b.batchId, b.createdAt, b.availability].join('/')).join();
+  const catalogParams = useMemo(() => menuKey ? { view: 'results' } : resultsParams, [menuKey]);
+  const catalog = useEvaluationRead<EvaluationResults>(showScopes ? catalogParams : undefined, readActive, revision,
+    aggregateView && batches.batches.some(batchActive) ? pollMs : undefined, access, true,
+    showScopes && !menuOnly ? batches.batches.map(batch => [batchKey(batch), batch.hasActiveExecution, batch.availability].join('/')).join() : undefined,
+    menuOnly);
+  const choices = [...(catalog?.value?.completed ?? []), ...(catalog?.value?.inProgress ?? [])];
   const resultValue = (result: EvaluationResult) => result.resultId + '/' + (result.strategy ?? '');
   const times = useMemo(() => roundTimes(batches?.batches ?? []), [batches]);
-  const scopes = catalog?.value?.rounds ?? [];
-  const defaultScope = scopes.find(item => item.completedAt && !failedScopes.includes(item.resultId)) ??
-    scopes.find(item => !item.unavailable && !failedScopes.includes(item.resultId)) ?? scopes[0];
-  const scope = roundKey ? scopes.find(item => item.resultId === roundKey) : defaultScope;
+  // A full fixed batch without a published source is still available as a single batch.
+  const sourcesByScope = screen === 'regrade' ? new Set(choices.map(scopeId)) : undefined;
+  const scopes = catalog?.value?.scopes.filter(item => !sourcesByScope || sourcesByScope.has(item.resultId)) ?? [];
+  const latest = batches?.batches.find(batch => batch.roundId)?.roundId ?? scopes[0]?.resultId;
+  const optionValue = (id: string) => id === latest ? '' : 'all/' + id;
+  const scope = scopes.find(item => item.resultId === (scopeKey || latest));
+  // Keep an open report bound to its input even if another model gets a new batch.
+  useEffect(() => {
+    if (aggregateView && !scopeKey && scope) selectScope(scope.resultId);
+  }, [aggregateView, scopeKey, scope]);
   const inScope = choices.filter(item => scopeId(item) === scope?.resultId);
-  const roundId = roundScope && screen === 'report' ? scope?.resultId : undefined;
+  const roundId = aggregateView && screen === 'report' ? scope?.resultId : undefined;
   const roundParams = useMemo(() => roundId ? { view: 'round-overview', resultId: roundId } : undefined, [roundId]);
   const roundActivity = roundId && batches && [
     ...batches.batches.filter(batch => (batch.roundId ?? batch.batchId) === roundId).map(batchKey),
@@ -272,37 +285,10 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const whole = useMemo(() => roundReport?.value && verifiedRound(roundReport.value, batches, access.losses,
     roundReport.observed), [roundReport, batches, access.losses]);
   const data = useMemo(() => whole && roundStrategies(whole, basis, pair), [whole, basis, pair]);
-  const hasFault = strategyIds.some(id => data?.[id].unavailable);
-  const hasComplete = data && strategyIds.some(id => data[id].summary.graded === data[id].summary.planned);
-  // The catalog can cache a completion date. Only a fresh overview can uncover
-  // a score removed since then. Never redirect an explicitly chosen scope.
-  useEffect(() => {
-    // Once the directory has withdrawn the invalid time, its next verified
-    // completion may be selected again after the original records return.
-    const outstanding = failedScopes.filter(id => scopes.some(item => item.resultId === id && item.completedAt));
-    if (outstanding.length !== failedScopes.length) {
-      setFailedScopes(outstanding);
-      return;
-    }
-    if (roundKey || !scope?.completedAt || failedScopes.includes(scope.resultId)) return;
-    if (hasFault && !hasComplete &&
-        scopes.some(other => other.resultId !== scope.resultId && other.completedAt && !failedScopes.includes(other.resultId))) {
-      setFailedScopes([...failedScopes, scope.resultId]);
-    }
-  }, [hasComplete, hasFault, failedScopes, roundKey, scope, scopes]);
-
-  function roundStatus(item: typeof scopes[number]) {
-    const selected = item.resultId === whole?.resultId;
-    const failed = failedScopes.includes(item.resultId);
-    const complete = selected ? hasComplete : item.completedAt && !failed;
-    const unavailable = selected ? hasFault : item.unavailable || failed;
-    const time = complete && item.completedAt ? date(item.completedAt) + ' ' : '';
-    return (complete ? ' · ' + time + '有完整成绩' : unavailable ? '' : ' · 进行中') + (unavailable ? ' · 有不可用来源' : '');
-  }
-  const round = resultKey ? choices.find(item => resultValue(item) === resultKey) :
-    inScope.find(item => !item.unavailable) ?? inScope[0] ?? completed.find(item => !item.unavailable) ??
-    catalog?.value?.current ?? completed[0];
-  const source = roundScope && screen === 'regrade' ? round : undefined;
+  const selectedSource = inScope.find(item => resultValue(item) === resultKey);
+  const defaultSource = inScope.find(item => !item.unavailable) ?? inScope[0];
+  const round = resultKey ? selectedSource : defaultSource;
+  const source = aggregateView && screen === 'regrade' ? round : undefined;
   const sourceBatches = new Set(source?.batchIds);
   const sources = source ? batches?.batches.filter(batch => sourceBatches.has(batch.batchId)) ?? [] : [];
   const sourceUnavailable = sourceBatches.size !== sources.length || sources.some(batch => batch.availability === 'unavailable');
@@ -370,10 +356,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   function openDrill(next: Drill) {
     const strategy = isStrategy(next) ? next : undefined;
     const choice = strategy && strategies?.[strategy];
-    if (!batchId) {
-      if (!roundId || !data) return;
-      selectRound(roundId);
-    }
+    if (!batchId && !data) return;
     setReplaySession(undefined);
     if (batchId && strategy) {
       if (!choice?.batch.executionId) return;
@@ -394,7 +377,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   function enterBatch(id: string, next: Drill) {
     const target = data?.batches.find(b => b.parent.batchId === id);
     if (!roundId || !target) return;
-    selectRound(roundId);
     setBack({ id: roundId, navigation });
     selectScopeBatch(id);
     setReplaySession(undefined);
@@ -407,14 +389,12 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   function returnToRound() {
     if (!back) return;
     selectScopeBatch('');
-    selectRound(back.id);
     setNavigation(back.navigation);
     setReplaySession(undefined);
     setBack(undefined);
   }
 
   function selectGroup(next: GroupSelection, filter = '') {
-    if (roundId) selectRound(roundId);
     if (next.metric !== group.metric && next.dimension === group.dimension) {
       updateNavigation({ group: next });
       return;
@@ -426,15 +406,13 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
 
   const pairPanel = current && <Pairs scope={current} groups={groups} selection={group} onSelect={selectGroup}
     onPair={next => {
-      if (roundId) selectRound(roundId);
       setReplaySession(undefined);
       updateNavigation({ pair: next, drill: 'overview', group: { dimension: '' }, pairFilter: '', expanded: undefined });
     }}
     filter={pairFilter} drilling={drill === 'pairs'} onFilter={filter => {
-      if (roundId) selectRound(roundId);
       setReplaySession(undefined);
       updateNavigation({ pairFilter: filter, drill: 'pairs' });
-    }} onBasis={basis => { if (roundId) selectRound(roundId); updateNavigation({ basis }); }}>
+    }} onBasis={basis => updateNavigation({ basis })}>
     {strategies?.comparison && <Conditions a={strategies.comparison.leftBatch.conditions} b={strategies.comparison.rightBatch.conditions} />}
   </Pairs>;
 
@@ -452,20 +430,31 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
       }} />;
   }
 
-  function chooseBatch(id: string) {
+  function chooseSummary(id: string) {
+    if (scopeKey !== id) selectResult('');
+    selectScope(id);
+    selectScopeBatch('');
+  }
+
+  function chooseBatch(value: string) {
     returnView.current = undefined;
-    if (!id && back && screen === 'report') return returnToRound();
+    const summary = scopes.find(item => optionValue(item.resultId) === value);
+    if (summary) {
+      if (back?.id === summary.resultId && screen === 'report') return returnToRound();
+      chooseSummary(summary.resultId);
+    } else {
+      if (screen === 'model') selectRunBatch(value);
+      selectScopeBatch(value);
+    }
     saveExecution('');
-    if (screen === 'model') selectRunBatch(id);
-    selectScopeBatch(id);
     resetReportSelection();
   }
 
   function changeScreen(next: EvaluationScreen) {
     if (next === screen) return;
-    if (roundScope && next === 'regrade' && scope) {
+    if (aggregateView && next === 'regrade' && scope) {
       const target = isStrategy(drill) ? inScope.find(item => item.strategy === drill) :
-        inScope.find(item => resultValue(item) === resultKey) ?? inScope.find(item => !item.unavailable) ?? inScope[0];
+        selectedSource ?? defaultSource;
       // A full fixed selection may have only a partial execution. Its offline
       // records belong to that batch even before it has a completed source.
       if (!target && scope.resultId.startsWith('batch-')) {
@@ -473,9 +462,8 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
         selectScopeBatch(scope.resultId);
         saveExecution(execution ? scope.resultId + '/' + execution : '');
       }
-      selectResult(target ? resultValue(target) : '');
+      selectResult(target?.strategy ? resultValue(target) : '');
     }
-    if (roundScope && screen === 'regrade' && next === 'report' && round && resultKey) selectRound(scopeId(round));
     if (next === 'model' && scopeBatchId) selectRunBatch(scopeBatchId);
     if (screen === 'report') {
       const id = batchId || roundId;
@@ -497,7 +485,6 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
       if (saved && !access.state.error && saved.generation === access.state.generation && saved.id === target &&
           (screen === 'model' || !isStrategy(saved.navigation.drill) || saved.navigation.drill === source)) {
         selectScopeBatch(saved.batchId);
-        if (!saved.batchId && screen !== 'model') selectRound(saved.id);
         setBack(saved.back);
         const sourceRevoked = saved.sources.some(id => revoked(access.losses, id, saved.observed));
         setNavigation(sourceRevoked ? { ...saved.navigation, expanded: undefined } : saved.navigation);
@@ -508,6 +495,14 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
 
   const roundQuery = screen === 'regrade' ? regradeReport : roundReport;
   const selectedRound = screen === 'regrade' ? round : scope;
+
+  function scopeStatus(item: EvaluationResults['scopes'][number]) {
+    const live = item.resultId === whole?.resultId && data;
+    const unavailable = live ? strategyIds.some(id => live[id].unavailable) : item.unavailable;
+    const complete = live ? strategyIds.some(id => live[id].summary.graded === item.total) : item.completedAt;
+    return (complete ? ' · 有完整成绩' : '') + (unavailable ? ' · 有不可用来源' : '');
+  }
+  const scopeValue = scope ? optionValue(scope.resultId) : 'pending';
 
   const title = datasetLabels[dataset] + ' 评测';
   return <section className="sw-page sw-evaluation" aria-label={title}>
@@ -527,47 +522,40 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     <div hidden={settingsOpen}>
     <div className="sw-index sw-eval-selector">
       <label className="sw-field">评测批次
-        <select aria-label="评测批次" value={selectedId ?? ''} disabled={!batches?.batches.length}
-          onChange={(event) => chooseBatch(event.target.value)}>
-          <option value="">{screen === 'model' ? '选择批次' : '整轮'}</option>
+        <select aria-label="评测批次" value={selectedId ?? (showScopes ? scopeValue : '')}
+          disabled={!batches?.batches.length} onChange={event => chooseBatch(event.target.value)}>
+          {!showScopes && <option value="">选择批次</option>}
+          {showScopes && !scope && <option value="pending" disabled>
+            {!catalog?.value ? '正在读取评测范围…' : scopeKey ? '所选范围暂不可用' : '选择批次'}
+          </option>}
+          {scopes.map(item => <option key={item.resultId} value={optionValue(item.resultId)}>
+            {roundLabel(item.resultId)}{item.resultId.startsWith('batch-') && ' · 汇总'} · {item.total} 题 · {item.modelLabel}{times.get(item.resultId)}
+            {scopes.length > 1 && !item.resultId.startsWith('batch-') && ' · ' + item.resultId.slice(-8)}
+            {!menuOnly && scopeStatus(item)}
+          </option>)}
           {batches?.batches.map((batch) => <option value={batch.batchId} key={batch.batchId}>
             {batchOptionLabel(batch)}{batch.availability === 'unavailable' ? '（不可用）' : ''}
           </option>)}
         </select>
       </label>
-      {roundScope && screen === 'report' && (!!scopes.length || !!roundKey) && <label className="sw-field sw-eval-source">评测轮次
-        <select aria-label="评测轮次" value={roundKey} onChange={event => {
-          selectRound(event.target.value);
-          selectResult('');
-          setFailedScopes([]);
-          resetReportSelection();
-        }}>
-          <option value="">自动选择{defaultScope && ' · ' + roundLabel(defaultScope.resultId)}</option>
-          {roundKey && !scope && <option value={roundKey}>所选轮次暂不可用</option>}
-          {scopes.map(item => <option key={item.resultId} value={item.resultId}>
-            {roundLabel(item.resultId)} · {item.total} 题{times.get(item.resultId)} · {item.datasetLabel} · {item.modelLabel}
-            {roundStatus(item)}
-          </option>)}
-        </select>
-      </label>}
-      {roundScope && screen === 'regrade' && (choices.length > 1 || !round && resultKey) && <label className="sw-field sw-eval-source">整轮报告来源
-        <select aria-label="整轮报告来源" value={round ? resultValue(round) : ''} onChange={event => {
+      {aggregateView && screen === 'regrade' && (inScope.length > 1 || !round && resultKey) && <label className="sw-field sw-eval-source">重评策略
+        <select aria-label="重评策略" value={round ? resultValue(round) : ''} onChange={event => {
           returnView.current = undefined;
           selectResult(event.target.value);
           resetReportSelection();
         }}>
           {!round && <option value="" disabled>所选来源暂不可用</option>}
-          {choices.map(item => <option key={resultValue(item)} value={resultValue(item)}>
-            {roundSource(item)} · {roundLabel(scopeId(item))} · {item.total} 题{times.get(scopeId(item))} · {item.datasetLabel} · {item.modelLabel}
+          {inScope.map(item => <option key={resultValue(item)} value={resultValue(item)}>
+            {roundSource(item)}
             {item.unavailable ? '（不可用）' : item.unstarted ? '' : item.completedAt ? '（已判完）' : '（进行中）'}
           </option>)}
         </select>
       </label>}
-      <Button size="sm" type="button" variant="outline" onClick={() => { setFailedScopes([]); refresh(); }}>刷新评测</Button>
+      <Button size="sm" type="button" variant="outline" onClick={refresh}>刷新评测</Button>
       {parent && !overviewId && <small className="sw-field-description">{batchLabel(parent)}{parent.createdAt && ' · 创建 ' + timeLabel(parent.createdAt)}</small>}
     </div>
-    {screen === 'report' && back && batches && <nav className="sw-eval-actions" aria-label="所属整轮">
-      <button type="button" className="sw-eval-filter" onClick={returnToRound}>返回整轮结果</button>
+    {screen === 'report' && back && batches && <nav className="sw-eval-actions" aria-label="所属范围">
+      <button type="button" className="sw-eval-filter" onClick={returnToRound}>返回汇总结果</button>
       <small>{roundLabel(back.id)}</small>
     </nav>}
     {executionQuery?.error && <p className="sw-error" role="alert">{executionQuery.error}</p>}
@@ -579,8 +567,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
       onPlan={id => {
         returnView.current = undefined;
         resetReportSelection();
-        selectScopeBatch('');
-        selectRound(id);
+        chooseSummary(id);
         setPlanRound(id);
         setScreen('report');
       }}
@@ -610,18 +597,18 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     {batches?.configured && !batches.batches.length && <div className="sw-index sw-eval-empty">
       <h3>暂无评测批次</h3><p>选择「运行模型」创建批次。</p>
     </div>}
-    {roundScope && <>
-      {(!catalog || ((roundId || sourceId) && !roundQuery)) && <p className="sw-loading" role="status">正在读取整轮报告…</p>}
+    {aggregateView && <>
+      {(!catalog || ((roundId || sourceId) && !roundQuery)) && <p className="sw-loading" role="status">正在读取汇总报告…</p>}
       {catalog?.value && !selectedRound && !!batches?.batches.length &&
-        <p className="sw-loading">{screen === 'report' && roundKey ? '所选轮次暂不可用，请刷新或选择其他轮次。' : '暂无可查看的整轮评测。'}</p>}
+        <p className="sw-loading">{screen === 'report' && scopeKey ? '所选范围暂不可用，请刷新或选择其他批次。' : '请选择一个批次查看结果。'}</p>}
       {screen === 'regrade' && (round?.unavailable || sourceUnavailable) &&
-        <p className="sw-error" role="alert">{round?.message ?? '整轮评测的批次记录不可用。'}</p>}
+        <p className="sw-error" role="alert">{round?.message ?? '所选范围的批次记录不可用。'}</p>}
       {(catalog?.error || roundQuery?.error) && <p className="sw-error" role="alert">
         {roundQuery?.value && '上次数据已过时。'}{catalog?.error ?? roundQuery?.error}</p>}
       {whole && data && <RoundOverview round={whole} data={data} drill={drill} filter={pairFilter} membership={membership}
         planner={readActive && <RoundPlanner key={whole.resultId} round={whole} data={data}
           disabled={!!(listError || catalog?.error || roundQuery?.error)} initialOpen={planRound === whole.resultId}
-          onSelect={() => selectRound(whole.resultId)} onRefresh={refresh} onAccessLost={access.deny} onRevoke={access.revoke} />}
+          onRefresh={refresh} onAccessLost={access.deny} onRevoke={access.revoke} />}
         onDrill={openDrill} panel={pairPanel} segments={current?.segments ?? []} onBatch={enterBatch} renderComparison={renderComparison} />}
       {round && regradeReport?.value && 'allocations' in regradeReport.value &&
         <AllocationReport round={round} report={regradeReport.value} />}
@@ -666,7 +653,7 @@ function Report({ report, membership, onGroup, onBatch, criteria, onFilter, expa
       {'batch' in report && <small>{report.batch.conditions?.strategy ? '策略 ' + report.batch.conditions.strategy : '策略未知'}
         {' · '}{report.batch.executionId}</small>}
       {'batch' in report && report.batch.message && <small role="alert">{report.batch.message}</small>}
-      {'mixedVersions' in report && report.mixedVersions && <small>本轮的模型设置、镜像、答题指令或评分规则存在版本差异。</small>}
+      {'mixedVersions' in report && report.mixedVersions && <small>各批次的模型设置、镜像、答题指令或评分规则存在版本差异。</small>}
       <small>观察时间 {date(report.observedAt)}</small>
     </section>
     {onGroup && totals && <div className="sw-index sw-eval-action-bar">

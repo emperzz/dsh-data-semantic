@@ -16,7 +16,7 @@ import { seedDocument } from './support/seed-document.mjs';
 import { completeSampledExecutions, publishFixture } from './support/evaluation-fixture.mjs';
 import { fixture, frozen, nativePreview, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand, inlineReports } from './support/evaluation-job-fixture.mjs';
 
-test('P0 zero-execution rounds expose only assigned questions, even with a previous completed round', async t => {
+test('P0 zero-execution rounds expose only assigned questions', async t => {
   const f = await fixture(t, true);
   const { jobs } = f;
   const { get } = executionApi(f);
@@ -31,11 +31,11 @@ test('P0 zero-execution rounds expose only assigned questions, even with a previ
   const resultId = jobs.roundId(first);
   const ids = id => readPlan(jobs.batchPath(id)).questions.map(q => q.question_id);
   const catalog = await get({ view: 'results' });
-  assert.equal(catalog.current?.resultId, resultId);
-  assert.equal(catalog.current.assigned, 1);
-  assert.equal(catalog.current.total, 2);
-  assert.equal(catalog.current.strategy, undefined);
-  assert.deepEqual(catalog.current.batchIds, [first]);
+  assert.equal(catalog.inProgress[0]?.resultId, resultId);
+  assert.equal(catalog.inProgress[0].assigned, 1);
+  assert.equal(catalog.inProgress[0].total, 2);
+  assert.equal(catalog.inProgress[0].strategy, undefined);
+  assert.deepEqual(catalog.inProgress[0].batchIds, [first]);
   const unstarted = await get({ view: 'result-regrade', resultId });
   assert.deepEqual(unstarted.allocations, [{ batchId: first, questionIds: ids(first) }]);
   assert.equal(unstarted.assigned, 1);
@@ -56,22 +56,16 @@ test('P0 zero-execution rounds expose only assigned questions, even with a previ
   assert.deepEqual((await get({ view: 'results' })).completed, []);
   assert.deepEqual(jobs.executions(first), []);
   assert.equal((await readdir(f.runRoot)).some(file => file.startsWith('entered-')), false);
-  await runStrategy(jobs, first);
-  await runStrategy(jobs, second);
-  const next = await generate();
-  const following = await get({ view: 'results' });
-  assert.equal(following.completed[0].resultId, resultId);
-  assert.equal(following.current.resultId, jobs.roundId(next));
-  assert.equal(following.current.unstarted, true);
+  await assert.rejects(generate(), { code: 'sampling_complete' });
 });
 
-test('sampled confirmation reserves once, freezes without execution, persists counts and requires a manual next round', async (t) => {
+test('sampled confirmation reserves once, freezes without execution, persists counts and stops when fully assigned', async (t) => {
   const { jobs, runRoot, restart } = await fixture(t, true);
   const pair = { datasetId: 'dev', modelId: 'fixture' };
   jobs.setBatchSize(pair, 1);
   const [first, conflict] = await Promise.all([jobs.samplePreview(pair), jobs.samplePreview(pair)]);
-  assert.deepEqual({ planned: first.planned, available: first.available, startsRound: first.startsRound },
-    { planned: 1, available: 2, startsRound: true });
+  assert.equal(first.planned, 1);
+  assert.equal(first.available, 2);
   assert.equal((await readdir(runRoot)).some((name) => name.startsWith('entered-')), false);
   const commands = [first, conflict].map(({ previewId }) => [previewId, randomUUID()]);
   const competitors = await Promise.allSettled(commands.map((command) => jobs.sampleConfirm(...command)));
@@ -93,7 +87,6 @@ test('sampled confirmation reserves once, freezes without execution, persists co
   const next = await reopened.samplePreview(pair);
   assert.equal(next.planned, 1);
   assert.equal(next.available, 1);
-  assert.equal(next.startsRound, false);
   const last = await reopened.sampleConfirm(next.previewId, randomUUID());
   assert.equal((await settled(reopened, last.jobId)).state, 'completed');
   const ids = [receipt, last].flatMap(({ batchId }) => readPlan(reopened.batchPath(batchId)).questions.map(({ question_id }) => question_id));
@@ -101,12 +94,8 @@ test('sampled confirmation reserves once, freezes without execution, persists co
   assert.equal(reopened.round(current.roundId).assigned, 2);
   assert.deepEqual(reopened.round(current.roundId).graded, { A: 0, B: 0, C: 0 });
   assert.equal((await readdir(runRoot)).some(name => name.startsWith('entered-')), false);
-  const newRound = await reopened.samplePreview(pair);
-  assert.equal(newRound.startsRound, true);
+  await assert.rejects(reopened.samplePreview(pair), { code: 'sampling_complete' });
   assert.equal(reopened.batches().length, 2);
-  const renewed = await reopened.sampleConfirm(newRound.previewId, randomUUID());
-  assert.equal((await settled(reopened, renewed.jobId)).state, 'completed');
-  assert.notEqual((await reopened.sampling(pair)).current.roundId, current.roundId);
   assert.equal(reopened.round(current.roundId).assigned, 2);
   assert.deepEqual(reopened.round(current.roundId).graded, { A: 0, B: 0, C: 0 });
   assert.equal((await readdir(runRoot)).some(name => name.startsWith('entered-')), false);
@@ -140,7 +129,7 @@ test('opposite strategies on consecutive batches never fill gaps in round result
   const catalog = await get({ view: 'results' });
   assert.equal(catalog.completed.length, 0);
   assert.deepEqual(catalog.inProgress.map(item => item.strategy).sort(), ['A', 'B']);
-  assert.deepEqual(catalog.rounds.map(r => r.resultId), [roundId]);
+  assert.deepEqual(catalog.scopes.map(r => r.resultId), [roundId]);
   const split = roundStrategies(await overview(), 'current');
   assert.deepEqual([split.A.summary.graded, split.B.summary.graded, split.comparison.paired, split.comparison.net], [1, 1, 0, null]);
   assert.deepEqual([...split.reasons], [['B 未创建执行', 1], ['A 未创建执行', 1]]);
@@ -185,11 +174,13 @@ test('round projections reject a changed allocation, input version or frozen par
   const b = await runStrategy(jobs, first.batchId, await nativePreview(f, first.batchId));
   const a = await runStrategy(jobs, first.batchId);
   const tail = await runStrategy(jobs, second.batchId);
+  f.config.models[0].name += '-other';
+  await f.save();
   const next = await create();
   const { get, post } = executionApi(f);
   const job = await post({ action: 'regrade', batchId: first.batchId, executionId: a });
   assert.equal((await settled(jobs, job.jobId)).state, 'completed');
-  const catalog = async () => (await get({ view: 'results' })).rounds.find(row => row.resultId === resultId);
+  const catalog = async () => (await get({ view: 'results' })).scopes.find(row => row.resultId === resultId);
   const source = { resultId, strategy: 'A' };
   const whole = async () => roundStrategies(await get({ view: 'round-overview', resultId }), 'current');
   const db = new DatabaseSync(join(f.runRoot, 'control.sqlite'));
@@ -271,7 +262,7 @@ test('round projections reject a changed allocation, input version or frozen par
   } finally { db.close(); }
 });
 
-test('complete evaluation results aggregate unequal batches and keep the previous result during the next round', async (t) => {
+test('complete evaluation results aggregate unequal batches and isolate different inputs', async (t) => {
   const { jobs, runRoot, dataset, dbRoot, file } = await fixture(t, true);
   const questions = JSON.parse(await readFile(dataset, 'utf8'));
   questions.push({ ...questions[1], question_id: 2, question: 'Fixture question 2' });
@@ -298,10 +289,10 @@ test('complete evaluation results aggregate unequal batches and keep the previou
   const first = await run(1);
   const partial = await read('view=results');
   assert.deepEqual(partial.completed, []);
-  assert.equal(partial.current.graded, 1);
-  assert.equal(partial.current.total, 3);
-  assert.deepEqual(partial.current.batchIds, [first]);
-  const roundId = partial.current.resultId;
+  assert.equal(partial.inProgress[0].graded, 1);
+  assert.equal(partial.inProgress[0].total, 3);
+  assert.deepEqual(partial.inProgress[0].batchIds, [first]);
+  const roundId = partial.inProgress[0].resultId;
   const round = async id => roundStrategies(await read('view=round-overview&resultId=' + id), 'current');
   const partialRound = await round(roundId);
   const provisional = partialRound.A;
@@ -343,15 +334,7 @@ test('complete evaluation results aggregate unequal batches and keep the previou
   assert.deepEqual(fullRegrade.summary, result.summary);
   assert.equal(fullRegrade.rows.filter(({ jobId }) => jobId === latestTail).length, 2);
 
-  const whole = await run(3);
-  const completed = (await read('view=results')).completed;
-  assert.deepEqual(completed.map(({ batchIds }) => batchIds), [[whole], [first, tail]]);
-  assert.deepEqual((await round(completed[0].resultId)).A.summary, result.summary);
-
-  await run(1);
-  const next = await read('view=results');
-  assert.equal(next.completed[0].resultId, completed[0].resultId);
-  assert.equal(next.current.graded, 1);
+  await assert.rejects(jobs.samplePreview(pair), { code: 'sampling_complete' });
 
   questions[0].question = 'Changed question 37';
   await writeFile(dataset, JSON.stringify(questions));
@@ -359,7 +342,8 @@ test('complete evaluation results aggregate unequal batches and keep the previou
   const newerScope = await run(3);
   const separateScopes = await read('view=results');
   assert.deepEqual(separateScopes.completed[0].batchIds, [newerScope]);
-  assert.equal(separateScopes.current?.resultId, next.current.resultId);
+  assert.deepEqual(separateScopes.completed[1].batchIds, [first, tail]);
+  assert.deepEqual((await round(separateScopes.completed[0].resultId)).A.summary, result.summary);
 
   const manifest = join(jobs.batchPath(jobs.executions(tail)[0].id), 'batch.json');
   const plan = JSON.parse(await readFile(manifest, 'utf8'));
@@ -516,7 +500,8 @@ test('round plan runs B questions concurrently and counts each published grade o
   await jobs.confirmPlan(planCommand(await f.plan('B')));
   const [item] = jobs.plans(roundId)[0].items;
   await waitForFile(join(runRoot, 'entered-' + second));
-  await t.waitFor(() => assert.equal(jobs.round(roundId).graded.B, 1));
+  // Wait for the second question to finish scoring while the first is still held.
+  await t.waitFor(() => assert.equal(jobs.round(roundId).graded.B, 1), { timeout: 10_000 });
   assert.equal(jobs.job(item.jobId).state, 'running');
   await writeFile(join(runRoot, 'release-' + first), '');
   assert.equal((await settled(jobs, item.jobId)).state, 'completed');
@@ -1005,8 +990,13 @@ test('execution refuses to publish to an attempt directory changed during answer
 
 test('unrelated round inputs never enter the selected progress or pause query', async t => {
   const f = await planFixture(t, undefined, 2);
+  const original = f.config.models[0].name;
+  f.config.models[0].name += '-other';
+  await f.save();
   const other = await f.allocate();
   const previous = await prepareStrategy(f.jobs, other);
+  f.config.models[0].name = original;
+  await f.save();
   const db = new DatabaseSync(join(f.runRoot, 'control.sqlite'));
   db.prepare("INSERT INTO jobs(id,batch_id,action,state,input) VALUES (?,?,'resume','failed','{')").run(randomUUID(), previous.id);
   db.close();

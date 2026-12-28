@@ -86,7 +86,7 @@ export type EvaluationExecutionPreview = {
   usable: boolean;
   previewId: string; expiresAt: string; conditions: ExecutionConditions;
 };
-export type EvaluationSamplePreview = EvaluationPreview & { available: number; startsRound: boolean };
+export type EvaluationSamplePreview = EvaluationPreview & { available: number };
 export type EvaluationJob = {
   jobId: string; batchId: string; executionId?: string; action: EvaluationAction; state: JobState; revision: number | null;
   code?: EvaluationCode; message?: string; result?: { regradeId: string; counts: EvaluationRegrade['counts'] };
@@ -119,7 +119,7 @@ export type EvaluationRoundOption = {
   completedAt?: string; unavailable?: boolean;
 };
 export type EvaluationResults = {
-  completed: EvaluationResult[]; inProgress: EvaluationResult[]; current?: EvaluationResult; rounds: EvaluationRoundOption[];
+  completed: EvaluationResult[]; inProgress: EvaluationResult[]; scopes: EvaluationRoundOption[];
 };
 export type PlanSelection = { roundId: string; strategies: Strategy[] };
 export type PlanConfirmation = { roundId: string; previewId: string; requestId: string; continueIds: string[] };

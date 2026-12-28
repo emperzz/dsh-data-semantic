@@ -3,9 +3,9 @@ import type { EvaluationBatch, EvaluationResult } from '../../semantic-plugin/sr
 export const activeQuestions = (ids: number[]) => '正在处理 #' + ids.join('、#');
 export const shortId = (id: string) => id.replace(/^(batch|exec)-/u, '').slice(0, 8);
 export const scopeId = (result: EvaluationResult) => result.resultId.startsWith('exec-') ? result.batchIds[0] : result.resultId;
-export const roundLabel = (id: string) => id.startsWith('batch-') ? '全量固定批次 ' + shortId(id) : '轮次 ' + id.slice(-8);
+export const roundLabel = (id: string) => id.startsWith('batch-') ? '全量固定批次 ' + shortId(id) : '全部批次';
 export const batchLabel = (batch: EvaluationBatch) =>
-  (batch.roundId ? roundLabel(batch.roundId) + ' · 批次 ' : '固定批次 ') + shortId(batch.batchId) +
+  (batch.roundId ? '批次 ' : '固定批次 ') + shortId(batch.batchId) +
   (batch.planned ? ' · ' + batch.planned + ' 题' : '');
 export const timeLabel = (time?: string) => time ? new Date(time).toLocaleString('zh-CN', { hour12: false }) : '';
 

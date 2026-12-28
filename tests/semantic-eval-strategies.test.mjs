@@ -69,7 +69,7 @@ test('P0 sampled strategies reject changed DSH settings before publication and a
     const start = jobs.change('start', run.id, run.revision, randomUUID());
     const blocked = await settled(jobs, start.jobId);
     assert.equal(blocked.code, 'round_model_mismatch');
-    assert.match(blocked.message, /轮次/);
+    assert.match(blocked.message, /模型设置/);
     assert.deepEqual(savedPredictionIds(jobs.batchPath(run.id)), []);
   }
   assert.equal((await readdir(runRoot)).some(name => name.startsWith('entered-')), false);
@@ -169,7 +169,6 @@ test('KaggleDBQA preserves the full round, compares C with A and B and regrades 
   await jobs.ready;
   const next = await jobs.samplePreview(pair);
   assert.equal(next.available, 271);
-  assert.equal(next.startsRound, false);
   const { get, post } = executionApi({ file, jobs });
   const one = await get({ view: 'overview', batchId });
   const round = await get({ view: 'round-overview', resultId: roundId });
@@ -837,7 +836,7 @@ test('sampled B runs alone, then A uses the same inputs without sharing grades, 
   assert.deepEqual(refreshed.A.summary.endToEnd, { numerator: 2, denominator: 2 });
   assert.deepEqual(refreshed.B.rows, original.rows);
   assert.deepEqual((await jobs.sampling(pair)).current.graded, { A: 2, B: 2, C: 0 });
-  assert.equal((await jobs.samplePreview(pair)).startsRound, true);
+  await assert.rejects(jobs.samplePreview(pair), { code: 'sampling_complete' });
   const extra = await frozen(f);
   await get({ view: 'report', batchId: extra.id, executionId: second }, 404);
   await get({ view: 'report', batchId, executionId: batchId }, 400);
@@ -957,7 +956,7 @@ test('fixed B first has no implicit run and concurrent A creation accepts only o
   assert.deepEqual(jobs.executions(batchId).map(e => e.strategy), ['B']);
   assert.deepEqual(readPlan(jobs.batchPath(b)).questions.map(q => q.question_id), [1, 37]);
   const standalone = (await get({ view: 'results' })).completed[0];
-  assert.deepEqual((await get({ view: 'results' })).rounds.map(r => r.resultId), [batchId]);
+  assert.deepEqual((await get({ view: 'results' })).scopes.map(r => r.resultId), [batchId]);
   const fixed = await get({ view: 'round-overview', resultId: batchId });
   assert.deepEqual(fixed.batches[0].questionIds, [1, 37]);
   assert.equal(fixed.batches[0].entries[0].batch.executionId, b);
@@ -969,9 +968,13 @@ test('fixed B first has no implicit run and concurrent A creation accepts only o
   assert.equal(result.rows.length, 2);
   assert.ok(result.rows.every(row => row.batchId === batchId && row.executionId === b));
   await get({ view: 'result-regrade', resultId: b }, 400);
-  const cmd = { action: 'add-execution', batchId, ...await strategyPreview(jobs, batchId), requestId: randomUUID() };
-  const [one, two] = await Promise.all([post(cmd), post({ ...cmd, requestId: randomUUID() }, 409)]);
-  assert.equal(two.code, 'strategy_exists');
+  const preview = await strategyPreview(jobs, batchId);
+  const commands = [randomUUID(), randomUUID()].map(requestId => ({ action: 'add-execution', batchId, ...preview, requestId }));
+  const results = await Promise.all(commands.map(command => post(command, data => data.code === 'strategy_exists' ? 409 : 202)));
+  const winner = results.findIndex(data => data.jobId);
+  assert.notEqual(winner, -1);
+  const cmd = commands[winner], one = results[winner];
+  assert.equal(results[1 - winner].code, 'strategy_exists');
   assert.equal((await post(cmd)).jobId, one.jobId);
   // Do not mutate the receipt through a second connection while the worker is publishing.
   assert.equal((await settled(jobs, one.jobId)).state, 'completed');

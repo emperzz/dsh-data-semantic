@@ -342,7 +342,7 @@
 #### Scenario: Interrupt the first score before any result exists
 
 - **WHEN** 首次答题已持久保存预测，刚进入评分时退出，尚无尝试结束记录、暂存或正式评分，重启前预测文件又变得不可用
-- **THEN** 持久证据能识别已保存的预测。单批和整轮均不得重答，复原后只补评分。确实在取得预测前中断的尝试仍可显式续答
+- **THEN** 持久证据能识别已保存的预测。单批和跨批执行均不得重答，复原后只补评分。确实在取得预测前中断的尝试仍可显式续答
 
 #### Scenario: Keep the managed execution directory boundary while running
 
@@ -357,7 +357,7 @@
 #### Scenario: Refuse incomplete question restores
 
 - **WHEN** 单题目录回退到空尝试，或已结束的评分目录丢失，但仍有独立预测凭据、抽样判分账或已评分尝试
-- **THEN** 单批和整轮均不得把该题当成未答或待评重新处理。恢复原目录后只有未完成的题能显式继续
+- **THEN** 单批和跨批执行均不得把该题当成未答或待评重新处理。恢复原目录后只有未完成的题能显式继续
 
 ### Requirement: Bind question evidence to B alone
 
@@ -464,7 +464,7 @@ A、B、C 的答题进程 MUST NOT 获得维护工作区、维护问答索引、
 
 ### Requirement: 受管题集核验与执行资料分离
 
-受管评测 SHALL 为新冻结批次保存完整题集摘要。执行、预检、作业及整轮目标 MUST NOT 保存维护划分或其摘要。保持题单、抽样、候选库、SQL 快照、答题输入、策略、评分、预测及回放边界。
+受管评测 SHALL 为新冻结批次保存完整题集摘要。执行、预检、作业及跨批目标 MUST NOT 保存维护划分或其摘要。保持题单、抽样、候选库、SQL 快照、答题输入、策略、评分、预测及回放边界。
 
 #### Scenario: 为两个数据集追加执行和恢复
 

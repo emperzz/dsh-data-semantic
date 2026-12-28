@@ -116,7 +116,7 @@ export function RoundOverview({ round, data, drill, filter, membership, onDrill,
   const empty = batches.every(batch => !batch.entries.length && batch.parent.availability !== 'unavailable');
   const labels = pairLabels(data.pair);
   const category = labels[filter as keyof typeof labels] ?? (filter || '全部题目');
-  return <section className="sw-index sw-eval-pairs" aria-label="整轮进度">
+  return <section className="sw-index sw-eval-pairs" aria-label="评测汇总">
     <header>
       <h3 title={round.resultId}>{roundLabel(round.resultId)} · {round.total} 题 · {batches.length} 批</h3>
       <p>数据集 {round.datasetLabel} · 模型 {round.modelLabel} · {single ? '策略 ' + drill : '策略 ' + strategyIds.join(' / ')}</p>
@@ -125,14 +125,14 @@ export function RoundOverview({ round, data, drill, filter, membership, onDrill,
     </header>
     {empty && <p>尚未运行策略，暂无成绩。</p>}
     {drill !== 'overview' && strategyIds.some(id => data[id].unavailable) &&
-      <p role="alert" className="sw-error">已排除不可核实的成绩，{strategyIds.map(id => id + ' ' + data[id].unavailable + ' 题').join('、')}。可返回整轮总览核对来源。</p>}
-    {drill !== 'overview' && <nav className="sw-eval-actions" aria-label="整轮结果层级">
-      <button type="button" className="sw-eval-filter" onClick={() => onDrill('overview')}>返回整轮总览</button>
+      <p role="alert" className="sw-error">已排除不可核实的成绩，{strategyIds.map(id => id + ' ' + data[id].unavailable + ' 题').join('、')}。可返回评测总览核对来源。</p>}
+    {drill !== 'overview' && <nav className="sw-eval-actions" aria-label="汇总结果层级">
+      <button type="button" className="sw-eval-filter" onClick={() => onDrill('overview')}>返回评测总览</button>
       {strategyIds.map(id => !!data[id].rows.length && <button type="button" className="sw-eval-filter" key={id}
         aria-pressed={drill === id} onClick={() => onDrill(id)}>{id} 逐题结果</button>)}
       <button type="button" className="sw-eval-filter" aria-pressed={pairs} onClick={() => onDrill('pairs')}>同题差异</button>
     </nav>}
-    {single && !data[drill].rows.length && <p role="alert">所选策略没有可读报告，请刷新或返回整轮总览。</p>}
+    {single && !data[drill].rows.length && <p role="alert">所选策略没有可读报告，请刷新或返回评测总览。</p>}
     {!single && panel}
     {drill === 'overview' && <>
       {planner}

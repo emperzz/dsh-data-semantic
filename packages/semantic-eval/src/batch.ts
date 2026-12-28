@@ -193,7 +193,7 @@ export async function createExecution({ run, original, batchId, sourceDigest, mo
     throw new BatchExecutionError('runtime_mismatch', '无法验证批次的冻结输入和运行契约。');
   }
   if (source.sampled && JSON.stringify(source.model) !== JSON.stringify(canonicalModel(model))) {
-    throw new BatchExecutionError('round_model_mismatch', '执行模型与抽样轮次的模型配置不符。');
+    throw new BatchExecutionError('round_model_mismatch', '执行模型与已冻结的模型配置不符。');
   }
   const { verifyStable } = await checkedSnapshot(original, source);
   const { kind: _kind, ...inputs } = source;

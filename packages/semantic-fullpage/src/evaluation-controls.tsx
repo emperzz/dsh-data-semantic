@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { strategies, strategyIds, type Strategy, type StrategySelection } from '../../semantic-eval/src/strategies.ts';
 import { RegradeReport } from './evaluation-report.tsx';
-import { activeQuestions, roundLabel, shortId } from './evaluation-identity.ts';
+import { activeQuestions, shortId } from './evaluation-identity.ts';
 import { ExecutionPreview } from './evaluation-descriptions.tsx';
 import type { EvaluationExecutionPreview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { evaluationPath, observationHeader, type EvaluationBatch, type EvaluationJob, type EvaluationOptions, type EvaluationPreview,
@@ -153,22 +153,22 @@ function useEvaluationProgress<Value>(onAccessLost: AccessLost, params: Record<s
   return result?.params === params && result?.revision === revision ? result : undefined;
 }
 
-function RoundProgress({ round, historical = false, selectedBatch, onSelect, disabled, times, onPlan }: {
+function AllocationProgress({ round, selectedBatch, onSelect, disabled, times, onPlan }: {
   onPlan: (id: string) => void;
   times: Map<string, string>;
-  round: EvaluationRound; historical?: boolean; selectedBatch?: string;
+  round: EvaluationRound; selectedBatch?: string;
   onSelect: (id: string) => void; disabled: boolean;
 }) {
   const { total, assigned, graded, remaining, latestBatch } = round;
   return <div className="sw-eval-round-progress">
-    <section aria-label={historical ? '历史轮次进度' : '本轮进度'}>
-      <h4>{historical ? '历史轮次进度' : '本轮进度'} · {roundLabel(round.roundId)}</h4>
+    <section aria-label="分配进度">
+      <h4>分配进度</h4>
       <small>{total} 题{times.get(round.roundId)}</small>
       <p>已分配 <strong>{assigned} / {total}</strong> 题</p>
-      <progress value={assigned} max={total} aria-label="轮次已分配题数" />
-      <small>{remaining ? `可分配 ${remaining} 题` : '本轮已分配完毕'}</small>
+      <progress value={assigned} max={total} aria-label="已分配题数" />
+      <small>{remaining ? `可分配 ${remaining} 题` : '全部题目已分配'}</small>
       <p>已判分{strategyIds.map(id => ' · ' + id + ' ' + graded[id] + ' / ' + total)}</p>
-      <div><Button size="sm" variant="outline" disabled={disabled} onClick={() => onPlan(round.roundId)}>安排本轮策略</Button></div>
+      <div><Button size="sm" variant="outline" disabled={disabled} onClick={() => onPlan(round.roundId)}>安排评测</Button></div>
     </section>
     {latestBatch && <section aria-label="最近批次进度">
       <h4>最近批次进度 · {shortId(latestBatch.batchId)}</h4>
@@ -206,7 +206,6 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
   const [samplePreview, setSamplePreview] = useState<EvaluationSamplePreview>();
   const [samplingRevision, setSamplingRevision] = useState(0);
   const [batchSizeDraft, setBatchSizeDraft] = useState<string>();
-  const [historyRoundId, setHistoryRoundId] = useState('');
   const [confirm, setConfirm] = useState<'start' | 'resume'>();
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(pendingCommand);
@@ -230,20 +229,11 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
     [samplingAvailable, datasetId, modelId]);
   const samplingQuery = useEvaluationProgress<EvaluationSampling>(onAccessLost, samplingParams, samplingRevision + settingsRevision);
   const sampling = samplingQuery?.value;
-  const currentRound = sampling?.current;
-  const historyRound = sampling?.rounds.find(({ roundId }) => roundId === historyRoundId && roundId !== currentRound?.roundId);
-  const selectedRoundId = batch?.roundId;
-  const showSelectedRound = active && screen === 'model' && !disabled && selectedRoundId &&
-    selectedRoundId !== currentRound?.roundId && selectedRoundId !== historyRound?.roundId;
-  const selectedRoundFromPair = showSelectedRound ? sampling?.rounds.find(({ roundId }) => roundId === selectedRoundId) : undefined;
-  const roundIdToRead = showSelectedRound && !selectedRoundFromPair ? selectedRoundId : undefined;
-  const roundParams = useMemo(() => roundIdToRead ? { view: 'round', roundId: roundIdToRead } : undefined, [roundIdToRead]);
-  const roundQuery = useEvaluationProgress<EvaluationRound>(onAccessLost, roundParams, samplingRevision + settingsRevision);
-  const selectedRound = selectedRoundFromPair ?? roundQuery?.value;
+  const allocation = sampling?.current;
   const batchSizeInput = batchSizeDraft ?? String(sampling?.batchSize ?? '');
   const batchSize = Number(batchSizeInput);
   const batchSizeChanged = batchSize !== sampling?.batchSize;
-  const preparing = currentRound?.latestBatch?.state === 'preparing' || currentRound?.latestBatch?.state === 'prepare_failed';
+  const preparing = allocation?.latestBatch?.state === 'preparing' || allocation?.latestBatch?.state === 'prepare_failed';
 
   useEffect(() => {
     if (!active || screen !== 'model') return;
@@ -266,7 +256,6 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
     setPreview(undefined);
     setSamplePreview(undefined);
     setBatchSizeDraft(undefined);
-    setHistoryRoundId('');
   }, [settingsRevision, datasetId, modelId]);
 
   useEffect(() => {
@@ -417,8 +406,8 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
   const previewStrategy = executionPreview?.conditions.strategy;
   const actions = batch?.availability === 'available' ? batch.actions ?? [] : [];
   const pairLocked = locked || !options?.available || !configuredPair;
-  const sampleLocked = pairLocked || !sampling || batchSizeChanged || preparing;
-  const historicalRounds = sampling?.rounds.filter(({ roundId }) => roundId !== currentRound?.roundId) ?? [];
+  const assignedAll = allocation?.remaining === 0;
+  const sampleLocked = pairLocked || !sampling || batchSizeChanged || preparing || assignedAll;
   return <section className="sw-index sw-eval-controls" aria-label="评测操作">
     <div className="sw-eval-action-bar">
       <div className="sw-eval-actions" role="group" aria-label="评测操作入口">
@@ -461,9 +450,6 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
     {screen === 'model' && <>
       {batch && <div className="sw-eval-run-panel">
         <p><strong>{batch.modelLabel}</strong> · {batch.planned} 题</p>
-        {roundQuery?.error && <p className="sw-error" role="alert">{roundQuery.error}</p>}
-        {selectedRound && <RoundProgress round={selectedRound} times={times} historical selectedBatch={batch.batchId}
-          onPlan={onPlan} onSelect={onAccepted} disabled={locked} />}
         <div className="sw-eval-actions">
           {actions.includes('start') && <Button size="sm" disabled={locked || !!executionPreview} onClick={() => setConfirm('start')}>启动模型答题</Button>}
           {actions.includes('pause') && <Button size="sm" disabled={locked} onClick={() => issue('pause')}>暂停</Button>}
@@ -499,44 +485,35 @@ export function EvaluationControls({ times, onPlan, previewSource, hasExecutions
             {options.models.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
           </select></label>
         </div>
-        <section className="sw-eval-create" aria-label="按轮次抽样">
-          <h3>按轮次抽样</h3>
-          {!configuredPair && <p>选择数据集和模型以查看轮次并生成批次。</p>}
-          {samplingAvailable && !samplingQuery && <p role="status">正在读取抽样设置和轮次…</p>}
+        <section className="sw-eval-create" aria-label="分批抽样">
+          <h3>分批抽样</h3>
+          {!configuredPair && <p>选择数据集和模型以查看分配进度并生成批次。</p>}
+          {samplingAvailable && !samplingQuery && <p role="status">正在读取抽样设置和进度…</p>}
           {samplingQuery?.error && <p className="sw-error" role="alert">{samplingQuery.error}</p>}
           {sampling && <>
-            <form className="sw-eval-batch-size" onSubmit={saveBatchSize}>
+            {!assignedAll && <form className="sw-eval-batch-size" onSubmit={saveBatchSize}>
               <label className="sw-field">每批题数
                 <input type="number" min={1} step={1} required value={batchSizeInput} disabled={locked}
                   onChange={(event) => { setBatchSizeDraft(event.target.value); setSamplePreview(undefined); }} />
               </label>
               <Button size="sm" type="submit" variant="outline" disabled={pairLocked || !batchSizeChanged}>保存每批题数</Button>
               <small className="sw-field-description">设置在下一批创建时生效。</small>
-            </form>
-            {currentRound ? <RoundProgress round={currentRound} times={times} selectedBatch={batch?.batchId}
-              onPlan={onPlan} onSelect={onAccepted} disabled={locked} /> : <p>当前输入尚未开始抽样轮次。</p>}
+            </form>}
+            {allocation ? <AllocationProgress round={allocation} times={times} selectedBatch={batch?.batchId}
+              onPlan={onPlan} onSelect={onAccepted} disabled={locked} /> : <p>当前输入尚未分配题目。</p>}
             <div className="sw-eval-actions">
               <Button size="sm" type="button" variant="outline" disabled={sampleLocked} onClick={sample}>预检下一批</Button>
               {preparing && <small className="sw-field-description">最近批次冻结后可预检下一批。</small>}
             </div>
-            {samplePreview && <div className="sw-eval-confirm">
-              <p role="status">预计抽样 {samplePreview.planned} 题 · 本轮可分配 {samplePreview.available} 题</p>
-              <p>{samplePreview.startsRound ? '确认后将开启新一轮。' : '将生成当前轮次的下一批。'}只冻结题单和快照，不启动模型。</p>
+            {samplePreview && !assignedAll && <div className="sw-eval-confirm">
+              <p role="status">预计抽样 {samplePreview.planned} 题 · 剩余可分配 {samplePreview.available} 题</p>
+              <p>确认后生成批次，只冻结题单和快照，不启动模型。</p>
               <div className="sw-eval-actions">
                 <Button size="sm" type="button" disabled={sampleLocked}
                   onClick={() => submit({ action: 'sample-confirm', previewId: samplePreview.previewId })}>确认生成批次</Button>
                 <Button size="sm" type="button" variant="outline" onClick={() => setSamplePreview(undefined)}>取消</Button>
               </div>
             </div>}
-            {!!historicalRounds.length && <label className="sw-field">轮次记录
-              <select value={historyRound?.roundId ?? ''} onChange={(event) => setHistoryRoundId(event.target.value)}>
-                <option value="">选择历史轮次</option>
-                {historicalRounds.map(({ roundId, assigned, total }) =>
-                  <option key={roundId} value={roundId}>{roundLabel(roundId)} · 已分配 {assigned} / {total} 题{times.get(roundId)}</option>)}
-              </select>
-            </label>}
-            {historyRound && <RoundProgress round={historyRound} times={times} historical selectedBatch={batch?.batchId}
-              onPlan={onPlan} onSelect={onAccepted} disabled={locked} />}
           </>}
         </section>
         <form className="sw-eval-create" onSubmit={preflight}>

@@ -17,22 +17,22 @@ import { resetEnvironment } from '../scripts/evaluation-reset.mjs';
 import { acquireHost } from '../scripts/evaluation.mjs';
 import { executionApi, fixture, runStrategy, settled } from './support/evaluation-job-fixture.mjs';
 
-test('reopen two sampled rounds after reset, then preflight and rerun the original questions once', async t => {
+test('reopen two sampled batches after reset, then preflight and rerun the original questions once', async t => {
   const calls = [];
   const f = await fixture(t, true, undefined, input => calls.push(input.question));
   const { jobs } = f;
   const pair = { datasetId: 'dev', modelId: 'fixture' };
-  jobs.setBatchSize(pair, 2);
-  const rounds = [];
+  jobs.setBatchSize(pair, 1);
+  const batches = [];
   for (let i = 0; i < 2; i++) {
     const receipt = await jobs.sampleConfirm((await jobs.samplePreview(pair)).previewId, randomUUID());
     await settled(jobs, receipt.jobId);
     const batchId = receipt.batchId;
     const resultId = jobs.roundId(batchId);
     const original = await runStrategy(jobs, batchId);
-    rounds.push({ batchId, resultId, original, questions: readPlan(jobs.batchPath(batchId)).questions });
+    batches.push({ batchId, resultId, original, questions: readPlan(jobs.batchPath(batchId)).questions });
   }
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 2);
   await jobs.close();
   const lock = acquireHost(f.directory);
   try {
@@ -42,17 +42,18 @@ test('reopen two sampled rounds after reset, then preflight and rerun the origin
   } finally { lock.close(); }
   const restarted = await f.restart();
   const { get } = executionApi(f, restarted);
-  for (const { batchId, resultId, original, questions } of rounds) {
+  for (const { batchId, resultId, original, questions } of batches) {
     const overview = await get({ view: 'round-overview', resultId });
     assert.equal(overview.assigned, 2);
-    assert.deepEqual(overview.batches[0].questionIds, questions.map(q => q.question_id));
-    assert.deepEqual(overview.batches[0].entries, []);
+    assert.deepEqual(overview.batches.find(b => b.parent.batchId === batchId).questionIds, questions.map(q => q.question_id));
+    assert.deepEqual(overview.batches.find(b => b.parent.batchId === batchId).entries, []);
     await get({ view: 'report', batchId, executionId: original }, 404);
   }
-  assert.equal(calls.length, 4);
-  const id = await runStrategy(restarted, rounds[0].batchId);
-  assert.notEqual(id, rounds[0].original);
-  assert.deepEqual(calls.slice(4), calls.slice(0, 2));
+  assert.equal(calls.length, 2);
+  await assert.rejects(restarted.samplePreview(pair), { code: 'sampling_complete' });
+  const id = await runStrategy(restarted, batches[0].batchId);
+  assert.notEqual(id, batches[0].original);
+  assert.deepEqual(calls.slice(2), calls.slice(0, 1));
 });
 
 async function environment(t) {

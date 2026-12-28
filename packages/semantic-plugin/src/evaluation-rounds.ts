@@ -13,7 +13,7 @@ type Grades = Record<Strategy, number>;
 type Setting = { batchSize: number; revision: number };
 export type EvaluationRound = { roundId: string; total: number; assigned: number; graded: Grades; remaining: number;
   latestBatch?: { batchId: string; planned: number; graded: Grades; state: BatchState } };
-export type EvaluationSampling = { batchSize: number; current?: EvaluationRound; rounds: EvaluationRound[] };
+export type EvaluationSampling = { batchSize: number; current?: EvaluationRound };
 type ResultRound = { strategy: Strategy | null; assigned: number; roundId: string; datasetId: string; modelId: string; total: number; graded: number };
 type RoundRun = { batchId: string; executionId: string };
 
@@ -88,8 +88,8 @@ export class EvaluationRounds {
     return { batchSize };
   }
 
-  private latest(scope: string) {
-    return this.db.prepare('SELECT * FROM sample_rounds WHERE scope = ? ORDER BY rowid DESC LIMIT 1').get(scope) as RoundRecord | undefined;
+  private findScope(scope: string) {
+    return this.db.prepare('SELECT * FROM sample_rounds WHERE scope = ?').get(scope) as RoundRecord | undefined;
   }
 
   private assigned(roundId: string) {
@@ -122,11 +122,8 @@ export class EvaluationRounds {
 
   sampling(pair: EvaluationPair, scope?: string): EvaluationSampling {
     return this.control.transaction(() => {
-      const rounds = this.db.prepare('SELECT * FROM sample_rounds WHERE dataset_id = ? AND model_id = ? ORDER BY rowid DESC')
-        .all(pair.datasetId, pair.modelId) as RoundRecord[];
-      const current = rounds.findIndex((row) => row.scope === scope);
-      const summaries = rounds.map((round) => this.summarize(round));
-      return { batchSize: this.settings(pair).batchSize, current: summaries[current], rounds: summaries };
+      const record = scope && this.findScope(scope);
+      return { batchSize: this.settings(pair).batchSize, current: record ? this.summarize(record) : undefined };
     });
   }
 
@@ -139,41 +136,40 @@ export class EvaluationRounds {
   }
 
   private position(scope: string) {
-    const round = this.latest(scope);
+    const round = this.findScope(scope);
     const assigned = round ? this.assigned(round.id) : 0;
     const latest = round && this.lastBatch(round.id);
     const pending = latest && (latest.state === 'preparing' || latest.state === 'prepare_failed');
-    return { round, assigned, pending, startsRound: !round || assigned === round.total };
+    return { round, assigned, pending };
   }
 
   preview(data: RoundSource) {
     const scope = roundScope(data);
-    const { round, assigned, pending, startsRound } = this.position(scope);
+    const { round, assigned, pending } = this.position(scope);
     if (pending) throw new EvaluationError('sampling_pending', 409);
+    if (round && assigned >= round.total) throw new EvaluationError('sampling_complete', 409);
     const { batchSize, revision } = this.settings(data);
-    const order = startsRound ? shuffle(data.questionIds) : JSON.parse(round!.question_order) as number[];
-    const offset = startsRound ? 0 : assigned;
-    const questionIds = order.slice(offset, offset + batchSize);
+    const order: number[] = round ? JSON.parse(round.question_order) : shuffle(data.questionIds);
+    const questionIds = order.slice(assigned, assigned + batchSize);
     return { ...this.control.issuePreview({ ...data, questionIds, sampling: {
-      scope, settingsRevision: revision, previous: round?.id ?? null, assigned, ...(startsRound && { order }),
-    } }), available: order.length - offset, startsRound };
+      scope, settingsRevision: revision, previous: round?.id ?? null, assigned, ...(!round && { order }),
+    } }), available: order.length - assigned };
   }
 
-  // Called within the same write transaction as batch creation and its command receipt.
+  // Checked again in the batch creation transaction, including competing first allocations.
   allocate(preview: PreviewData, batchId: string) {
     const selection = preview.sampling;
     if (!selection || selection.scope !== roundScope(preview)) throw new EvaluationError('sampling_stale', 409);
     const { batchSize, revision } = this.settings(preview);
-    const { round, assigned, pending, startsRound } = this.position(selection.scope);
+    const { round, assigned, pending } = this.position(selection.scope);
     if (revision !== selection.settingsRevision || (round?.id ?? null) !== selection.previous || assigned !== selection.assigned ||
-        pending || startsRound !== !!selection.order) throw new EvaluationError('sampling_stale', 409);
+        pending || !!round === !!selection.order || (round && assigned >= round.total)) throw new EvaluationError('sampling_stale', 409);
     const order = selection.order ?? JSON.parse(round!.question_order) as number[];
-    const offset = startsRound ? 0 : assigned;
-    const selected = order.slice(offset, offset + batchSize);
+    const selected = order.slice(assigned, assigned + batchSize);
     if (!selected.length || selected.length !== preview.questionIds.length ||
         selected.some((id, index) => id !== preview.questionIds[index])) throw new EvaluationError('sampling_stale', 409);
-    const roundId = startsRound ? randomUUID() : round!.id;
-    if (startsRound) this.db.prepare('INSERT INTO sample_rounds VALUES (?, ?, ?, ?, ?, ?)')
+    const roundId = round?.id ?? randomUUID();
+    if (!round) this.db.prepare('INSERT INTO sample_rounds VALUES (?, ?, ?, ?, ?, ?)')
       .run(roundId, preview.datasetId, preview.modelId, selection.scope, order.length, JSON.stringify(order));
     this.db.prepare('INSERT INTO sample_batches VALUES (?, ?)').run(batchId, roundId);
     const insert = this.db.prepare('INSERT INTO sample_questions(round_id, question_id, batch_id) VALUES (?, ?, ?)');

@@ -292,13 +292,13 @@ test('a late catalog cannot refill withdrawn completion times and a failed repor
   const catalog = async () => {
     const reply = await get('view=results');
     assert.equal(reply.status, 200);
-    return (await reply.json()).rounds[0];
+    return (await reply.json()).scopes[0];
   };
   const old = get('view=results');
   const score = join(options.run, 'questions', '37', 'score', 'results.json');
   const good = await readFile(score);
   try {
-    assert.ok(JSON.parse((await held.promise).body).rounds[0].completedAt);
+    assert.ok(JSON.parse((await held.promise).body).scopes[0].completedAt);
     await writeFile(score, '{');
     assert.equal((await get(item.replace('questionId=37', 'questionId=1'))).status, 422);
     assert.equal((await catalog()).unavailable, true);
