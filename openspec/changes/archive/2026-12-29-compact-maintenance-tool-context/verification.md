@@ -2,7 +2,7 @@
 
 ## 复测方法
 
-本地分支 codex/compact-maintenance-tool-context，基线 d0293007c17df5b98de62a8f4a958e4ca2dce2a4。以 [第二阶段验收记录](../archive/2026-12-29-simplify-maintenance-proposal-references/verification.md) 和 D:/SemanticStage2-4c97/verified 为直接对照。原始基准 D:/SemanticMaintenanceBaseline-20261229-7a92b93 和第二阶段目录保持只读。
+本地分支 codex/compact-maintenance-tool-context，基线 d0293007c17df5b98de62a8f4a958e4ca2dce2a4。以 [第二阶段验收记录](../2026-12-29-simplify-maintenance-proposal-references/verification.md) 和 D:/SemanticStage2-4c97/verified 为直接对照。原始基准 D:/SemanticMaintenanceBaseline-20261229-7a92b93 和第二阶段目录保持只读。
 
 第三阶段产物在 D:/SemanticStage3-bd87。benchmark-before.mjs 和 benchmark.mjs 分别产生 before 和 verified，trial 为中途试跑。复用第二阶段的本地固定模型、Playwright 驱动的锁定版 DSH、插件、SQLite、合成目录与临时所有者自动审批。每项新会话，同侧共用初始夹具及顺序累积的发布结果。补采首个实际请求的 system 和 messages。第三阶段脚本只在确认发现了预期路径、无警告且 single=true 后省略数据库参数。
 
