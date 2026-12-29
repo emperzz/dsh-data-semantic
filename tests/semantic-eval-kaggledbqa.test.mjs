@@ -99,6 +99,8 @@ test('KaggleDBQA maintenance obtains only the granted schema and filtered docume
   assert.match(await index(), /Overview GeoNuclearData/u);
   assert.doesNotMatch(await index(), /Pesticide|Read sample|SELECT|EXCLUDED_ALIAS|fewshot|query_toks/u);
   const docs = join(home, 'deepseek-harness/default-workspace/database-documents');
+  const [, table] = (await index()).match(/sample — (\S+\.md)/u);
+  assert.match(await readFile(join(docs, table), 'utf8'), /## value\n\nSample value\n\nSource: KaggleDBQA_tables\.json#GeoNuclearData/u);
   const held = join(home, 'tmp', 'saved-documents');
   await rename(docs, held);
   await symlink(held, docs, 'junction');

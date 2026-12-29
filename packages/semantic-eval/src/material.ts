@@ -5,7 +5,7 @@ import { isCanonicalPath } from './snapshot.ts';
 import type { DescriptionMaterial } from './descriptions.ts';
 import type { SemanticMaterial } from '../headless/semantic-material.ts';
 
-export const documentFormat = 'business-documents-v1';
+export const documentFormat = { 'bird-dev': 'business-documents-v2', kaggledbqa: 'business-documents-v1' };
 export const digest = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 
 export function checkPath(path: string, kind: 'directory' | 'file') {

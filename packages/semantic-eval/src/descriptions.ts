@@ -14,7 +14,7 @@ import { candidateDatabases, fingerprintSnapshot, snapshotVersion, type Snapshot
 const fields = ['original_column_name', 'column_name', 'column_description', 'data_format', 'value_description'] as const;
 export type DescriptionRecord = Record<typeof fields[number], string> & { column: string; source: string; record: number };
 export type Table = { name: string; columns: string[]; records: DescriptionRecord[] };
-export type DescriptionMaterial = { databases: { id: string; overview?: string; tables: Table[] }[] };
+export type DescriptionMaterial = { kind: DatasetKind; databases: { id: string; overview?: string; tables: Table[] }[] };
 type Issue = 'missing_file' | 'unknown_table' | 'ambiguous_table' | 'duplicate_table' | 'invalid_csv' | 'encoding' |
   'unknown_column' | 'ambiguous_column' | 'duplicate_column' | 'missing_column' | 'empty' | 'replacement_character' | 'unverified_enum' | 'excluded_text';
 type Diagnostic = { code: Issue; source: string; record?: number; column?: string };
@@ -165,7 +165,7 @@ export async function inspectDescriptions(dbRoot: string, snapshot?: SnapshotFin
   const snapshotId = snapshotVersion(checked.manifest);
   if (snapshot && snapshotVersion(snapshot) !== snapshotId) throw new Error('原生说明的候选库与批次快照不一致。');
   const sources: { source: string; sha256: string }[] = [];
-  const material: DescriptionMaterial = { databases: [] };
+  const material: DescriptionMaterial = { kind, databases: [] };
   const diagnostics: Diagnostic[] = [];
   const kaggle = kind === 'kaggledbqa' && kaggleDocumentation(original.db_root);
   if (kaggle) sources.push(kaggle.fingerprint);

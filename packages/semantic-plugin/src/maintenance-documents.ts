@@ -52,7 +52,7 @@ function sourceFor(dataset: Dataset, name: string) {
 }
 
 function release(dataset: Dataset) {
-  return documentFormat + '/' + digest(readFileSync(join(dirname(dataset.dbRoot), '.ready.json')));
+  return documentFormat[dataset.id] + '/' + digest(readFileSync(join(dirname(dataset.dbRoot), '.ready.json')));
 }
 
 function authorization(home: string): Authorization {

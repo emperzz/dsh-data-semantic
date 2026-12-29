@@ -209,7 +209,7 @@ npm run eval -- start
 仅在需要让模型答题或验证容器时准备镜像。Docker CLI 和 Linux 引擎均需 26.0 或更高版本，以支持[命名卷子路径](https://docs.docker.com/engine/storage/volumes/#mount-a-volume-subdirectory)。Windows 可用 Docker Desktop 的 Linux 容器模式。
 
 ```sh
-docker build -t dsh-semantic-eval:0.2.2-rc.5-native-v4 -f packages/semantic-eval/headless/Dockerfile .
+docker build -t dsh-semantic-eval:0.2.2-rc.5-native-v5 -f packages/semantic-eval/headless/Dockerfile .
 ```
 
 使用 C 时，另外构建支持批量字段检索与依赖展开的 Semantic 答题镜像。复用上一步的基础镜像。下面这一步不需要实例知识或网络。

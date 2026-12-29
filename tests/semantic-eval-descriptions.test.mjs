@@ -26,7 +26,11 @@ test('release documents exclude question text, hints and gold SQL while retainin
 
 test('configuring BIRD publishes a complete authorized document directory and preserves owner files', async t => {
   const f = await birdFixture(t);
-  await csv(f.dbRoot, 'db0', 'sample', header + '\nvalue,,Business definition,,commonsense evidence: private evidence');
+  const db = new DatabaseSync(join(f.dbRoot, 'db0/db0.sqlite'));
+  db.exec('ALTER TABLE sample ADD COLUMN flag INTEGER');
+  db.close();
+  await csv(f.dbRoot, 'db0', 'sample', header +
+    '\nvalue,  ,Business definition,,commonsense evidence: private evidence\nflag,Status,,integer,"0: no\n1: yes"');
   const home = createEvaluationHome(join(f.directory, 'bird-dev'));
   await installFixture(home, f);
   const sources = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
@@ -39,8 +43,12 @@ test('configuring BIRD publishes a complete authorized document directory and pr
   await restoreDocuments(home, sources);
   assert.equal((await configure('db0')).status, 200);
   const content = await readFile(join(docs, 'db-0/table-0.md'), 'utf8');
-  assert.match(content, /Business definition/);
-  assert.doesNotMatch(content, /private evidence/);
+  assert.equal(content, [
+    '# db0.sample',
+    '## value', 'column_description: Business definition', 'Source: db0/database_description/sample.csv · 2',
+    '## flag', 'column_name: Status', 'data_format: integer', 'value_description: 0: no\n1: yes',
+    'Source: db0/database_description/sample.csv · 3',
+  ].join('\n\n'));
   assert.equal((await configure('db0')).status, 200);
   // A host exit between the directory renames leaves the committed source grant intact.
   await rename(docs, join(home, 'tmp', 'interrupted-previous'));

@@ -37,8 +37,12 @@ export function writeDocuments(directory: string, material: DescriptionMaterial,
       const lines = ['# ' + db + '.' + table.name];
       for (const row of table.records.filter(hasDescription)) {
         usable = true;
-        lines.push('## ' + row.column, ...contentFields.map(key => row[key]).filter(Boolean),
-          'Source: ' + row.source + ' · ' + row.record);
+        lines.push('## ' + row.column);
+        for (const key of contentFields) {
+          const value = row[key];
+          if (value.trim()) lines.push(material.kind === 'bird-dev' ? key + ': ' + value : value);
+        }
+        lines.push('Source: ' + row.source + ' · ' + row.record);
       }
       writeFileSync(join(directory, name), lines.join('\n\n'), { flag: 'wx', mode: 0o444 });
       index.push(table.name + ' — ' + name);

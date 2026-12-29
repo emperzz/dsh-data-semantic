@@ -16,7 +16,7 @@ import { descriptionMount } from '../headless/descriptions.ts';
 import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
 import { usesSemantic, type Strategy } from './strategies.ts';
 
-export const dshAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-native-v4';
+export const dshAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-native-v5';
 export const semanticAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-semantic-v6';
 export const answerImageTag = (strategy: Strategy) => usesSemantic(strategy) ? semanticAnswerImage : dshAnswerImage;
 
