@@ -1,16 +1,16 @@
 import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { candidateParameter, createProperties, definitionPayload, withProposalSchema } from './proposal-input.ts';
+import { readParameter, candidateParameter, createProperties, definitionPayload, withProposalSchema } from './proposal-input.ts';
 import { beforeParameter, evidenceParameter, bindingLines, changeMeta, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return withProposalSchema(defineTool({
     name: 'submit_metric_proposal',
-    description: 'Update directly with operation=update, metric_id and proposal + before. Preflight creates and check warnings. If preflighted, use candidate_ref instead of content.',
+    description: 'Submit a metric: read_ref + proposal or candidate_ref. Preflight creates.',
     parameters: {
-      operation: { type: 'string', required: true, enum: ['create', 'update'] },
+      operation: { type: 'string', enum: ['create', 'update'] },
       metric: {
         type: 'object', additionalProperties: true, description: 'For create, the complete metric definition.',
         properties: {
@@ -30,10 +30,10 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
       metric_id: { type: 'string', description: 'For update, the existing metric name or ID.' },
       proposal: {
         type: 'object', additionalProperties: true,
-        description: 'For update, supply top-level changes only. Omit unchanged fields, use null to remove optional fields, and omit id.',
+        description: 'Top-level changes, null removes.',
       },
       before: beforeParameter,
-      candidate_ref: candidateParameter,
+      candidate_ref: candidateParameter, read_ref: readParameter,
       rationale: rationaleParameter,
       evidence: evidenceParameter,
     },
@@ -46,8 +46,8 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
           ...proposalReceiptProperties,
         },
       },
-      presentationMeta: (args, value) => ({
-        changes: [changeMeta(value.id, { type: 'metric', id: value.metric_id }, args.operation, value.verification)],
+      presentationMeta: (_args, value) => ({
+        changes: [changeMeta(value.id, { type: 'metric', id: value.metric_id }, value.operation, value.verification)],
       }),
       render: (_args, value) => [{
         type: 'text', text: [`Proposal ${value.id} for ${value.metric_id} · ${proposalBatchLabels[value.status]}`, ...bindingLines(value), ...verificationLines(value.verification), ...(value.diagnostics ?? []),

@@ -6,9 +6,10 @@ import { asChange, invalidMetadata, type ProposalContext } from "./store-shared.
 
 export type NamedKind = "field" | "metric";
 export type KnowledgeBinding = { type: NamedKind; id: string; name: string; deletion?: string };
-export type BoundProposal = { input: JsonObject; bindings: KnowledgeBinding[] };
+export type ReadIdentity = { type: ChangeDocumentType; id: string; generation?: string };
+export type BoundProposal = { input: JsonObject; bindings?: KnowledgeBinding[]; read?: ReadIdentity[] };
 export type AuthorizeTarget = (kind: NamedKind, id: string, key?: string) => void;
-export type BindingCheck = { pinned?: KnowledgeBinding[]; authorize?: AuthorizeTarget };
+export type BindingCheck = { pinned?: KnowledgeBinding[]; read?: ReadIdentity[]; authorize?: AuthorizeTarget };
 type Reference = (kind: NamedKind, value: string, path: string) => string;
 
 export function namedKind(kind: unknown): kind is NamedKind {
@@ -21,6 +22,7 @@ export function proposalName(record: ChangeRecord) {
 }
 
 export function bindProposal<T extends object>(context: ProposalContext, request: T, check?: BindingCheck): T {
+  context.names.checkRead(check?.read);
   const { input, bindings } = context.names.bind(request, check?.pinned);
   context.bindings.push(...bindings);
   const entry = input as JsonObject;
@@ -44,21 +46,53 @@ function index(kind: NamedKind, entries: readonly CatalogEntry[]) {
   return { byId, byName, entries };
 }
 
+// A deleted ID or the old address of a moved asset may be occupied again.
+export function knowledgeGenerations(changes: readonly CatalogEntry[]) {
+  const latest = new Map<string, number>();
+  const generations = new Map<string, string>();
+  for (const entry of changes) {
+    const record = asChange(entry);
+    if (record.status !== "applied") continue;
+    const old = record.apply?.before?.id;
+    const id = record.operation === "delete" ? record.document.id
+      : record.document.type === "asset" && old !== record.document.id ? old : undefined;
+    if (typeof id !== "string") continue;
+    const token = record.document.type + ":" + id;
+    const at = Date.parse(record.apply?.at ?? record.created_at);
+    if ((latest.get(token) ?? -Infinity) < at) {
+      latest.set(token, at);
+      generations.set(token, record.id);
+    }
+  }
+  return generations;
+}
+
+export type ReadSnapshot = {
+  changes: readonly CatalogEntry[];
+  originals: WeakMap<object, JsonObject>;
+};
+
 // Each instance belongs to one catalog scan or proposal baseline. Search aliases
 // and physical column matches never enter the identity index.
 export class KnowledgeNames {
   readonly #load: (kind: NamedKind) => readonly CatalogEntry[];
   readonly #indexes = new Map<NamedKind, ReturnType<typeof index>>();
-  readonly #deletions = new Map<string, { at: number; id: string }>();
+  readonly #generations: Map<string, string>;
 
   constructor(load: (kind: NamedKind) => readonly CatalogEntry[], changes: readonly CatalogEntry[] = []) {
     this.#load = load;
-    for (const entry of changes) {
-      const record = asChange(entry);
-      if (record.operation !== "delete" || record.status !== "applied") continue;
-      const token = record.document.type + ":" + record.document.id;
-      const at = Date.parse(record.apply?.at ?? record.created_at);
-      if ((this.#deletions.get(token)?.at ?? -Infinity) < at) this.#deletions.set(token, { at, id: record.id });
+    this.#generations = knowledgeGenerations(changes);
+  }
+
+  generation({ type, id }: ReadIdentity) {
+    return this.#generations.get(type + ":" + id);
+  }
+
+  checkRead(read?: ReadIdentity[]) {
+    for (const { type, id, generation } of read ?? []) {
+      if (this.generation({ type, id }) !== generation) {
+        throw invalidMetadata(type, "/read_ref", `原读取的 ${type} ${id} 已删除或迁移，请重新读取。`, "KNOWLEDGE_IDENTITY_CHANGED");
+      }
     }
   }
 
@@ -100,7 +134,7 @@ export class KnowledgeNames {
     const entries = byId.get(id);
     if (entries?.length !== 1 || !entries[0].schemaValid) return;
     const name = asString(entries[0].document.name);
-    const deletion = this.#deletions.get(type + ":" + id)?.id;
+    const deletion = this.#generations.get(type + ":" + id);
     if (name && byName.get(key(type, name))?.length === 1) return { type, id, name, ...(deletion && { deletion }) };
   }
 
@@ -140,7 +174,7 @@ export class KnowledgeNames {
     return { input, bindings: [...bindings.values()] };
   }
 
-  display<T extends object>(value: T) {
+  display<T extends object>(value: T, snapshot?: ReadSnapshot) {
     const document = structuredClone(value);
     const diagnostics: { kind: NamedKind; source: string; code: string; path: string; relatedId: string; message: string }[] = [];
     mapReferences(document, (kind, id, path) => {
@@ -153,6 +187,7 @@ export class KnowledgeNames {
         message: `无法唯一显示 ${kind} ${id} 的名称，保留原 ID。请用 id:${id} 核实。` });
       return id;
     });
+    snapshot?.originals.set(document, value as JsonObject);
     return { document, ...(diagnostics.length && { diagnostics }) };
   }
 }

@@ -177,7 +177,9 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   assert.equal(json(await send('find-settled', /共 0 条/u)).total, 0);
   const history = json(await send('read-history', /复用已登记订单编号/u));
   assert.deepEqual(history.changes.map(item => [item.id, item.status, item.dsh_session_id]), [[change.id, 'applied', session]]);
-  assert.deepEqual(json(await send('read-settled', /physical_order_key/u)), { kind: 'asset', id: candidate.id, document: byName(candidate) });
+  const { read_ref, ...settled } = json(await send('read-settled', /physical_order_key/u));
+  assert.match(read_ref, /^r_/u);
+  assert.deepEqual(settled, { kind: 'asset', document: byName(candidate) });
   assert.equal(await readSession(), nextSession);
   assert.deepEqual(model.errors, []);
 });

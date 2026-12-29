@@ -1,4 +1,4 @@
-import { candidateParameter, importCandidate, importFields, importMetrics, withProposalSchema } from './proposal-input.ts';
+import { readParameter, candidateParameter, importCandidate, importFields, importMetrics, withProposalSchema } from './proposal-input.ts';
 import { submissionReferences, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
@@ -8,17 +8,17 @@ import { proposalBatchLabels } from './review-api.ts';
 export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return withProposalSchema(defineTool({
     name: 'submit_asset_proposal',
-    description: 'For creation, preflight the asset alone or with new fields and optional metrics. Submit its candidate_ref without repeating members. Update directly with asset_id and either proposal + before or column_patch. If preflighted, replace the patch with candidate_ref. Owner policy controls approval.',
+    description: 'Update an asset with read_ref + proposal or column_patch. Submit preflighted assets and joint imports by candidate_ref.',
     parameters: {
-      operation: { type: 'string', enum: ['create', 'update'], description: 'Inferred from asset_id (update) or its absence (create).' },
+      operation: { type: 'string', enum: ['create', 'update'] },
       asset: assetParameter, fields: importFields, metrics: importMetrics,
       asset_id: { type: 'string', description: 'The ID of an existing asset.' },
       proposal: {
         type: 'object', additionalProperties: true,
-        description: 'Top-level changes. Replace arrays in full for structural edits. Use null to remove an optional dimension. Omit for column_patch.',
+        description: 'Top-level changes. Replace arrays in full. Null removes.',
       },
       before: beforeParameter,
-      candidate_ref: candidateParameter,
+      candidate_ref: candidateParameter, read_ref: readParameter,
       rationale: rationaleParameter,
       evidence: evidenceParameter,
       column_patch: columnPatchParameter,
@@ -27,8 +27,8 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
     },
     output: {
       schema: assetReceiptSchema,
-      presentationMeta: (args, value) => ({
-        changes: [changeMeta(value.id, { type: 'asset', id: value.asset_id }, args.asset_id ? 'update' : 'create', value.verification)],
+      presentationMeta: (_args, value) => ({
+        changes: [changeMeta(value.id, { type: 'asset', id: value.asset_id }, value.operation, value.verification)],
       }),
       render: (_args, value) => [{
         type: 'text', text: [`资产提案 ${value.id} · ${value.asset_id} · ${proposalBatchLabels[value.status]}`,
@@ -37,32 +37,34 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
     },
     async execute(request, exec) {
       const { operation, ...input } = request;
-      const { asset_id, proposal, before, rationale, evidence, column_patch, request_id, replaces, candidate_ref,
+      const { asset_id, proposal, before, rationale, evidence, column_patch, request_id, replaces, candidate_ref, read_ref,
         asset, fields, metrics, ...extra } = input;
       const unexpected = Object.keys(extra);
       if (unexpected.length) throw new ToolArgsError(unexpected.map(key => '/' + key + ' 不适用于资产提案。'));
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error('submit_asset_proposal requires a DSH agent session');
-      const update = asset_id !== undefined;
-      if (operation !== undefined && operation !== (update ? 'update' : 'create')) {
+      const referenced = candidate_ref !== undefined || read_ref !== undefined;
+      const update = asset_id !== undefined || read_ref !== undefined || (referenced && request_id !== undefined);
+      if (!referenced && operation !== undefined && operation !== (update ? 'update' : 'create')) {
         throw new ToolArgsError(['/operation 不匹配。更新需要 asset_id，创建时省略 asset_id。']);
       }
       if (update && (asset || fields || metrics)) throw new ToolArgsError(['资产更新不能混入 asset、fields 或 metrics。']);
-      if (!update && [proposal, before, column_patch, request_id, replaces].some(value => value !== undefined)) {
+      if (!referenced && !update && [proposal, before, column_patch, request_id, replaces].some(value => value !== undefined)) {
         throw new ToolArgsError(['/asset_id 更新补丁或重试需要目标资产 ID。']);
       }
       exec.signal.throwIfAborted();
       try {
         const { queryEvidence, candidate } = await submissionReferences(queries, exec, [input]);
         exec.signal.throwIfAborted();
-        if (update) {
-          // Resolve lazily so an accepted request can replay without re-reading its preflight.
-          const { record, diagnostics, bindings } = store.submitAssistantAssetUpdate({ assetId: asset_id, proposal, before, rationale, evidence,
-            columnPatch: column_patch, requestId: request_id, replaces, dshSessionId }, queryEvidence,
-            candidate_ref === undefined ? undefined : { ref: candidate_ref, resolve: () => candidate(input) });
+        // With a request ID, the store can reconcile an accepted update even when
+        // history is unavailable. Only resolve early if we need to route a candidate.
+        const resolved = referenced && !update ? candidate(request) : undefined;
+        if (update || resolved?.input.operation === 'update') {
+          const { record, diagnostics, bindings } = store.submitAssistantAssetUpdate({ assetId: asset_id, rationale, evidence,
+            ...(!referenced && { proposal, before, columnPatch: column_patch }), requestId: request_id, replaces, dshSessionId }, queryEvidence,
+            referenced ? { request, resolve: () => resolved ?? candidate(request) } : undefined);
           return { ...proposalReceipt(store, dshSessionId, record, diagnostics, undefined, bindings), asset_id: record.document.id };
         }
-        const resolved = candidate_ref === undefined ? undefined : candidate(input);
         const create = (resolved?.input ?? input) as typeof input;
         if (!create.asset) throw new ToolArgsError(['Provide a creation candidate_ref or asset']);
         const metadata = { rationale, evidence, dshSessionId };

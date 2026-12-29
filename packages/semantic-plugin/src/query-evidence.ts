@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { collectReads, type Reads } from './read-reference.ts';
 import { priorTools } from './session-tools.ts';
 import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-session-query';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
@@ -43,17 +44,26 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
   const found = new Map<string, QueryEvidence>();
   const seen = new Set<string>();
   const candidates: Candidates = new Map();
+  const reads: Reads = new Map();
+  if (refs.size) for (const call of history.calls) {
+    if (call.data.name !== 'get_knowledge') continue;
+    const result = history.outcome(call);
+    if (!result || result.failed) continue;
+    try {
+      collectReads(view.header.id, call.data.callId, JSON.parse(call.data.arguments), result, reads);
+    } catch { /* A malformed or spilled read cannot supply old values. */ }
+  }
   for (const call of history.calls) {
     const { callId, name } = call.data;
     const query = name === 'query_sqlite' && wanted.size;
-    const preflight = name === 'validate_knowledge_candidate' && candidates.size < refs.size;
+    const preflight = name === 'validate_knowledge_candidate' && refs.size;
     if (!query && !preflight) continue;
     const result = history.outcome(call);
     if (!result || result.failed) continue;
     try {
       if (name === 'validate_knowledge_candidate') {
         collectCandidates(view.header.id, callId, JSON.parse(call.data.arguments),
-          JSON.parse(result.text.slice(result.text.lastIndexOf('\n') + 1)), refs, candidates);
+          JSON.parse(result.text.slice(result.text.lastIndexOf('\n') + 1)), refs, candidates, reads, call.seq);
         continue;
       }
       const { query_ref, ...visible } = JSON.parse(result.text);
@@ -91,7 +101,7 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
       // A malformed or spilled result cannot establish facts for this reference.
     }
   }
-  return { queries: found, candidates };
+  return { queries: found, candidates, reads };
 }
 
 // Observe once outside the write lock. Resolve only when the store actually accepts a new item.
@@ -99,7 +109,8 @@ export async function submissionReferences(host: QueryEvidenceHost | undefined, 
   proposals: readonly Record<string, unknown>[]) {
   const wanted = new Set<string>();
   const refs = new Set<string>();
-  for (const { evidence, candidate_ref } of proposals) {
+  for (const { evidence, candidate_ref, read_ref } of proposals) {
+    if (typeof read_ref === 'string') refs.add(read_ref);
     if (typeof candidate_ref === 'string') refs.add(candidate_ref);
     if (!Array.isArray(evidence)) continue;
     for (const item of evidence) {
@@ -140,7 +151,7 @@ export async function submissionReferences(host: QueryEvidenceHost | undefined, 
     const denial = host?.guard?.(exec, key ? { entries: [{ key, kind, ...update }] } : update);
     if (denial !== undefined) throw invalidMetadata(exec.name, '/' + kind + '_id', denial, 'CANDIDATE_SCOPE');
   };
-  return { queryEvidence, candidate: candidateResolver(exec, found?.candidates, host?.guard), authorize };
+  return { queryEvidence, candidate: candidateResolver(exec, found?.candidates, found?.reads, host?.guard), authorize };
 }
 
 export async function singleSubmission<T extends Record<string, unknown>>(host: QueryEvidenceHost | undefined,
@@ -148,8 +159,8 @@ export async function singleSubmission<T extends Record<string, unknown>>(host: 
   exec.signal.throwIfAborted();
   const { queryEvidence, candidate, authorize } = await submissionReferences(host, exec, [args]);
   try {
-    const resolved = args.candidate_ref === undefined ? undefined : candidate(args);
-    return { input: (resolved?.input ?? args) as T, queryEvidence, check: { pinned: resolved?.bindings, authorize } };
+    const resolved = args.candidate_ref === undefined && args.read_ref === undefined ? undefined : candidate(args);
+    return { input: (resolved?.input ?? args) as T, queryEvidence, check: { pinned: resolved?.bindings, read: resolved?.read, authorize } };
   } catch (error) {
     throw proposalToolError(error);
   }

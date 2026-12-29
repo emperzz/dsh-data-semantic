@@ -4,18 +4,18 @@ import { proposalName, type KnowledgeBinding } from '../../semantic-core/src/cat
 import commonSchema from '../../semantic-core/schema/common.schema.json' with { type: 'json' };
 
 export const rationaleParameter = {
-  type: 'string', required: true, description: 'Non-blank reason and impact of this change.',
+  type: 'string', required: true, description: 'Reason and impact.',
 } as const;
 
 export const beforeParameter = {
   type: 'object', additionalProperties: true,
-  description: 'Required with ordinary proposal updates. Same keys as proposal, exact old values from get_knowledge (JSON null if absent). On conflict reread and recompute. Omit for column_patch and candidate_ref.',
+  description: 'Explicit target only. Old values by patch key, null if absent.',
 } as const;
 
 const columnValue = { required: true, oneOf: [{ type: 'null' }, { type: 'boolean' }, { type: 'string' }] } as const;
 
 export const columnNameParameter = {
-  type: 'string', required: true, description: 'Exact physical name including spaces and symbols. No table prefix or added SQL quotes.',
+  type: 'string', required: true, description: 'Exact physical name, no SQL quoting.',
 } as const;
 
 export const assetParameter = {
@@ -25,26 +25,26 @@ export const assetParameter = {
 
 export const columnPatchParameter = {
   type: 'array',
-  description: 'Existing columns only. Omit proposal. Each item requires {name, property, before, after}. Copy the exact current value into before (JSON null if absent). Set after to the verified new value.',
+  description: 'Existing columns: name, property, after. Without read_ref include before (null if absent).',
   items: { type: 'object', additionalProperties: false, properties: {
     name: columnNameParameter, property: { type: 'string', required: true },
-    before: columnValue, after: columnValue,
+    before: { oneOf: columnValue.oneOf }, after: columnValue,
   } },
 } as const;
 
 export const evidenceParameter = {
-  type: 'array', description: 'Match evidence to each claim. A query can show observations or counterexamples. Business rules need independent support.',
+  type: 'array', description: 'Support each claim. Queries alone cannot establish business rules.',
   items: {
     type: 'object', additionalProperties: false,
     properties: {
       source: {
         type: 'string', required: true,
         enum: commonSchema.$defs.EvidenceSource.enum,
-        description: 'Use user for information or clarification supplied directly by any user in the conversation.',
+        description: 'user = explicit user statement.',
       },
       detail: { type: 'string', description: 'What the evidence supports.' },
       locator: { type: 'string', description: 'Where to find non-query evidence. Omit for query_log.' },
-      query_ref: { type: 'string', description: 'Required for query_log only. Copy q_ and all 12 digits from the matching query_sqlite result in this session. The actual SQL and visible result are saved automatically. Explain conclusions and limits in detail.' },
+      query_ref: { type: 'string', description: 'query_log only: copy same-session q_ and 12 digits. Omit locator. SQL and visible results saved automatically.' },
     },
   },
 } as const;
@@ -88,6 +88,7 @@ export function changeMeta(id: string, document: { type: string; id: string }, o
 }
 
 export const proposalReceiptProperties = {
+  operation: { type: 'string', required: true },
   name: { type: 'string' },
   bindings: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
     type: { type: 'string', required: true }, id: { type: 'string', required: true },
@@ -115,7 +116,7 @@ export function proposalReceipt(store: KnowledgeStore, sessionId: string, record
     sessionId, expected: new Map([[record.id, { document: record.document, operation: record.operation, record }]]),
   }))[0];
   return {
-    id: record.id,
+    id: record.id, operation: record.operation,
     ...proposalName(record),
     ...(bindings?.length && { bindings }),
     ...(verification && { verification }),

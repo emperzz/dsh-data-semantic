@@ -180,7 +180,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(identity, /规则缺证.*正反两种结论都保留未知/u);
   assert.match(identity, /只读对象不算回查变更/u);
   assert.match(identity, /本表列说明.*column_patch.*notes.*不改共享字段/u);
-  assert.match(identity, /普通更新默认直接提交补丁.*创建和联合建档先预检.*更新按需预检.*candidate_ref/u);
+  assert.match(identity, /普通更新默认直接提交补丁.*read_ref.*创建和联合建档先预检.*更新按需预检.*candidate_ref/u);
   for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答和只读任务不写入',
     'create_goal', '简单单项维护不主动建目标', '自动续轮不继承', '全库', '按需加载',
     '从启用目录加载「语义知识复核」', '整体新建或整体纠错交付前按构建技能调用一次 review_semantic_build',
@@ -335,7 +335,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
           return call('count', 'query_sqlite', query);
         case 11:
           ownRef = value().query_ref;
-          return call('send', 'submit_field_proposal', { operation: 'create', candidate_ref: candidateRef, rationale: '核对明细',
+          return call('send', 'submit_field_proposal', { candidate_ref: candidateRef, rationale: '核对明细',
             evidence: [{ source: 'query_log', query_ref: ownRef, detail: '仅当前订单样本量' }] });
         case 12:
           accepted = store.listWorkbenchChanges()[0]?.id;
@@ -345,7 +345,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
         case 14: return call('prior', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
         case 15: return call('stale', 'submit_asset_proposal', { ...patch([]), rationale: '旧读数' });
         case 16: return call('reread', 'get_knowledge', { kind: 'asset', id: 'sales.orders' });
-        case 17: return call('bind', 'submit_asset_proposal', { ...patch(value().document.columns), rationale: '绑定已发布的订单行号',
+        case 17: return call('bind', 'submit_asset_proposal', { read_ref: value().read_ref, proposal: patch(value().document.columns).proposal, rationale: '绑定已发布的订单行号',
           evidence: [{ source: 'ddl', detail: '订单表行号为 INTEGER', locator: 'sales.orders.line_no' }] });
         case 18: return call('cross', 'submit_field_proposal', { operation: 'create',
           field: { name: 'bad_ref', semantic_type: 'identifier' }, rationale: '跨会话',
@@ -417,7 +417,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.match(JSON.stringify(result('outside')), /未授权创建.*domain/u);
   assert.match(JSON.stringify(result('local')), /BATCH_DOCUMENT_TEXT/u);
   assert.match(JSON.stringify(result('skills')), /verification/u);
-  assert.match(JSON.stringify(children[0].system), /普通更新默认直接提交补丁.*创建和联合建档先预检.*candidate_ref/u);
+  assert.match(JSON.stringify(children[0].system), /普通更新默认直接提交补丁.*read_ref.*创建和联合建档先预检.*candidate_ref/u);
   assert.match(JSON.stringify(children[0].system), /同一事实.*完整定义一次.*不能单凭查询确立规则/u);
   const handoff = children[0].messages.flatMap(m => m.content).find(b => b.text?.includes('维护订单行号')).text;
   assert.equal(handoff.match(/<skill_content name="semantic-build">/gu)?.length, 1);

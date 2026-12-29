@@ -11,7 +11,7 @@ const list = description => ({ type: 'array', items: { type: 'string' }, descrip
 const parameters = {
   type: 'object', required: ['scope'], additionalProperties: false,
   properties: {
-    scope: { type: 'string', description: 'One authorized database or topic, goals, stage and dependencies. No transcripts, query or candidate references.' },
+    scope: { type: 'string', description: 'One authorized database or topic, goals, stage and dependencies. No transcripts, read, query or candidate references.' },
     database_ids: list('Exact list_sqlite_databases IDs for read-only SQL. Each grants the whole database.'),
     files: list('Exact workspace-relative document paths, no directories, attachments or external paths.'),
     asset_ids: list('Exact asset IDs permitted for creation.'),
@@ -24,16 +24,16 @@ const parameters = {
 const noteFields = ['coverage', 'reused', 'dependencies', 'unresolved'];
 const outputSchema = {
   type: 'object', additionalProperties: false, required: noteFields,
-  description: 'All four notes together under 2 KiB. Summarize findings and gaps. Omit change IDs and statuses (attached automatically), session, query and candidate references.',
+  description: 'All four notes together under 2 KiB. Summarize findings and gaps. Omit change IDs and statuses (attached automatically), session, read, query and candidate references.',
   properties: Object.fromEntries(noteFields.map(key => [key, { type: 'string' }])),
 };
 const denied = '当前操作不在建设批次的有效授权范围内。将缺口交回主会话。';
-const sessionReference = /dsh-session:|q_[0-9]{12}|c_[0-9a-f]{24}/iu;
+const sessionReference = /dsh-session:|[qr]_[0-9]{12}|c_[0-9a-f]{24}/iu;
 
 function validate(args) {
   const text = JSON.stringify(args);
   if (!args || typeof args.scope !== 'string' || !args.scope.trim() || Buffer.byteLength(text) > 8192 ||
-      sessionReference.test(text)) throw new Error('批次参数需要明确范围，交接上限 8 KiB，不接受会话、查询引用或候选引用。');
+      sessionReference.test(text)) throw new Error('批次参数需要明确范围，交接上限 8 KiB，不接受会话、读取引用、查询引用或候选引用。');
   for (const [key, value] of Object.entries(args)) {
     const spec = parameters.properties[key];
     if (!Object.hasOwn(parameters.properties, key) || (spec.type === 'string' ? typeof value !== 'string'
@@ -71,7 +71,10 @@ function allowsProposal(scope, name, args, invalid, resolveKnowledgeId) {
   };
   // Only the host can expand references. It runs these guards again on
   // the resolved input (one entry at a time) before any new acceptance.
-  const referenced = item => item && Object.hasOwn(item, 'candidate_ref');
+  const referenced = item => item && (Object.hasOwn(item, 'read_ref') ||
+    (name.startsWith('submit_') && Object.hasOwn(item, 'candidate_ref')));
+  if (referenced(args) && !args.entries && !args.replaces && !args.operation && !args.asset_id &&
+      !args.asset && !args.fields && !args.metrics) return true;
   if (name === 'submit_asset_proposal' && (args.asset_id !== undefined || args.operation === 'update' || args.proposal || args.column_patch)) {
     return !args.replaces && !args.asset && !args.fields && !args.metrics && entry(args, 'asset', 'update');
   }
@@ -80,7 +83,7 @@ function allowsProposal(scope, name, args, invalid, resolveKnowledgeId) {
   }
   if (name === 'submit_proposal_batch' || (name === 'validate_knowledge_candidate' && args.entries !== undefined)) {
     return Array.isArray(args.entries) && args.entries.length > 0 && args.entries.every(item =>
-      (name === 'submit_proposal_batch' && referenced(item)) || entry(item));
+      referenced(item) || entry(item));
   }
   if ((name === 'submit_asset_proposal' || name === 'validate_knowledge_candidate') && (args.fields || args.metrics)) {
     if (!createAsset(args.asset) || !create(args, 'field')) return false;
@@ -299,7 +302,7 @@ function builder(ctx) {
     const batch = active(agent);
     if (!batch) return '建设批次授权已失效，请停止操作。';
     if (signal.aborted || !builderTools.has(name)) return denied;
-    if (name === 'structured_output') return validNotes(args) ? undefined : '请填写覆盖范围，四项合计限 2 KiB。精简到约 300 字，省略程序已附的变更 ID、状态，以及会话、查询和候选引用。';
+    if (name === 'structured_output') return validNotes(args) ? undefined : '请填写覆盖范围，四项合计限 2 KiB。精简到约 300 字，省略程序已附的变更 ID、状态，以及会话、读取、查询和候选引用。';
     if (!batch.permitted(name)) return denied;
     const { scope } = batch;
     if (name === 'read' || name === 'read_image') {

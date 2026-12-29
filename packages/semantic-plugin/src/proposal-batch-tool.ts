@@ -10,15 +10,15 @@ import { proposalBatchLabels } from './review-api.ts';
 export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return withProposalSchema(defineTool({
     name: 'submit_proposal_batch',
-    description: 'Prefer one batch for multiple independent updates. Mix direct patches with preflight references for reviewed creates or inspected updates. Published dependencies only. Check each key, changeId and verification. Reconcile unknown outcomes first. Retry recoverable failures with identical inputs. Use a new batch key for corrected remaining items.',
+    description: 'Submit independent changes with published dependencies. Check each key and verification. Reconcile before replay. New batch key for corrections.',
     parameters: {
       batch_key: { type: 'string', required: true, description: 'Stable batch key scoped to this session.' },
       entries: {
         type: 'array', required: true,
-        description: '1–50 items. Direct update: key, kind, operation="update", matching *_id and proposal + before or asset column_patch. Preflighted: original key and candidate_ref from entries only. Give rationale and matching evidence per item. Queries alone cannot establish business rules. Use {source:"query_log",query_ref,detail} from the matching same-session query (q_ + 12 digits), omit locator and query. SQL and visible results are saved automatically.',
+        description: '1–50 items. Mix read_ref + proposal or column_patch with single or batch candidate_ref. No joint imports. Give rationale and matching evidence per item. Queries alone cannot establish business rules. Use {source:"query_log",query_ref,detail} from this session. Omit locator and query.',
         items: {
           type: 'object', additionalProperties: true,
-          properties: { key: { type: 'string', required: true, description: 'Unique stable item key within the batch.' } },
+          properties: { key: { type: 'string', description: 'Unique key. Defaults to the reference.' } },
         },
       },
     },
@@ -91,15 +91,21 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
       try {
         const { queryEvidence, candidate, authorize } = await submissionReferences(queries, exec, entries);
         exec.signal.throwIfAborted();
-        const inputs = new Map(entries.map(entry => [entry.key, entry]));
+        const keyed = entries.map(entry => {
+          const ref = entry.candidate_ref ?? entry.read_ref;
+          return entry.key === undefined && typeof ref === 'string' ? { ...entry, key: ref } : entry;
+        });
+        const inputs = new Map(keyed.map(entry => [entry.key, entry]));
         const targets = new Map<string, ReturnType<typeof batchTarget>>();
         const expand = (entry: Record<string, unknown>) => {
           const resolved = candidate(entry);
-          targets.set(entry.key as string, batchTarget(resolved.input));
+          const target = batchTarget(resolved.input);
+          if (resolved.read && target.document) target.document.id = resolved.read[0].id;
+          targets.set(entry.key as string, target);
           return resolved;
         };
         const batch = store.submitProposalBatch(session, batch_key,
-          entries.map(entry => entry.candidate_ref === undefined ? prepareEntry(entry, normalizeAliases) : entry), queryEvidence, expand,
+          keyed.map(entry => entry.candidate_ref === undefined && entry.read_ref === undefined ? prepareEntry(entry, normalizeAliases) : entry), queryEvidence, expand,
           { authorize, restricted: exec.agent?.session.header?.origin === 'subagent' });
         const expected = new Map<string, ReturnType<typeof batchTarget>>();
         const seen = new Set<string>();
@@ -108,7 +114,7 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
           if (!changeId) continue;
           const input = inputs.get(key)!;
           // Replays skip acceptance. A missing event is not proof of a conflicting target.
-          if (input.candidate_ref !== undefined && !targets.has(key)) {
+          if ((input.candidate_ref !== undefined || input.read_ref !== undefined) && !targets.has(key)) {
             try { expand(input); } catch { /* no confirmed request target */ }
           }
           const target = targets.get(key) ?? batchTarget(bindings ? restoreReferences(input, bindings) : input);

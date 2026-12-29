@@ -697,7 +697,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(proposalBatchTool(store, queries));
   ctx.tools.register(metricProposalTool(store, queries));
   for (const kind of ['field', 'domain'] as const) ctx.tools.register(knowledgeProposalTool(store, kind, queries));
-  for (const tool of knowledgeDiscoveryTools(store)) ctx.tools.register(tool);
+  for (const tool of knowledgeDiscoveryTools(store, queries)) ctx.tools.register(tool);
   for (const [kind, path] of [['asset', assetCreationsPath], ['asset-update', assetUpdatesPath],
     ['metric', metricProposalsPath], ['field', knowledgeProposalPaths.field], ['domain', knowledgeProposalPaths.domain]] as const) {
     ctx.connection.fetch.register({

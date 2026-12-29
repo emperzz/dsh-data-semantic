@@ -160,7 +160,12 @@ test('locked DSH follows one maintenance request through a published orders impo
           columns: asset.columns.map((column, i) => ({ ...column, field_id: fields[i].name })) });
       }],
       ['read-fields', 'get_knowledge', () => ({ kind: 'field', ids: fields.map(field => field.name) }),
-        (result) => assert.deepEqual(toolJson(result).items, fields.map(document => ({ id: document.id, status: 'ok', document })))],
+        (result) => {
+          const { items } = toolJson(result);
+          assert.ok(items.every(item => item.read_ref));
+          assert.equal(new Set(items.map(item => item.read_ref)).size, fields.length);
+          assert.deepEqual(items.map(({ read_ref, ...item }) => item), fields.map(document => ({ status: 'ok', document })));
+        }],
     ];
     const answer = (id) => `已自动应用 sales.orders（${id}）。已核对四列与联合粒度，状态完整值域和业务口径待确认。`;
     const model = await proposalModel(t, (blocks) => {

@@ -24,7 +24,7 @@ import { readKnowledgeContract, type ContractQuery } from "../validation/knowled
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { createKnowledgeSearch, discoveryLimit, inventoryRows, normalizeKnowledgeQuery, type FieldQuery, type KnowledgeMatch } from "./knowledge-discovery.ts";
 import { expandedRows, knowledgePage, type Expansion, type KnowledgePageQuery } from "./knowledge-page.ts";
-import { KnowledgeNames, mapReferences, namedKind } from "./knowledge-references.ts";
+import { KnowledgeNames, mapReferences, namedKind, type ReadSnapshot } from "./knowledge-references.ts";
 import { changePage, changeTargets, openChangePage, type OpenChangeQuery } from "./open-changes.ts";
 import { changeCandidate } from "./proposal-comparison.ts";
 import { verifyPublications, type SubmissionCheck } from "./publication-verification.ts";
@@ -269,15 +269,15 @@ export class KnowledgeQueryStore {
     return { items, ...this.#matchHints(items.flatMap(item => item.candidates)) };
   }
 
-  getPublishedKnowledge(kind: ChangeDocumentType, id: string) {
+  getPublishedKnowledge(kind: ChangeDocumentType, id: string, snapshot?: ReadSnapshot) {
     const catalog = this.#discoveryCatalog(kind);
     id = catalog.names.resolve(kind, id);
     requireKnowledgeId(id);
     const { entry: { document } } = this.#discoveryEntry(kind, id, catalog);
-    return { kind, id, ...catalog.names.display(document), ...this.#applyingHints([{ type: kind, id }]) };
+    return { kind, id, ...catalog.names.display(document, snapshot), ...this.#applyingHints([{ type: kind, id }], snapshot?.changes) };
   }
 
-  getPublishedKnowledgeBatch(kind: ChangeDocumentType, ids: readonly string[]) {
+  getPublishedKnowledgeBatch(kind: ChangeDocumentType, ids: readonly string[], snapshot?: ReadSnapshot) {
     requireIds(ids);
     const catalog = this.#discoveryCatalog(kind);
     checkShared(catalog.diagnostics);
@@ -285,7 +285,7 @@ export class KnowledgeQueryStore {
     let remaining: number = discoveryLimit.documentBytes;
     const items = roots.map(id => {
       if (typeof id !== "string") return id;
-      const result = this.#definition(kind, id, catalog, catalog.names);
+      const result = this.#definition(kind, id, catalog, catalog.names, snapshot);
       if (result.status === "ok") {
         const bytes = Buffer.byteLength(JSON.stringify(result.document));
         if (bytes > remaining) return { id, status: "too_large" as const };
@@ -293,13 +293,13 @@ export class KnowledgeQueryStore {
       }
       return { id, ...result };
     });
-    return { kind, items, ...this.#applyingHints(targets.map(id => ({ type: kind, id }))) };
+    return { kind, items, ...this.#applyingHints(targets.map(id => ({ type: kind, id })), snapshot?.changes) };
   }
 
-  #definition(kind: ChangeDocumentType, id: string, catalog: DiscoveryIndex, names: KnowledgeNames) {
+  #definition(kind: ChangeDocumentType, id: string, catalog: DiscoveryIndex, names: KnowledgeNames, snapshot?: ReadSnapshot) {
     try {
       const { entry } = this.#discoveryEntry(kind, id, catalog);
-      return { status: "ok" as const, ...names.display(entry.document) };
+      return { status: "ok" as const, ...names.display(entry.document, snapshot) };
     } catch (error) {
       if (!(error instanceof KnowledgeStorageError)) throw error;
       const [issue] = error.diagnostics;
@@ -308,7 +308,7 @@ export class KnowledgeQueryStore {
     }
   }
 
-  expandKnowledge(kind: ChangeDocumentType, ids: readonly string[], expand: Expansion, { limit = 50, ...page }: KnowledgePageQuery) {
+  expandKnowledge(kind: ChangeDocumentType, ids: readonly string[], expand: Expansion, { limit = 50, ...page }: KnowledgePageQuery, snapshot?: ReadSnapshot) {
     requireIds(ids);
     boundedLimit(limit, discoveryLimit.search);
     if ((kind !== "asset" && kind !== "metric") || (expand !== "dependencies" && !(kind === "asset" && expand === "bindings"))) {
@@ -319,7 +319,7 @@ export class KnowledgeQueryStore {
     const { ids: targets, roots } = resolveRoots(names, kind, ids);
     const rows = expandedRows(kind, targets, expand, target => {
       const index = indexes.get(target.kind)!;
-      const result = this.#definition(target.kind, target.id, index, names);
+      const result = this.#definition(target.kind, target.id, index, names, snapshot);
       // An identity conflict cannot establish which object owns the references.
       if (result.status === "error" && result.diagnostics.some(issue => issue.path === "/id")) return { result };
       const matches = index.byId.get(target.id);
@@ -332,7 +332,7 @@ export class KnowledgeQueryStore {
       : { item: { kind, ...root, via: [] }, unresolved: true });
     const scope = { kind, ids: roots.map(root => typeof root === "string" ? root : root.reference), expand };
     return knowledgePage<typeof ordered[number]["item"], typeof scope>(scope, ordered.concat(rows.slice(position)),
-      this.#core.root, { ...page, limit }, targets => this.#applyingHints(targets));
+      this.#core.root, { ...page, limit }, targets => this.#applyingHints(targets, snapshot?.changes));
   }
 
   #matchHints(matches: KnowledgeMatch[]) {
@@ -343,10 +343,10 @@ export class KnowledgeQueryStore {
     ]));
   }
 
-  #applyingHints(targets: ChangeDocumentRef[]) {
+  #applyingHints(targets: ChangeDocumentRef[], changes: readonly CatalogEntry[] = this.#core.read("change").entries) {
     const key = ({ type, id }: ChangeDocumentRef) => type + ":" + id;
     const wanted = new Set(targets.map(key));
-    const applying_changes = this.#core.read("change").entries.flatMap(entry => {
+    const applying_changes = changes.flatMap(entry => {
       const record = asChange(entry);
       if (record.status !== "applying") return [];
       // Check record integrity here. Only list/detail queries load all target directories.

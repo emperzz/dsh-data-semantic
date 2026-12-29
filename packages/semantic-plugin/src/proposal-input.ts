@@ -6,14 +6,18 @@ import { isPlainObject, type JsonObject } from '../../semantic-core/src/document
 import { beforeParameter, columnPatchParameter } from './proposal-tool-parameters.ts';
 import { mapReferences } from '../../semantic-core/src/catalog/knowledge-references.ts';
 
-const referenceHelp = ' Prefer published field/metric names in *_id, parent_metric_ids, partition_by, bindings, filters and before. IDs also work. No aliases. Disambiguate with id:ID or name:NAME.';
+const referenceHelp = ' Use field/metric names or IDs, never aliases. Disambiguate with id:ID or name:NAME.';
+
+export const readParameter = {
+  type: 'string', description: 'From get_knowledge. Add only new values.',
+} as const;
 
 export const candidateParameter = {
   type: 'string',
-  description: 'Same-session preflight. Keep required operation and target, omit content.',
+  description: 'From preflight. Omit target and content.',
 } as const;
 
-export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation: string, payload: JsonObject) {
+export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation: string | undefined, payload: JsonObject) {
   const draft = proposalPayload(kind, operation, payload, (path, message) => new ToolArgsError([path + ' ' + message]));
   const normalize = (doc: JsonObject) => kind === 'field' ? normalizeFieldCodes(doc) : doc;
   return draft.operation === 'create'
@@ -64,13 +68,15 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
     item.kind = { type: 'string', enum: [...CHANGE_DOCUMENT_TYPES] };
     item.operation = { type: 'string', enum: ['create', 'update'] };
     item.before = { ...beforeParameter, properties: { aliases: aliasPatch } };
+    item.read_ref = { type: 'string' };
     if (tool.name === 'submit_proposal_batch') {
-      entries.items.required = ['key', 'rationale'];
+      entries.items.required = ['rationale'];
       item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
       item.rationale = { type: 'string' };
-      item.candidate_ref = { type: 'string', description: 'From the same successful preflight key. Omit kind, operation and payload.' };
+      item.candidate_ref = { type: 'string', description: 'Single or independent preflight. Omit key and content.' };
     } else {
-      entries.items.required = ['key', 'kind', 'operation'];
+      entries.items.required = ['key'];
+      item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
       item.asset = properties.asset;
     }
     for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = properties[kind + '_id'] ?? { type: 'string' };
@@ -85,13 +91,8 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
       try {
         return await tool.execute(args, exec);
       } catch (error) {
-        // DSH rejects missing required properties before the domain checks run.
         if (!(error instanceof ToolArgsError) || !isPlainObject(args)) throw error;
-        const { required } = tool.parameters;
-        if (args.operation === undefined && Array.isArray(required) && required.includes('operation')) {
-          throw new ToolArgsError([...error.violations, '/operation 缺少操作。新建用 create，更新用 update 并指定目标 ID。']);
-        }
-        if (properties.column_patch && args.column_patch !== undefined) {
+        if (properties.column_patch && args.column_patch !== undefined && args.read_ref === undefined) {
           const issue = parseColumnPatch(args.column_patch);
           if ('path' in issue) throw new ToolArgsError([...error.violations, issue.path + ' ' + issue.message]);
         }

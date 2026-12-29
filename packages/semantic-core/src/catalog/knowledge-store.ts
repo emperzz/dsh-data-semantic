@@ -40,7 +40,7 @@ import type { ContractQuery } from "../validation/knowledge-contract.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import type { FieldQuery } from "./knowledge-discovery.ts";
-import type { AuthorizeTarget, BindingCheck } from "./knowledge-references.ts";
+import type { AuthorizeTarget, BindingCheck, ReadSnapshot } from "./knowledge-references.ts";
 import type { Expansion, KnowledgePageQuery } from "./knowledge-page.ts";
 import type { OpenChangeQuery } from "./open-changes.ts";
 import { CatalogCore } from "./store-core.ts";
@@ -164,20 +164,25 @@ export class KnowledgeStore {
     return this.#queries.listKnowledge(kind, options);
   }
 
-  expandKnowledge(kind: ChangeDocumentType, ids: readonly string[], expand: Expansion, options: KnowledgePageQuery) {
-    return this.#queries.expandKnowledge(kind, ids, expand, options);
+  expandKnowledge(kind: ChangeDocumentType, ids: readonly string[], expand: Expansion, options: KnowledgePageQuery, snapshot?: ReadSnapshot) {
+    return this.#queries.expandKnowledge(kind, ids, expand, options, snapshot);
   }
 
   resolveKnowledgeFields(queries: readonly FieldQuery[]) {
     return this.#queries.resolveKnowledgeFields(queries);
   }
 
-  getPublishedKnowledge(kind: ChangeDocumentType, id: string) {
-    return this.#queries.getPublishedKnowledge(kind, id);
+  // Capture lifecycle boundaries before reading definitions. Reuse this scan for settlement hints.
+  beginKnowledgeRead(): ReadSnapshot {
+    return { changes: this.#core.read("change").entries, originals: new WeakMap() };
   }
 
-  getPublishedKnowledgeBatch(kind: ChangeDocumentType, ids: readonly string[]) {
-    return this.#queries.getPublishedKnowledgeBatch(kind, ids);
+  getPublishedKnowledge(kind: ChangeDocumentType, id: string, snapshot?: ReadSnapshot) {
+    return this.#queries.getPublishedKnowledge(kind, id, snapshot);
+  }
+
+  getPublishedKnowledgeBatch(kind: ChangeDocumentType, ids: readonly string[], snapshot?: ReadSnapshot) {
+    return this.#queries.getPublishedKnowledgeBatch(kind, ids, snapshot);
   }
 
   getKnowledgeSchema(kind: ChangeDocumentType, query?: ContractQuery) {
@@ -265,12 +270,12 @@ export class KnowledgeStore {
     return this.#batches.submitProposalBatch(sessionId, requestId, entries, queryEvidence, resolveCandidate, scope);
   }
 
-  validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false) {
-    return this.#batches.validateKnowledgeProposalCandidate(input, includeCandidate);
+  validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false, resolveRead?: CandidateResolver) {
+    return this.#batches.validateKnowledgeProposalCandidate(input, includeCandidate, resolveRead);
   }
 
-  validateKnowledgeProposalBatch(entries: unknown, includeCandidate = false) {
-    return this.#batches.validateKnowledgeProposalBatch(entries, includeCandidate);
+  validateKnowledgeProposalBatch(entries: unknown, includeCandidate = false, resolveRead?: CandidateResolver) {
+    return this.#batches.validateKnowledgeProposalBatch(entries, includeCandidate, resolveRead);
   }
 
   listProposalBatches(): ProposalBatchResult[] {
@@ -293,7 +298,7 @@ export class KnowledgeStore {
     return this.#updates.submitAssetUpdate(input, owner);
   }
 
-  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase">, queryEvidence?: ProposalContext["queryEvidence"],
+  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase" | "assetId"> & { assetId?: string }, queryEvidence?: ProposalContext["queryEvidence"],
     reference?: AssetUpdateReference) {
     return this.#updates.submitAssistantAssetUpdate(input, queryEvidence, reference);
   }

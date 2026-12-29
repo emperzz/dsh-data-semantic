@@ -26,4 +26,4 @@ description: 归纳同表和跨表的业务属性，判断哪些列能共用字�
 
 核对已有描述时，区分本轮确认的内容和其他限定。影响使用的额外断言按需追溯依据，未核实就指出缺口，不将整段视为已确认。修改共享定义前核对其他绑定和相关指标。
 
-说明复用字段的名称、ID 和依据，含义明确且无等价定义才新增。不为减少字段数改动正确绑定。单表建档按 semantic-asset-maintenance 分流，不提前拆包。独立字段按 semantic-proposal-tools 提案并核实。更新传实质变化的 proposal 和同键原值 before。首次补别名如 `"before":{"aliases":null},"proposal":{"aliases":["预计到达时间","ETA"]}`，不包 item，不猜原值。多项独立更新优先合为一批。
+说明复用字段的名称、ID 和依据，含义明确且无等价定义才新增。不为减少字段数改动正确绑定。单表建档按 semantic-asset-maintenance 分流，不提前拆包。独立字段按 semantic-proposal-tools 提案并核实。更新传 read_ref 和实质变化的 proposal。首次补别名如 `"proposal":{"aliases":["预计到达时间","ETA"]}`，不包 item，不猜原值。多项独立更新优先合为一批。

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AssetUpdateActor } from "../changes/asset-update.ts";
 import { importFingerprint } from "../changes/asset-import.ts";
-import { bindProposal, namedKind, proposalName, type AuthorizeTarget } from "./knowledge-references.ts";
+import { bindProposal, namedKind, proposalName, restoreReferences, type AuthorizeTarget } from "./knowledge-references.ts";
 import type {
   AutoReviewPolicy, AutoReviewPolicyInput, ProposalBatchItem, ProposalBatchResult, ProposalDiagnostic, StoredProposalBatch,
 } from "../changes/proposal-batch.ts";
@@ -179,6 +179,19 @@ export class ProposalBatchStore {
           // Pin direct inputs before the first item can rename a dependency or
           // the process can stop. Retries compare the original request above.
           try {
+            if (Object.hasOwn(entry.input, "read_ref")) {
+              // Resolve copied display names against the read before binding new
+              // names. Keep the original request for event checks and replay.
+              let resolved;
+              try {
+                resolved = resolveCandidate?.(entry.input);
+              } catch (error) {
+                // Pin new names even if the source event can only be checked on retry.
+                if (!(error instanceof KnowledgeStorageError) ||
+                    !error.diagnostics.some(d => "code" in d && d.code === "CANDIDATE_SESSION_UNAVAILABLE")) throw error;
+              }
+              return { ...saved, bindings: first.names.bind(resolved?.input ?? entry.input).bindings };
+            }
             const requiresSession = restricted && namedKind(entry.input.kind) && entry.input.operation === "update";
             return { ...saved, ...first.names.bind(entry.input), ...(requiresSession && { requiresSession: true as const }) };
           } catch (error) {
@@ -214,11 +227,11 @@ export class ProposalBatchStore {
     });
   }
 
-  validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false) {
-    return this.#previewIndependentEntry(input, includeCandidate);
+  validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false, resolveRead?: CandidateResolver) {
+    return this.#previewIndependentEntry(input, includeCandidate, resolveRead);
   }
 
-  validateKnowledgeProposalBatch(entries: unknown, includeCandidate = false) {
+  validateKnowledgeProposalBatch(entries: unknown, includeCandidate = false, resolveRead?: CandidateResolver) {
     const items = this.#independentEntries(entries, this.#core.directory("change"));
     let context: ProposalContext;
     try {
@@ -227,19 +240,22 @@ export class ProposalBatchStore {
       if (!(error instanceof KnowledgeStorageError)) throw error;
       return { items: items.map(({ key, input }) => ({ key, ...batchTarget(input), ok: false, diagnostics: error.diagnostics })) };
     }
-    return { items: items.map(({ key, input }) => ({ key, ...this.#previewIndependentEntry(input, includeCandidate, context, key) })) };
+    return { items: items.map(({ key, input }) => ({ key, ...this.#previewIndependentEntry(input, includeCandidate, resolveRead, context, key) })) };
   }
 
-  #previewIndependentEntry(input: JsonObject, includeCandidate: boolean, shared?: ProposalContext, key?: string) {
+  #previewIndependentEntry(input: JsonObject, includeCandidate: boolean, resolveRead?: CandidateResolver, shared?: ProposalContext, key?: string) {
     let target = batchTarget(input);
     const preview: { candidate?: JsonObject } = {};
     try {
       const context: ProposalContext = { ...(shared ?? this.#core.proposalContext()), preview, warnings: [], bindings: [] };
-      input = bindProposal(context, input);
+      const resolved = input.read_ref !== undefined && resolveRead ? resolveRead(input) : undefined;
+      input = bindProposal(context, resolved?.input ?? input, { read: resolved?.read });
       target = batchTarget(input);
       const record = this.#submitBatchEntry("candidate-preflight", input, context);
       if (key) shared?.comparison.remember(record, key);
-      return { ...target, document: record.document, ...proposalName(record), bindings: context.bindings, ok: true, diagnostics: [],
+      const generation = record.operation === "update" && !namedKind(record.document.type)
+        ? context.names.generation(record.document) : undefined;
+      return { ...target, document: record.document, ...(generation && { generation }), ...proposalName(record), bindings: context.bindings, ok: true, diagnostics: [],
         ...(context.warnings.length ? { warnings: context.warnings } : {}),
         ...(includeCandidate && preview.candidate ? { candidate: preview.candidate } : {}) };
     } catch (error) {
@@ -339,14 +355,23 @@ export class ProposalBatchStore {
         let input = entry.input;
         if (entry.requiresSession && !authorize) throw invalidMetadata(this.#core.directory("change"), "/entries",
           "受限会话更新需要在原执行会话重新核实授权。", "CANDIDATE_SESSION_UNAVAILABLE");
-        if (Object.hasOwn(input, "candidate_ref")) {
-          if (!resolveCandidate) throw invalidMetadata(this.#core.directory("change"), "/candidate_ref",
-            "请回到原会话核实预检引用后重试。", "CANDIDATE_SESSION_UNAVAILABLE");
+        let pinned = entry.bindings;
+        if (Object.hasOwn(input, "candidate_ref") || Object.hasOwn(input, "read_ref")) {
+          if (!resolveCandidate) throw invalidMetadata(this.#core.directory("change"), input.read_ref ? "/read_ref" : "/candidate_ref",
+            "请回到原会话核实引用后重试。", "CANDIDATE_SESSION_UNAVAILABLE");
           const resolved = resolveCandidate(input);
-          input = resolved.input;
-          entry.bindings = resolved.bindings;
+          context.names.checkRead(resolved.read);
+          if (input.read_ref && pinned) {
+            input = restoreReferences(resolved.input, pinned);
+          } else {
+            input = resolved.input;
+            pinned = resolved.bindings;
+          }
         }
-        input = bindProposal(context, input, { pinned: entry.bindings, authorize });
+        input = bindProposal(context, input, { pinned, authorize });
+        // Keep the first spellings until acceptance. A failed retry after a
+        // rename must still be able to restore the original patch next time.
+        if (entry.input.candidate_ref) entry.bindings = context.bindings;
         const record = this.#submitBatchEntry(batch.sessionId, input, {
           ...context, queryEvidence, reservedId: entry.changeId,
           beforePublish: () => {
@@ -356,6 +381,7 @@ export class ProposalBatchStore {
             this.#writeBatch(batch, "replace");
           },
         });
+        if (entry.input.read_ref) entry.bindings = context.bindings;
         entry.accepted = true;
         delete entry.failure;
         if (record.id === entry.changeId) {

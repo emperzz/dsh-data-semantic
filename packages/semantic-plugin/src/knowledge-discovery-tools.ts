@@ -1,7 +1,10 @@
 import { basename } from 'node:path';
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec, type ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { CHANGE_DOCUMENT_TYPES, KnowledgeStorageError, type CatalogDiagnostic, type KnowledgeStore } from 'dsh-semantic-core';
-import { metricConstantExample, preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withProposalSchema } from './proposal-input.ts';
+import { readParameter, metricConstantExample, preflightImport, importFields, importMetrics, newDefinition, prepareEntry, withProposalSchema } from './proposal-input.ts';
+import { readPresentation, readReceipt } from './read-reference.ts';
+import { submissionReferences, type QueryEvidenceHost } from './query-evidence.ts';
+import type { JsonObject } from '../../semantic-core/src/document.ts';
 import { referencedReceipt } from './candidate-reference.ts';
 import { assetParameter, beforeParameter, boundedChecks, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
 
@@ -61,20 +64,22 @@ function searchHit({ bindings, ...hit }: ReturnType<KnowledgeStore['searchKnowle
 }
 
 function readTool<const S extends ParameterSchemaSpec, R extends object>(
-  name: string, title: string, description: string, parameters: S, read: (args: InferArgs<S>, exec: ToolRunContext) => R,
-  summary: (result: R, args: InferArgs<S>) => string, { search }: { search?: boolean } = {},
+  name: string, title: string, description: string, parameters: S, read: (args: InferArgs<S>, exec: ToolRunContext) => R | Promise<R>,
+  summary: (result: R, args: InferArgs<S>) => string, { search, references }: { search?: boolean; references?: boolean } = {},
 ) {
   return defineTool({
     name, description, parameters,
     presentCall: () => ({ card: 'generic', kind: search ? 'search' : 'read', title }),
     output: {
       schema: object,
+      ...(references && { presentationMeta: (_args: unknown, result: InferValue<typeof object>) => result.read_meta! }),
       render: (args, result) => {
-        const receipt = result as R & { applying_changes?: { id: string }[] };
+        const { read_meta, ...visible } = result;
+        const receipt = visible as R & { applying_changes?: { id: string }[] };
         const warning = receipt.applying_changes
           ? `待结算变更 ${receipt.applying_changes.map(item => item.id).join('、')}。文件落盘不能证明已结算，请勿重提。用 get_knowledge_change 逐条核对，由所有者从「变更」继续原记录。\n`
           : '';
-        return [{ type: 'text', text: `${warning}${summary(receipt, args)}\n${JSON.stringify(receipt)}` }];
+        return [{ type: 'text', text: `${warning}${summary(receipt, args)}\n${JSON.stringify(references ? readPresentation(visible) : receipt)}` }];
       },
     },
     async execute(args, exec) {
@@ -85,7 +90,7 @@ function readTool<const S extends ParameterSchemaSpec, R extends object>(
         ? `/${key} 不适用于只读预检，请移除。理由和证据只在正式提交时提供。` : `unexpected argument ${key}`));
       try {
         // The host checks that catalog data is lossless JSON at the output boundary.
-        return read(args, exec) as InferValue<typeof object>;
+        return await read(args, exec) as InferValue<typeof object>;
       } catch (error) {
         if (error instanceof RangeError) throw new ToolArgsError([error.message]);
         if (error instanceof KnowledgeStorageError) throw new Error(error.diagnostics.map(formatDiagnostic).join('\n'));
@@ -128,7 +133,7 @@ export function metricMatchReceipt(store: KnowledgeStore, draft: unknown, editin
 const fieldStatus = { exact: '精确命中，需核实语义', candidates: '需要核对候选', no_match: '无匹配' } as const;
 const matchReason = { id: 'ID', name: '名称', alias: '别名', binding: '字段绑定', summary: '摘要' } as const;
 
-export function knowledgeDiscoveryTools(store: KnowledgeStore) {
+export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvidenceHost) {
   return [
     readTool('match_metric', '匹配派生指标口径',
       'Compare a derived scope. Use published names or IDs in parent_metric_ids, where.field_id and editing_id. Include editing_id to exclude the metric and its dependents. Returns identical metrics, broader scopes and optional bindings.' + settlement,
@@ -176,27 +181,34 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         ].join('\n') : '本次检索未找到匹配的已发布知识。可按已有表名、列绑定或来源术语核对，勿凭此断定无定义。';
       }, { search: true }),
     readTool('get_knowledge', '读取已登记定义',
-      'Read one id or 1–20 distinct ids. Prefer official field and metric names, IDs also work. Search aliases first. Nested references use names when reliable. Follow via by stable ID. Expanded ok items contain full definitions. not_found/KNOWLEDGE_NOT_FOUND means missing, error means unknown. Only too_large needs id without expand.' + continuation + settlement,
+      'Read one id or 1–20 distinct ids. Complete items: document.id and same-session read_ref for updates. Prefer official field and metric names, IDs also work. Search aliases first. Nested references use names when reliable. Follow via by stable ID. Expanded ok items contain full definitions. not_found/KNOWLEDGE_NOT_FOUND means missing, error means unknown. Only too_large needs id without expand.' + continuation + settlement,
       { kind: requiredKind, id, ids: { type: 'array', items: id },
         expand: { type: 'string', enum: ['bindings', 'dependencies'],
           description: 'bindings only for kind=asset (columns to fields and metrics). dependencies for asset or metric (also parents, formulas, filters and inputs). Omit for field and domain.' },
         limit: { type: 'integer', description: 'Only with expand. Page size 1–50, default 50.' }, cursor },
-      ({ kind, id, ids, expand, limit, cursor }, exec) => {
+      (args, exec) => {
+        const { kind, id, ids, expand, limit, cursor } = args;
         if ((id === undefined) === (ids === undefined)) throw new RangeError('Use exactly one of id or ids');
-        if (expand === undefined) {
-          if (limit !== undefined || cursor !== undefined) throw new RangeError('Use limit and cursor only with expand');
-          if (id !== undefined) return store.getPublishedKnowledge(kind, id);
+        if (expand === undefined && (limit !== undefined || cursor !== undefined)) {
+          throw new RangeError('Use limit and cursor only with expand');
+        }
+        // The headless evaluator has no proposal session or event resolver.
+        const snapshot = host && store.beginKnowledgeRead();
+        if (expand === undefined && id !== undefined) {
+          const result = store.getPublishedKnowledge(kind, id, snapshot);
+          return snapshot ? readReceipt(exec, args, result, snapshot) : result;
         }
         const targets = ids ?? [id!];
-        const batch = expand === undefined ? store.getPublishedKnowledgeBatch(kind, targets)
-          : store.expandKnowledge(kind, targets, expand, { limit, cursor, sessionId: exec.agent!.session.id });
-        return knowledgeReceipt(batch);
+        const batch = expand === undefined ? store.getPublishedKnowledgeBatch(kind, targets, snapshot)
+          : store.expandKnowledge(kind, targets, expand, { limit, cursor, sessionId: exec.agent!.session.id }, snapshot);
+        const result = knowledgeReceipt(batch);
+        return snapshot ? readReceipt(exec, args, result, snapshot) : result;
       }, result => {
         if ('scope' in result) return pageSummary(result);
-        if (!('items' in result)) return `已读取 ${result.id}。`;
+        if (!('items' in result)) return host ? '已读取完整定义。' : `已读取 ${result.id}。`;
         const count = result.items.filter(item => item.status === 'ok').length;
         return `已读取 ${count}/${result.items.length} 份定义。` + (count < result.items.length ? unresolvedHint : '');
-      }),
+      }, { references: !!host }),
     readTool('list_knowledge_changes', '查询变更与对象历史',
       'For history use status=all with kind and document_id. Before maintenance use status=open to find pending and applying changes, even when a document is missing or already on disk. Includes package members, lineage participants and both rename IDs. Inspect matched_documents and use get_knowledge_change by change ID. While truncated, pass next_cursor as cursor with the same filters or narrow the query. Restart without cursor if stale.',
       { kind, document_id: { type: 'string', description: 'Target or member ID. With kind=field or metric prefer its current official name. For rename history use the original ID.' },
@@ -234,7 +246,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`),
     withProposalSchema(readTool('validate_knowledge_candidate', '预检知识候选',
-      'Read-only. Preflight creates and joint imports. Submit verified ordinary updates directly unless inspecting the projection. Single or each independent entry requires kind + operation. For create put the document under its kind. For update send *_id and proposal + before or asset column_patch. For joint creation use kind=asset, operation=create, asset, fields and optional metrics. Use real IDs or unique @labels for new members and bindings. Keep field definitions to supported business meaning, units and essential qualifiers. Omit unverified claims in either direction. Check warnings, IDs and bindings, then submit the same-session candidate_ref with rationale and evidence. Never split an import.',
+      'Preflight creates with kind, operation=create and document under kind. Joint asset: add fields and optional metrics with IDs or @labels. Never split. Keep field definitions to supported business meaning, units and essential qualifiers. Omit unverified claims in either direction. Submit ordinary updates directly. To inspect use read_ref + proposal or column_patch. Check warnings, IDs and bindings before using candidate_ref.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
@@ -243,29 +255,36 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         field: definition, domain: definition, metric: definition,
         asset_id: { type: 'string' }, field_id: id, domain_id: { type: 'string' }, metric_id: id,
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
-        before: beforeParameter, column_patch: columnPatchParameter,
-        entries: { type: 'array', description: '1–50 independent items with unique key and single-check parameters. Published dependencies only. No other top-level arguments except include_candidate.',
+        read_ref: readParameter, before: beforeParameter, column_patch: columnPatchParameter,
+        entries: { type: 'array', description: '1–50 independent keyed checks. Published dependencies only.',
           items: { ...object, properties: { key: { type: 'string', required: true } } } },
         include_candidate: { type: 'boolean', description: 'Optional full projection for inspection. Omit for references, assigned IDs, warnings and diagnostics.' },
       },
-      (args, exec) => {
+      async (args, exec) => {
         const { entries, include_candidate, ...input } = args;
+        const { candidate } = await submissionReferences(host, exec, (entries ?? [input]).filter(item => item.read_ref !== undefined));
+        const patches = new Map<unknown, JsonObject>();
+        const resolveRead = (source: JsonObject) => {
+          const resolved = candidate(source);
+          patches.set(source.key, resolved.input);
+          return resolved;
+        };
         if (entries !== undefined) {
           const extra = Object.keys(input);
           if (extra.length) throw new ToolArgsError(extra.map(key =>
-            `/${key} 与批量预检混用。顶层只传 entries 和可选的 include_candidate，各项单独给 key、kind 和 operation。联合包须整包另行预检。`));
+            `/${key} 与批量预检混用。顶层只传 entries 和可选的 include_candidate，各项给 key，另附 read_ref 与新补丁或 kind、operation 与相应参数。联合包须整包另行预检。`));
           const candidates = entries.map(entry => prepareEntry(entry, newDefinition));
-          const batch = store.validateKnowledgeProposalBatch(candidates, include_candidate);
+          const batch = store.validateKnowledgeProposalBatch(candidates, include_candidate, resolveRead);
           return { items: compactBatchDiagnostics(batch.items.map(({ key, ...item }, i) =>
-            referencedReceipt(exec, 'batch', entries[i], candidates[i], { key, ...preflightReceipt(item) }))) };
+            referencedReceipt(exec, 'batch', entries[i], patches.get(key) ?? candidates[i], { key, ...preflightReceipt(item) }))) };
         }
         if (input.fields !== undefined || input.metrics !== undefined) {
           const prepared = preflightImport(input);
           return referencedReceipt(exec, 'import', input, prepared.pack, importReceipt(store, prepared, include_candidate));
         }
         const prepared = prepareEntry(input, newDefinition);
-        return referencedReceipt(exec, 'single', input, prepared,
-          preflightReceipt(store.validateKnowledgeProposalCandidate(prepared, include_candidate)));
+        const result = store.validateKnowledgeProposalCandidate(prepared, include_candidate, resolveRead);
+        return referencedReceipt(exec, 'single', input, patches.get(undefined) ?? prepared, preflightReceipt(result));
       }, (result) => {
         const items = 'items' in result ? result.items : [result];
         return items.map((item) => {

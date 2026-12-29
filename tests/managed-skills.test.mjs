@@ -65,7 +65,7 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(proposal.content, /正式名称.*id:正式ID.*name:正式名称.*bindings.*before/u);
   assert.match(proposal.content, /不能单独证明.*核心缺证.*自动审批[\s\S]*粒度、条件和可见结果/u);
   assert.match(proposal.content, /普通更新默认直接提交[\s\S]*创建先预检[\s\S]*已预检用引用/u);
-  assert.match(proposal.content, /可混合直接更新.*原 key.*candidate_ref/u);
+  assert.match(proposal.content, /可混合直接更新.*read_ref.*candidate_ref.*可省略 key/u);
   assert.match(proposal.content, /明确未受理.*路径[\s\S]*回执不明.*先查/u);
   assert.match(proposal.content, /预检或直接提交前.*联合.*semantic-metric-modeling.*必要依赖/u);
   const build = catalog.find(({ locator }) => locator === 'build');

@@ -811,7 +811,17 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
   assert.ok(ajv.compile(metric.proposal)({ formula: null, calculation: null }));
   assert.equal(single.proposal.properties.formula, undefined);
   assert.equal(single.proposal.properties.calculation, undefined);
-  for (const key of ['key', 'kind', 'operation']) assert.ok(preflight.entries.items.required.includes(key));
+  assert.deepEqual(preflight.entries.items.required, ['key']);
+  const patch = { read_ref: 'r_123456789012', proposal: { aliases: ['付款'] } };
+  assert.ok(ajv.compile(preflight.entries)([{ key: 'status', ...patch }]));
+  assert.ok(ajv.compile(params('submit_proposal_batch').entries)([
+    { ...patch, rationale: '别名' }, { candidate_ref: 'c_' + '1'.repeat(24), rationale: '创建' },
+  ]));
+  for (const type of ['field', 'domain', 'metric', 'asset']) {
+    const validate = ajv.compile(tools.get('submit_' + type + '_proposal').parameters);
+    assert.ok(validate({ ...patch, rationale: '补充' }));
+    assert.ok(validate({ candidate_ref: 'c_' + '1'.repeat(24), rationale: '创建' }));
+  }
   for (const item of [items, batch]) {
     assert.deepEqual(item.operation.enum, ['create', 'update']);
     assert.ok(item.kind.enum.includes('metric'));
@@ -1657,6 +1667,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     asset_ids: ['sales.orders'], updates: ['field:allowed'], ...extra }, { agent, signal: controller.signal });
   await assert.rejects(run({ agentPreset: 'standard' }), /参数/u);
   await assert.rejects(run({ files: ['../private.txt'] }), /文件/u);
+  await assert.rejects(run({ scope: '引用 r_' + '3'.repeat(12) }), /读取引用/u);
   await assert.rejects(run({ scope: '引用 q_' + '3'.repeat(12) }), /查询引用/u);
   await assert.rejects(run({ scope: '引用 c_' + 'a'.repeat(24) }), /候选引用/u);
   await assert.rejects(run(), /未启用/u);
@@ -1711,7 +1722,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     const value = await tool.execute(args, exec);
     const message = { role: 'tool', source: { kind: 'tool', callId: data.callId }, toolCallId: data.callId,
       isError: false, content: tool.output.render(args, value) };
-    events.push({ seq: events.length, type: 'tool/result', sourceEventSeqs: [seq], data: { step: seq, turn: 1, message } });
+    events.push({ seq: events.length, type: 'tool/result', sourceEventSeqs: [seq], data: { step: seq, turn: 1, message, meta: tool.output.presentationMeta?.(args, value) } });
     return value;
   };
   const field = { name: 'item_code', semantic_type: 'identifier' };
@@ -1741,6 +1752,16 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   scopeGrant.updates = ['field:' + discoveryField.id];
   const named = { operation: 'update', field_id: discoveryField.name, proposal: { description: '订单号' }, before: { description: null } };
   assert.ok(denied('submit_field_proposal', { ...named, field_id: '订单编号' }));
+  const { read_ref } = await invoke('get_knowledge', { kind: 'field', id: discoveryField.name });
+  assert.ok(denied('structured_output', { coverage: read_ref, dependencies: '', unresolved: '', reused: '' }));
+  const patch = { read_ref, proposal: named.proposal };
+  const inspected = await invoke('validate_knowledge_candidate', patch);
+  assert.ok(inspected.candidate_ref);
+  scopeGrant.updates = [];
+  assert.equal((await invoke('validate_knowledge_candidate', patch)).diagnostics[0].code, 'CANDIDATE_SCOPE');
+  await assert.rejects(invoke('submit_field_proposal', { ...patch, rationale: '禁止' }), /CANDIDATE_SCOPE/u);
+  await assert.rejects(invoke('submit_field_proposal', { candidate_ref: inspected.candidate_ref, rationale: '禁止' }), /CANDIDATE_SCOPE/u);
+  scopeGrant.updates = ['field:' + discoveryField.id];
   const namedCheck = await invoke('validate_knowledge_candidate', { kind: 'field', ...named });
   assert.equal(namedCheck.document.id, discoveryField.id);
   const submit = { field_id: discoveryField.name, operation: 'update', candidate_ref: namedCheck.candidate_ref, rationale: '核实字段身份' };
