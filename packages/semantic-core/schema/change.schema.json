@@ -93,6 +93,7 @@
     },
     "candidate_ref": { "type": "string", "pattern": "^c_[a-f0-9]{24}$", "maxLength": 26 },
     "request_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "\\S" },
+    "request_fingerprint": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
     "replaces": { "$ref": "#/properties/id" },
     "withdrawal": {
       "type": "object",
@@ -437,7 +438,7 @@
       }
     },
     {
-      "if": { "anyOf": [{ "required": ["replaces"] }, { "required": ["candidate_ref"] }] },
+      "if": { "anyOf": [{ "required": ["replaces"] }, { "required": ["candidate_ref"] }, { "required": ["request_fingerprint"] }] },
       "then": { "required": ["request_id"] }
     },
     {

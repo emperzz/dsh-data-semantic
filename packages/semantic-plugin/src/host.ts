@@ -661,6 +661,7 @@ export function apply(ctx: Context, config: Config): void {
     fetch: (request) => sqliteRequest(request, sqlite, isEvaluation ? home : undefined),
   });
   ctx.provide('semanticInstance', {
+    resolveKnowledgeId: store.resolveKnowledgeId.bind(store),
     changeSummary: maintenanceSummaryTool(store, () => ctx.get('sessionQuery')),
     isEvaluation, summary: instanceSummary(store.catalogRoot, store, sqlite), builderTools, batches: new Map(),
   });

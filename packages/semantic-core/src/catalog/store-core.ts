@@ -11,6 +11,7 @@ import { formatCatalogYaml } from "../fs/yaml-format.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import { ProposalComparison } from "./proposal-comparison.ts";
+import { KnowledgeNames, type KnowledgeBinding } from "./knowledge-references.ts";
 import { readDiagnostics } from "./read-diagnostics.ts";
 import { catalogDirectories, scanDocuments, type CatalogBaseline, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import {
@@ -27,7 +28,7 @@ import { inspectCatalog } from "./validate-catalog.ts";
  */
 export type AutomaticReviewSubmit = <T extends ChangeRecord>(
   submit: (context: ProposalContext) => T,
-) => { record: T; diagnostics: ProposalDiagnostic[]; warnings?: ProposalWarning[] };
+) => { record: T; diagnostics: ProposalDiagnostic[]; warnings?: ProposalWarning[]; bindings?: KnowledgeBinding[] };
 
 /**
  * Shared catalog primitives: directory layout, scanning, projection, validation,
@@ -57,7 +58,8 @@ export class CatalogCore {
   proposalContext(baseline = this.proposalBaseline()): ProposalContext {
     const changes = this.read("change", baseline);
     const comparison = new ProposalComparison(changes.entries, kind => this.read(kind, baseline));
-    return { baseline, changes, comparison, warnings: [] };
+    const names = new KnowledgeNames(kind => this.read(kind, baseline).entries, changes.entries);
+    return { baseline, changes, comparison, names, bindings: [], warnings: [] };
   }
 
   scan(kind: KnowledgeKind, baseline?: CatalogBaseline) {

@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { JsonObject } from '../../semantic-core/src/document.ts';
 import { invalidMetadata } from '../../semantic-core/src/catalog/store-shared.ts';
+import { boundId, namedKind, restoreReferences, type BoundProposal, type KnowledgeBinding } from '../../semantic-core/src/catalog/knowledge-references.ts';
 import { newDefinition, preflightImport, prepareEntry } from './proposal-input.ts';
 
 type Shape = 'single' | 'batch' | 'import';
-type Candidate = { shape: Shape; payload: JsonObject };
+type Candidate = { shape: Shape; payload: JsonObject; bindings: KnowledgeBinding[] };
 
 // Bind both sides of the event pair, including the actual post-normalization
 // intent. An update always replays the patch, never its projected document.
@@ -43,7 +44,9 @@ export function collectCandidates(session: string, call: string, args: JsonObjec
       if (input.key !== receipt.key) continue;
       payload = prepareEntry(input, document => newDefinition(document, () => receipt.document.id));
     }
-    if (reference(session, call, shape, input, payload, receipt) === ref) found.set(ref, { shape, payload });
+    if (Array.isArray(receipt.bindings) && reference(session, call, shape, input, payload, receipt) === ref) {
+      found.set(ref, { shape, bindings: receipt.bindings, payload: restoreReferences(payload, receipt.bindings) });
+    }
   }
 }
 
@@ -51,7 +54,7 @@ export type Candidates = Map<string, Candidate>;
 export type ProposalGuard = (exec: ToolRunContext, args: JsonObject) => string | undefined;
 
 export function candidateResolver(exec: ToolRunContext, found: Candidates | undefined, guard?: ProposalGuard) {
-  return (args: JsonObject): JsonObject => {
+  return (args: JsonObject): BoundProposal => {
     const fail = (message: string, code = 'CANDIDATE_REFERENCE'): never => {
       throw invalidMetadata(exec.name, '/candidate_ref', message + ' 请回查原变更，未受理时在本会话重新预检。', code);
     };
@@ -60,7 +63,7 @@ export function candidateResolver(exec: ToolRunContext, found: Candidates | unde
     if (!found) return fail('无法核实当前会话的 candidate_ref。', 'CANDIDATE_SESSION_UNAVAILABLE');
     const candidate = found.get(candidate_ref);
     if (!candidate) return fail('找不到本会话先前匹配的成功预检 candidate_ref。');
-    const { payload, shape } = candidate;
+    const { payload, shape, bindings } = candidate;
     const metadata = { rationale, ...(evidence !== undefined && { evidence }) };
     let expanded: JsonObject;
     if (exec.name === 'submit_proposal_batch') {
@@ -76,10 +79,12 @@ export function candidateResolver(exec: ToolRunContext, found: Candidates | unde
       const asset = kind === 'asset';
       const tool = 'submit_' + kind + '_proposal';
       const id = kind + '_id';
+      const requested = target[id];
+      const targetId = namedKind(kind) && typeof requested === 'string' ? boundId(kind, requested, bindings) : requested;
       const allowed = new Set([...(asset ? [] : ['operation']), ...(operation === 'update' ? [id] : []),
         ...(asset && operation === 'update' ? ['request_id', 'replaces'] : [])]);
       if (shape !== 'single' || exec.name !== tool || (!asset && target.operation !== operation) ||
-          (operation === 'update' && target[id] !== content[id]) || Object.keys(target).some(key => !allowed.has(key))) {
+          (operation === 'update' && targetId !== content[id]) || Object.keys(target).some(key => !allowed.has(key))) {
         return fail('candidate_ref 与工具、操作或目标不符，或混入了候选正文。');
       }
       expanded = { ...target, ...content, ...metadata };
@@ -87,6 +92,6 @@ export function candidateResolver(exec: ToolRunContext, found: Candidates | unde
     exec.signal.throwIfAborted();
     const denial = guard?.(exec, shape === 'batch' ? { entries: [expanded] } : expanded);
     if (denial !== undefined) return fail(denial || '当前范围不允许提交该候选。', 'CANDIDATE_SCOPE');
-    return expanded;
+    return { input: expanded, bindings };
   };
 }

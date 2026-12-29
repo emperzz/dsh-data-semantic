@@ -7,7 +7,7 @@ description: 检查已有定义或交付成果是否可靠、是否误导使用�
 只要求检查、评价或建议时保持只读，不预检、不提交。独立复核员始终只读。按最新授权逐项区分检查和写入，例如只授权修正列说明，询问的指标及其依赖只评估。
 
 - 按业务用途分批。优先检查会改变选列、筛选、关联、计算或解释的结论，尤其是共享、影响大或依据薄弱的定义。按原任务核对遗漏、重复及修正效果。整体维护未限定类型时，对照来源检查资产、字段、指标和领域卡，留意有依据但未建模的计算口径或跨对象约定。
-- 已知 ID 直接用 get_knowledge，同类用 ids 合查。查词用 search_knowledge，需要列全才用 list_knowledge 按 kind 盘点。指定库传 kind=asset 和逻辑库名 database，不展开无关库。字段、指标和领域卡全局共享。
+- 用 get_knowledge 读取，同类用 ids 合查。字段和指标优先用正式名称，冲突、改名和历史追溯用稳定 ID。查词用 search_knowledge，需要列全才用 list_knowledge 按 kind 盘点。指定库传 kind=asset 和逻辑库名 database，不展开无关库。字段、指标和领域卡全局共享。
 - 核对列时直接用 get_knowledge 传资产 id 或 ids 和 expand=bindings。还要核对指标口径就直接选 expand=dependencies，从资产或指标追到输入。按 via 对照列和引用路径。ok 已含完整定义，包括根对象，同轮无变化时不再抄 ID 重读。
 - 目录和展开按 scope、total、unresolved 核对，truncated 时同条件传 next_cursor 给 cursor，失效从首页重查。仅 too_large 用 id 单读。精确 ID 的 not_found 是缺失，error 保留未知。无新线索不再读或搜该对象，有新证据可在授权内核对替代定义。区分定位、已读、已核实和剩余部分。
 - 用 list_knowledge_changes 传 status=open 查完相关页及联合包成员，用 get_knowledge_change 核对原 ID。分开看已发布、待审和待结算。需要追溯时，用 list_knowledge_changes（status=all，需 kind 和 document_id）定位变更，再查详情中的原证据和批准内容。对照 query 中的数据库、SQL、快照、可见结果与截断状态核实 detail。缺少历史本身不能判错。

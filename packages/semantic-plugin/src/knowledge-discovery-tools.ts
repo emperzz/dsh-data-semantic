@@ -8,7 +8,7 @@ import { assetParameter, beforeParameter, boundedChecks, columnPatchParameter, c
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
 const requiredKind = { ...kind, required: true } as const;
 const query = { type: 'string', description: 'ID, name, alias, keyword or registered physical column.' } as const;
-const id = { type: 'string', description: 'Stable ID returned by a knowledge query.' } as const;
+const id = { type: 'string', description: 'For fields and metrics prefer the published name or use its ID. For conflicts specify id:ID or name:NAME. Other kinds use IDs.' } as const;
 const limit = { type: 'integer', description: 'Maximum results from 1 to 50. Defaults to 20.' } as const;
 const cursor = { type: 'string', description: 'Opaque next_cursor from the previous page.' } as const;
 const object = { type: 'object', additionalProperties: true } as const;
@@ -53,6 +53,11 @@ function knowledgeReceipt<T extends { items: object[] }>(batch: T) {
 function formatDiagnostic(item: CatalogDiagnostic) {
   const { code, path, source, message, line } = diagnostic(item);
   return [code, source, line ? `第 ${line} 行` : undefined, path, message].filter(Boolean).join(' ');
+}
+
+function searchHit({ bindings, ...hit }: ReturnType<KnowledgeStore['searchKnowledge']>['matches'][number]) {
+  return { ...hit, ...(bindings && { bindings: bindings.map(({ fieldId, ...binding }) =>
+    binding.fieldName ? binding : { ...binding, fieldId }) }) };
 }
 
 function readTool<const S extends ParameterSchemaSpec, R extends object>(
@@ -115,8 +120,8 @@ function importReceipt(store: KnowledgeStore, { pack, labels, diagnostics }: Ret
   return matches.length ? { ...result, local_ids: Object.fromEntries(matches.map(([key, ref]) => [key, ref.id])) } : result;
 }
 
-export function metricMatchReceipt(store: KnowledgeStore, draft: unknown, editingId?: string) {
-  const { diagnostics, ...match } = store.matchMetricDraft(draft, editingId);
+export function metricMatchReceipt(store: KnowledgeStore, draft: unknown, editingId?: string, assistant = false) {
+  const { diagnostics, ...match } = store.matchMetricDraft(draft, editingId, assistant);
   return { ...match, diagnostics: diagnostics.map(diagnostic) };
 }
 
@@ -126,10 +131,10 @@ const matchReason = { id: 'ID', name: '名称', alias: '别名', binding: '字�
 export function knowledgeDiscoveryTools(store: KnowledgeStore) {
   return [
     readTool('match_metric', '匹配派生指标口径',
-      'Compare a derived metric scope with registered metrics. Pass parent_metric_ids and optional where in draft. For an edit, include editing_id so the metric and its dependents are excluded. Returns identical IDs, provable broader scopes and optional bindings.' + settlement,
+      'Compare a derived scope. Use published names or IDs in parent_metric_ids, where.field_id and editing_id. Include editing_id to exclude the metric and its dependents. Returns identical metrics, broader scopes and optional bindings.' + settlement,
       { draft: { ...object, required: true, description: 'Only parent_metric_ids and optional where. Omit name, type and id.' },
-        editing_id: { type: 'string', description: 'ID of the metric being edited.' } },
-      ({ draft, editing_id }) => metricMatchReceipt(store, draft, editing_id),
+        editing_id: id },
+      ({ draft, editing_id }) => metricMatchReceipt(store, draft, editing_id, true),
       ({ status, identical, parents }) => status === 'unresolved' ? '当前草稿口径无法解析。'
         : identical.length ? `同口径指标 · ${identical.map(({ id }) => id).join('、')}`
         : parents.length ? `找到 ${parents.length} 个可证明的上级指标。` : '未找到同口径指标或可证明的上级。', { search: true }),
@@ -151,10 +156,12 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
           if (kind !== 'field' || query !== undefined || limit !== undefined) {
             throw new RangeError('Use queries with kind=field only. Put query and optional limit inside each item.');
           }
-          return store.resolveKnowledgeFields(queries);
+          const { items, ...result } = store.resolveKnowledgeFields(queries);
+          return { ...result, items: items.map(item => ({ ...item, candidates: item.candidates.map(searchHit) })) };
         }
         if (query === undefined) throw new RangeError('Provide query or use queries with kind=field');
-        return store.searchKnowledge(kind, query, limit);
+        const { matches, ...result } = store.searchKnowledge(kind, query, limit);
+        return { ...result, matches: matches.map(searchHit) };
       },
       result => {
         if ('items' in result) return result.items.map(({ key, status }) => key + ' · ' + fieldStatus[status]).join('\n');
@@ -169,8 +176,8 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         ].join('\n') : '本次检索未找到匹配的已发布知识。可按已有表名、列绑定或来源术语核对，勿凭此断定无定义。';
       }, { search: true }),
     readTool('get_knowledge', '读取已登记定义',
-      'Read by kind and id or 1–20 distinct ids. Expanded ok items already contain full definitions. Follow via and reuse without rereading. not_found/KNOWLEDGE_NOT_FOUND means this ID is missing, error means unknown. Only too_large needs id without expand.' + continuation + settlement,
-      { kind: requiredKind, id, ids: { type: 'array', items: { type: 'string' } },
+      'Read one id or 1–20 distinct ids. Prefer official field and metric names, IDs also work. Search aliases first. Nested references use names when reliable. Follow via by stable ID. Expanded ok items contain full definitions. not_found/KNOWLEDGE_NOT_FOUND means missing, error means unknown. Only too_large needs id without expand.' + continuation + settlement,
+      { kind: requiredKind, id, ids: { type: 'array', items: id },
         expand: { type: 'string', enum: ['bindings', 'dependencies'],
           description: 'bindings only for kind=asset (columns to fields and metrics). dependencies for asset or metric (also parents, formulas, filters and inputs). Omit for field and domain.' },
         limit: { type: 'integer', description: 'Only with expand. Page size 1–50, default 50.' }, cursor },
@@ -192,7 +199,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       }),
     readTool('list_knowledge_changes', '查询变更与对象历史',
       'For history use status=all with kind and document_id. Before maintenance use status=open to find pending and applying changes, even when a document is missing or already on disk. Includes package members, lineage participants and both rename IDs. Inspect matched_documents and use get_knowledge_change by change ID. While truncated, pass next_cursor as cursor with the same filters or narrow the query. Restart without cursor if stale.',
-      { kind, document_id: { type: 'string', description: 'Target or member knowledge object ID.' },
+      { kind, document_id: { type: 'string', description: 'Target or member ID. With kind=field or metric prefer its current official name. For rename history use the original ID.' },
         status: { type: 'string', enum: ['pending', 'applying', 'open', 'all'], description: 'Defaults to pending only. Applying is unsettled, open includes both.' },
         limit, cursor },
       ({ kind, document_id, status, limit, cursor }) => {
@@ -234,7 +241,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         asset: assetParameter,
         fields: importFields, metrics: importMetrics,
         field: definition, domain: definition, metric: definition,
-        asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
+        asset_id: { type: 'string' }, field_id: id, domain_id: { type: 'string' }, metric_id: id,
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
         before: beforeParameter, column_patch: columnPatchParameter,
         entries: { type: 'array', description: '1–50 independent items with unique key and single-check parameters. Published dependencies only. No other top-level arguments except include_candidate.',

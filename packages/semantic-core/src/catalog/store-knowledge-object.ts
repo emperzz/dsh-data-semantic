@@ -12,6 +12,7 @@ import type { ChangeOperation, ChangeRecord, ChangeReview } from "../changes/typ
 import { generateUlid } from "../changes/ulid.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
 import type { CatalogBaseline, CatalogEntry, CatalogWrite } from "./scan.ts";
+import { bindProposal, type BindingCheck } from "./knowledge-references.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, knowledgeYaml, openProposalConflict, publishedTarget, requireUpdateBefore,
@@ -84,8 +85,9 @@ export class KnowledgeObjectStore {
     });
   }
 
-  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput, queryEvidence?: ProposalContext["queryEvidence"]) {
-    return this.#submitForAutomaticReview((context) => this.submitKnowledgeProposal({ ...input, proposer: assistant }, { ...context, queryEvidence }));
+  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+    return this.#submitForAutomaticReview((context) =>
+      this.submitKnowledgeProposal({ ...bindProposal(context, input, check), proposer: assistant }, { ...context, queryEvidence }));
   }
 
   reviewKnowledgeProposal(kind: KnowledgeProposalKind, id: string, input: AssetCreationReviewInput,

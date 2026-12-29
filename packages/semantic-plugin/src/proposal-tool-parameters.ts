@@ -1,5 +1,6 @@
 import { KnowledgeStorageError, type KnowledgeStore, type ChangeRecord, type ProposalDiagnostic, type ProposalWarning } from 'dsh-semantic-core';
 import type { InferValue } from '@deepseek-ai/dsh-tools';
+import { proposalName, type KnowledgeBinding } from '../../semantic-core/src/catalog/knowledge-references.ts';
 import commonSchema from '../../semantic-core/schema/common.schema.json' with { type: 'json' };
 
 export const rationaleParameter = {
@@ -87,6 +88,11 @@ export function changeMeta(id: string, document: { type: string; id: string }, o
 }
 
 export const proposalReceiptProperties = {
+  name: { type: 'string' },
+  bindings: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+    type: { type: 'string', required: true }, id: { type: 'string', required: true },
+    name: { type: 'string', required: true }, deletion: { type: 'string' },
+  } } },
   verification: { type: 'object', additionalProperties: true },
   status: { type: 'string', required: true, enum: ['pending', 'applying', 'applied', 'rejected', 'withdrawn', 'superseded', 'automatic-applied'] },
   diagnostics: { type: 'array', items: { type: 'string' } },
@@ -103,13 +109,15 @@ export const assetReceiptSchema = {
 } as const;
 
 export function proposalReceipt(store: KnowledgeStore, sessionId: string, record: ChangeRecord,
-  diagnostics: ProposalDiagnostic[], warnings?: ProposalWarning[]) {
+  diagnostics: ProposalDiagnostic[], warnings?: ProposalWarning[], bindings?: KnowledgeBinding[]) {
   const automatic = record.status === 'applied' && record.review?.automatic;
   const verification = automatic && boundedChecks(store.verifyKnowledgeChanges([record.id], {
     sessionId, expected: new Map([[record.id, { document: record.document, operation: record.operation, record }]]),
   }))[0];
   return {
     id: record.id,
+    ...proposalName(record),
+    ...(bindings?.length && { bindings }),
     ...(verification && { verification }),
     ...(warnings?.length && { warnings }),
     status: automatic ? 'automatic-applied' as const : record.status,
@@ -117,6 +125,10 @@ export function proposalReceipt(store: KnowledgeStore, sessionId: string, record
       diagnostics: diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')),
     } : {}),
   };
+}
+
+export function bindingLines(item: { name?: string; bindings?: { type: string; id: string; name: string }[] }) {
+  return [...(item.name ? [item.name] : []), ...(item.bindings ?? []).map(ref => `${ref.type} ${ref.name} (${ref.id})`)];
 }
 
 // Keep the first copy of a shared directory failure in this receipt. Keep the

@@ -40,6 +40,7 @@ import type { ContractQuery } from "../validation/knowledge-contract.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import type { FieldQuery } from "./knowledge-discovery.ts";
+import type { AuthorizeTarget, BindingCheck } from "./knowledge-references.ts";
 import type { Expansion, KnowledgePageQuery } from "./knowledge-page.ts";
 import type { OpenChangeQuery } from "./open-changes.ts";
 import { CatalogCore } from "./store-core.ts";
@@ -131,8 +132,12 @@ export class KnowledgeStore {
     return this.#queries.listAssetBindings();
   }
 
-  matchMetricDraft(scope: unknown, editingId?: string) {
-    return this.#queries.matchMetricDraft(scope, editingId);
+  matchMetricDraft(scope: unknown, editingId?: string, assistant = false) {
+    return this.#queries.matchMetricDraft(scope, editingId, assistant);
+  }
+
+  resolveKnowledgeId(kind: ChangeDocumentType, value: string) {
+    return this.#queries.resolveKnowledgeId(kind, value);
   }
 
   getMetricStructure(id: string) {
@@ -256,8 +261,8 @@ export class KnowledgeStore {
   }
 
   submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], queryEvidence?: ProposalContext["queryEvidence"],
-    resolveCandidate?: CandidateResolver): ProposalBatchResult {
-    return this.#batches.submitProposalBatch(sessionId, requestId, entries, queryEvidence, resolveCandidate);
+    resolveCandidate?: CandidateResolver, scope?: { authorize?: AuthorizeTarget; restricted?: boolean }): ProposalBatchResult {
+    return this.#batches.submitProposalBatch(sessionId, requestId, entries, queryEvidence, resolveCandidate, scope);
   }
 
   validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false) {
@@ -325,8 +330,8 @@ export class KnowledgeStore {
     return this.#imports.submitAssetImport(input);
   }
 
-  submitAssistantAssetImport(input: AssetImportInput, queryEvidence?: ProposalContext["queryEvidence"]) {
-    return this.#imports.submitAssistantAssetImport(input, queryEvidence);
+  submitAssistantAssetImport(input: AssetImportInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+    return this.#imports.submitAssistantAssetImport(input, queryEvidence, check);
   }
 
   validateAssetImportCandidate(input: Pick<AssetImportInput, "asset" | "fields" | "metrics">, includeCandidate = false) {
@@ -354,8 +359,8 @@ export class KnowledgeStore {
     return this.#knowledge.submitKnowledgeProposal(input);
   }
 
-  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput, queryEvidence?: ProposalContext["queryEvidence"]) {
-    return this.#knowledge.submitAssistantKnowledgeProposal(input, queryEvidence);
+  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+    return this.#knowledge.submitAssistantKnowledgeProposal(input, queryEvidence, check);
   }
 
   reviewKnowledgeProposal(kind: KnowledgeProposalKind, id: string, input: AssetCreationReviewInput,
@@ -383,8 +388,8 @@ export class KnowledgeStore {
     return this.#metrics.submitMetricProposal(input);
   }
 
-  submitAssistantMetricProposal(input: MetricProposalInput, queryEvidence?: ProposalContext["queryEvidence"]) {
-    return this.#metrics.submitAssistantMetricProposal(input, queryEvidence);
+  submitAssistantMetricProposal(input: MetricProposalInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+    return this.#metrics.submitAssistantMetricProposal(input, queryEvidence, check);
   }
 
   approveMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {
@@ -403,8 +408,8 @@ export class KnowledgeStore {
     return this.#creations.submitAssetCreation(input);
   }
 
-  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">, queryEvidence?: ProposalContext["queryEvidence"]) {
-    return this.#creations.submitAssistantAssetCreation(input, queryEvidence);
+  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+    return this.#creations.submitAssistantAssetCreation(input, queryEvidence, check);
   }
 
   approveAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {
@@ -420,13 +425,14 @@ export class KnowledgeStore {
       const context = this.#core.proposalContext();
       const record = submit(context);
       const previous = context.changes.byId.get(record.id)?.[0];
-      if (previous) return { record: asChange(previous) as T, diagnostics: [] };
+      const bindings = context.bindings.length ? { bindings: context.bindings } : {};
+      if (previous) return { record: asChange(previous) as T, diagnostics: [], ...bindings };
       const diagnostics = this.#tryAutomaticReview(record);
       const warnings = context.warnings.length ? { warnings: context.warnings } : {};
-      if (diagnostics === undefined) return { record, diagnostics: [], ...warnings };
+      if (diagnostics === undefined) return { record, diagnostics: [], ...warnings, ...bindings };
       const entry = this.#core.read("change").byId.get(record.id)?.[0];
       if (!entry) throw storageError("change", this.#core.directory("change"), "STORAGE_NOT_FOUND", "无法读取已提交的提案。");
-      return { record: asChange(entry) as T, diagnostics, ...warnings };
+      return { record: asChange(entry) as T, diagnostics, ...warnings, ...bindings };
     });
   }
 

@@ -118,7 +118,7 @@ test('only the owner can add evaluation settings while preserving an existing re
   assert.equal((await request(input)).status, 409);
 });
 
-test('metric discovery serves the same read-only receipt to the workbench and a DSH session', async (t) => {
+test('metric discovery shares scope matches and projects names only in the DSH session', async (t) => {
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
   await mount().await();
   const store = new KnowledgeStore(catalogRoot);
@@ -134,14 +134,20 @@ test('metric discovery serves the same read-only receipt to the workbench and a 
   const response = await request(scope);
   assert.equal(response.status, 200);
   const receipt = await response.json();
-  assert.deepEqual(await run(scope), receipt);
+  const named = { draft: { parent_metric_ids: [atomic.name], where: group(condition({ id: brand.name }, '星河')) } };
+  const projected = await run(named);
+  assert.deepEqual(await run(scope), projected);
+  assert.deepEqual(projected.identical, receipt.identical);
+  assert.equal(projected.effective.atomic_metric_id, atomic.name);
+  assert.equal(receipt.effective.atomic_metric_id, atomic.id);
+  assert.deepEqual((await run({ ...named, editing_id: branded.name })).identical, []);
   assert.deepEqual(receipt.identical, [{ id: branded.id, name: branded.name }]);
   assert.deepEqual((await run({ ...scope, editing_id: branded.id })).identical, []);
   assert.deepEqual((await run({ draft: { parent_metric_ids: [atomic.id], where: group(condition(brand, '银河')) } })).identical, []);
   assert.equal((await (await request({ draft: { parent_metric_ids: [] } })).json()).status, 'unresolved');
   await writeFile(join(catalogRoot, 'metrics', `${id(40)}.yaml`), '{ broken');
   const degraded = await (await request(scope)).json();
-  assert.deepEqual(await run(scope), degraded);
+  assert.deepEqual((await run(scope)).diagnostics, degraded.diagnostics);
   assert.equal(degraded.diagnostics[0].source, `${id(40)}.yaml`);
   assert.deepEqual(degraded.identical, receipt.identical);
   const check = await shared.fetch(new Request(
@@ -323,6 +329,9 @@ const discoveryField = { id: '01K00000000000000000000001',
 const discoveryAsset = { id: 'analytics.orders', database: 'analytics', table_name: 'orders',
   kind: 'table', source_system: 'mysql', display_name: '采购订单',
   columns: [{ name: 'physical_order_key', data_type: 'bigint', field_id: discoveryField.id }] };
+const namedAsset = (asset, field = discoveryField) => ({
+  ...asset, columns: asset.columns.map(column => ({ ...column, field_id: field.name })),
+});
 const discoveryDomain = { id: '01K00000000000000000000002', title: '订单结算',
   summary: '交易术语', status: 'active', body: '订单结算定义' };
 const discoveryMetric = { id: '01K00000000000000000000003', name: '订单数量', type: 'atomic',
@@ -375,7 +384,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   for (const [kind, query, document] of [['asset', 'orders', discoveryAsset], ['field', 'lookup', discoveryField],
     ['domain', '交易术语', discoveryDomain], ['metric', '订单数量', discoveryMetric]]) {
     assert.equal((await run('search_knowledge', { kind, query })).matches[0].id, document.id);
-    assert.deepEqual((await run('get_knowledge', { kind, id: document.id })).document, document);
+    assert.deepEqual((await run('get_knowledge', { kind, id: document.id })).document, kind === 'asset' ? namedAsset(document) : document);
   }
   assert.equal(changeScans(), 8, 'one change scan per published search or lookup');
   assert.equal((await run('search_knowledge', { kind: 'asset', query: '采购订单' })).matches[0].id, discoveryAsset.id);
@@ -384,7 +393,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
     columns: [{ ...discoveryAsset.columns[0], field_id: other.id }] };
   seedDocument(catalogRoot, 'asset', longAsset);
   assert.equal((await run('search_knowledge', { kind: 'asset', query: longAsset.id })).matches[0].id, longAsset.id);
-  assert.deepEqual((await run('get_knowledge', { kind: 'asset', id: longAsset.id })).document, longAsset);
+  assert.deepEqual((await run('get_knowledge', { kind: 'asset', id: longAsset.id })).document, namedAsset(longAsset, other));
   const beforeSearch = changeScans();
   const { matches } = await run('search_knowledge', { kind: 'asset', query: '订单编号' });
   assert.equal(changeScans() - beforeSearch, 1);
@@ -396,6 +405,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   assert.equal(limited.matches.length, 1);
   assert.equal(limited.truncated, true);
   const [binding] = matches[1].bindings;
+  assert.equal(binding.fieldName, discoveryField.name);
   assert.ok(binding.notes.length < notes.length && notes.startsWith(binding.notes) && binding.notes.isWellFormed());
   assert.equal(binding.notes_truncated, true);
   assert.equal((await run('get_knowledge', { kind: 'asset', id: second.id })).document.columns[0].notes, notes);
@@ -471,7 +481,7 @@ test('DSH reads known IDs once per directory and distinguishes missing, invalid 
   assert.equal(result.items[2].diagnostics[0].source, broken + '.YAML');
   assert.deepEqual(['fields', 'assets', 'metrics', 'domain', 'changes'].map(scans), [1, 0, 0, 0, 1]);
   const assets = { kind: 'asset', ids: ['analytics.unknown', discoveryAsset.id] };
-  assert.deepEqual((await read(assets)).items[1].document, discoveryAsset);
+  assert.deepEqual((await read(assets)).items[1].document, namedAsset(discoveryAsset));
   assert.deepEqual(['fields', 'assets', 'metrics', 'domain', 'changes'].map(scans), [2, 1, 1, 0, 2]);
   await assert.rejects(read({ kind: 'field', id: broken }), /CATALOG_YAML/u);
   await unlink(join(catalogRoot, 'fields', field + '.yaml'));
@@ -587,7 +597,9 @@ test('DSH expands actual bindings once across assets and follows each metric inp
   const args = { kind: 'asset', ids: [a.id, b.id], expand: 'bindings' };
   const scans = countChangeScans(t, catalogRoot);
   const direct = await read(args);
-  assert.deepEqual(direct.items.map(item => item.document), [a, b, composite, brand]);
+  assert.deepEqual(direct.items.map(item => item.id), [a.id, b.id, composite.id, brand.id]);
+  assert.deepEqual(direct.items[0].document.columns.map(c => c.metric_id ?? c.field_id), [composite.name, brand.name, brand.name]);
+  assert.equal(direct.items[2].document.formula.left.right.metric_id, row.name);
   assert.deepEqual(direct.items[3].via, [{ asset_id: a.id, column: 'brand' }, { asset_id: a.id, column: 'alias' },
     { asset_id: b.id, column: 'brand' }]);
   assert.deepEqual(['assets', 'fields', 'metrics', 'domain', 'changes'].map(scans), [1, 1, 1, 0, 1]);
@@ -601,6 +613,10 @@ test('DSH expands actual bindings once across assets and follows each metric inp
   const last = await read({ ...expanded, cursor, limit: 50 });
   assert.equal(last.truncated, false);
   const items = [...first.items, ...last.items];
+  const shown = id => items.find(item => item.kind === 'metric' && item.id === id).document;
+  assert.deepEqual(shown(window.id).calculation.window, { partition_by: [brand.name], order_by: { field_id: city.name, direction: 'ASC' } });
+  assert.equal(shown(nested.id).where.conditions[0].conditions[0].field_id, brand.name);
+  assert.deepEqual(shown(combined.id).parent_metric_ids, [nested.name, urban.name]);
   assert.equal(new Set(items.map(item => item.kind + ':' + item.id)).size, 10);
   const paths = (document, from) => items.find(item => item.id === document.id &&
     item.kind === (document.type ? 'metric' : 'field')).via.filter(v => v.metric_id === from.id).map(v => v.path);
@@ -689,7 +705,8 @@ test('expanded pages defer whole documents, keep oversized references, and count
   assert.equal(last.unresolved, 2);
   assert.equal(last.applying_changes, undefined);
   assert.deepEqual(last.items.map(item => item.document), [fields[1]]);
-  assert.deepEqual((await tools.get('get_knowledge').execute({ kind: 'asset', id: asset.id }, exec)).document, asset);
+  assert.deepEqual((await tools.get('get_knowledge').execute({ kind: 'asset', id: asset.id }, exec)).document,
+    { ...asset, columns: asset.columns.map(c => ({ ...c, field_id: c.name })) });
   assert.equal(await readFile(audit, 'utf8'), interrupted);
   assert.equal(store.listWorkbenchChanges()[0].status, 'applying');
   const file = join(catalogRoot, 'fields', brand.id + '.yaml');
@@ -1720,6 +1737,32 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   assert.equal(result.items[1].diagnostics[0].code, 'CANDIDATE_SCOPE');
   assert.ok(denied('submit_asset_proposal', { candidate_ref, asset_id: order.id, replaces: 'old' }));
   assert.equal(new KnowledgeStore(join(home, 'knowledge')).list('change').length, 1);
+  seedDocument(join(home, 'knowledge'), 'field', discoveryField);
+  scopeGrant.updates = ['field:' + discoveryField.id];
+  const named = { operation: 'update', field_id: discoveryField.name, proposal: { description: '订单号' }, before: { description: null } };
+  assert.ok(denied('submit_field_proposal', { ...named, field_id: '订单编号' }));
+  const namedCheck = await invoke('validate_knowledge_candidate', { kind: 'field', ...named });
+  assert.equal(namedCheck.document.id, discoveryField.id);
+  const submit = { field_id: discoveryField.name, operation: 'update', candidate_ref: namedCheck.candidate_ref, rationale: '核实字段身份' };
+  assert.equal(denied('submit_field_proposal', submit), undefined);
+  scopeGrant.updates = [];
+  assert.ok(denied('submit_field_proposal', submit));
+  scopeGrant.updates = ['field:' + discoveryField.id];
+  const approvedScope = await invoke('submit_field_proposal', { ...named, rationale: '核实字段身份' });
+  assert.equal(approvedScope.document_id, discoveryField.id);
+  assert.equal(approvedScope.status, 'pending');
+  const retryInput = { batch_key: 'scoped-name', entries: [
+    { ...named, kind: 'field', key: 'pending', rationale: '核实原授权', proposal: { description: '订单标识' } },
+  ] };
+  const blocked = await invoke('submit_proposal_batch', retryInput);
+  assert.ok(blocked.items[0].retryable);
+  const ownerStore = new KnowledgeStore(join(home, 'knowledge'));
+  ownerStore.reviewKnowledgeProposal('field', approvedScope.id, { by: 'owner' }, 'rejected');
+  scopeGrant.updates = [];
+  assert.ok(denied('submit_proposal_batch', retryInput));
+  const retried = ownerStore.retryProposalBatchItem(blocked.id, 'pending').items[0];
+  assert.equal(retried.diagnostics[0].code, 'CANDIDATE_SESSION_UNAVAILABLE');
+  assert.equal(retried.changeId, undefined);
   child.session.header.parentSession = 'other';
   assert.ok(denied('submit_field_proposal', update));
   child.session.header.parentSession = 'main';

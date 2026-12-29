@@ -2,7 +2,7 @@ import { candidateParameter, importCandidate, importFields, importMetrics, withP
 import { submissionReferences, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
-import { assetParameter, warningLines, assetReceiptSchema, beforeParameter, columnPatchParameter, evidenceParameter, changeMeta, proposalReceipt, verificationLines, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
+import { assetParameter, warningLines, assetReceiptSchema, beforeParameter, columnPatchParameter, evidenceParameter, bindingLines, changeMeta, proposalReceipt, verificationLines, rationaleParameter, proposalToolError } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
@@ -32,7 +32,7 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
       }),
       render: (_args, value) => [{
         type: 'text', text: [`资产提案 ${value.id} · ${value.asset_id} · ${proposalBatchLabels[value.status]}`,
-          ...verificationLines(value.verification), ...(value.diagnostics ?? []), ...warningLines(value.warnings)].join('\n'),
+          ...bindingLines(value), ...verificationLines(value.verification), ...(value.diagnostics ?? []), ...warningLines(value.warnings)].join('\n'),
       }],
     },
     async execute(request, exec) {
@@ -57,19 +57,21 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
         exec.signal.throwIfAborted();
         if (update) {
           // Resolve lazily so an accepted request can replay without re-reading its preflight.
-          const { record, diagnostics } = store.submitAssistantAssetUpdate({ assetId: asset_id, proposal, before, rationale, evidence,
+          const { record, diagnostics, bindings } = store.submitAssistantAssetUpdate({ assetId: asset_id, proposal, before, rationale, evidence,
             columnPatch: column_patch, requestId: request_id, replaces, dshSessionId }, queryEvidence,
             candidate_ref === undefined ? undefined : { ref: candidate_ref, resolve: () => candidate(input) });
-          return { ...proposalReceipt(store, dshSessionId, record, diagnostics), asset_id: record.document.id };
+          return { ...proposalReceipt(store, dshSessionId, record, diagnostics, undefined, bindings), asset_id: record.document.id };
         }
-        const create = candidate_ref === undefined ? input : candidate(input) as typeof input;
+        const resolved = candidate_ref === undefined ? undefined : candidate(input);
+        const create = (resolved?.input ?? input) as typeof input;
         if (!create.asset) throw new ToolArgsError(['Provide a creation candidate_ref or asset']);
         const metadata = { rationale, evidence, dshSessionId };
         if (create.metrics && !create.fields) throw new ToolArgsError(['Joint creation requires nonempty fields']);
-        const { record, diagnostics, warnings } = create.fields
-          ? store.submitAssistantAssetImport({ ...importCandidate(create.asset, create.fields, create.metrics), ...metadata }, queryEvidence)
-          : store.submitAssistantAssetCreation({ asset: create.asset, ...metadata }, queryEvidence);
-        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), asset_id: record.document.id };
+        const check = { pinned: resolved?.bindings };
+        const { record, diagnostics, warnings, bindings } = create.fields
+          ? store.submitAssistantAssetImport({ ...importCandidate(create.asset, create.fields, create.metrics), ...metadata }, queryEvidence, check)
+          : store.submitAssistantAssetCreation({ asset: create.asset, ...metadata }, queryEvidence, check);
+        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings, bindings), asset_id: record.document.id };
       } catch (error) {
         if (error instanceof ToolArgsError) throw error;
         throw proposalToolError(error);

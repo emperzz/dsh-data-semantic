@@ -2,8 +2,9 @@ import { submissionReferences, type QueryEvidenceHost } from './query-evidence.t
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { batchTarget } from '../../semantic-core/src/catalog/store-batch.ts';
+import { restoreReferences } from '../../semantic-core/src/catalog/knowledge-references.ts';
 import { normalizeAliases, prepareEntry, withProposalSchema } from './proposal-input.ts';
-import { boundedChecks, changeMeta, compactBatchDiagnostics, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
+import { boundedChecks, bindingLines, changeMeta, compactBatchDiagnostics, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
@@ -41,6 +42,8 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
                 document: { type: 'object', additionalProperties: false,
                   properties: { type: { type: 'string', required: true }, id: { type: 'string', required: true } } },
                 operation: { type: 'string' },
+                name: proposalReceiptProperties.name,
+                bindings: proposalReceiptProperties.bindings,
                 retryable: { type: 'boolean', required: true },
                 warnings: proposalWarnings,
                 verification: proposalReceiptProperties.verification,
@@ -70,7 +73,7 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
           ...batch.items.map((item) => [
             `• ${item.key}`, item.document?.id, proposalBatchLabels[item.status as keyof typeof proposalBatchLabels], item.changeId,
             ...item.diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')),
-            ...warningLines(item.warnings), ...verificationLines(item.verification),
+            ...bindingLines(item), ...warningLines(item.warnings), ...verificationLines(item.verification),
             item.retryable ? '可重试' : undefined,
           ].filter(Boolean).join(' · ')),
           ...(batch.counts.failed ? ['先核实受理情况。明确未受理的参数错误按路径修正，用新批次键只提交剩余项。可重试故障原样重放用原键和全部原条目。'] : []),
@@ -86,28 +89,29 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
       if (!session) throw new Error('submit_proposal_batch requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const { queryEvidence, candidate } = await submissionReferences(queries, exec, entries);
+        const { queryEvidence, candidate, authorize } = await submissionReferences(queries, exec, entries);
         exec.signal.throwIfAborted();
         const inputs = new Map(entries.map(entry => [entry.key, entry]));
         const targets = new Map<string, ReturnType<typeof batchTarget>>();
         const expand = (entry: Record<string, unknown>) => {
           const resolved = candidate(entry);
-          targets.set(entry.key as string, batchTarget(resolved));
+          targets.set(entry.key as string, batchTarget(resolved.input));
           return resolved;
         };
         const batch = store.submitProposalBatch(session, batch_key,
-          entries.map(entry => entry.candidate_ref === undefined ? prepareEntry(entry, normalizeAliases) : entry), queryEvidence, expand);
+          entries.map(entry => entry.candidate_ref === undefined ? prepareEntry(entry, normalizeAliases) : entry), queryEvidence, expand,
+          { authorize, restricted: exec.agent?.session.header?.origin === 'subagent' });
         const expected = new Map<string, ReturnType<typeof batchTarget>>();
         const seen = new Set<string>();
         const mismatched = new Set<string>();
-        for (const { status, changeId, key, document, operation } of batch.items) {
+        for (const { status, changeId, key, document, operation, bindings } of batch.items) {
           if (!changeId) continue;
           const input = inputs.get(key)!;
           // Replays skip acceptance. A missing event is not proof of a conflicting target.
           if (input.candidate_ref !== undefined && !targets.has(key)) {
             try { expand(input); } catch { /* no confirmed request target */ }
           }
-          const target = targets.get(key) ?? batchTarget(input);
+          const target = targets.get(key) ?? batchTarget(bindings ? restoreReferences(input, bindings) : input);
           if (seen.has(changeId) || (target.document && (target.document.type !== document?.type ||
               target.document.id !== document.id || target.operation !== operation))) mismatched.add(changeId);
           seen.add(changeId);

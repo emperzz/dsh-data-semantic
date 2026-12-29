@@ -47,7 +47,7 @@ function validate(args) {
   if (args.updates?.some(target => !/^(asset|field|metric|domain):\S+$/u.test(target))) throw new Error('更新参数应为 kind:id。');
 }
 
-function allowsProposal(scope, name, args, invalid) {
+function allowsProposal(scope, name, args, invalid, resolveKnowledgeId) {
   const createAsset = asset => !!asset?.id && (scope.asset_ids?.includes(asset.id) ||
     (scope.asset_databases?.includes(asset.database) && asset.id === asset.database + '.' + asset.table_name));
   const create = (item, kind) => parameters.properties.create.items.enum.includes(kind) &&
@@ -59,8 +59,13 @@ function allowsProposal(scope, name, args, invalid) {
       if (!['asset', 'field', 'metric', 'domain'].includes(kind)) return false;
       const id = item[kind + '_id'];
       if (typeof id !== 'string' || !id.trim()) return invalid(item, `/${kind}_id 缺少更新目标，请填写已获授权的目标 ID。`);
-      return scope.updates?.includes(kind + ':' + id) ||
-        invalid(item, `/${kind}_id 更新目标超出建设批次范围，请将缺口交回主会话。`);
+      if (scope.updates?.includes(kind + ':' + id)) return true;
+      if (kind === 'field' || kind === 'metric') {
+        try {
+          if (scope.updates?.includes(kind + ':' + resolveKnowledgeId(kind, id))) return true;
+        } catch { /* An uncertain identity cannot establish permission. */ }
+      }
+      return invalid(item, `/${kind}_id 更新目标超出建设批次范围，请将缺口交回主会话。`);
     }
     return operation === 'create' && (kind === 'asset' ? createAsset(item.asset) : create(item, kind));
   };
@@ -312,7 +317,7 @@ function builder(ctx) {
         reason = typeof item.key === 'string' ? item.key + ' ' + message : message;
         return false;
       };
-      if (!allowsProposal(scope, name, args, invalid)) return reason;
+      if (!allowsProposal(scope, name, args, invalid, ctx.semanticInstance.resolveKnowledgeId)) return reason;
     }
   });
   ctx.on('tools/execute', (exec, next) => {

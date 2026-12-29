@@ -4,7 +4,8 @@ import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-se
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { sqliteLimits, type SQLiteResult, type SQLiteSources } from 'dsh-semantic-core';
 import type { QueryEvidence } from '../../semantic-core/src/changes/types.ts';
-import type { QueryEvidenceResolver } from '../../semantic-core/src/catalog/store-shared.ts';
+import { invalidMetadata, type QueryEvidenceResolver } from '../../semantic-core/src/catalog/store-shared.ts';
+import type { AuthorizeTarget } from '../../semantic-core/src/catalog/knowledge-references.ts';
 import { isPlainObject } from '../../semantic-core/src/document.ts';
 import { candidateResolver, collectCandidates, type Candidates, type ProposalGuard } from './candidate-reference.ts';
 import { proposalToolError } from './proposal-tool-parameters.ts';
@@ -133,16 +134,22 @@ export async function submissionReferences(host: QueryEvidenceHost | undefined, 
     }
     return { query };
   };
-  return { queryEvidence, candidate: candidateResolver(exec, found?.candidates, host?.guard) };
+  const authorize: AuthorizeTarget = (kind, id, key) => {
+    exec.signal.throwIfAborted();
+    const update = { operation: 'update', [kind + '_id']: 'id:' + id };
+    const denial = host?.guard?.(exec, key ? { entries: [{ key, kind, ...update }] } : update);
+    if (denial !== undefined) throw invalidMetadata(exec.name, '/' + kind + '_id', denial, 'CANDIDATE_SCOPE');
+  };
+  return { queryEvidence, candidate: candidateResolver(exec, found?.candidates, host?.guard), authorize };
 }
 
 export async function singleSubmission<T extends Record<string, unknown>>(host: QueryEvidenceHost | undefined,
   exec: ToolRunContext, args: T) {
   exec.signal.throwIfAborted();
-  const { queryEvidence, candidate } = await submissionReferences(host, exec, [args]);
+  const { queryEvidence, candidate, authorize } = await submissionReferences(host, exec, [args]);
   try {
-    const input = args.candidate_ref === undefined ? args : candidate(args);
-    return { input: input as T, queryEvidence };
+    const resolved = args.candidate_ref === undefined ? undefined : candidate(args);
+    return { input: (resolved?.input ?? args) as T, queryEvidence, check: { pinned: resolved?.bindings, authorize } };
   } catch (error) {
     throw proposalToolError(error);
   }

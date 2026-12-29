@@ -10,6 +10,7 @@ import type { ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import type { CatalogEntry, CatalogWrite } from "./scan.ts";
+import { bindProposal, type BindingCheck } from "./knowledge-references.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, requireText, knowledgeYaml, reviewYaml, storageError,
@@ -68,8 +69,9 @@ export class AssetCreationStore {
     });
   }
 
-  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">, queryEvidence?: ProposalContext["queryEvidence"]) {
-    return this.#submitForAutomaticReview((context) => this.submitAssetCreation({ ...input, proposer: assistant }, { ...context, queryEvidence }));
+  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+    return this.#submitForAutomaticReview((context) =>
+      this.submitAssetCreation({ ...bindProposal(context, input, check), proposer: assistant }, { ...context, queryEvidence }));
   }
 
   approveAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {

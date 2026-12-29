@@ -12,6 +12,7 @@ import type { ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject } from "../document.ts";
 import type { CatalogEntry } from "./scan.ts";
+import { bindProposal, type BindingCheck } from "./knowledge-references.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, publishedTarget, requireText, requireUpdateBefore,
@@ -83,8 +84,9 @@ export class MetricProposalStore {
     });
   }
 
-  submitAssistantMetricProposal(input: MetricProposalInput, queryEvidence?: ProposalContext["queryEvidence"]) {
-    return this.#submitForAutomaticReview((context) => this.submitMetricProposal({ ...input, proposer: assistant }, { ...context, queryEvidence }));
+  submitAssistantMetricProposal(input: MetricProposalInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+    return this.#submitForAutomaticReview((context) =>
+      this.submitMetricProposal({ ...bindProposal(context, input, check), proposer: assistant }, { ...context, queryEvidence }));
   }
 
   approveMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {

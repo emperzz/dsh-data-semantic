@@ -182,7 +182,7 @@ test('metric creation keeps the preflight scope, distinguishes detail counts and
   assert.deepEqual((await match(orders, paid.where, paidId)).identical, []);
   const result = await match(orders, group(...paid.where.conditions, ...refunded.where.conditions));
   assert.equal(result.parents[0].id, paidId);
-  assert.deepEqual(result.parents[0].binding.where, refunded.where);
+  assert.deepEqual(result.parents[0].binding.where, group(condition({ id: refund.name }, 'Y')));
   assert.equal((await preview(rate)).ok, false);
   const numerator = await submit((await preview(refunded)).candidate, '在已支付订单中筛选全额退款订单，作为退款率分子');
   assert.equal(numerator.status, 'pending');

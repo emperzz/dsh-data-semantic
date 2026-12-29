@@ -2,7 +2,7 @@ import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { PROPOSAL_KEYS, type KnowledgeProposalKind, type KnowledgeStore } from 'dsh-semantic-core';
 import { candidateParameter, createProperties, definitionPayload, withProposalSchema } from './proposal-input.ts';
-import { beforeParameter, evidenceParameter, changeMeta, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { beforeParameter, evidenceParameter, bindingLines, changeMeta, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 import { fieldVocabulary } from './field-metadata.ts';
 
@@ -18,7 +18,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
       : `For create, the complete ${label} definition. Allowed keys: id, ${proposalKeys.join(', ')}.`,
     properties: createProperties,
   } as const;
-  const idParameter = { type: 'string', description: `For update, the existing ${label} ID.` } as const;
+  const idParameter = { type: 'string', description: kind === 'field' ? 'Existing field name or ID.' : 'Domain knowledge card ID.' } as const;
   return withProposalSchema(defineTool({
     name,
     description: `Update a ${label} directly with operation=update, ${documentId} and proposal + before. Preflight creates and check warnings. If preflighted, use candidate_ref instead of content.`,
@@ -48,20 +48,20 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
         changes: [changeMeta(value.id, { type: kind, id: value.document_id }, args.operation, value.verification)],
       }),
       render: (_args, value) => [{
-        type: 'text', text: [`Proposal ${value.id} for ${value.document_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
+        type: 'text', text: [`Proposal ${value.id} for ${value.document_id} · ${proposalBatchLabels[value.status]}`, ...bindingLines(value), ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),
       }],
     },
     async execute(request, exec) {
-      const { input, queryEvidence: resolve } = await singleSubmission(queries, exec, request);
+      const { input, queryEvidence: resolve, check } = await singleSubmission(queries, exec, request);
       const { operation, rationale, evidence, ...args } = input;
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error(`${name} requires a DSH agent session`);
       exec.signal.throwIfAborted();
       const draft = { kind, rationale, evidence, proposer: 'dsh-assistant', dshSessionId, ...definitionPayload(kind, operation, args) };
       try {
-        const { record, diagnostics, warnings } = store.submitAssistantKnowledgeProposal(draft, resolve);
-        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), document_id: record.document.id };
+        const { record, diagnostics, warnings, bindings } = store.submitAssistantKnowledgeProposal(draft, resolve, check);
+        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings, bindings), document_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

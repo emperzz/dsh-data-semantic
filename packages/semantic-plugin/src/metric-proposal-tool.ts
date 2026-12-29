@@ -2,7 +2,7 @@ import { singleSubmission, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { type KnowledgeStore } from 'dsh-semantic-core';
 import { candidateParameter, createProperties, definitionPayload, withProposalSchema } from './proposal-input.ts';
-import { beforeParameter, evidenceParameter, changeMeta, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
+import { beforeParameter, evidenceParameter, bindingLines, changeMeta, proposalReceipt, verificationLines, proposalReceiptProperties, rationaleParameter, proposalToolError, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
@@ -17,7 +17,7 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
           ...createProperties,
           name: { type: 'string', required: true },
           type: { type: 'string', required: true, enum: ['atomic', 'derived', 'composite'] },
-          parent_metric_ids: { type: 'array', items: { type: 'string' }, description: 'Derived only. Published parent IDs.' },
+          parent_metric_ids: { type: 'array', items: { type: 'string' }, description: 'Derived only. Published parent names or IDs.' },
           where: {
             type: 'object', additionalProperties: false, description: 'Derived filter group. Preserve the preflight arrays, even for one item.',
             properties: {
@@ -27,7 +27,7 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
           },
         },
       },
-      metric_id: { type: 'string', description: 'For update, the existing metric ID.' },
+      metric_id: { type: 'string', description: 'For update, the existing metric name or ID.' },
       proposal: {
         type: 'object', additionalProperties: true,
         description: 'For update, supply top-level changes only. Omit unchanged fields, use null to remove optional fields, and omit id.',
@@ -50,12 +50,12 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
         changes: [changeMeta(value.id, { type: 'metric', id: value.metric_id }, args.operation, value.verification)],
       }),
       render: (_args, value) => [{
-        type: 'text', text: [`Proposal ${value.id} for ${value.metric_id} · ${proposalBatchLabels[value.status]}`, ...verificationLines(value.verification), ...(value.diagnostics ?? []),
+        type: 'text', text: [`Proposal ${value.id} for ${value.metric_id} · ${proposalBatchLabels[value.status]}`, ...bindingLines(value), ...verificationLines(value.verification), ...(value.diagnostics ?? []),
           ...warningLines(value.warnings)].join('\n'),
       }],
     },
     async execute(request, exec) {
-      const { input, queryEvidence: resolve } = await singleSubmission(queries, exec, request);
+      const { input, queryEvidence: resolve, check } = await singleSubmission(queries, exec, request);
       const { operation, rationale, evidence, ...args } = input;
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error('submit_metric_proposal requires a DSH agent session');
@@ -66,8 +66,8 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
         ? { ...metadata, operation: payload.operation, metric: payload.document }
         : { ...metadata, operation: payload.operation, metricId: payload.documentId, proposal: payload.proposal, before: payload.before };
       try {
-        const { record, diagnostics, warnings } = store.submitAssistantMetricProposal(draft, resolve);
-        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings), metric_id: record.document.id };
+        const { record, diagnostics, warnings, bindings } = store.submitAssistantMetricProposal(draft, resolve, check);
+        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings, bindings), metric_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

@@ -20,6 +20,7 @@ import {
   KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
+import { bindProposal, type BindingCheck } from "./knowledge-references.ts";
 
 /** Joint asset creation with new fields and metrics, its preview and approval. */
 export class AssetImportStore {
@@ -35,8 +36,9 @@ export class AssetImportStore {
     return this.#submitAssetImport(input);
   }
 
-  submitAssistantAssetImport(input: AssetImportInput, queryEvidence?: ProposalContext["queryEvidence"]) {
-    return this.#submitForAutomaticReview((context) => this.#submitAssetImport(input, { ...context, queryEvidence }));
+  submitAssistantAssetImport(input: AssetImportInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+    return this.#submitForAutomaticReview((context) =>
+      this.#submitAssetImport(bindProposal(context, input, check), { ...context, queryEvidence }));
   }
 
   validateAssetImportCandidate(input: Pick<AssetImportInput, "asset" | "fields" | "metrics">, includeCandidate = false) {
@@ -44,9 +46,11 @@ export class AssetImportStore {
       const extra = Object.keys(input).find(key => !["asset", "fields", "metrics"].includes(key));
       if (extra) throw invalidMetadata(this.#core.directory("change"), "/" + extra, "联合预检只接受候选定义。", "ASSET_IMPORT_INPUT");
       const context = { ...this.#core.proposalContext(), preview: {} };
-      const record = this.#submitAssetImport({ ...input, dshSessionId: "candidate-preflight", rationale: "Candidate preflight" }, context);
+      const pack = bindProposal(context, input);
+      const record = this.#submitAssetImport({ ...pack, dshSessionId: "candidate-preflight", rationale: "Candidate preflight" }, context);
       return {
         ok: true, document: record.document, operation: record.operation, diagnostics: [],
+        bindings: context.bindings,
         dependencies: record.import_dependencies.map(({ type, id, name }) => ({ type, id, name })),
         ...(context.warnings.length && { warnings: context.warnings }),
         ...(includeCandidate && { candidate: this.#importSnapshotFromRecord(record) }),

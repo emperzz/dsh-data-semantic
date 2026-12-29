@@ -4,6 +4,9 @@ import { proposalPayload } from '../../semantic-core/src/catalog/store-batch.ts'
 import { parseColumnPatch } from '../../semantic-core/src/changes/column-patch.ts';
 import { isPlainObject, type JsonObject } from '../../semantic-core/src/document.ts';
 import { beforeParameter, columnPatchParameter } from './proposal-tool-parameters.ts';
+import { mapReferences } from '../../semantic-core/src/catalog/knowledge-references.ts';
+
+const referenceHelp = ' Prefer published field/metric names in *_id, parent_metric_ids, partition_by, bindings, filters and before. IDs also work. No aliases. Disambiguate with id:ID or name:NAME.';
 
 export const candidateParameter = {
   type: 'string',
@@ -24,7 +27,7 @@ export const metricConstantExample = '{"kind":"number","value":"+100"}';
 const metricObject = (description: string): JsonSchemaNode => ({ type: 'object', additionalProperties: true, description });
 const metricInputs = {
   calculation: metricObject(`Atomic only. Row operands: field_id, nested row expressions or quoted decimal constants, e.g. ${metricConstantExample}. Aggregate and window functions accept fields only.`),
-  formula: metricObject(`Composite only. Reference at least two distinct metric IDs. Use quoted decimal text for constants, e.g. ${metricConstantExample}.`),
+  formula: metricObject(`Composite only. Reference at least two distinct metrics by name or ID. Use quoted decimal text for constants, e.g. ${metricConstantExample}.`),
 };
 const metricPatch = Object.fromEntries(Object.entries(metricInputs).map(([key, { description, ...schema }]) =>
   [key, { description, oneOf: [schema, { type: 'null' }] }]));
@@ -63,7 +66,6 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
     item.before = { ...beforeParameter, properties: { aliases: aliasPatch } };
     if (tool.name === 'submit_proposal_batch') {
       entries.items.required = ['key', 'rationale'];
-      for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = { type: 'string' };
       item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
       item.rationale = { type: 'string' };
       item.candidate_ref = { type: 'string', description: 'From the same successful preflight key. Omit kind, operation and payload.' };
@@ -71,12 +73,14 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
       entries.items.required = ['key', 'kind', 'operation'];
       item.asset = properties.asset;
     }
+    for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = properties[kind + '_id'] ?? { type: 'string' };
     item.metric = { type: 'object', additionalProperties: true, properties: metricInputs };
     item.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
     item.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch, aliases: aliasPatch, ...metricPatch } };
   }
   return {
-    ...tool, parameters: { ...tool.parameters, properties },
+    ...tool, description: tool.name === 'submit_domain_proposal' ? tool.description : tool.description + referenceHelp,
+    parameters: { ...tool.parameters, properties },
     async execute(args, exec) {
       try {
         return await tool.execute(args, exec);
@@ -123,7 +127,7 @@ const importMember = {
 } as const;
 
 export const importFields = { type: 'array', items: importMember,
-  description: 'At least one complete new field with explicit id. Reference existing definitions by ID only.' } as const;
+  description: 'At least one complete new field with explicit id. Reference published definitions by official name or ID.' } as const;
 export const importMetrics = { type: 'array', items: importMember,
   description: 'Complete new metrics with explicit IDs. Omit when no new metrics are needed.' } as const;
 
@@ -163,26 +167,14 @@ export function preflightImport(input: {
       }
     }
   }
-  function resolve(value: unknown, kind: string, path: string) {
-    if (typeof value !== 'string' || !value.startsWith('@')) return value;
+  function resolve(kind: string, value: string, path: string) {
+    if (!value.startsWith('@')) return value;
     const ref = labels.get(value);
     if (ref?.kind === kind) return ref.id;
     diagnostics.push({ code: 'INVALID_LOCAL_REFERENCE', path, message: `未在本包声明 ${kind} 临时标识 ${value}。` });
     return value;
   }
-  function bind(node: unknown, path: string) {
-    if (Array.isArray(node)) return node.forEach((item, i) => bind(item, `${path}/${i}`));
-    if (!isPlainObject(node)) return;
-    for (const [key, value] of Object.entries(node)) {
-      const at = path + '/' + key;
-      if (key === 'field_id' || key === 'metric_id') node[key] = resolve(value, key === 'field_id' ? 'field' : 'metric', at);
-      else if ((key === 'parent_metric_ids' || key === 'partition_by') && Array.isArray(value)) {
-        node[key] = value.map((id, i) => resolve(id, key === 'partition_by' ? 'field' : 'metric', `${at}/${i}`));
-      } else bind(value, at);
-    }
-  }
-  bind(pack.asset.columns, '/asset/columns');
-  bind(pack.metrics, '/metrics');
+  mapReferences(pack, resolve);
   return { pack, labels, diagnostics };
 }
 

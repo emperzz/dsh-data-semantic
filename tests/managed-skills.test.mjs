@@ -43,6 +43,7 @@ test('bundled skills use stable native names and respect disabled instance overr
   const metric = catalog.find(({ locator }) => locator === 'metric-modeling');
   const metricGuide = (await provider.get(metric)).content;
   assert.match(metricGuide, /editing_id/u);
+  assert.match(metricGuide, /正式名称.*parent_metric_ids.*partition_by.*editing_id/u);
   assert.match(metricGuide, /row.*嵌套.*十进制字符串/u);
   assert.match(metricGuide, /"function_id":"divide".*"kind":"number","value":"\+1000"/u);
   assert.match(metricGuide, /aggregate.*window.*field_id/u);
@@ -58,6 +59,7 @@ test('bundled skills use stable native names and respect disabled instance overr
   const field = await provider.get(catalog.find(({ locator }) => locator === 'field-modeling'));
   assert.match(field.content, /业务用语.*aliases.*缩写.*限定/u);
   const proposal = await provider.get(catalog.find(({ locator }) => locator === 'proposal-tools'));
+  assert.match(proposal.content, /正式名称.*id:正式ID.*name:正式名称.*bindings.*before/u);
   assert.match(proposal.content, /普通更新默认直接提交[\s\S]*创建先预检[\s\S]*已预检用引用/u);
   assert.match(proposal.content, /可混合直接更新.*原 key.*candidate_ref/u);
   assert.match(proposal.content, /明确未受理.*路径[\s\S]*回执不明.*先查/u);

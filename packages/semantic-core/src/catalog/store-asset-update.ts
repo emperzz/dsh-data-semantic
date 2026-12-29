@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse } from "yaml";
+import { importFingerprint } from "../changes/asset-import.ts";
 import type { AssetCreationReviewInput } from "../changes/asset-creation.ts";
 import {
   assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, sameAssetColumnOrder,
@@ -23,6 +24,7 @@ import {
   KnowledgeStorageError, requireUpdateBefore, type ProposalContext,
 } from "./store-shared.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
+import { bindProposal, type BoundProposal } from "./knowledge-references.ts";
 
 function columnDiagnostics(source: string, conflicts: ReturnType<typeof projectAssetColumns>["conflicts"], submitting = false): AssetUpdateDiagnostic[] {
   return conflicts.map(conflict => {
@@ -51,7 +53,7 @@ function validateOpenAssetProposal(proposal: JsonObject, source: string): void {
   }
 }
 
-export type AssetUpdateReference = { ref: string; resolve: () => JsonObject };
+export type AssetUpdateReference = { ref: string; resolve: () => BoundProposal };
 
 /** Asset update proposals, their preflight plan, review decisions and human edits. */
 export class AssetUpdateStore {
@@ -100,27 +102,21 @@ export class AssetUpdateStore {
     return this.#core.writeProposal(context, (submission) => {
       const { baseline, changes, reservedId } = submission;
       const updates = changes.entries.map(asChange).filter(isAssetUpdateProposal);
+      const fingerprint = requestId && importFingerprint({ ...input, candidate_ref: reference?.ref });
       const previous = requestId === undefined ? undefined : updates.find((record) =>
         record.request_id === requestId && record.dsh_session_id === dshSessionId && record.proposer === proposer);
       if (previous) {
-        // The same column intent already fixes the omitted columns against the original baseline.
-        if (previous.document.id !== assetId || previous.rationale !== rationale || previous.replaces !== replaces ||
-            previous.candidate_ref !== reference?.ref ||
-            (inline !== undefined && !isDeepStrictEqual(previous.proposal, inline)) ||
-            (!reference && !previous.column_patch && !owner &&
-              !isDeepStrictEqual(before, Object.fromEntries(Object.keys(previous.proposal).map(key => [key, previous.proposal_base[key] ?? null])))) ||
-            !isDeepStrictEqual(previous.evidence?.map(item => {
-              if (!item.query_ref) return item;
-              const { query, ...original } = item;
-              return original;
-            }), evidence) ||
-            (!reference && !isDeepStrictEqual(previous.column_patch, columns)) ||
-            (replacementBase !== undefined && !isDeepStrictEqual(previous.proposal_base, replacementBase))) {
+        // Reconcile the exact original intent before resolving any names or
+        // session references against a potentially different catalog.
+        if (previous.document.id !== assetId || previous.request_fingerprint !== fingerprint) {
           throw storageError("change", source, "ASSET_UPDATE_REQUEST_CONFLICT", "该提交标识已用于其他提案内容。");
         }
         return previous;
       }
-      const resolved = reference?.resolve();
+      const candidateInput = reference?.resolve();
+      const resolved = candidateInput ? bindProposal(submission, candidateInput.input, { pinned: candidateInput.bindings })
+        : context && !context.preview && !reservedId
+          ? bindProposal(submission, { proposal: inline, before, column_patch: columns }) : undefined;
       const proposal = resolved ? resolved.proposal : inline;
       const columnPatch = resolved ? resolved.column_patch : columns;
       if (proposal !== undefined && !isPlainObject(proposal)) throw invalidMetadata(source, "/proposal", "Expected a patch", code);
@@ -152,7 +148,7 @@ export class AssetUpdateStore {
         proposal_base: existing.document, dsh_session_id: dshSessionId, created_at: new Date(now).toISOString(),
         ...(evidence === undefined ? {} : { evidence }),
         ...(columnPatch === undefined ? {} : { column_patch: columnPatch as AssetUpdateRecord["column_patch"] }),
-        ...(requestId === undefined ? {} : { request_id: requestId }),
+        ...(requestId === undefined ? {} : { request_id: requestId, request_fingerprint: fingerprint }),
         ...(requestId && reference ? { candidate_ref: reference.ref } : {}),
         ...(replaces === undefined ? {} : { replaces }),
       };
