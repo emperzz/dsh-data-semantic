@@ -100,7 +100,7 @@ export function sqliteTools(sources: SQLiteSources, { workbench = false }: { wor
       'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. ' +
       (workbench ? 'For a complete single row with multiple columns, returns ordered pairs of [column,value] if they fit, otherwise columns and rows.' : 'Returns ordered columns and rows.') +
       ' returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.' +
-      (workbench ? ' Copy query_ref (q_ and 12 digits) exactly for query_log evidence. Cited SQL and visible results are saved with the change. Select only needed data. truncated=false does not exclude a SQL LIMIT.' : ''),
+      (workbench ? ' Skip routine profiling even on first import. Include only statistics, groups and details needed for the question. For a requested count, aggregate on the given condition and stop. Data cannot decide business policy. Copy query_ref (q_ and 12 digits) exactly for query_log evidence. Cited SQL and visible results are saved with the change. Select only needed data. truncated=false does not exclude a SQL LIMIT.' : ''),
       { database_id, sql: { type: 'string', required: true, description: 'One read-only SQLite query.' },
         max_rows: { type: 'integer', description: 'Maximum number of rows, from 1 to 500. Defaults to 100.' } },
       async (args, signal, exec) => {

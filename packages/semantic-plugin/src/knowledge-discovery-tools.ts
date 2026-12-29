@@ -227,7 +227,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`),
     withProposalSchema(readTool('validate_knowledge_candidate', '预检知识候选',
-      'Read-only. Preflight creates and joint imports. Submit verified ordinary updates directly unless inspecting the projection. Single or each independent entry requires kind + operation. For create put the document under its kind. For update send *_id and proposal + before or asset column_patch. For joint creation use kind=asset, operation=create, asset, fields and optional metrics. Use real IDs or unique @labels for new members and bindings. Check warnings, IDs and bindings, then submit the same-session candidate_ref with rationale and evidence. Never split an import.',
+      'Read-only. Preflight creates and joint imports. Submit verified ordinary updates directly unless inspecting the projection. Single or each independent entry requires kind + operation. For create put the document under its kind. For update send *_id and proposal + before or asset column_patch. For joint creation use kind=asset, operation=create, asset, fields and optional metrics. Use real IDs or unique @labels for new members and bindings. Keep field definitions to supported business meaning, units and essential qualifiers. Omit unverified claims in either direction. Check warnings, IDs and bindings, then submit the same-session candidate_ref with rationale and evidence. Never split an import.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },

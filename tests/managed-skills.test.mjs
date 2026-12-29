@@ -56,8 +56,12 @@ test('bundled skills use stable native names and respect disabled instance overr
   const source = await provider.get(catalog.find(({ locator }) => locator === 'source-library'));
   assert.match(source.content, /SQL.*正式.*适用范围.*探索/u);
   const field = await provider.get(catalog.find(({ locator }) => locator === 'field-modeling'));
+  assert.match(field.content, /新建和补充.*跳过行数、空值和取值统计/u);
+  assert.match(field.content, /业务对象.*单位、口径.*表粒度、物理类型.*留给资产/u);
+  assert.match(field.content, /未获证实的规则及其反面都不写.*semantic_type/u);
   assert.match(field.content, /业务用语.*aliases.*缩写.*限定/u);
   const proposal = await provider.get(catalog.find(({ locator }) => locator === 'proposal-tools'));
+  assert.match(proposal.content, /不能单独证明.*核心缺证.*自动审批[\s\S]*粒度、条件和可见结果/u);
   assert.match(proposal.content, /普通更新默认直接提交[\s\S]*创建先预检[\s\S]*已预检用引用/u);
   assert.match(proposal.content, /可混合直接更新.*原 key.*candidate_ref/u);
   assert.match(proposal.content, /明确未受理.*路径[\s\S]*回执不明.*先查/u);
@@ -69,14 +73,18 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(buildGuide, /执行方核实本批[\s\S]*semantic-metric-modeling.*必要依赖/u);
   const execution = buildGuide.split('## 执行方核实本批')[1].split('\n## ')[0];
   assert.match(execution, /快照计数.*证据或答复/u);
+  assert.match(execution, /逻辑含义归字段.*表内使用限制归资产.*计算归指标/u);
+  assert.match(execution, /每个统计项.*再合并.*跳过查数/u);
   assert.match(execution, /反例.*粒度.*汇总/u);
   assert.match(buildGuide, /create.*field.*metric.*domain.*专项/u);
   assert.match(buildGuide, /完成 Goal 前[^。]*review_semantic_build/u);
   const review = catalog.find(({ locator }) => locator === 'review');
   assert.match(review.description, /语义知识复核.*纠错/u);
   const reviewGuide = (await provider.get(review)).content;
+  assert.match(reviewGuide, /缺证就只报告.*不另补结构属性或备注/u);
   assert.match(reviewGuide, /等价修正[^。]*不重复预检或提交/u);
   assert.match(reviewGuide, /指标.*必要依赖.*冗余.*缺证/u);
+  assert.match(reviewGuide, /先核必要性、依据和归属[\s\S]*未检验、缺业务依据和已有反例/u);
   assert.match(reviewGuide, /摘要.*正文.*用法/u);
   assert.match(reviewGuide, /分组.*同组.*拆分/u);
   for (const skill of [build, review, metric]) {
