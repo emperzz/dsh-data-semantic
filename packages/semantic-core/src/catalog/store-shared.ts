@@ -27,7 +27,7 @@ export type QueryEvidenceResolver = (session: string, ref: string) =>
 export interface ProposalContext {
   names: KnowledgeNames;
   bindings: KnowledgeBinding[];
-  queryEvidence?: QueryEvidenceResolver;
+  evidenceChecks?: { query: QueryEvidenceResolver; canCiteUser?: () => boolean };
   baseline: CatalogBaseline;
   comparison: ProposalComparison;
   warnings: ProposalWarning[];

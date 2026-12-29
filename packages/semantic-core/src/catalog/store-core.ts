@@ -142,6 +142,10 @@ export class CatalogCore {
     // Replay is resolved before this point. Only new acceptances bind live evidence.
     if (!preview && Array.isArray(record.evidence)) {
       record.evidence = record.evidence.map((item, index) => {
+        if (item?.source === "user" && context.evidenceChecks?.canCiteUser?.() === false) {
+          throw invalidMetadata(this.directory("change"), "/evidence/" + index + "/source",
+            "本批缺少有效的 confirmed_facts，交接范围不能作为用户确认。请按实际来源查证并记录，缺证保留未知或交回主会话澄清。", "USER_EVIDENCE_SCOPE");
+        }
         if (item?.source !== "query_log") return item;
         const path = "/evidence/" + index;
         const source = this.directory("change");
@@ -154,7 +158,7 @@ export class CatalogCore {
         if (!item.query_ref || typeof item.query_ref !== "string") {
           throw invalidMetadata(source, path + "/query_ref", "请提供本会话 query_sqlite 成功回执中的 query_ref。", "QUERY_REFERENCE");
         }
-        const result = record.dsh_session_id && context.queryEvidence?.(record.dsh_session_id, item.query_ref);
+        const result = record.dsh_session_id && context.evidenceChecks?.query(record.dsh_session_id, item.query_ref);
         if (!result || "code" in result) {
           throw invalidMetadata(source, path + "/query_ref", result ? result.message : "需从原会话重试以核实查询。",
             result ? result.code : "QUERY_SESSION_UNAVAILABLE");

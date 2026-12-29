@@ -89,7 +89,7 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
       if (!session) throw new Error('submit_proposal_batch requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const { queryEvidence, candidate, authorize } = await submissionReferences(queries, exec, entries);
+        const { evidenceChecks, candidate, authorize } = await submissionReferences(queries, exec, entries);
         exec.signal.throwIfAborted();
         const keyed = entries.map(entry => {
           const ref = entry.candidate_ref ?? entry.read_ref;
@@ -105,7 +105,7 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
           return resolved;
         };
         const batch = store.submitProposalBatch(session, batch_key,
-          keyed.map(entry => entry.candidate_ref === undefined && entry.read_ref === undefined ? prepareEntry(entry, normalizeAliases) : entry), queryEvidence, expand,
+          keyed.map(entry => entry.candidate_ref === undefined && entry.read_ref === undefined ? prepareEntry(entry, normalizeAliases) : entry), evidenceChecks, expand,
           { authorize, restricted: exec.agent?.session.header?.origin === 'subagent' });
         const expected = new Map<string, ReturnType<typeof batchTarget>>();
         const seen = new Set<string>();

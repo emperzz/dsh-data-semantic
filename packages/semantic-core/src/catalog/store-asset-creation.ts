@@ -69,9 +69,9 @@ export class AssetCreationStore {
     });
   }
 
-  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">, evidenceChecks?: ProposalContext["evidenceChecks"], check?: BindingCheck) {
     return this.#submitForAutomaticReview((context) =>
-      this.submitAssetCreation({ ...bindProposal(context, input, check), proposer: assistant }, { ...context, queryEvidence }));
+      this.submitAssetCreation({ ...bindProposal(context, input, check), proposer: assistant }, { ...context, evidenceChecks }));
   }
 
   approveAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {

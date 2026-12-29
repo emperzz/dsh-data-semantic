@@ -306,6 +306,8 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   await writeFile(join(workspace, 'other.md'), 'UNRELATED_DOCUMENT');
   const query = { database_id, sql: 'SELECT COUNT(*) AS BATCH_RAW_SQL, COUNT(DISTINCT order_id) AS orders FROM orders' };
   const args = { scope: '维护订单行号', database_ids: [database_id], files: ['sales.md'], create: ['field'] };
+  const nextBatch = '下一批。我确认订单行号表示订单内的明细序号。';
+  const confirmation = { source: 'user', detail: '行号为订单内的明细序号' };
   const parents = [], children = [], reports = [];
   const patch = columns => ({ asset_id: 'sales.orders', before: { columns }, proposal: { columns: [
     ...columns, { name: 'line_no', data_type: 'INTEGER', field_id: candidate.id },
@@ -346,7 +348,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
         case 15: return call('stale', 'submit_asset_proposal', { ...patch([]), rationale: '旧读数' });
         case 16: return call('reread', 'get_knowledge', { kind: 'asset', id: 'sales.orders' });
         case 17: return call('bind', 'submit_asset_proposal', { read_ref: value().read_ref, proposal: patch(value().document.columns).proposal, rationale: '绑定已发布的订单行号',
-          evidence: [{ source: 'ddl', detail: '订单表行号为 INTEGER', locator: 'sales.orders.line_no' }] });
+          evidence: [{ source: 'ddl', detail: '订单表行号为 INTEGER', locator: 'sales.orders.line_no' }, confirmation] });
         case 18: return call('cross', 'submit_field_proposal', { operation: 'create',
           field: { name: 'bad_ref', semantic_type: 'identifier' }, rationale: '跨会话',
           evidence: [{ source: 'query_log', query_ref: ownRef, detail: '跨会话' }] });
@@ -364,8 +366,9 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
       reports.push(value());
       return { answer: '等待所有者' };
     }
-    if (blocks.some(block => block.text === '下一批')) return call('second', 'maintain_semantic_batch',
-      { ...args, scope: '核实已批准共享字段并绑定 ' + accepted, updates: ['asset:sales.orders'] });
+    if (blocks.some(block => block.text === nextBatch)) return call('second', 'maintain_semantic_batch',
+      { ...args, scope: '核实已批准共享字段并绑定 ' + accepted, updates: ['asset:sales.orders'],
+        confirmed_facts: '订单行号表示订单内的明细序号。' });
     if (last?.tool_use_id === 'semantic-second') {
       reports.push(value());
       return { answer: '第二批已回查' };
@@ -419,6 +422,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.match(JSON.stringify(result('skills')), /verification/u);
   assert.match(JSON.stringify(children[0].system), /普通更新默认直接提交补丁.*read_ref.*创建和联合建档先预检.*candidate_ref/u);
   assert.match(JSON.stringify(children[0].system), /同一事实.*完整定义一次.*不能单凭查询确立规则/u);
+  assert.match(JSON.stringify(children[0].system), /user 消息.*交接.*source=user.*confirmed_facts.*scope.*保留未知/u);
   const handoff = children[0].messages.flatMap(m => m.content).find(b => b.text?.includes('维护订单行号')).text;
   assert.equal(handoff.match(/<skill_content name="semantic-build">/gu)?.length, 1);
   assert.match(handoff, /维护订单行号[\s\S]*<skill_content[\s\S]*details_omitted[\s\S]*view=all/u);
@@ -434,7 +438,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.equal((await page.request.post(new URL('/api/semantic-workbench.field-proposals', url).href,
     { data: { id: accepted, decision: 'approve' } })).status(), 200);
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
-  await send('下一批', '第二批已回查');
+  await send(nextBatch, '第二批已回查');
   assert.notEqual(first.session_id, reports[1].session_id);
   assert.doesNotMatch(JSON.stringify(children[13].messages), /BATCH_RAW_SQL|BATCH_DOCUMENT_TEXT|MODEL_CLAIMS_PUBLISHED/u);
   assert.equal(reports[1].checks[0].id, accepted);
@@ -449,6 +453,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.equal(binding.automatic, true);
   assert.equal(binding.verified, true);
   assert.equal(store.get('change', binding.id).dsh_session_id, reports[1].session_id);
+  assert.deepEqual(store.get('change', binding.id).evidence[1], confirmation);
   assert.equal(store.get('asset', 'sales.orders').columns.at(-1).field_id, candidate.id);
   await send('无回执', '未完成交接');
   assert.equal(reports[2].needs_recheck, true);

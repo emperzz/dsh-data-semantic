@@ -25,9 +25,9 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 - **已预检用引用**。核实 warnings、正式 ID、绑定、去重键、筛选值和原值。成功预检不预留 ID。单项或独立批量预检的成功项均可单独提交或加入独立批次，只传对应 candidate_ref、理由和可用证据。不要重传操作、目标、补丁或正文。联合包只用 submit_asset_proposal 整包提交。实质修改重新预检。read_ref 和 candidate_ref 只在本执行会话使用，不交接、不当证据。
 - **独立批次**。多项独立更新优先一次 submit_proposal_batch，顶层只传 batch_key 和 entries（1–50 项）。可混合直接更新和预检成功项，分别用 read_ref 加补丁或 candidate_ref，每项另附理由和可用证据。可省略 key，默认以引用本身为键。不要重复键、依赖同批未发布对象或将未核实的创建随批试投。
 
-提交示例（单项和批次条目相同，证据按实际来源填）：
-`{"read_ref":"读取回执值","proposal":{"description":"新说明"},"rationale":"修改依据","evidence":[{"source":"user","detail":"用户确认的含义"}]}`
-`{"candidate_ref":"成功预检回执值","rationale":"新增依据","evidence":[{"source":"user","detail":"用户确认的口径"}]}`
+单项和批次条目使用相同写法。示例中的证据按实际来源填写。
+`{"read_ref":"读取回执值","proposal":{"description":"新说明"},"rationale":"修改依据","evidence":[{"source":"documentation","locator":"字典版本和位置","detail":"原文支持的含义"}]}`
+`{"candidate_ref":"成功预检回执值","rationale":"新增依据","evidence":[{"source":"ddl","locator":"库表和列","detail":"实际声明的约束"}]}`
 提示混传时核对身份，按对应形态一次移除全部多余键。不要逐键试错或退回手填 before。
 
 ## 理由与证据
@@ -36,6 +36,7 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 
 正式提交时加非空 rationale 说明改动及影响，附可用 evidence。按对象和结论分条给 source 和 detail。非查询证据用 locator 标明出处。结构声明用 ddl，原文用 documentation（文件、版本与位置），用户直接说明或澄清用 user，推断用 agent_inference，不能替代核心证据。
 
+- 建设子会话只在本批 confirmed_facts 确认范围内用 user。遇到 USER_EVIDENCE_SCOPE 时回查实际依据，不能把 scope 当作用户原话。无依据保留未知，交回主会话澄清。
 - 业务规则须有适用的业务文档、明确规则或用户确认。DDL 说明声明，代码说明实现。查询可证明快照观察或提供反例，不能单独证明码义、约束、成因或计算口径。确认只覆盖明确所指。无据补充及其反面都省略，核心缺证暂停相关项，不能换来源标签或交给自动审批兜底。
 - query_log 只引用直接支持结论的成功查询。核对库表、列、粒度、条件和可见结果。按组计数不能证明逐项对应。每条引用原样复制 q_ 和 12 位数字（保留前导零），不要用预检的 candidate_ref 或猜改数字。用 `{"source":"query_log","query_ref":"回执中的原值","detail":"支持的结论与适用范围、局限"}`。不要填 locator 或 query。系统自动保存实际 SQL 和返回给你的结果，按需选列，避免引用无关敏感数据。rationale 写改动和影响，不重复粘贴候选、原文或查询回执。总行数不能代替各列非空数，推算注明算法。工具截断仅支持可见行，truncated=false 也可能有 SQL LIMIT。
 - 引用无效、会话不可查、权限或快照变化时保留未知。在获准范围内按需重新查证，沿用原请求重试先查受理状态。不要拼接回执、改作手写、把新结果当历史事实，或为不依赖查询的证据额外执行 SQL。

@@ -6,7 +6,7 @@ import type {} from '@deepseek-ai/dsh-client-connection';
 import type {} from '@deepseek-ai/dsh-llm';
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths';
 import type {} from '@deepseek-ai/dsh-plugin-manager/types';
-import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
+import { SESSION_FORMAT_VERSION, SessionId } from '@deepseek-ai/dsh-session';
 import type {} from '@deepseek-ai/dsh-session-persistence';
 import type {} from '@deepseek-ai/dsh-workspace';
 import {
@@ -519,7 +519,7 @@ async function knowledgeValidationRequest(request: Request, store: KnowledgeStor
 
 const batchId = /^[a-f0-9]{64}$/u;
 
-async function proposalBatchRequest(request: Request, store: KnowledgeStore): Promise<Response> {
+async function proposalBatchRequest(request: Request, store: KnowledgeStore, ctx: Context): Promise<Response> {
   try {
     if (request.method === 'GET') {
       const id = new URL(request.url).searchParams.get('id');
@@ -534,7 +534,11 @@ async function proposalBatchRequest(request: Request, store: KnowledgeStore): Pr
         !('key' in body) || typeof body.key !== 'string' || !body.key.trim() || body.key.length > 128) {
       return json({ message: '批次条目重试请求无效。' }, 400);
     }
-    return json(store.retryProposalBatchItem(body.id, body.key));
+    const session = store.unmarkedUserSession(body.id, body.key);
+    const header = session ? (await ctx.get('sessionPersistence')?.stat(SessionId(session)).catch(() => undefined))?.header : undefined;
+    const verified = header && header.agentPreset !== 'semantic-builder' && (header.origin !== 'subagent' || header.agentPreset)
+      ? header.id : undefined;
+    return json(store.retryProposalBatchItem(body.id, body.key, verified));
   } catch (error) {
     return storageFailure(error, request.method);
   }
@@ -671,6 +675,7 @@ export function apply(ctx: Context, config: Config): void {
   for (const tool of sqliteDefinitions) ctx.tools.register(tool);
   const queries: QueryEvidenceHost = {
     sources: sqlite, sessions: () => ctx.get('sessionQuery'),
+    userEvidenceGuard: session => batches.get(session)?.canCiteUser,
     guard: (exec, args) => ctx.tools.checkGuards({ ...exec, arguments: args })?.reason,
     allowed: (exec, database_id) => !ctx.tools.checkGuards({ ...exec, name: 'query_sqlite', arguments: { database_id } }) &&
       sqliteDefinitions.some(tool => tool.name === 'query_sqlite' &&
@@ -749,7 +754,7 @@ export function apply(ctx: Context, config: Config): void {
     [assetImportsPath, assetImportRequest], [lineageAttachmentsPath, lineageAttachmentRequest]] as const) {
     ctx.connection.fetch.register({
       path: `/${path}`, methods: ['GET', 'POST'], requestBody: 'buffered',
-      fetch: (request) => handler(request, store),
+      fetch: (request) => handler(request, store, ctx),
     });
   }
   ctx.connection.fetch.register({

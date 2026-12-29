@@ -53,14 +53,14 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
       }],
     },
     async execute(request, exec) {
-      const { input, queryEvidence: resolve, check } = await singleSubmission(queries, exec, request);
+      const { input, evidenceChecks, check } = await singleSubmission(queries, exec, request);
       const { operation, rationale, evidence, ...args } = input;
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error(`${name} requires a DSH agent session`);
       exec.signal.throwIfAborted();
       const draft = { kind, rationale, evidence, proposer: 'dsh-assistant', dshSessionId, ...definitionPayload(kind, operation, args) };
       try {
-        const { record, diagnostics, warnings, bindings } = store.submitAssistantKnowledgeProposal(draft, resolve, check);
+        const { record, diagnostics, warnings, bindings } = store.submitAssistantKnowledgeProposal(draft, evidenceChecks, check);
         return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings, bindings), document_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);

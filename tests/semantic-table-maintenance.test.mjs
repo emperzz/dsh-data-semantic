@@ -1369,6 +1369,43 @@ test('only a prior unique successful query and result from the executing session
   assert.equal(store.list('change').length, 0);
 });
 
+test('builder replays keep accepted user evidence but cannot admit a blocked item through a web retry', async t => {
+  const { run, update, host, store, root, wrongBinding, context } = await queryFixture(t);
+  const evidence = [{ source: 'user', detail: '每条记录为一行明细' }];
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  context.agent.session.header = { origin: 'subagent' };
+  let confirmed = true;
+  host.userEvidenceGuard = () => () => confirmed;
+  const asset = await update(evidence);
+  const request = { batch_key: 'confirmed', entries: [
+    { ...entries[0], rationale, evidence },
+    { key: 'waiting', kind: 'asset', operation: 'update', asset_id: wrongBinding.id,
+      proposal: { description: '每条记录对应一行发货明细' }, before: { description: null }, rationale, evidence },
+  ] };
+  const submit = () => run('submit_proposal_batch', request);
+  const batch = await submit();
+  assert.equal(batch.items[0].status, 'automatic-applied');
+  assert.equal(batch.items[1].diagnostics[0].code, 'ASSET_UPDATE_TARGET_MISSING');
+  assert.ok(batch.items[1].retryable);
+  const saved = store.list('change');
+  assert.equal(saved.length, 2);
+  assert.ok(saved.every(change => change.review.automatic));
+
+  seedDocument(root, 'asset', wrongBinding);
+  const web = new KnowledgeStore(root).retryProposalBatchItem(batch.id, 'waiting');
+  assert.equal(web.items[1].diagnostics[0].code, 'CANDIDATE_SESSION_UNAVAILABLE');
+  confirmed = false;
+  assert.deepEqual(await update(evidence), asset);
+  const replay = await submit();
+  assert.deepEqual(replay.items[0], batch.items[0]);
+  assert.equal(replay.items[1].diagnostics[0].code, 'USER_EVIDENCE_SCOPE');
+  assert.deepEqual(store.list('change'), saved);
+  assert.deepEqual(store.get('asset', wrongBinding.id), wrongBinding);
+  request.entries[0].evidence = [];
+  await assert.rejects(submit(), /BATCH_REQUEST_CONFLICT/u);
+  await assert.rejects(update([]), /ASSET_UPDATE_REQUEST_CONFLICT/u);
+});
+
 test('batch evidence is isolated by key and replay keeps the committed decision after a lost receipt', async t => {
   const { query, run, view, host, root, store } = await queryFixture(t);
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });

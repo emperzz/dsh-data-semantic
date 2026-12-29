@@ -85,9 +85,9 @@ export class KnowledgeObjectStore {
     });
   }
 
-  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput, evidenceChecks?: ProposalContext["evidenceChecks"], check?: BindingCheck) {
     return this.#submitForAutomaticReview((context) =>
-      this.submitKnowledgeProposal({ ...bindProposal(context, input, check), proposer: assistant }, { ...context, queryEvidence }));
+      this.submitKnowledgeProposal({ ...bindProposal(context, input, check), proposer: assistant }, { ...context, evidenceChecks }));
   }
 
   reviewKnowledgeProposal(kind: KnowledgeProposalKind, id: string, input: AssetCreationReviewInput,

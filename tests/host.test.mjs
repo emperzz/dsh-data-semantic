@@ -11,6 +11,8 @@ import { HostConnectionService } from '@deepseek-ai/dsh-client-connection';
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt';
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope';
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session';
+import * as jsonl from '@deepseek-ai/dsh-session-persistence-jsonl';
 import { ToolsService } from '@deepseek-ai/dsh-tools';
 import * as reviewer from 'dsh-semantic-fullpage/semantic-reviewer';
 import { KnowledgeStore } from 'dsh-semantic-core';
@@ -1121,6 +1123,55 @@ test('metric tool only proposes in a session and metric review requires the owne
   assert.deepEqual(store.get('metric', metric.id), metric);
 });
 
+test('web retries check the original DSH header for unmarked user evidence before accepting a new change', async t => {
+  const { catalogRoot, root, home, connection, shared, mount } = await setup(t);
+  await root.plugin(jsonl, { root: join(home, 'sessions') }).await();
+  await mount().await();
+  const store = new KnowledgeStore(catalogRoot);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const evidence = [{ source: 'user', detail: '订单按明细行计数' }];
+  const key = 'orders';
+  seedDocument(catalogRoot, 'field', brand);
+  for (const [i, agentPreset] of ['semantic-builder', undefined, 'semantic'].entries()) {
+    const session = crypto.randomUUID();
+    if (agentPreset) {
+      const handle = await root.sessionPersistence.create({ id: session, version: SESSION_FORMAT_VERSION,
+        isSeeded: false, createdAt: Date.now(), agentPreset,
+        ...(agentPreset === 'semantic-builder' && { origin: 'subagent', parentSession: 'parent' }) });
+      await handle.flush();
+      await handle.close();
+    }
+    const asset = { id: 'sales.orders' + i, table_name: 'orders' + i, database: 'sales', kind: 'table', source_system: 'sqlite',
+      columns: [{ name: 'brand', data_type: 'TEXT', field_id: brand.id }] };
+    const batch = store.submitProposalBatch(session, 'earlier', [{ key, kind: 'asset', operation: 'update',
+      asset_id: asset.id, before: { description: null }, proposal: { description: '每条记录对应一行订单明细' }, rationale: '确认粒度', evidence }]);
+    assert.ok(batch.items[0].retryable);
+    const path = join(catalogRoot, '.proposal-batches', batch.id + '.json');
+    const saved = JSON.parse(await readFile(path, 'utf8'));
+    delete saved.entries[0].requiresSession;
+    await writeFile(path, JSON.stringify(saved));
+    seedDocument(catalogRoot, 'asset', asset);
+    const response = await shared.fetch(new Request('http://127.0.0.1/api/semantic-workbench.proposal-batches', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: batch.id, key }),
+    }), connection.browserPeer);
+    const [item] = (await response.json()).items;
+    if (agentPreset === 'semantic') {
+      assert.equal(item.status, 'automatic-applied');
+      assert.deepEqual(store.get('change', item.changeId).evidence, evidence);
+      // Lose the acceptance receipt, then reconcile without any session lookup.
+      await writeFile(path, JSON.stringify(saved));
+      assert.equal(store.retryProposalBatchItem(batch.id, key).items[0].changeId, item.changeId);
+      assert.equal(store.list('change').length, 1);
+    } else {
+      assert.equal(item.status, 'failed');
+      assert.equal(item.diagnostics[0].code, 'CANDIDATE_SESSION_UNAVAILABLE');
+      assert.ok(item.retryable);
+      assert.deepEqual(store.get('asset', asset.id), asset);
+      assert.deepEqual(store.list('change'), []);
+    }
+  }
+});
+
 test('the DSH owner controls global auto-review for both single and batch proposals', async (t) => {
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
   await mount().await();
@@ -1685,6 +1736,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   const run = (extra = {}) => tool.execute({ scope: '订单', database_ids: [short, short], create: ['field'],
     asset_ids: ['sales.orders'], updates: ['field:allowed'], ...extra }, { agent, signal: controller.signal });
   await assert.rejects(run({ agentPreset: 'standard' }), /参数/u);
+  await assert.rejects(run({ confirmed_facts: ['订单'] }), /参数/u);
   await assert.rejects(run({ files: ['../private.txt'] }), /文件/u);
   await assert.rejects(run({ scope: '引用 r_' + '3'.repeat(12) }), /读取引用/u);
   await assert.rejects(run({ scope: '引用 q_' + '3'.repeat(12) }), /查询引用/u);
@@ -1829,6 +1881,46 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   const retried = ownerStore.retryProposalBatchItem(blocked.id, 'pending').items[0];
   assert.equal(retried.diagnostics[0].code, 'CANDIDATE_SESSION_UNAVAILABLE');
   assert.equal(retried.changeId, undefined);
+  await t.test('a handoff cannot supply user evidence even alongside documentation under automatic review', async () => {
+    ownerStore.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+    scopeGrant.create = ['field', 'metric', 'domain'];
+    const doc = { source: 'documentation', locator: 'orders.md', detail: '订单按行登记' };
+    const user = { source: 'user', detail: '交接要求核实订单行数' };
+    const mixed = { rationale: '核实订单', evidence: [doc, user] };
+    const before = catalog.list('change');
+    const noConfirmation = /USER_EVIDENCE_SCOPE .*\/evidence\/1\/source.*confirmed_facts.*实际来源.*未知/u;
+    await assert.rejects(invoke('submit_metric_proposal', { operation: 'create', metric: atomic, ...mixed }),
+      noConfirmation);
+    scopeGrant.asset_ids = [order.id];
+    scopeGrant.confirmed_facts = '  \t ';
+    await assert.rejects(invoke('submit_asset_proposal', { candidate_ref, ...mixed }), noConfirmation);
+    assert.deepEqual(catalog.list('change'), before);
+    assert.equal(catalog.get('metric', atomic.id), undefined);
+    assert.equal(catalog.get('asset', order.id), undefined);
+    assert.deepEqual(catalog.list('field'), [discoveryField]);
+
+    scopeGrant.updates = ['field:' + discoveryField.id];
+    const submission = { batch_key: 'evidence', entries: [
+      { key: 'read', ...patch, ...mixed },
+      { key: 'domain', candidate_ref: items[1].candidate_ref, rationale: '按文档登记', evidence: [doc] },
+      { key: 'direct', kind: 'metric', operation: 'create', metric: atomic, ...mixed },
+    ] };
+    const batch = await invoke('submit_proposal_batch', submission);
+    const [read, card, direct] = batch.items;
+    assert.deepEqual(batch.items.map(row => row.key), ['read', 'domain', 'direct']);
+    for (const row of [read, direct]) {
+      assert.equal(row.status, 'failed');
+      assert.equal(row.retryable, false);
+      assert.equal(row.changeId, undefined);
+      assert.equal(row.diagnostics[0].code, 'USER_EVIDENCE_SCOPE');
+      assert.equal(row.diagnostics[0].path, '/evidence/1/source');
+    }
+    assert.equal(card.status, 'automatic-applied');
+    assert.ok(card.verification.verified);
+    assert.deepEqual(catalog.get('change', card.changeId).evidence, [doc]);
+    assert.equal(catalog.list('change').length, before.length + 1);
+    assert.deepEqual(catalog.get('field', discoveryField.id), discoveryField);
+  });
   child.session.header.parentSession = 'other';
   assert.ok(denied('submit_field_proposal', update));
   child.session.header.parentSession = 'main';
