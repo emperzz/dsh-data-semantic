@@ -37,10 +37,10 @@ test('locked DSH follows one maintenance request through a published orders impo
 
     let sample, databaseId, asset, fields, candidate_ref, changeId;
     const fieldDrafts = [
-      ['order_id', 'identifier', '文本订单标识，样本包含前导零。'],
+      ['order_id', 'identifier', '订单标识，保留原始文本。'],
       ['line_no', 'identifier', '联合主键中的行号。'],
-      ['status', 'text', '源状态文本。样本值为 paid 和 unpaid，完整值域和业务口径待确认。'],
-      ['note', 'text', '可为空的源备注文本。'],
+      ['status', 'text', '订单行的状态文本。'],
+      ['note', 'text', '订单行的备注。'],
     ].map(([name, semantic_type, description]) => ({ name, semantic_type, description }));
     const expectations = [
       ['maintenance', 'skill', { name: 'semantic-maintenance' }, (result) => {
@@ -228,6 +228,7 @@ test('locked DSH follows one maintenance request through a published orders impo
     await audit.locator('summary').click();
     await audit.getByRole('button', { name: '查看资产依赖包', exact: true }).click();
     const detail = page.getByRole('region', { name: '提案详情', exact: true });
+    await detail.getByText(/核对 SQL 的条件和结果.*业务规则还需独立依据/u).waitFor();
     await detail.getByText(bound.query_ref, { exact: false }).click();
     await detail.getByText(sql, { exact: true }).waitFor();
     await detail.getByText(/gift/u).first().waitFor();

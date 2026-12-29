@@ -266,7 +266,7 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
 }
 
 export function ProposalEvidence({ evidence }: { evidence: NonNullable<ChangeRecord['evidence']> }) {
-  return <ul className="sw-review-list">
+  const list = <ul className="sw-review-list">
     {evidence.map(({ source, detail, locator, query_ref, query }, index) => {
       const { sql, ...result } = query ?? {};
       return <li key={index} className="sw-review-text">
@@ -280,6 +280,12 @@ export function ProposalEvidence({ evidence }: { evidence: NonNullable<ChangeRec
       </li>;
     })}
   </ul>;
+  return <>
+    {evidence.some(item => item.query) && <p className="sw-review-text sw-review-subdued">
+      请核对 SQL 的条件和结果是否支持所述结论。业务规则还需独立依据。
+    </p>}
+    {list}
+  </>;
 }
 
 export function ProposalDocument({ title, value }: { title: string; value: Record<string, unknown> }) {

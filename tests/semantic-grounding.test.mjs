@@ -30,14 +30,16 @@ test('profiling skill queries distinguish counts, key violations, truncated grou
   const context = { agent: { session: { id: 'profiling' } }, signal: new AbortController().signal };
   const query = (sql, options) => tool.execute({ database_id, sql, ...options }, context);
 
-  assert.deepEqual((await query(counts)).rows, [[0, 0, 0, 0, 0, 0, 0, 0]]);
+  const empty = await query(counts);
+  assert.deepEqual(empty.columns, ['n', 'id_nulls', 'day_nulls', 'duplicate_groups']);
+  assert.deepEqual(empty.rows, [[0, 0, 0, 0]]);
   seed("INSERT INTO daily_readings VALUES ('007','Mon','on'),('007','Tue','on'),('7','Mon',NULL)");
-  assert.deepEqual((await query(counts)).rows, [[3, 0, 2, 0, 2, 1, 1, 0]]);
+  assert.deepEqual((await query(counts)).rows, [[3, 0, 0, 0]]);
   assert.deepEqual(await query(distribution, { max_rows: 1 }), {
     columns: ['state', 'n'], rows: [['on', 2]], returned_rows: 1, truncated: true, truncation_reason: 'row_limit',
   });
   seed("INSERT INTO daily_readings VALUES (NULL,'Wed',''),('007','Tue','off')");
-  assert.deepEqual((await query(counts)).rows, [[5, 1, 2, 0, 3, 1, 3, 1]]);
+  assert.deepEqual((await query(counts)).rows, [[5, 1, 0, 1]]);
   // Equal totals for Monday and 'on' hide a violation and an unknown on Monday.
   seed("INSERT INTO daily_readings VALUES ('008','Mon','off'),('009','Tue','on')");
   assert.deepEqual((await query(condition)).rows, [[3, 1, 1]]);

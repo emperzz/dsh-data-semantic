@@ -176,14 +176,16 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(identity, /list_knowledge.*database.*expand=bindings.*expand=dependencies.*不绕查知识文件/u);
   assert.match(identity, /not_found.*缺失.*error.*读取失败.*无新线索.*替代定义/u);
   assert.match(identity, /少量多库更新.*直接办.*串行调用 maintain_semantic_batch/u);
+  assert.match(identity, /分开核实数据现状和业务规则.*反例必须满足同一前提/u);
+  assert.match(identity, /规则缺证.*正反两种结论都保留未知/u);
   assert.match(identity, /只读对象不算回查变更/u);
   assert.match(identity, /本表列说明.*column_patch.*notes.*不改共享字段/u);
   assert.match(identity, /普通更新默认直接提交补丁.*创建和联合建档先预检.*更新按需预检.*candidate_ref/u);
   for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答和只读任务不写入',
     'create_goal', '简单单项维护不主动建目标', '自动续轮不继承', '全库', '按需加载',
     '从启用目录加载「语义知识复核」', '整体新建或整体纠错交付前按构建技能调用一次 review_semantic_build',
-    '范围外不预检、不提交', '提交前用真实结构和必要查询核实', '复用同范围仍有效的证据',
-    '值匹配不能证明实体同一或加工血缘', '无库可依据适用的文档、业务规则或用户确认']) {
+    '范围外不预检、不提交', '维护先核实获准库表的真实结构', '不例行探查分布或委派逐列查数', '复用同范围仍有效的证据',
+    '值匹配不能证明实体同一或加工血缘', '业务口径查适用文档、规则或用户确认', '不能单凭查询确立业务规则']) {
     assert.ok(identity.includes(term), term);
   }
   for (const term of ['semantic-asset-maintenance', 'office-xlsx', 'semantic-build', 'semantic-review']) assert.ok(context.includes(term), term);
@@ -192,6 +194,9 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
     'UNRELATED_DEVELOPER_SKILL', 'implementation checkout', 'pnpm run dev:web', 'coding agent'];
   for (const term of developer) assert.ok(!context.includes(term), term);
   const names = (request) => request.tools.map(({ name }) => name).sort();
+  const description = name => first.tools.find(tool => tool.name === name).description;
+  assert.match(description('query_sqlite'), /only statistics, groups and details needed/u);
+  assert.match(description('validate_knowledge_candidate'), /business meaning.*unverified claims in either direction/u);
   assert.deepEqual(names(first), [
     'ask_user_question', 'create_goal', 'get_goal', 'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema',
     'glob', 'grep', 'list_knowledge', 'list_knowledge_changes', 'list_sqlite_databases', 'maintain_semantic_batch', 'match_metric', 'query_sqlite', 'read',
@@ -413,6 +418,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.match(JSON.stringify(result('local')), /BATCH_DOCUMENT_TEXT/u);
   assert.match(JSON.stringify(result('skills')), /verification/u);
   assert.match(JSON.stringify(children[0].system), /普通更新默认直接提交补丁.*创建和联合建档先预检.*candidate_ref/u);
+  assert.match(JSON.stringify(children[0].system), /同一事实.*完整定义一次.*不能单凭查询确立规则/u);
   const handoff = children[0].messages.flatMap(m => m.content).find(b => b.text?.includes('维护订单行号')).text;
   assert.equal(handoff.match(/<skill_content name="semantic-build">/gu)?.length, 1);
   assert.match(handoff, /维护订单行号[\s\S]*<skill_content[\s\S]*details_omitted[\s\S]*view=all/u);

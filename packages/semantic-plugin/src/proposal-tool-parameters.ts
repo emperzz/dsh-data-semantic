@@ -33,7 +33,7 @@ export const columnPatchParameter = {
 } as const;
 
 export const evidenceParameter = {
-  type: 'array', description: 'Available evidence for this candidate. Omit if unavailable.',
+  type: 'array', description: 'Match evidence to each claim. A query can show observations or counterexamples. Business rules need independent support.',
   items: {
     type: 'object', additionalProperties: false,
     properties: {
