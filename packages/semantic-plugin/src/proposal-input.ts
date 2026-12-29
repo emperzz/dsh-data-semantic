@@ -4,13 +4,20 @@ import { proposalPayload } from '../../semantic-core/src/catalog/store-batch.ts'
 import { parseColumnPatch } from '../../semantic-core/src/changes/column-patch.ts';
 import { isPlainObject, type JsonObject } from '../../semantic-core/src/document.ts';
 import { beforeParameter, columnPatchParameter } from './proposal-tool-parameters.ts';
+import { mapReferences } from '../../semantic-core/src/catalog/knowledge-references.ts';
+
+const referenceHelp = ' Field/metric references: official name or ID, not aliases. Resolve conflicts with id:ID or name:NAME.';
+
+export const readParameter = {
+  type: 'string', description: 'From get_knowledge. Add only new values.',
+} as const;
 
 export const candidateParameter = {
   type: 'string',
-  description: 'Same-session preflight. Keep required operation and target, omit content.',
+  description: 'From preflight. Omit target and content.',
 } as const;
 
-export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation: string, payload: JsonObject) {
+export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation: string | undefined, payload: JsonObject) {
   const draft = proposalPayload(kind, operation, payload, (path, message) => new ToolArgsError([path + ' ' + message]));
   const normalize = (doc: JsonObject) => kind === 'field' ? normalizeFieldCodes(doc) : doc;
   return draft.operation === 'create'
@@ -21,18 +28,16 @@ export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation
 const aliasList = { type: 'array', items: { type: 'string' } } as const;
 const aliasPatch: JsonSchemaNode = { oneOf: [aliasList, { type: 'null' }] };
 export const metricConstantExample = '{"kind":"number","value":"+100"}';
-const metricObject = (description: string): JsonSchemaNode => ({ type: 'object', additionalProperties: true, description });
-const metricInputs = {
-  calculation: metricObject(`Atomic only. Row operands: field_id, nested row expressions or quoted decimal constants, e.g. ${metricConstantExample}. Aggregate and window functions accept fields only.`),
-  formula: metricObject(`Composite only. Reference at least two distinct metric IDs. Use quoted decimal text for constants, e.g. ${metricConstantExample}.`),
-};
-const metricPatch = Object.fromEntries(Object.entries(metricInputs).map(([key, { description, ...schema }]) =>
-  [key, { description, oneOf: [schema, { type: 'null' }] }]));
+const metricHelp = ' Composite formula needs two distinct metrics. Row and formula constants use quoted decimals, e.g. ' +
+  metricConstantExample + '. Aggregate and window inputs: fields only.';
+const metricInputs = { calculation: { type: 'object' }, formula: { type: 'object' } } as const;
+const nullableObject: JsonSchemaNode = { oneOf: [{ type: 'object' }, { type: 'null' }] };
+const metricPatch = { calculation: nullableObject, formula: nullableObject };
 const enumValues: JsonSchemaNode = {
   type: 'array', items: {
     type: 'object', additionalProperties: false, required: ['value'],
     properties: {
-      value: { type: 'string', description: 'Exact code as text, including leading zeros.' },
+      value: { type: 'string', description: 'Keep leading zeros.' },
       label: { type: 'string' },
     },
   },
@@ -43,6 +48,11 @@ const enumValues: JsonSchemaNode = {
 export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
   const properties = structuredClone(tool.parameters.properties) as Record<string, JsonSchemaNode>;
   const { field, proposal, fields, metric, metrics, entries } = properties;
+  // Advertise the preferred array form on creates. Execution still validates
+  // the complete input, including aliases, before handling individual entries.
+  for (const member of [field, properties.domain, metric, fields?.items, metrics?.items]) {
+    if (member?.properties?.aliases) member.properties.aliases = aliasList;
+  }
   const patch: JsonSchemaNode = { oneOf: [enumValues, { type: 'null' }] };
   if (proposal && (field || properties.domain || metric)) {
     (proposal.properties ??= {}).aliases = aliasPatch;
@@ -61,33 +71,31 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
     item.kind = { type: 'string', enum: [...CHANGE_DOCUMENT_TYPES] };
     item.operation = { type: 'string', enum: ['create', 'update'] };
     item.before = { ...beforeParameter, properties: { aliases: aliasPatch } };
+    item.read_ref = { type: 'string' };
     if (tool.name === 'submit_proposal_batch') {
-      entries.items.required = ['key', 'rationale'];
-      for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = { type: 'string' };
-      item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
+      entries.items.required = ['rationale'];
       item.rationale = { type: 'string' };
-      item.candidate_ref = { type: 'string', description: 'From the same successful preflight key. Omit kind, operation and payload.' };
+      item.candidate_ref = { type: 'string', description: 'Single or independent preflight. Omit key and content.' };
     } else {
-      entries.items.required = ['key', 'kind', 'operation'];
-      item.asset = properties.asset;
+      entries.items.required = ['key'];
+      item.asset = { type: 'object' };
     }
-    item.metric = { type: 'object', additionalProperties: true, properties: metricInputs };
+    item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
+    for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = { type: 'string' };
+    item.metric = { type: 'object', properties: metricInputs };
     item.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
     item.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch, aliases: aliasPatch, ...metricPatch } };
   }
   return {
-    ...tool, parameters: { ...tool.parameters, properties },
+    ...tool, description: tool.description + (tool.name === 'submit_domain_proposal' ? '' : referenceHelp) +
+      (metric || metrics || entries ? metricHelp : ''),
+    parameters: { ...tool.parameters, properties },
     async execute(args, exec) {
       try {
         return await tool.execute(args, exec);
       } catch (error) {
-        // DSH rejects missing required properties before the domain checks run.
         if (!(error instanceof ToolArgsError) || !isPlainObject(args)) throw error;
-        const { required } = tool.parameters;
-        if (args.operation === undefined && Array.isArray(required) && required.includes('operation')) {
-          throw new ToolArgsError([...error.violations, '/operation 缺少操作。新建用 create，更新用 update 并指定目标 ID。']);
-        }
-        if (properties.column_patch && args.column_patch !== undefined) {
+        if (properties.column_patch && args.column_patch !== undefined && args.read_ref === undefined) {
           const issue = parseColumnPatch(args.column_patch);
           if ('path' in issue) throw new ToolArgsError([...error.violations, issue.path + ' ' + issue.message]);
         }
@@ -123,9 +131,9 @@ const importMember = {
 } as const;
 
 export const importFields = { type: 'array', items: importMember,
-  description: 'At least one complete new field with explicit id. Reference existing definitions by ID only.' } as const;
+  description: 'New fields with IDs. Required for joint creation.' } as const;
 export const importMetrics = { type: 'array', items: importMember,
-  description: 'Complete new metrics with explicit IDs. Omit when no new metrics are needed.' } as const;
+  description: 'Optional new metrics with IDs.' } as const;
 
 export function importCandidate(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[] = []) {
   return { asset, fields: fields.map(field => normalizeFieldCodes(normalizeAliases(field))), metrics: metrics.map(normalizeAliases) };
@@ -163,26 +171,14 @@ export function preflightImport(input: {
       }
     }
   }
-  function resolve(value: unknown, kind: string, path: string) {
-    if (typeof value !== 'string' || !value.startsWith('@')) return value;
+  function resolve(kind: string, value: string, path: string) {
+    if (!value.startsWith('@')) return value;
     const ref = labels.get(value);
     if (ref?.kind === kind) return ref.id;
     diagnostics.push({ code: 'INVALID_LOCAL_REFERENCE', path, message: `未在本包声明 ${kind} 临时标识 ${value}。` });
     return value;
   }
-  function bind(node: unknown, path: string) {
-    if (Array.isArray(node)) return node.forEach((item, i) => bind(item, `${path}/${i}`));
-    if (!isPlainObject(node)) return;
-    for (const [key, value] of Object.entries(node)) {
-      const at = path + '/' + key;
-      if (key === 'field_id' || key === 'metric_id') node[key] = resolve(value, key === 'field_id' ? 'field' : 'metric', at);
-      else if ((key === 'parent_metric_ids' || key === 'partition_by') && Array.isArray(value)) {
-        node[key] = value.map((id, i) => resolve(id, key === 'partition_by' ? 'field' : 'metric', `${at}/${i}`));
-      } else bind(value, at);
-    }
-  }
-  bind(pack.asset.columns, '/asset/columns');
-  bind(pack.metrics, '/metrics');
+  mapReferences(pack, resolve);
   return { pack, labels, diagnostics };
 }
 

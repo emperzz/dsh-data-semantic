@@ -58,7 +58,7 @@ test('exact by binding can pass catalog validation despite conflicting shipment 
   assert.equal(result.candidates.length, 1);
   assert.equal(result.candidates[0].id, payment);
   assert.equal(result.candidates[0].match.by, 'binding');
-  assert.deepEqual(result.candidates[0].bindings, [{ assetId: 'sales.orders', column: 'status', fieldId: payment, notes }]);
+  assert.deepEqual(result.candidates[0].bindings, [{ assetId: 'sales.orders', column: 'status', fieldName: 'payment_status', fieldId: payment, notes }]);
   assert.deepEqual(store.searchKnowledge('field', 'status').matches, result.candidates);
   assert.equal(store.searchKnowledge('asset', 'status').matches[0].bindings_truncated, true);
   const { items } = store.getPublishedKnowledgeBatch('field', [result.candidates[0].id, key.candidates[0].id]);

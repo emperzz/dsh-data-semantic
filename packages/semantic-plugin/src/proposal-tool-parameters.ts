@@ -1,49 +1,50 @@
 import { KnowledgeStorageError, type KnowledgeStore, type ChangeRecord, type ProposalDiagnostic, type ProposalWarning } from 'dsh-semantic-core';
 import type { InferValue } from '@deepseek-ai/dsh-tools';
+import { proposalName, type KnowledgeBinding } from '../../semantic-core/src/catalog/knowledge-references.ts';
 import commonSchema from '../../semantic-core/schema/common.schema.json' with { type: 'json' };
 
 export const rationaleParameter = {
-  type: 'string', required: true, description: 'Non-blank reason and impact of this change.',
+  type: 'string', required: true, description: 'Reason and impact.',
 } as const;
 
 export const beforeParameter = {
   type: 'object', additionalProperties: true,
-  description: 'Required with ordinary proposal updates. Same keys as proposal, exact old values from get_knowledge (JSON null if absent). On conflict reread and recompute. Omit for column_patch and candidate_ref.',
+  description: 'Explicit target: old values, null if absent.',
 } as const;
 
 const columnValue = { required: true, oneOf: [{ type: 'null' }, { type: 'boolean' }, { type: 'string' }] } as const;
 
 export const columnNameParameter = {
-  type: 'string', required: true, description: 'Exact physical name including spaces and symbols. No table prefix or added SQL quotes.',
+  type: 'string', required: true, description: 'Exact physical name, no SQL quoting.',
 } as const;
 
 export const assetParameter = {
   type: 'object', additionalProperties: true,
-  description: 'Include id (database.table_name or table_name), kind, table_name, source_system and columns. Bind each column by field_id or metric_id. Copy physical names verbatim. Report unsupported names without renaming or dropping columns.',
+  description: 'id=[database.]table_name, kind, table_name, source_system, columns. Bind every column by field_id or metric_id. Preserve physical names or report limitations.',
 } as const;
 
 export const columnPatchParameter = {
   type: 'array',
-  description: 'Existing columns only. Omit proposal. Each item requires {name, property, before, after}. Copy the exact current value into before (JSON null if absent). Set after to the verified new value.',
+  description: 'Without read_ref include before (null if absent).',
   items: { type: 'object', additionalProperties: false, properties: {
     name: columnNameParameter, property: { type: 'string', required: true },
-    before: columnValue, after: columnValue,
+    before: { oneOf: columnValue.oneOf }, after: columnValue,
   } },
 } as const;
 
 export const evidenceParameter = {
-  type: 'array', description: 'Match evidence to each claim. A query can show observations or counterexamples. Business rules need independent support.',
+  type: 'array', description: 'Support each claim. SQL alone cannot prove policy.',
   items: {
     type: 'object', additionalProperties: false,
     properties: {
       source: {
         type: 'string', required: true,
         enum: commonSchema.$defs.EvidenceSource.enum,
-        description: 'Use user for information or clarification supplied directly by any user in the conversation.',
+        description: 'user = explicit user statement.',
       },
-      detail: { type: 'string', description: 'What the evidence supports.' },
-      locator: { type: 'string', description: 'Where to find non-query evidence. Omit for query_log.' },
-      query_ref: { type: 'string', description: 'Required for query_log only. Copy q_ and all 12 digits from the matching query_sqlite result in this session. The actual SQL and visible result are saved automatically. Explain conclusions and limits in detail.' },
+      detail: { type: 'string' },
+      locator: { type: 'string', description: 'Non-query sources only.' },
+      query_ref: { type: 'string', description: 'query_log only: copy same-session q_ + 12 digits.' },
     },
   },
 } as const;
@@ -76,7 +77,10 @@ export function boundedChecks({ items }: ReturnType<KnowledgeStore['verifyKnowle
 }
 
 export function verificationLines(verification?: Record<string, unknown>) {
-  return verification ? [`verification ${JSON.stringify(verification)}`] : [];
+  if (!verification) return [];
+  // Each submission line already identifies its change. Preserve any mismatch.
+  const { id, ...check } = verification;
+  return [`verification ${JSON.stringify(check.verified ? check : verification)}`];
 }
 
 // Only a confirmed mismatch survives later readback. Busy and unavailable
@@ -87,6 +91,12 @@ export function changeMeta(id: string, document: { type: string; id: string }, o
 }
 
 export const proposalReceiptProperties = {
+  operation: { type: 'string', required: true },
+  name: { type: 'string' },
+  bindings: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+    type: { type: 'string', required: true }, id: { type: 'string', required: true },
+    name: { type: 'string', required: true }, deletion: { type: 'string' },
+  } } },
   verification: { type: 'object', additionalProperties: true },
   status: { type: 'string', required: true, enum: ['pending', 'applying', 'applied', 'rejected', 'withdrawn', 'superseded', 'automatic-applied'] },
   diagnostics: { type: 'array', items: { type: 'string' } },
@@ -103,13 +113,15 @@ export const assetReceiptSchema = {
 } as const;
 
 export function proposalReceipt(store: KnowledgeStore, sessionId: string, record: ChangeRecord,
-  diagnostics: ProposalDiagnostic[], warnings?: ProposalWarning[]) {
+  diagnostics: ProposalDiagnostic[], warnings?: ProposalWarning[], bindings?: KnowledgeBinding[]) {
   const automatic = record.status === 'applied' && record.review?.automatic;
   const verification = automatic && boundedChecks(store.verifyKnowledgeChanges([record.id], {
     sessionId, expected: new Map([[record.id, { document: record.document, operation: record.operation, record }]]),
   }))[0];
   return {
-    id: record.id,
+    id: record.id, operation: record.operation,
+    ...proposalName(record),
+    ...(bindings?.length && { bindings }),
     ...(verification && { verification }),
     ...(warnings?.length && { warnings }),
     status: automatic ? 'automatic-applied' as const : record.status,
@@ -117,6 +129,13 @@ export function proposalReceipt(store: KnowledgeStore, sessionId: string, record
       diagnostics: diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')),
     } : {}),
   };
+}
+
+export function bindingLines(item: { name?: string; document?: { id: string; type: string }; bindings?: { type: string; id: string; name: string }[] }) {
+  const bindings = item.bindings ?? [];
+  const name = item.name && !bindings.some(ref => ref.name === item.name && ref.id === item.document?.id && ref.type === item.document.type)
+    ? [item.name] : [];
+  return [...name, ...bindings.map(ref => `${ref.type} ${ref.name} (${ref.id})`)];
 }
 
 // Keep the first copy of a shared directory failure in this receipt. Keep the

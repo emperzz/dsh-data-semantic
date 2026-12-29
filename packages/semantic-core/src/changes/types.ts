@@ -111,6 +111,7 @@ export interface ChangeRecord {
   proposal_base?: ProposalMap;
   column_patch?: AssetColumnChange[];
   request_id?: string;
+  request_fingerprint?: string;
   candidate_ref?: string;
   replaces?: string;
   /** Derived from the successor record when reading a catalog. */

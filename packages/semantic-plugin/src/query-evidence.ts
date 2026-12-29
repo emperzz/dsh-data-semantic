@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto';
+import { collectReads, type Reads } from './read-reference.ts';
 import { priorTools } from './session-tools.ts';
 import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-session-query';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { sqliteLimits, type SQLiteResult, type SQLiteSources } from 'dsh-semantic-core';
 import type { QueryEvidence } from '../../semantic-core/src/changes/types.ts';
-import type { QueryEvidenceResolver } from '../../semantic-core/src/catalog/store-shared.ts';
+import { invalidMetadata, type QueryEvidenceResolver } from '../../semantic-core/src/catalog/store-shared.ts';
+import type { AuthorizeTarget } from '../../semantic-core/src/catalog/knowledge-references.ts';
 import { isPlainObject } from '../../semantic-core/src/document.ts';
 import { candidateResolver, collectCandidates, type Candidates, type ProposalGuard } from './candidate-reference.ts';
 import { proposalToolError } from './proposal-tool-parameters.ts';
 
-type Query = { database_id: string; sql: string; max_rows?: number };
+type Query = { database_id?: string; sql: string; max_rows?: number };
 
 export interface QueryEvidenceHost {
   sources: SQLiteSources;
@@ -23,14 +25,14 @@ function digest(value: unknown) {
 }
 
 // A lookup key, never authority. Only the host's original event pair can establish a receipt.
-export function queryReference(session: string, call: string, args: Query, snapshot: string, result: SQLiteResult) {
-  const query_digest = digest([session, call, args.database_id, args.sql, args.max_rows, snapshot,
+export function queryReference(session: string, call: string, args: Query, database: string, snapshot: string, result: SQLiteResult) {
+  const query_digest = digest([session, call, database, args.database_id, args.sql, args.max_rows, snapshot,
     result.columns, result.rows, result.returned_rows, result.truncated, result.truncation_reason]);
   // All twelve digits form a multiple of 97. A single substitution or adjacent
   // transposition of different digits cannot produce another valid reference.
   const number = (Number.parseInt(query_digest.slice(0, 12), 16) % 10_000_000_000) * 100;
   const query_ref = 'q_' + String(number + (97 - number % 97) % 97).padStart(12, '0');
-  return { query_ref, query_digest };
+  return { query_ref, query_meta: { database_id: database, query_digest } };
 }
 
 const unavailable = { code: 'QUERY_SESSION_UNAVAILABLE', message: '无法读取本次提交所在会话的事件，请在原会话重试。' };
@@ -42,17 +44,26 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
   const found = new Map<string, QueryEvidence>();
   const seen = new Set<string>();
   const candidates: Candidates = new Map();
+  const reads: Reads = new Map();
+  if (refs.size) for (const call of history.calls) {
+    if (call.data.name !== 'get_knowledge') continue;
+    const result = history.outcome(call);
+    if (!result || result.failed) continue;
+    try {
+      collectReads(view.header.id, call.data.callId, JSON.parse(call.data.arguments), result, reads);
+    } catch { /* A malformed or spilled read cannot supply old values. */ }
+  }
   for (const call of history.calls) {
     const { callId, name } = call.data;
     const query = name === 'query_sqlite' && wanted.size;
-    const preflight = name === 'validate_knowledge_candidate' && candidates.size < refs.size;
+    const preflight = name === 'validate_knowledge_candidate' && refs.size;
     if (!query && !preflight) continue;
     const result = history.outcome(call);
     if (!result || result.failed) continue;
     try {
       if (name === 'validate_knowledge_candidate') {
         collectCandidates(view.header.id, callId, JSON.parse(call.data.arguments),
-          JSON.parse(result.text.slice(result.text.lastIndexOf('\n') + 1)), refs, candidates);
+          JSON.parse(result.text.slice(result.text.lastIndexOf('\n') + 1)), refs, candidates, reads, call.seq);
         continue;
       }
       const { query_ref, ...visible } = JSON.parse(result.text);
@@ -73,7 +84,8 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
         body.rows = [pairs.map(pair => pair[1])];
       }
       const args: Query = JSON.parse(call.data.arguments);
-      if (typeof args.database_id !== 'string' || typeof args.sql !== 'string' ||
+      if (!isPlainObject(result.meta) || typeof result.meta.database_id !== 'string' ||
+          (args.database_id !== undefined && typeof args.database_id !== 'string') || typeof args.sql !== 'string' ||
           (args.max_rows !== undefined && (!Number.isInteger(args.max_rows) || args.max_rows < 1 || args.max_rows > 500)) ||
           Object.keys(args).some(key => !['database_id', 'sql', 'max_rows'].includes(key)) ||
           Object.keys(body).some(key => !['snapshot_id', 'columns', 'rows', 'returned_rows', 'truncated', 'truncation_reason'].includes(key)) ||
@@ -83,14 +95,15 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
           !body.rows.every(row => Array.isArray(row) && row.length === body.columns.length) ||
           typeof body.truncated !== 'boolean' ||
           (body.truncated ? !['row_limit', 'byte_limit'].includes(body.truncation_reason) : body.truncation_reason !== undefined)) continue;
-      const expected = queryReference(view.header.id, callId, args, body.snapshot_id, body);
-      if (expected.query_ref !== query_ref || expected.query_digest !== result.meta) continue;
-      found.set(query_ref, { ...args, ...visible });
+      const { database_id, query_digest } = result.meta;
+      const expected = queryReference(view.header.id, callId, args, database_id, body.snapshot_id, body);
+      if (expected.query_ref !== query_ref || expected.query_meta.query_digest !== query_digest) continue;
+      found.set(query_ref, { ...args, database_id, ...visible });
     } catch {
       // A malformed or spilled result cannot establish facts for this reference.
     }
   }
-  return { queries: found, candidates };
+  return { queries: found, candidates, reads };
 }
 
 // Observe once outside the write lock. Resolve only when the store actually accepts a new item.
@@ -98,7 +111,8 @@ export async function submissionReferences(host: QueryEvidenceHost | undefined, 
   proposals: readonly Record<string, unknown>[]) {
   const wanted = new Set<string>();
   const refs = new Set<string>();
-  for (const { evidence, candidate_ref } of proposals) {
+  for (const { evidence, candidate_ref, read_ref } of proposals) {
+    if (typeof read_ref === 'string') refs.add(read_ref);
     if (typeof candidate_ref === 'string') refs.add(candidate_ref);
     if (!Array.isArray(evidence)) continue;
     for (const item of evidence) {
@@ -133,16 +147,22 @@ export async function submissionReferences(host: QueryEvidenceHost | undefined, 
     }
     return { query };
   };
-  return { queryEvidence, candidate: candidateResolver(exec, found?.candidates, host?.guard) };
+  const authorize: AuthorizeTarget = (kind, id, key) => {
+    exec.signal.throwIfAborted();
+    const update = { operation: 'update', [kind + '_id']: 'id:' + id };
+    const denial = host?.guard?.(exec, key ? { entries: [{ key, kind, ...update }] } : update);
+    if (denial !== undefined) throw invalidMetadata(exec.name, '/' + kind + '_id', denial, 'CANDIDATE_SCOPE');
+  };
+  return { queryEvidence, candidate: candidateResolver(exec, found?.candidates, found?.reads, host?.guard), authorize };
 }
 
 export async function singleSubmission<T extends Record<string, unknown>>(host: QueryEvidenceHost | undefined,
   exec: ToolRunContext, args: T) {
   exec.signal.throwIfAborted();
-  const { queryEvidence, candidate } = await submissionReferences(host, exec, [args]);
+  const { queryEvidence, candidate, authorize } = await submissionReferences(host, exec, [args]);
   try {
-    const input = args.candidate_ref === undefined ? args : candidate(args);
-    return { input: input as T, queryEvidence };
+    const resolved = args.candidate_ref === undefined && args.read_ref === undefined ? undefined : candidate(args);
+    return { input: (resolved?.input ?? args) as T, queryEvidence, check: { pinned: resolved?.bindings, read: resolved?.read, authorize } };
   } catch (error) {
     throw proposalToolError(error);
   }

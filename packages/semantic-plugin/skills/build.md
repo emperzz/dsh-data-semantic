@@ -14,8 +14,8 @@ description: 整库、主题或材料的整体建设与纠错。确认已有知�
 
 - 单表、小任务、少量多库更新或依赖紧密时直接办理。根据实际查证量和上下文判断，库数不决定批数。只授权部分表、需一次性材料或授权无法准确表达也直接办。
 - 大型独立主题可隔离大量查证细节时，Semantic 主会话按库或主题串行调用 maintain_semantic_batch，等回执再安排下一批。问答、只读和仅复核不委派建设。Standard 直接办，不用通用子代理替代。
-- 委派前只做授权定位、共享依赖和缺口判断。复用已知目标和发现 ID，必要时用 list_sqlite_databases 或定位工作区文件。详细盘点、查重和 SQL 留给执行方。已有信息足以限定目标时，主会话不先做一遍。
-- scope 写范围、阶段、问题与共享依赖 ID，confirmed_facts 只写用户确认的业务事实。database_ids 每个授予整库只读，files 给工作区确切相对路径。禁止传会话、附件、外部授权、查询回执或候选。
+- 委派前只做授权定位、共享依赖和缺口判断。复用本会话 list_sqlite_databases 返回的 id 和已知文件路径。详细盘点、查重和 SQL 留给执行方。
+- scope 写范围、阶段、问题与共享依赖 ID，confirmed_facts 只写用户确认的业务事实。database_ids 逐个列出授权的整库只读 id，files 给工作区确切相对路径。禁止传会话、附件、外部授权、查询回执或候选。
 - 省略写入授权即禁止。新资产给 asset_ids，仅整库新建用 asset_databases 指定逻辑库。整体维护委派执行方查证并建模时，create 可一并列出 field、metric、domain（含联合成员），专项或分阶段只列本批允许的类型。updates 只列获准修改的 kind:id，未知目标先定位。
 
 ## 执行方核实本批
@@ -24,7 +24,7 @@ description: 整库、主题或材料的整体建设与纠错。确认已有知�
 
 先问：下次使用时，缺了这条知识会选错什么、算错什么？保留有据的定义和例外。快照计数和一次性观察留在证据或答复里。已有知识够用就复用，不为润色、可选标记或刷新数字预检、提交。
 
-1. 核对已发布知识和 list_knowledge_changes 的 status=open 相关页，含联合成员。相关待审和待结算依赖用 get_knowledge_change 按原 ID 核实后交接。已知对象 ID 直接 get_knowledge，同类可传 ids。核对列用资产 expand=bindings，追计算用 expand=dependencies，按 via 看绑定和引用。ok 已含完整定义，未变化不另读。查词用 search_knowledge，需要列全才用 list_knowledge 按 kind 盘点，指定库资产传逻辑库名 database，字段、指标、领域卡全局共享。
+1. 核对已发布知识和 list_knowledge_changes 的 status=open 相关页，含联合成员。相关待审和待结算依赖用 get_knowledge_change 按原 ID 核实后交接。用 get_knowledge 读取，同类可传 ids。字段和指标优先用正式名称，也可用 ID。委派授权和追溯仍用 ID。核对列用资产 expand=bindings，追计算用 expand=dependencies，按 via 看绑定和引用。ok 已含完整定义，未变化不另读。查词用 search_knowledge，需要列全才用 list_knowledge 按 kind 盘点，指定库资产传逻辑库名 database，字段、指标、领域卡全局共享。
 2. 盘点和展开按 scope、total、unresolved 核对范围，truncated 时同条件传 next_cursor 给 cursor，失效从首页重查。too_large 用 id 单读。精确 ID 的 not_found 表示缺失，error 按诊断保留未知。无新线索停止重复读或搜该对象，有新证据再在授权内核对替代定义。
 3. 整库 get_sqlite_schema 省略 table，复用已查结构。按 semantic-source-library 核实来源版本和范围。DDL 看声明，代码看实现，业务口径看适用文档、码表或用户确认。完整 DDL 或字典可独立支持建档，只有业务说明时推进有依据的定义。缺结构不造资产，缺规则不猜口径。
 4. 按 semantic-maintenance 核对表或视图、全部列、粒度和绑定。即使目录为空也按 semantic-field-modeling 合看同表和跨表相关列，逐列区分共享与同名异义。名称、aliases 或描述保留业务原词、缩写和限定。只有确证违规或出错才记 known_issues。
@@ -32,7 +32,7 @@ description: 整库、主题或材料的整体建设与纠错。确认已有知�
    - 同一事实只完整维护一次。逻辑含义归字段，只留必要的单位和限定，物理差异归列，表内使用限制归资产，计算归指标。按 semantic-domain-knowledge 核实独立适用的跨对象约定。其余位置用绑定、依赖或必要的简短指引，可选说明可留空。
 5. 每个统计项分别判断能否改变维护决定，再合并必要查询。结构与材料足够或只能由业务裁定时跳过查数。按 semantic-source-profiling 针对风险选反例。按目标粒度关联会漏掉谁、重复算谁，汇总是否放大？换分组或筛选会改变哪些成员？写“一一对应”前分别核实两个方向。每个代码只有一个名称，仍可能同名多码。只写已证实的方向和范围，对照摘要、正文与相关定义，保留正确用法。缺证只暂停受影响的项。
    - 共享定义只提一次，待审或待结算保留原 ID，不引用、不重提。按 semantic-asset-maintenance 选资产路径，新表和专用新字段整包办理，缺共享依赖就整项暂缓。
-6. 按 semantic-proposal-tools 逐条核实依据。缺证的规则及其反面都不写。查询只支持实际检验的观察或反例。已查证且依赖满足的普通更新直接提交，创建先预检。用本执行会话的 query_ref、candidate_ref，逐项核实回执。
+6. 按 semantic-proposal-tools 逐条核实依据。缺证的规则及其反面都不写。查询只支持实际检验的观察或反例。已查证且依赖满足的普通更新直接提交，创建先预检。用本执行会话的 read_ref、query_ref、candidate_ref，逐项核实回执。
 7. 建设子会话用 structured_output 结束。超出本批授权的发现列入未决交回主会话。简报覆盖、复用、依赖和未决，四项合计限 2 KiB。程序附变更 ID 与状态，不抄回执或引用。
 
 ## 主会话续做与收尾

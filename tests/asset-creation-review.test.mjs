@@ -263,10 +263,12 @@ for (const [stage, stop] of [["before-asset", "link"], ["before-settlement", 2]]
     const find = () => run("list_knowledge_changes", { ...target, status: "open" });
     const search = () => run("search_knowledge", { kind: "asset", query: asset().id });
     const get = () => run("get_knowledge", { kind: "asset", id: asset().id });
+    const displayed = asset();
+    displayed.columns[0].field_id = field.name;
     const alreadyPublished = stage === "before-settlement";
     const result = await search();
     assert.deepEqual(result.matches.map(({ id }) => id), alreadyPublished ? [asset().id] : []);
-    if (alreadyPublished) assert.deepEqual((await get()).document, asset());
+    if (alreadyPublished) assert.deepEqual((await get()).document, displayed);
     else await assert.rejects(get(), /KNOWLEDGE_NOT_FOUND/u);
     assert.deepEqual((await run("list_knowledge_changes", {})).changes, []);
     const hint = [{ id: draft.id, status: "applying", matched_documents: [draft.document] }];
@@ -303,7 +305,7 @@ for (const [stage, stop] of [["before-asset", "link"], ["before-settlement", 2]]
     assert.deepEqual(reopened.list("asset"), [asset()]);
     assert.deepEqual(reopened.listWorkbenchChanges().filter(isAssetCreation), [applied]);
     assert.deepEqual(await find(), { changes: [], total: 0, truncated: false, next_cursor: null });
-    assert.deepEqual(await get(), { kind: "asset", id: asset().id, document: asset() });
+    assert.deepEqual(await get(), { kind: "asset", id: asset().id, document: displayed });
     assert.equal((await search()).applying_changes, undefined);
     if (bytes) assert.deepEqual(readFileSync(path), bytes);
     assert.equal(validateCatalog(root).ok, true);

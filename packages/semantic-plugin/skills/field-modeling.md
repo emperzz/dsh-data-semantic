@@ -20,10 +20,10 @@ description: 归纳同表和跨表的业务属性，判断哪些列能共用字�
 
 - 核对已有表的绑定时用 get_knowledge 传资产 id 或 ids 和 expand=bindings，按 via 对照各列，复用本轮已读的完整定义。盘点全部字段才用 list_knowledge 传 kind=field，含未绑定字段。truncated 时用 next_cursor 续查。
 - 需要定位候选时用 search_knowledge（kind=field，传 queries）合查列名和有依据的业务名、别名，每批 1–20 项，queries 每项给唯一 key 和单个 query。无新证据就停止扩词。
-- 按 key 看 match.by 和 bindings。exact 只表示命中，binding 只证明已有绑定。候选或绑定截短按需缩小查询，notes 截短读对应资产。未读候选去重，get_knowledge 传 kind 和 ids 一次读 1–20 个。按 id 比对完整定义，仅 too_large 改用单读。not_found 是缺失，error 保留未知，无新线索不重复查同一 ID。
+- 按 key 看 match.by 和 bindings。exact 只表示命中，binding 只证明已有绑定。候选或绑定截短按需缩小查询，notes 截短读对应资产。未读候选去重，get_knowledge 传 kind 和 ids 一次读 1–20 个。优先按正式名称读取或填写 field_id，也可用 ID。别名、近似词和列名不能代替正式名称。按返回的 id 比对完整定义，仅 too_large 改用单读。not_found 是缺失，error 保留未知，无新线索不重复查同一 ID。
 - 同一业务编码可支持字段复用。只有样本而无完整码表或封闭约束的状态用 text，省略 enum_values。示例未覆盖某值不代表该值非法。核心码义、单位或适用对象无法确定时说明缺口，必要时澄清。
 - 有完整依据的封闭枚举用 enum。enum_values 每项的 value 按原文传字符串，如 `{"value":"01","label":"已受理"}`，整数列的 0/1 也写成 `"0"`、`"1"`。保留前导零，不猜位宽。按路径纠正传参后仍失败就停下该项并说明原因，不为通过校验改变语义类型。
 
 核对已有描述时，区分本轮确认的内容和其他限定。影响使用的额外断言按需追溯依据，未核实就指出缺口，不将整段视为已确认。修改共享定义前核对其他绑定和相关指标。
 
-说明复用 ID 和依据，含义明确且无等价定义才新增。不为减少字段数改动正确绑定。单表建档按 semantic-asset-maintenance 分流，不提前拆包。独立字段按 semantic-proposal-tools 提案并核实。更新传实质变化的 proposal 和同键原值 before。首次补别名如 `"before":{"aliases":null},"proposal":{"aliases":["预计到达时间","ETA"]}`，不包 item，不猜原值。多项独立更新优先合为一批。
+说明复用字段的名称、ID 和依据，含义明确且无等价定义才新增。不为减少字段数改动正确绑定。单表建档按 semantic-asset-maintenance 分流，不提前拆包。独立字段按 semantic-proposal-tools 提案并核实。更新传 read_ref 和实质变化的 proposal。首次补别名如 `"proposal":{"aliases":["预计到达时间","ETA"]}`，不包 item，不猜原值。多项独立更新优先合为一批。

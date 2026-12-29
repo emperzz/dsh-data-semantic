@@ -35,7 +35,7 @@ test('Semantic reads policy files through native Office and checks published dom
       { source: 'documentation', locator: 'sales.md v2#商城口径', detail: '销售与客服要求已支付且未作废' },
       { source: 'documentation', locator: policy + ' §3', detail: '排除测试渠道' },
     ];
-    const scope = { parent_metric_ids: [orders.id], where: metric.where };
+    const scope = { parent_metric_ids: [orders.name], where: group(condition({ id: 'payment_status' }, 'paid')) };
     const inputs = { domain, metric };
     const receipts = {};
     const references = {};
@@ -46,7 +46,8 @@ test('Semantic reads policy files through native Office and checks published dom
     };
     const json = (result) => JSON.parse(text(result).slice(text(result).indexOf('{')));
     const propose = (kind, rationale, facts) => [
-      ['validate_knowledge_candidate', () => ({ kind, operation: 'create', [kind]: inputs[kind], include_candidate: true }), (result) => {
+      ['validate_knowledge_candidate', () => ({ kind, operation: 'create',
+        [kind]: kind === 'metric' ? { ...metric, ...scope } : inputs[kind], include_candidate: true }), (result) => {
         const { ok, candidate, warnings, candidate_ref } = json(result);
         assert.equal(ok, true, text(result));
         if (kind === 'domain') assert.equal(warnings?.[0]?.relatedId, historical.id);
@@ -73,7 +74,8 @@ test('Semantic reads policy files through native Office and checks published dom
         assert.deepEqual(change.apply.after, inputs[kind]);
         assert.deepEqual(diagnostics, []);
       }],
-      ['get_knowledge', () => ({ kind, id: inputs[kind].id }), (result) => assert.deepEqual(json(result).document, inputs[kind])],
+      ['get_knowledge', () => ({ kind, id: inputs[kind].id }), (result) =>
+        assert.deepEqual(json(result).document, kind === 'metric' ? { ...inputs[kind], ...scope } : inputs[kind])],
     ];
     const skill = (name, pattern) => ['skill', { name }, (result) => assert.match(text(result), pattern)];
     const steps = new Map([
@@ -103,7 +105,11 @@ test('Semantic reads policy files through native Office and checks published dom
       [metricQuestion, [
         skill('semantic-metric-modeling', /必要依赖[\s\S]*无直接依据省略 upstream[\s\S]*parent_metric_ids/u),
         ['search_knowledge', { kind: 'metric', query: '订单数' }, (result) => assert.equal(json(result).matches[0].id, orders.id)],
-        ['get_knowledge', { kind: 'metric', id: orders.id }, (result) => assert.deepEqual(json(result).document, orders)],
+        ['get_knowledge', { kind: 'metric', id: orders.name }, (result) => {
+          const { document } = json(result);
+          assert.equal(document.id, orders.id);
+          assert.equal(document.calculation.expression.operands[0].field_id, 'order_id');
+        }],
         ['get_knowledge', { kind: 'field', id: payment }, (result) => assert.equal(json(result).document.name, 'payment_status')],
         ['list_knowledge_changes', { kind: 'metric', status: 'open' }, (result) => assert.deepEqual(json(result).changes, [])],
         ['match_metric', { draft: scope }, (result) => {

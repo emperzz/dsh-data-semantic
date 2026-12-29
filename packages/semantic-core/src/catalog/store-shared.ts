@@ -10,6 +10,7 @@ import type { KnowledgeKind } from "../validation/candidate.ts";
 import { catalogDirectories, type CatalogBaseline, type CatalogEntry, type scanDocuments } from "./scan.ts";
 import type { ProposalComparison } from "./proposal-comparison.ts";
 import type { CatalogDiagnostic } from "./types.ts";
+import type { BoundProposal, KnowledgeBinding, KnowledgeNames } from "./knowledge-references.ts";
 
 export const knowledgeKinds = Object.keys(catalogDirectories) as KnowledgeKind[];
 // Snapshots can repeat objects from the proposal or baseline.
@@ -18,12 +19,14 @@ export const reviewYaml = { aliasDuplicateObjects: false };
 export const knowledgeYaml = { ...reviewYaml, blockQuote: false } as const;
 export const assistant = "dsh-assistant";
 
-export type CandidateResolver = (input: JsonObject) => JsonObject;
+export type CandidateResolver = (input: JsonObject) => BoundProposal;
 
 export type QueryEvidenceResolver = (session: string, ref: string) =>
   { query: QueryEvidence } | { code: string; message: string };
 
 export interface ProposalContext {
+  names: KnowledgeNames;
+  bindings: KnowledgeBinding[];
   queryEvidence?: QueryEvidenceResolver;
   baseline: CatalogBaseline;
   comparison: ProposalComparison;

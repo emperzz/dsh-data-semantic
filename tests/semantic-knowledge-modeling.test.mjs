@@ -113,9 +113,11 @@ test('formula preflight explains numeric literals without converting them or hid
   assert.equal(bad.candidate_ref, undefined);
   assert.equal(args.entries[0].metric.formula.right.value, 12.5);
   assert.ok(bad.diagnostics.some(d => d.code === 'if'));
-  const summary = tool.output.render(args, result)[0].text.split('\n')[0];
-  assert.match(summary, /bad.*type \/formula\/right\/value.*number 12\.5.*字符串.*"value":"\+100"/u);
+  const [summary, json] = tool.output.render(args, result)[0].text.split('\n');
   assert.doesNotMatch(summary, /must match.*schema/u);
+  const issue = JSON.parse(json).items.find(item => item.key === 'bad').diagnostics
+    .find(d => d.code === 'type' && d.path === '/formula/right/value');
+  assert.match(issue.message, /number 12\.5.*字符串.*"value":"\+100"/u);
   assert.equal(one.diagnostics[0].code, 'METRIC_FORMULA_INPUT_COUNT');
   assert.ok(ok.ok && ok.candidate_ref);
   assert.equal(ok.candidate.formula.right.value, '12.5');
@@ -182,7 +184,7 @@ test('metric creation keeps the preflight scope, distinguishes detail counts and
   assert.deepEqual((await match(orders, paid.where, paidId)).identical, []);
   const result = await match(orders, group(...paid.where.conditions, ...refunded.where.conditions));
   assert.equal(result.parents[0].id, paidId);
-  assert.deepEqual(result.parents[0].binding.where, refunded.where);
+  assert.deepEqual(result.parents[0].binding.where, group(condition({ id: refund.name }, 'Y')));
   assert.equal((await preview(rate)).ok, false);
   const numerator = await submit((await preview(refunded)).candidate, '在已支付订单中筛选全额退款订单，作为退款率分子');
   assert.equal(numerator.status, 'pending');

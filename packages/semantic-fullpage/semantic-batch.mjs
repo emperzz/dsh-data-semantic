@@ -11,8 +11,8 @@ const list = description => ({ type: 'array', items: { type: 'string' }, descrip
 const parameters = {
   type: 'object', required: ['scope'], additionalProperties: false,
   properties: {
-    scope: { type: 'string', description: 'One authorized database or topic, goals, stage and dependencies. No transcripts, query or candidate references.' },
-    database_ids: list('Exact list_sqlite_databases IDs for read-only SQL. Each grants the whole database.'),
+    scope: { type: 'string', description: 'One authorized database or topic, goals, stage and dependencies. No transcripts, read, query or candidate references.' },
+    database_ids: list('Listed ids. Each grants read-only access to that database.'),
     files: list('Exact workspace-relative document paths, no directories, attachments or external paths.'),
     asset_ids: list('Exact asset IDs permitted for creation.'),
     asset_databases: list('Only for whole-database creation: logical database names for new assets.'),
@@ -24,16 +24,16 @@ const parameters = {
 const noteFields = ['coverage', 'reused', 'dependencies', 'unresolved'];
 const outputSchema = {
   type: 'object', additionalProperties: false, required: noteFields,
-  description: 'All four notes together under 2 KiB. Summarize findings and gaps. Omit change IDs and statuses (attached automatically), session, query and candidate references.',
+  description: 'All four notes together under 2 KiB. Summarize findings and gaps. Omit change IDs and statuses (attached automatically), session, read, query and candidate references.',
   properties: Object.fromEntries(noteFields.map(key => [key, { type: 'string' }])),
 };
 const denied = '当前操作不在建设批次的有效授权范围内。将缺口交回主会话。';
-const sessionReference = /dsh-session:|q_[0-9]{12}|c_[0-9a-f]{24}/iu;
+const sessionReference = /dsh-session:|[qr]_[0-9]{12}|c_[0-9a-f]{24}/iu;
 
 function validate(args) {
   const text = JSON.stringify(args);
   if (!args || typeof args.scope !== 'string' || !args.scope.trim() || Buffer.byteLength(text) > 8192 ||
-      sessionReference.test(text)) throw new Error('批次参数需要明确范围，交接上限 8 KiB，不接受会话、查询引用或候选引用。');
+      sessionReference.test(text)) throw new Error('批次参数需要明确范围，交接上限 8 KiB，不接受会话、读取引用、查询引用或候选引用。');
   for (const [key, value] of Object.entries(args)) {
     const spec = parameters.properties[key];
     if (!Object.hasOwn(parameters.properties, key) || (spec.type === 'string' ? typeof value !== 'string'
@@ -47,7 +47,7 @@ function validate(args) {
   if (args.updates?.some(target => !/^(asset|field|metric|domain):\S+$/u.test(target))) throw new Error('更新参数应为 kind:id。');
 }
 
-function allowsProposal(scope, name, args, invalid) {
+function allowsProposal(scope, name, args, invalid, resolveKnowledgeId) {
   const createAsset = asset => !!asset?.id && (scope.asset_ids?.includes(asset.id) ||
     (scope.asset_databases?.includes(asset.database) && asset.id === asset.database + '.' + asset.table_name));
   const create = (item, kind) => parameters.properties.create.items.enum.includes(kind) &&
@@ -59,14 +59,22 @@ function allowsProposal(scope, name, args, invalid) {
       if (!['asset', 'field', 'metric', 'domain'].includes(kind)) return false;
       const id = item[kind + '_id'];
       if (typeof id !== 'string' || !id.trim()) return invalid(item, `/${kind}_id 缺少更新目标，请填写已获授权的目标 ID。`);
-      return scope.updates?.includes(kind + ':' + id) ||
-        invalid(item, `/${kind}_id 更新目标超出建设批次范围，请将缺口交回主会话。`);
+      if (scope.updates?.includes(kind + ':' + id)) return true;
+      if (kind === 'field' || kind === 'metric') {
+        try {
+          if (scope.updates?.includes(kind + ':' + resolveKnowledgeId(kind, id))) return true;
+        } catch { /* An uncertain identity cannot establish permission. */ }
+      }
+      return invalid(item, `/${kind}_id 更新目标超出建设批次范围，请将缺口交回主会话。`);
     }
     return operation === 'create' && (kind === 'asset' ? createAsset(item.asset) : create(item, kind));
   };
   // Only the host can expand references. It runs these guards again on
   // the resolved input (one entry at a time) before any new acceptance.
-  const referenced = item => item && Object.hasOwn(item, 'candidate_ref');
+  const referenced = item => item && (Object.hasOwn(item, 'read_ref') ||
+    (name.startsWith('submit_') && Object.hasOwn(item, 'candidate_ref')));
+  if (referenced(args) && !args.entries && !args.replaces && !args.operation && !args.asset_id &&
+      !args.asset && !args.fields && !args.metrics) return true;
   if (name === 'submit_asset_proposal' && (args.asset_id !== undefined || args.operation === 'update' || args.proposal || args.column_patch)) {
     return !args.replaces && !args.asset && !args.fields && !args.metrics && entry(args, 'asset', 'update');
   }
@@ -75,7 +83,7 @@ function allowsProposal(scope, name, args, invalid) {
   }
   if (name === 'submit_proposal_batch' || (name === 'validate_knowledge_candidate' && args.entries !== undefined)) {
     return Array.isArray(args.entries) && args.entries.length > 0 && args.entries.every(item =>
-      (name === 'submit_proposal_batch' && referenced(item)) || entry(item));
+      referenced(item) || entry(item));
   }
   if ((name === 'submit_asset_proposal' || name === 'validate_knowledge_candidate') && (args.fields || args.metrics)) {
     if (!createAsset(args.asset) || !create(args, 'field')) return false;
@@ -217,8 +225,13 @@ async function maintain(ctx, args, { agent, signal, toolSet }) {
   if ([...batches.values()].some(batch => batch.parent === parent)) throw new Error('正在执行另一建设批次，请等待回执。');
   signal.throwIfAborted();
   const id = randomUUID();
+  const targets = [];
+  for (const key of args.database_ids ?? []) {
+    const target = ctx.semanticInstance.targets.resolve(agent.session, key);
+    if (!targets.some(item => item.id === target.id)) targets.push(target);
+  }
   const batch = {
-    id, parent, cwd, signal, scope: args, receipt: new BatchReceipt(),
+    id, parent, cwd, signal, targets, scope: { ...args, database_ids: targets.map(t => t.id) }, receipt: new BatchReceipt(),
     permitted: name => !!ctx.tools.executable(name, agent, toolSet) && !!ctx.tools.executable(name, agent),
   };
   batches.set(id, batch);
@@ -294,7 +307,7 @@ function builder(ctx) {
     const batch = active(agent);
     if (!batch) return '建设批次授权已失效，请停止操作。';
     if (signal.aborted || !builderTools.has(name)) return denied;
-    if (name === 'structured_output') return validNotes(args) ? undefined : '请填写覆盖范围，四项合计限 2 KiB。精简到约 300 字，省略程序已附的变更 ID、状态，以及会话、查询和候选引用。';
+    if (name === 'structured_output') return validNotes(args) ? undefined : '请填写覆盖范围，四项合计限 2 KiB。精简到约 300 字，省略程序已附的变更 ID、状态，以及会话、读取、查询和候选引用。';
     if (!batch.permitted(name)) return denied;
     const { scope } = batch;
     if (name === 'read' || name === 'read_image') {
@@ -302,8 +315,9 @@ function builder(ctx) {
       try { if (!lstatSync(join(batch.cwd, args.file_path)).isFile()) return denied; }
       catch { return denied; }
     }
-    if (['get_sqlite_schema', 'query_sqlite'].includes(name) && !scope.database_ids?.includes(args.database_id)) {
-      return 'database_id 不在本批授权范围，请使用交接中的完整数据库 ID。';
+    if (['get_sqlite_schema', 'query_sqlite'].includes(name)) {
+      try { ctx.semanticInstance.targets.resolve(agent.session, args.database_id); }
+      catch { return 'database_id 不在本批授权范围，请使用交接中的完整数据库标识。'; }
     }
     if (name.startsWith('submit_') || name === 'validate_knowledge_candidate') {
       // Scope checks precede tool validation. Keep the whole request denied for incomplete targets.
@@ -312,7 +326,7 @@ function builder(ctx) {
         reason = typeof item.key === 'string' ? item.key + ' ' + message : message;
         return false;
       };
-      if (!allowsProposal(scope, name, args, invalid)) return reason;
+      if (!allowsProposal(scope, name, args, invalid, ctx.semanticInstance.resolveKnowledgeId)) return reason;
     }
   });
   ctx.on('tools/execute', (exec, next) => {

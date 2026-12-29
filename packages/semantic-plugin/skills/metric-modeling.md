@@ -21,7 +21,7 @@ description: 回答指标问题、解读业务 SQL 或维护计算口径时加�
 
 ## 核对现状与计算
 
-盘点指标用 list_knowledge 传 kind=metric。核对已有口径用 get_knowledge 传指标 id 或 ids 和 expand=dependencies，按 via 中的来源和路径检查父指标、公式、原子输入、窗口和筛选，无需逐层抄 ID。truncated 为真时同条件传 next_cursor 给 cursor，失效从首页重查。核对 unresolved，too_large 改用 id 单读，缺失、错误或待结算时不能确认完整口径。
+盘点指标用 list_knowledge 传 kind=metric。核对已有口径用 get_knowledge 在 id 或 ids 填指标正式名称或 ID，并传 expand=dependencies，按 via 中的来源和路径检查父指标、公式、原子输入、窗口和筛选，无需逐层抄 ID。truncated 为真时同条件传 next_cursor 给 cursor，失效从首页重查。核对 unresolved，too_large 改用 id 单读，缺失、错误或待结算时不能确认完整口径。
 
 1. 维护先查 list_knowledge_changes（status=open，含联合包与依赖），用 get_knowledge_change 核实相关 ID，等价待审报原记录。复用已展开的定义，核对来源、绑定和公式直到原子。需要定位才用 search_knowledge 查业务名、别名、来源资产、字段或规则。缺失或错误无新线索不重查。
 2. 原始读数、金额是 Field。只有已证实的计算结果列才绑定 metric_id。逐个输入核对来源表、粒度、统计对象、去重键、单位、时间字段、窗口和筛选与聚合的顺序。合并前核对范围是否重叠，明确缺值对计算的影响，不默认补零或把相加当去重。有库时按需合查键重复、各输入非空数和实际筛选值。列名、少量样本或文本键不同都不能证明业务规则。
@@ -30,12 +30,14 @@ description: 回答指标问题、解读业务 SQL 或维护计算口径时加�
 
 ## 选择一种指标结构
 
+引用已发布字段和指标优先用正式名称，也可用 ID。field_id、metric_id、parent_metric_ids、partition_by、order_by.field_id 和 editing_id 都遵循此规则。别名只作检索线索。
+
 用 get_knowledge_schema 读取 metric 概要，按需传 path 查 /calculation、/where 或 /formula 的嵌套约束。用 description 交代已确认的业务范围与单位，不增造顶层键。若同表多个角色共用一个 field_id，核实计算或筛选能否选中所需角色。列备注不能指定公式输入，无法区分时说明缺口，暂停相关指标。
 
 - atomic 用 calculation，无 where、父级或公式。aggregate 和 window 的参数只用 field_id。窗口核实分区、排序和方向。
   - row 的 operands 可用逻辑字段、嵌套行级表达式和十进制字符串常量。四则运算按顺序传两个参数，函数为 add、subtract、multiply、divide。abs 只传一个参数。
-  - 例如明确要求逐行把米换成千米时，expression 用 `{"function_id":"divide","operands":[{"field_id":"已核实的字段ID"},{"kind":"number","value":"+1000"}]}`。
-- derived 以 parent_metric_ids 引用同一原子根的原子或派生指标。单父必须有本层 where，多父合并继承条件。筛选用逻辑字段，核对 AND、OR、类型和字面量。例如等值条件 {"field_id":"已核实的字段ID","operator":"=","value":{"type":"text","literal":"active"}}，IN 用同类型 literals。无 calculation 或 formula。
+  - 例如明确要求逐行把米换成千米时，expression 用 `{"function_id":"divide","operands":[{"field_id":"distance_m"},{"kind":"number","value":"+1000"}]}`。
+- derived 以 parent_metric_ids 引用同一原子根的原子或派生指标。单父必须有本层 where，多父合并继承条件。筛选用逻辑字段，核对 AND、OR、类型和字面量。例如等值条件 {"field_id":"account_status","operator":"=","value":{"type":"text","literal":"active"}}，IN 用同类型 literals。无 calculation 或 formula。
   - literal 和 literals 各成员都传字符串。数值零用 `{"type":"number","literal":"0"}`，文本空串用 `{"type":"text","literal":""}`。IN 的文本列表也可含 ""。判断 NULL 用 IS NULL 或 IS NOT NULL，省略 value。
   - 仅在来源能区分且口径明确时才比较空串。在 SQLite 中，`列 <> ''` 同时排除空串与 NULL，`列 < ''` 表示小于空串。先核实 NULL 是否应保留。提交前用候选的实际运算符、值和继承条件核对应选与应排除的记录。用已有证据，必要时合查。同一列混合多种含义时，非空未必足以选中目标。
   - 类型报错按路径检查实际传值，完整传入 draft 或 metric。空对象 {}、漏填、空白字符都不能代替空串。有依据才纠正一次，仍失败就报告参数传递问题并停止该项，不换值、字段或 NULL 判断，不据此认定契约不支持。
@@ -46,10 +48,10 @@ description: 回答指标问题、解读业务 SQL 或维护计算口径时加�
 
 ## 派生查重与提交
 
-- 联合建档按 semantic-asset-maintenance 整包预检。新成员用正式 ID 或包内唯一的 @短名，计算、父指标、筛选、窗口和公式中沿用对应标识。已发布对象只用正式 ID，提交用整包 candidate_ref。
+- 联合建档按 semantic-asset-maintenance 整包预检。新成员用正式 ID 或包内唯一的 @短名，计算、父指标、筛选、窗口和公式中沿用对应标识。已发布依赖核对 bindings 中的名称与正式 ID，提交用整包 candidate_ref。
 - 仅来源已发布、可解析的派生草稿调用 match_metric。draft 只含 parent_metric_ids 和可选 where，编辑另传顶层 editing_id 排除自身与下游。条件或来源改变后重查。原子与复合用定义和依赖逐项比较。
-- ready 时核对 effective 与 identical，同字段同类型 IN 按集合比较，换序不能另建。业务一致复用原 ID。parents 仅表示可证明的上级，逐项核对 inherited 和 binding 中剩余条件。只有安全绑定、有效范围等价且用户确认才调整父级。无 binding、无命中或 unresolved 不推定等价或不等价，不强行改写。
-- 沿每条引用检查缺失、自引和间接循环。待审依赖不能用于独立提交。只在维护范围内有依据且有实质差异时按 semantic-proposal-tools 办理。独立创建预检用 operation=create，metric 包含 name、type 和对应结构。更新用 metric_id 和不含身份字段的顶层 proposal 及同键原值 before，切换类型时清理互斥项。
+- ready 时核对 effective 与 identical，同字段同类型 IN 按集合比较，换序不能另建。业务一致复用已发布指标。parents 仅表示可证明的上级，逐项核对 inherited 和 binding 中剩余条件。只有安全绑定、有效范围等价且用户确认才调整父级。无 binding、无命中或 unresolved 不推定等价或不等价，不强行改写。
+- 沿每条引用检查缺失、自引和间接循环。待审依赖不能用于独立提交。只在维护范围内有依据且有实质差异时按 semantic-proposal-tools 办理。独立创建预检用 operation=create，metric 包含 name、type 和对应结构。更新用 read_ref 和不含身份字段的顶层 proposal，切换类型时清理互斥项。
 
 aliases、parent_metric_ids、conditions、literals、operands、evidence 即使只有一项也用数组，不能包成 item 对象。
 

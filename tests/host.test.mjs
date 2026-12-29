@@ -14,6 +14,7 @@ import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope';
 import { ToolsService } from '@deepseek-ai/dsh-tools';
 import * as reviewer from 'dsh-semantic-fullpage/semantic-reviewer';
 import { KnowledgeStore } from 'dsh-semantic-core';
+import { ordersFixture } from './support/orders-fixture.mjs';
 import { assetFileName } from '../packages/semantic-core/src/fs/file-names.ts';
 import { stringify } from 'yaml';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -118,7 +119,7 @@ test('only the owner can add evaluation settings while preserving an existing re
   assert.equal((await request(input)).status, 409);
 });
 
-test('metric discovery serves the same read-only receipt to the workbench and a DSH session', async (t) => {
+test('metric discovery shares scope matches and projects names only in the DSH session', async (t) => {
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
   await mount().await();
   const store = new KnowledgeStore(catalogRoot);
@@ -134,14 +135,20 @@ test('metric discovery serves the same read-only receipt to the workbench and a 
   const response = await request(scope);
   assert.equal(response.status, 200);
   const receipt = await response.json();
-  assert.deepEqual(await run(scope), receipt);
+  const named = { draft: { parent_metric_ids: [atomic.name], where: group(condition({ id: brand.name }, '星河')) } };
+  const projected = await run(named);
+  assert.deepEqual(await run(scope), projected);
+  assert.deepEqual(projected.identical, receipt.identical);
+  assert.equal(projected.effective.atomic_metric_id, atomic.name);
+  assert.equal(receipt.effective.atomic_metric_id, atomic.id);
+  assert.deepEqual((await run({ ...named, editing_id: branded.name })).identical, []);
   assert.deepEqual(receipt.identical, [{ id: branded.id, name: branded.name }]);
   assert.deepEqual((await run({ ...scope, editing_id: branded.id })).identical, []);
   assert.deepEqual((await run({ draft: { parent_metric_ids: [atomic.id], where: group(condition(brand, '银河')) } })).identical, []);
   assert.equal((await (await request({ draft: { parent_metric_ids: [] } })).json()).status, 'unresolved');
   await writeFile(join(catalogRoot, 'metrics', `${id(40)}.yaml`), '{ broken');
   const degraded = await (await request(scope)).json();
-  assert.deepEqual(await run(scope), degraded);
+  assert.deepEqual((await run(scope)).diagnostics, degraded.diagnostics);
   assert.equal(degraded.diagnostics[0].source, `${id(40)}.yaml`);
   assert.deepEqual(degraded.identical, receipt.identical);
   const check = await shared.fetch(new Request(
@@ -323,6 +330,9 @@ const discoveryField = { id: '01K00000000000000000000001',
 const discoveryAsset = { id: 'analytics.orders', database: 'analytics', table_name: 'orders',
   kind: 'table', source_system: 'mysql', display_name: '采购订单',
   columns: [{ name: 'physical_order_key', data_type: 'bigint', field_id: discoveryField.id }] };
+const namedAsset = (asset, field = discoveryField) => ({
+  ...asset, columns: asset.columns.map(column => ({ ...column, field_id: field.name })),
+});
 const discoveryDomain = { id: '01K00000000000000000000002', title: '订单结算',
   summary: '交易术语', status: 'active', body: '订单结算定义' };
 const discoveryMetric = { id: '01K00000000000000000000003', name: '订单数量', type: 'atomic',
@@ -375,7 +385,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   for (const [kind, query, document] of [['asset', 'orders', discoveryAsset], ['field', 'lookup', discoveryField],
     ['domain', '交易术语', discoveryDomain], ['metric', '订单数量', discoveryMetric]]) {
     assert.equal((await run('search_knowledge', { kind, query })).matches[0].id, document.id);
-    assert.deepEqual((await run('get_knowledge', { kind, id: document.id })).document, document);
+    assert.deepEqual((await run('get_knowledge', { kind, id: document.id })).document, kind === 'asset' ? namedAsset(document) : document);
   }
   assert.equal(changeScans(), 8, 'one change scan per published search or lookup');
   assert.equal((await run('search_knowledge', { kind: 'asset', query: '采购订单' })).matches[0].id, discoveryAsset.id);
@@ -384,7 +394,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
     columns: [{ ...discoveryAsset.columns[0], field_id: other.id }] };
   seedDocument(catalogRoot, 'asset', longAsset);
   assert.equal((await run('search_knowledge', { kind: 'asset', query: longAsset.id })).matches[0].id, longAsset.id);
-  assert.deepEqual((await run('get_knowledge', { kind: 'asset', id: longAsset.id })).document, longAsset);
+  assert.deepEqual((await run('get_knowledge', { kind: 'asset', id: longAsset.id })).document, namedAsset(longAsset, other));
   const beforeSearch = changeScans();
   const { matches } = await run('search_knowledge', { kind: 'asset', query: '订单编号' });
   assert.equal(changeScans() - beforeSearch, 1);
@@ -396,6 +406,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   assert.equal(limited.matches.length, 1);
   assert.equal(limited.truncated, true);
   const [binding] = matches[1].bindings;
+  assert.equal(binding.fieldName, discoveryField.name);
   assert.ok(binding.notes.length < notes.length && notes.startsWith(binding.notes) && binding.notes.isWellFormed());
   assert.equal(binding.notes_truncated, true);
   assert.equal((await run('get_knowledge', { kind: 'asset', id: second.id })).document.columns[0].notes, notes);
@@ -471,7 +482,7 @@ test('DSH reads known IDs once per directory and distinguishes missing, invalid 
   assert.equal(result.items[2].diagnostics[0].source, broken + '.YAML');
   assert.deepEqual(['fields', 'assets', 'metrics', 'domain', 'changes'].map(scans), [1, 0, 0, 0, 1]);
   const assets = { kind: 'asset', ids: ['analytics.unknown', discoveryAsset.id] };
-  assert.deepEqual((await read(assets)).items[1].document, discoveryAsset);
+  assert.deepEqual((await read(assets)).items[1].document, namedAsset(discoveryAsset));
   assert.deepEqual(['fields', 'assets', 'metrics', 'domain', 'changes'].map(scans), [2, 1, 1, 0, 2]);
   await assert.rejects(read({ kind: 'field', id: broken }), /CATALOG_YAML/u);
   await unlink(join(catalogRoot, 'fields', field + '.yaml'));
@@ -522,6 +533,7 @@ test('DSH inventories a complete typed scope, paginates by content and never sil
   const args = { kind: 'asset', database: 'sales' };
   const scoped = await list(args);
   assert.deepEqual(scoped.scope, args);
+  assert.equal(scoped.items[0].kind, undefined, 'scope supplies the inventory kind');
   assert.equal(scoped.total, 1);
   assert.equal(scoped.items[0].id, 'sales.orders');
   assert.equal(scoped.items[0].column_count, 1);
@@ -587,7 +599,9 @@ test('DSH expands actual bindings once across assets and follows each metric inp
   const args = { kind: 'asset', ids: [a.id, b.id], expand: 'bindings' };
   const scans = countChangeScans(t, catalogRoot);
   const direct = await read(args);
-  assert.deepEqual(direct.items.map(item => item.document), [a, b, composite, brand]);
+  assert.deepEqual(direct.items.map(item => item.id), [a.id, b.id, composite.id, brand.id]);
+  assert.deepEqual(direct.items[0].document.columns.map(c => c.metric_id ?? c.field_id), [composite.name, brand.name, brand.name]);
+  assert.equal(direct.items[2].document.formula.left.right.metric_id, row.name);
   assert.deepEqual(direct.items[3].via, [{ asset_id: a.id, column: 'brand' }, { asset_id: a.id, column: 'alias' },
     { asset_id: b.id, column: 'brand' }]);
   assert.deepEqual(['assets', 'fields', 'metrics', 'domain', 'changes'].map(scans), [1, 1, 1, 0, 1]);
@@ -601,6 +615,10 @@ test('DSH expands actual bindings once across assets and follows each metric inp
   const last = await read({ ...expanded, cursor, limit: 50 });
   assert.equal(last.truncated, false);
   const items = [...first.items, ...last.items];
+  const shown = id => items.find(item => item.kind === 'metric' && item.id === id).document;
+  assert.deepEqual(shown(window.id).calculation.window, { partition_by: [brand.name], order_by: { field_id: city.name, direction: 'ASC' } });
+  assert.equal(shown(nested.id).where.conditions[0].conditions[0].field_id, brand.name);
+  assert.deepEqual(shown(combined.id).parent_metric_ids, [nested.name, urban.name]);
   assert.equal(new Set(items.map(item => item.kind + ':' + item.id)).size, 10);
   const paths = (document, from) => items.find(item => item.id === document.id &&
     item.kind === (document.type ? 'metric' : 'field')).via.filter(v => v.metric_id === from.id).map(v => v.path);
@@ -689,7 +707,8 @@ test('expanded pages defer whole documents, keep oversized references, and count
   assert.equal(last.unresolved, 2);
   assert.equal(last.applying_changes, undefined);
   assert.deepEqual(last.items.map(item => item.document), [fields[1]]);
-  assert.deepEqual((await tools.get('get_knowledge').execute({ kind: 'asset', id: asset.id }, exec)).document, asset);
+  assert.deepEqual((await tools.get('get_knowledge').execute({ kind: 'asset', id: asset.id }, exec)).document,
+    { ...asset, columns: asset.columns.map(c => ({ ...c, field_id: c.name })) });
   assert.equal(await readFile(audit, 'utf8'), interrupted);
   assert.equal(store.listWorkbenchChanges()[0].status, 'applying');
   const file = join(catalogRoot, 'fields', brand.id + '.yaml');
@@ -758,6 +777,8 @@ test('DSH contract views derive modeling rules, local constraints and examples f
   assert.match(asset.help.id, /database\.table_name/u);
   assert.deepEqual(asset.schema.properties.columns.items.oneOf, [{ required: ['field_id'] }, { required: ['metric_id'] }]);
   assert.equal(asset.schema.properties.grain_columns.items.type, 'array');
+  assert.equal(asset.schema.properties.tags, 'array<string>');
+  assert.ok((await read('asset', { path: '/tags/0' })).schema.pattern);
   assert.equal((await read('domain')).schema.properties.summary.maxLength, 120);
   const field = await read('field');
   assert.equal(field.schema.properties.name.pattern, '^[a-z][a-z0-9_]*$');
@@ -788,13 +809,27 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
   const metric = params('submit_metric_proposal');
   for (const input of [preflight.metric, items.metric, batch.metric, metric.metric, preflight.metrics.items,
     params('submit_asset_proposal').metrics.items, preflight.proposal, items.proposal, metric.proposal, batch.proposal]) {
-    assert.match(input.properties.formula.description, /two distinct.*\{"kind":"number","value":"\+100"\}/u);
-    assert.match(input.properties.calculation.description, /[Rr]ow.*\{"kind":"number","value":"\+100"\}.*[Aa]ggregate and window.*fields only/u);
+    assert.ok(input.properties.formula && input.properties.calculation);
+  }
+  for (const name of ['validate_knowledge_candidate', 'submit_metric_proposal', 'submit_asset_proposal', 'submit_proposal_batch']) {
+    const description = tools.get(name).description;
+    assert.match(description, /two distinct.*Row.*\{"kind":"number","value":"\+100"\}.*Aggregate and window.*fields only/u);
+    assert.equal(description.split('"value":"+100"').length, 2);
   }
   assert.ok(ajv.compile(metric.proposal)({ formula: null, calculation: null }));
   assert.equal(single.proposal.properties.formula, undefined);
   assert.equal(single.proposal.properties.calculation, undefined);
-  for (const key of ['key', 'kind', 'operation']) assert.ok(preflight.entries.items.required.includes(key));
+  assert.deepEqual(preflight.entries.items.required, ['key']);
+  const patch = { read_ref: 'r_123456789012', proposal: { aliases: ['付款'] } };
+  assert.ok(ajv.compile(preflight.entries)([{ key: 'status', ...patch }]));
+  assert.ok(ajv.compile(params('submit_proposal_batch').entries)([
+    { ...patch, rationale: '别名' }, { candidate_ref: 'c_' + '1'.repeat(24), rationale: '创建' },
+  ]));
+  for (const type of ['field', 'domain', 'metric', 'asset']) {
+    const validate = ajv.compile(tools.get('submit_' + type + '_proposal').parameters);
+    assert.ok(validate({ ...patch, rationale: '补充' }));
+    assert.ok(validate({ candidate_ref: 'c_' + '1'.repeat(24), rationale: '创建' }));
+  }
   for (const item of [items, batch]) {
     assert.deepEqual(item.operation.enum, ['create', 'update']);
     assert.ok(item.kind.enum.includes('metric'));
@@ -1636,10 +1671,18 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     },
   };
   apply(ctx);
-  const run = (extra = {}) => tool.execute({ scope: '订单', database_ids: ['orders-db'], create: ['field'],
+  const { sources, path } = ordersFixture(home);
+  const folder = join(home, 'authorized');
+  await mkdir(folder);
+  for (const file of ['orders', 'private']) await writeFile(join(folder, file), await readFile(path));
+  sources.configure({ kind: 'directory', path: folder });
+  const [formal, other] = (await sources.list()).databases.map(db => db.id);
+  const { databases: [{ id: short }, excluded] } = await tools.get('list_sqlite_databases').execute({}, { agent, signal: controller.signal });
+  const run = (extra = {}) => tool.execute({ scope: '订单', database_ids: [short, short], create: ['field'],
     asset_ids: ['sales.orders'], updates: ['field:allowed'], ...extra }, { agent, signal: controller.signal });
   await assert.rejects(run({ agentPreset: 'standard' }), /参数/u);
   await assert.rejects(run({ files: ['../private.txt'] }), /文件/u);
+  await assert.rejects(run({ scope: '引用 r_' + '3'.repeat(12) }), /读取引用/u);
   await assert.rejects(run({ scope: '引用 q_' + '3'.repeat(12) }), /查询引用/u);
   await assert.rejects(run({ scope: '引用 c_' + 'a'.repeat(24) }), /候选引用/u);
   await assert.rejects(run(), /未启用/u);
@@ -1656,7 +1699,11 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   assert.equal(denied('submit_asset_proposal', { asset: order, fields: [{}], metrics: [] }), undefined);
   assert.equal(denied('submit_field_proposal', update), undefined);
   assert.equal(denied('submit_proposal_batch', { entries: [update] }), undefined);
-  assert.equal(denied('query_sqlite', { database_id: 'orders-db' }), undefined);
+  assert.equal(denied('query_sqlite', { database_id: short }), undefined);
+  assert.equal(denied('query_sqlite', { database_id: formal }), undefined);
+  assert.equal(denied('get_sqlite_schema'), undefined);
+  assert.ok(denied('get_sqlite_schema', { database_id: excluded.id }));
+  assert.ok(denied('query_sqlite', { database_id: other }));
   assert.ok(denied('structured_output', { coverage: '订单', dependencies: '', unresolved: '', reused: 'q_' + '3'.repeat(12) }));
   assert.match(denied('query_sqlite', { database_id: 'orders' }).reason, /database_id.*完整/u);
   assert.match(denied('submit_asset_proposal', { asset_id: order.id }).reason, /更新目标/u);
@@ -1694,10 +1741,24 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     const value = await tool.execute(args, exec);
     const message = { role: 'tool', source: { kind: 'tool', callId: data.callId }, toolCallId: data.callId,
       isError: false, content: tool.output.render(args, value) };
-    events.push({ seq: events.length, type: 'tool/result', sourceEventSeqs: [seq], data: { step: seq, turn: 1, message } });
+    events.push({ seq: events.length, type: 'tool/result', sourceEventSeqs: [seq], data: { step: seq, turn: 1, message, meta: tool.output.presentationMeta?.(args, value) } });
     return value;
   };
+  const schema = await invoke('get_sqlite_schema', { table: 'orders', database_id: short });
+  assert.equal(schema.relations[0].name, 'orders');
+  const query = await invoke('query_sqlite', { sql: 'SELECT COUNT(*) FROM orders' });
+  assert.equal(events.at(-1).data.meta.database_id, formal);
+  const evidence = [{ source: 'query_log', query_ref: query.query_ref, detail: '行数' }];
+  const acceptedQuery = await invoke('submit_field_proposal', { operation: 'create',
+    field: { name: 'count_verified', semantic_type: 'measure' }, evidence, rationale: '核对计数' });
+  const catalog = new KnowledgeStore(join(home, 'knowledge'));
+  assert.equal(catalog.get('change', acceptedQuery.id).evidence[0].query.database_id, formal);
+  scopeGrant.database_ids = [];
+  assert.ok(denied('query_sqlite'));
+  assert.ok(denied('get_sqlite_schema', { database_id: short }));
   const field = { name: 'item_code', semantic_type: 'identifier' };
+  await assert.rejects(invoke('submit_field_proposal', { operation: 'create', field, rationale: '核实',
+    evidence }), /QUERY_TOOL_UNAVAILABLE/u);
   const pack = { asset: { ...order, kind: 'table', source_system: 'sqlite',
     columns: [{ name: field.name, data_type: 'TEXT', field_id: '@item' }] }, fields: [{ ...field, id: '@item' }], kind: 'asset', operation: 'create' };
   const { candidate_ref } = await invoke('validate_knowledge_candidate', pack);
@@ -1719,7 +1780,43 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   assert.equal(result.items[0].status, 'pending');
   assert.equal(result.items[1].diagnostics[0].code, 'CANDIDATE_SCOPE');
   assert.ok(denied('submit_asset_proposal', { candidate_ref, asset_id: order.id, replaces: 'old' }));
-  assert.equal(new KnowledgeStore(join(home, 'knowledge')).list('change').length, 1);
+  assert.equal(catalog.list('change').length, 2);
+  seedDocument(join(home, 'knowledge'), 'field', discoveryField);
+  scopeGrant.updates = ['field:' + discoveryField.id];
+  const named = { operation: 'update', field_id: discoveryField.name, proposal: { description: '订单号' }, before: { description: null } };
+  assert.ok(denied('submit_field_proposal', { ...named, field_id: '订单编号' }));
+  const { read_ref } = await invoke('get_knowledge', { kind: 'field', id: discoveryField.name });
+  assert.ok(denied('structured_output', { coverage: read_ref, dependencies: '', unresolved: '', reused: '' }));
+  const patch = { read_ref, proposal: named.proposal };
+  const inspected = await invoke('validate_knowledge_candidate', patch);
+  assert.ok(inspected.candidate_ref);
+  scopeGrant.updates = [];
+  assert.equal((await invoke('validate_knowledge_candidate', patch)).diagnostics[0].code, 'CANDIDATE_SCOPE');
+  await assert.rejects(invoke('submit_field_proposal', { ...patch, rationale: '禁止' }), /CANDIDATE_SCOPE/u);
+  await assert.rejects(invoke('submit_field_proposal', { candidate_ref: inspected.candidate_ref, rationale: '禁止' }), /CANDIDATE_SCOPE/u);
+  scopeGrant.updates = ['field:' + discoveryField.id];
+  const namedCheck = await invoke('validate_knowledge_candidate', { kind: 'field', ...named });
+  assert.equal(namedCheck.document.id, discoveryField.id);
+  const submit = { field_id: discoveryField.name, operation: 'update', candidate_ref: namedCheck.candidate_ref, rationale: '核实字段身份' };
+  assert.equal(denied('submit_field_proposal', submit), undefined);
+  scopeGrant.updates = [];
+  assert.ok(denied('submit_field_proposal', submit));
+  scopeGrant.updates = ['field:' + discoveryField.id];
+  const approvedScope = await invoke('submit_field_proposal', { ...named, rationale: '核实字段身份' });
+  assert.equal(approvedScope.document_id, discoveryField.id);
+  assert.equal(approvedScope.status, 'pending');
+  const retryInput = { batch_key: 'scoped-name', entries: [
+    { ...named, kind: 'field', key: 'pending', rationale: '核实原授权', proposal: { description: '订单标识' } },
+  ] };
+  const blocked = await invoke('submit_proposal_batch', retryInput);
+  assert.ok(blocked.items[0].retryable);
+  const ownerStore = new KnowledgeStore(join(home, 'knowledge'));
+  ownerStore.reviewKnowledgeProposal('field', approvedScope.id, { by: 'owner' }, 'rejected');
+  scopeGrant.updates = [];
+  assert.ok(denied('submit_proposal_batch', retryInput));
+  const retried = ownerStore.retryProposalBatchItem(blocked.id, 'pending').items[0];
+  assert.equal(retried.diagnostics[0].code, 'CANDIDATE_SESSION_UNAVAILABLE');
+  assert.equal(retried.changeId, undefined);
   child.session.header.parentSession = 'other';
   assert.ok(denied('submit_field_proposal', update));
   child.session.header.parentSession = 'main';

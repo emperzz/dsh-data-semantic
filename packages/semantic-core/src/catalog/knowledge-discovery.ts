@@ -11,6 +11,7 @@ interface Binding {
   assetId: string;
   column: string;
   fieldId: string;
+  fieldName?: string;
   notes?: string;
   notes_truncated?: boolean;
 }
@@ -87,7 +88,8 @@ export function inventoryRows(kind: ChangeDocumentType, entries: readonly Catalo
       const name = nameOf(kind, entry);
       const summary = asString(document.summary) || asString(document.description);
       const item = {
-        kind, id, name: excerpt(name, 120), ...(name.length > 120 && { name_truncated: true }),
+        kind, id, name: kind === "field" || kind === "metric" ? name : excerpt(name, 120),
+        ...(kind !== "field" && kind !== "metric" && name.length > 120 && { name_truncated: true }),
         ...(summary && { summary: excerpt(summary, 120) }), ...(summary.length > 120 && { summary_truncated: true }),
         ...(document.status ? { status: document.status } : {}),
         ...(kind === "asset" && { type: document.kind, database: document.database ?? null,
@@ -113,7 +115,7 @@ export function createKnowledgeSearch(kind: ChangeDocumentType, entries: readonl
       ["summary", [summary, asString(document.domain), ...(Array.isArray(document.tags) ? document.tags : [])]],
     ] as const;
     const bindings = (bindingsById.get(id) ?? []).map((binding) => ({
-      binding,
+      binding: { ...binding, fieldName: kind === "field" ? name : fieldTerms.get(binding.fieldId)?.[1] },
       terms: [binding.column, `${binding.assetId}.${binding.column}`,
         ...(kind === "asset" ? fieldTerms.get(binding.fieldId) ?? [] : [])].map(normalizeKnowledgeQuery),
     }));

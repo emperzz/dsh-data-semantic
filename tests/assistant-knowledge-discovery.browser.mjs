@@ -22,19 +22,21 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   seedDocument(catalogRoot, 'field', second);
   seedDocument(catalogRoot, 'asset', asset);
   const candidate = { ...asset, id: 'analytics.order_items', table_name: 'order_items' };
+  const byName = document => ({ ...document, columns: [{ ...document.columns[0], field_id: field.name }] });
   const invalid = { ...candidate, columns: [{ ...candidate.columns[0], field_id: '01K00000000000000000000099' }] };
   const pending = { kind: 'asset', document_id: candidate.id };
   const calls = {
     'search-published': ['search_knowledge', { kind: 'asset', query: '订单编号' }],
     'search-empty': ['search_knowledge', { kind: 'field', query: 'none-at-all' }],
     'read-published': ['get_knowledge', { kind: 'asset', id: asset.id }],
+    'read-names': ['get_knowledge', { kind: 'field', ids: [field.name, second.id] }],
     'read-missing': ['get_knowledge', { kind: 'field', id: '01K00000000000000000000099' }],
     'resolve-fields': ['search_knowledge', { kind: 'field', queries: [
       { key: '精准', query: '订单编号' }, { key: '歧义', query: '共享编号' }, { key: '缺失', query: '未登记' },
     ] }],
     'read-contract': ['get_knowledge_schema', { kind: 'asset' }],
     'preflight-error': ['validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset: invalid }],
-    'preflight-fixed': ['validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset: candidate, include_candidate: true }],
+    'preflight-fixed': ['validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset: byName(candidate), include_candidate: true }],
     'submit-fixed': ['submit_asset_proposal', { rationale: '复用已登记订单编号' }],
     'list-pending': ['list_knowledge_changes', pending],
     'find-open': ['list_knowledge_changes', { ...pending, status: 'open' }],
@@ -86,8 +88,10 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   await send('search-published', /physical_order_key/u, 'dsh-search.png');
   await send('search-empty', /未找到匹配的已发布知识/u, 'dsh-empty.png');
   await send('read-published', /physical_order_key/u);
+  await send('read-names', new RegExp(field.id, 'u'));
   await send('read-missing', /KNOWLEDGE_NOT_FOUND/u);
-  await send('resolve-fields', /缺失 · 无匹配/u, 'dsh-batch-fields.png');
+  const fields = await send('resolve-fields', /no_match/u, 'dsh-batch-fields.png');
+  assert.equal(JSON.parse(fields.content[0].text.split('\n').at(-1)).items.find(item => item.key === '缺失').status, 'no_match');
   await send('read-contract', /source_system/u);
   await send('preflight-error', /CATALOG_MISSING_FIELD/u, 'dsh-preflight-error.png');
   const checked = await send('preflight-fixed', /预检通过/u, 'dsh-preflight-passed.png');
@@ -95,6 +99,7 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   assert.deepEqual(store.listWorkbenchChanges(), []);
   await send('submit-fixed', /待审/u);
   const [change] = store.listWorkbenchChanges();
+  assert.deepEqual(change.proposal, candidate);
   assert.equal(change.document.id, candidate.id);
   assert.equal(change.dsh_session_id, session);
   await send('list-pending', new RegExp(change.id, 'u'));
@@ -149,10 +154,11 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   const detailReceipt = json(await send('read-original', /CHANGE_NOT_SETTLED/u));
   const actual = json(await send('read-interrupted', new RegExp('待结算变更 ' + found.id, 'u'), 'dsh-applying.png'));
   assert.equal(actual.applying_changes[0].id, found.id);
-  assert.deepEqual(actual.document, detailReceipt.change.apply.after);
+  assert.deepEqual(actual.document, byName(candidate));
+  assert.deepEqual(detailReceipt.change.apply.after, candidate);
   const batch = json(await send('read-batch', /待结算变更.*请勿重提.*get_knowledge_change.*所有者/u));
   assert.deepEqual(batch.applying_changes, actual.applying_changes);
-  assert.deepEqual(batch.items.map(item => item.document), [candidate, asset]);
+  assert.deepEqual(batch.items.map(item => item.document), [byName(candidate), byName(asset)]);
   const inventory = json(await send('inventory', /待结算变更/u));
   assert.deepEqual(inventory.applying_changes, actual.applying_changes);
   assert.equal(inventory.total, 2);
@@ -160,7 +166,7 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   const expanded = json(await send('expand', /待结算变更/u));
   assert.equal(expanded.unresolved, 1);
   assert.deepEqual(expanded.applying_changes, actual.applying_changes);
-  assert.deepEqual(expanded.items.map(item => item.document), [candidate, asset, field]);
+  assert.deepEqual(expanded.items.map(item => item.document), [byName(candidate), byName(asset), field]);
   assert.deepEqual(await readFile(auditPath), audit);
   assert.deepEqual(store.listWorkbenchChanges(), [detailReceipt.change]);
   // Only the fixture owner clears the interrupted child process's empty lock and resumes in the workbench.
@@ -172,7 +178,9 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   assert.equal(json(await send('find-settled', /共 0 条/u)).total, 0);
   const history = json(await send('read-history', /复用已登记订单编号/u));
   assert.deepEqual(history.changes.map(item => [item.id, item.status, item.dsh_session_id]), [[change.id, 'applied', session]]);
-  assert.deepEqual(json(await send('read-settled', /physical_order_key/u)), { kind: 'asset', id: candidate.id, document: candidate });
+  const { read_ref, ...settled } = json(await send('read-settled', /physical_order_key/u));
+  assert.match(read_ref, /^r_/u);
+  assert.deepEqual(settled, { kind: 'asset', document: byName(candidate) });
   assert.equal(await readSession(), nextSession);
   assert.deepEqual(model.errors, []);
 });

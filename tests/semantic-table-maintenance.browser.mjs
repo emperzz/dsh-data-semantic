@@ -27,7 +27,7 @@ function toolJson(result) {
 test('locked DSH follows one maintenance request through a published orders import in the native session',
   { timeout: 150_000 }, async (t) => {
     const { home, start } = await hostFixture(t);
-    ordersFixture(home);
+    const { sources } = ordersFixture(home);
     // Keep the configured source and start with an independent, empty knowledge directory.
     const root = join(home, 'empty-catalog');
     const store = new KnowledgeStore(root);
@@ -156,10 +156,16 @@ test('locked DSH follows one maintenance request through a published orders impo
         assert.deepEqual(diagnostics, []);
       }],
       ['read-asset', 'get_knowledge', { kind: 'asset', id: assetId }, (result) => {
-        assert.deepEqual(toolJson(result).document, asset);
+        assert.deepEqual(toolJson(result).document, { ...asset,
+          columns: asset.columns.map((column, i) => ({ ...column, field_id: fields[i].name })) });
       }],
-      ['read-fields', 'get_knowledge', () => ({ kind: 'field', ids: fields.map(field => field.id) }),
-        (result) => assert.deepEqual(toolJson(result).items, fields.map(document => ({ id: document.id, status: 'ok', document })))],
+      ['read-fields', 'get_knowledge', () => ({ kind: 'field', ids: fields.map(field => field.name) }),
+        (result) => {
+          const { items } = toolJson(result);
+          assert.ok(items.every(item => item.read_ref));
+          assert.equal(new Set(items.map(item => item.read_ref)).size, fields.length);
+          assert.deepEqual(items.map(({ read_ref, ...item }) => item), fields.map(document => ({ status: 'ok', document })));
+        }],
     ];
     const answer = (id) => `已自动应用 sales.orders（${id}）。已核对四列与联合粒度，状态完整值域和业务口径待确认。`;
     const model = await proposalModel(t, (blocks) => {
@@ -212,7 +218,8 @@ test('locked DSH follows one maintenance request through a published orders impo
     assert.deepEqual(change.evidence[0], evidence[0]);
     assert.deepEqual(bound, evidence[1]);
     const { database_id, sql, ...visible } = query;
-    assert.equal(database_id, databaseId);
+    assert.match(databaseId, /^d_\d{12}$/u);
+    assert.equal(database_id, (await sources.list()).databases[0].id);
     assert.equal(sql, 'SELECT order_id, line_no, status, note FROM orders ORDER BY order_id, line_no LIMIT 10');
     assert.deepEqual({ ...visible, query_ref: bound.query_ref }, sample);
     assert.deepEqual(store.get('asset', assetId), change.apply.after);

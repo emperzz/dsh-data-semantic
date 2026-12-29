@@ -22,13 +22,13 @@ function key(kind: ChangeDocumentType, id: string) {
   return kind + ":" + id;
 }
 
-export function knowledgePage<T extends Target, S extends object>(
+export function knowledgePage<T extends { kind: ChangeDocumentType; id?: string }, S extends object>(
   scope: S, rows: Row<T>[], root: string, { sessionId, limit, cursor }: KnowledgePageQuery & { limit: number },
   hints: (targets: ChangeDocumentRef[]) => { applying_changes?: Applying[] },
 ) {
-  const changes = hints(rows.map(({ item: { kind, id } }) => ({ type: kind, id }))).applying_changes ?? [];
+  const changes = hints(rows.flatMap(({ item: { kind, id } }) => id ? [{ type: kind, id }] : [])).applying_changes ?? [];
   const pending = new Set(changes.flatMap(change => change.matched_documents.map(ref => key(ref.type, ref.id))));
-  const unresolved = rows.filter(row => row.unresolved || pending.has(key(row.item.kind, row.item.id))).length;
+  const unresolved = rows.filter(row => row.unresolved || !row.item.id || pending.has(key(row.item.kind, row.item.id))).length;
   const total = rows.length;
   const { offset, token } = pageCursor(rows, [root, sessionId, scope, changes], cursor, row => row);
   const items: T[] = [];
@@ -43,7 +43,7 @@ export function knowledgePage<T extends Target, S extends object>(
   // References, diagnostics and settlement hints also count toward the receipt.
   // Shorten the page, never an individual item's definition or references.
   for (;;) {
-    const shown = new Set(items.map(item => key(item.kind, item.id)));
+    const shown = new Set(items.flatMap(item => item.id ? [key(item.kind, item.id)] : []));
     const applying_changes = changes.flatMap(change => {
       const matched_documents = change.matched_documents.filter(ref => shown.has(key(ref.type, ref.id)));
       return matched_documents.length ? [{ ...change, matched_documents }] : [];
@@ -57,7 +57,7 @@ export function knowledgePage<T extends Target, S extends object>(
   }
 }
 
-type Definition = { status: "ok"; document: JsonObject } | { status: "not_found" } |
+type Definition = { status: "ok"; document: JsonObject; diagnostics?: readonly CatalogDiagnostic[] } | { status: "not_found" } |
   { status: "error"; diagnostics: readonly CatalogDiagnostic[] };
 
 export function expandedRows(kind: "asset" | "metric", ids: readonly string[], expand: Expansion,
@@ -86,8 +86,8 @@ export function expandedRows(kind: "asset" | "metric", ids: readonly string[], e
       ? document.columns as { name: string; field_id?: string; metric_id?: string }[] : undefined;
     const item = { ...target, ...(columns && { column_count: columns.length }),
       ...(tooLarge ? { status: "too_large" as const } : result) };
-    rows.push({ item, bytes: tooLarge ? 0 : bytes, unresolved: item.status !== "ok",
-      ...(item.status !== "ok" && { revision: document }) });
+    rows.push({ item, bytes: tooLarge ? 0 : bytes, unresolved: item.status !== "ok" || !!item.diagnostics?.length,
+      revision: document });
     if (!document) continue;
     if (columns) {
       for (const column of columns) {

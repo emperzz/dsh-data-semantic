@@ -153,6 +153,38 @@ test('only the workbench renders a complete single row of multiple values as pai
   assert.equal(large.rows[0][1], 2);
 });
 
+test('maintenance database references never switch targets after rediscovery, replacement or revocation', async t => {
+  const { root, path, sources } = await fixture(t);
+  const [list, schema, query] = sqliteTools(sources, { workbench: true });
+  const exec = { agent: { session: { id: 'main' } }, signal: new AbortController().signal, callId: 'query' };
+  const sql = 'SELECT Label FROM "Source Name"';
+  sources.configure({ kind: 'directory', path: root });
+  const discover = () => list.execute({}, exec);
+  const read = database_id => query.execute({ database_id, sql }, exec);
+  await assert.rejects(query.execute({ sql }, exec), /database_id/u);
+  const { databases: [first] } = await discover();
+  assert.match(first.id, /^d_\d{12}$/u);
+  await assert.rejects(query.execute({ sql }, exec), /database_id/u);
+  await mkdir(join(root, 'a'));
+  createSQLite(join(root, 'a', first.path), 'South');
+  const { databases: [other, same] } = await discover();
+  assert.equal(first.id, same.id);
+  assert.deepEqual((await read(other.id)).rows, [['South']]);
+  assert.deepEqual((await read(first.id)).rows, [['North']]);
+  await assert.rejects(schema.execute({ database_id: first.id }, { ...exec, agent: { session: { id: 'other' } } }), /database_id/u);
+  const db = new DatabaseSync(path);
+  try { db.exec('CREATE TABLE added(x)'); } finally { db.close(); }
+  await assert.rejects(read(first.id), /快照/u);
+  await assert.rejects(read((await sources.list()).databases[1].id), /快照/u);
+  await assert.rejects(schema.execute({ database_id: first.id }, exec), /快照/u);
+  sources.configure({ kind: 'file', path });
+  await assert.rejects(read(other.id), /配置|发现/u);
+  const { databases: [file] } = await discover();
+  assert.deepEqual(await schema.execute({}, exec), await schema.execute({ database_id: file.id }, exec));
+  sources.configure({ kind: 'file', path: join(root, 'a', first.path) });
+  await assert.rejects(query.execute({ sql }, exec), /配置|发现/u);
+});
+
 test('workbench schema lookup returns only the exact table or view and keeps source checks', async (t) => {
   const { path, root, sources } = await fixture(t);
   sources.configure({ kind: 'file', path });
@@ -254,6 +286,11 @@ test('reads clean WAL-mode snapshots without sidecars and rejects an active WAL 
     const before = await Promise.all([path, path + '-wal', path + '-shm'].map((file) => readFile(file)));
     await assert.rejects(sources.metadata(id), /快照.*日志/u);
     await assert.rejects(sources.query(id, 'SELECT 1'), /快照.*日志/u);
+    const [list] = sqliteTools(sources, { workbench: true });
+    const discovery = await list.execute({}, { agent: { session: { id: 'wal' } }, signal: new AbortController().signal });
+    assert.match(discovery.warning, /快照/u);
+    assert.deepEqual(discovery.databases, []);
+    assert.match(sources.discoverySummary(), /不完整/u);
     assert.deepEqual(await Promise.all([path, path + '-wal', path + '-shm'].map((file) => readFile(file))), before);
   } finally {
     active.close();

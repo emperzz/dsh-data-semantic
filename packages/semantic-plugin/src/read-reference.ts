@@ -1,0 +1,131 @@
+import { createHash } from 'node:crypto';
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
+import type { ChangeDocumentType } from '../../semantic-core/src/changes/types.ts';
+import { isPlainObject, type JsonObject } from '../../semantic-core/src/document.ts';
+import { invalidMetadata } from '../../semantic-core/src/catalog/store-shared.ts';
+import { knowledgeGenerations, mapReferences, namedKind, type ReadIdentity, type ReadSnapshot } from '../../semantic-core/src/catalog/knowledge-references.ts';
+
+type Read = { seq: number; document: JsonObject; identities: ReadIdentity[]; names: Map<string, ReadIdentity> };
+export type Reads = Map<string, Read | null>;
+const digest = (...values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
+const rows = (body: JsonObject): JsonObject[] => Array.isArray(body.items) ? body.items : [body];
+
+// Keep document.id as the single visible ID of each complete object.
+// Missing or damaged entries still need their outer locator.
+export function readPresentation(body: JsonObject) {
+  const compact = (row: JsonObject) => {
+    if (!row.read_ref || !isPlainObject(row.document) || row.document.id !== row.id) return row;
+    const { id, via, ...item } = row;
+    return Array.isArray(via) && via.length ? { ...item, via } : item;
+  };
+  return Array.isArray(body.items) ? { ...body, items: body.items.map(compact) } : compact(body);
+}
+
+// Store only stable identities alongside the event. The old values must come
+// from the actual rendered result, including absence, nested values and arrays.
+export function readReceipt<T extends JsonObject>(exec: ToolRunContext, args: JsonObject, body: T, snapshot: ReadSnapshot) {
+  const generations = knowledgeGenerations(snapshot.changes);
+  const identities: Record<string, ReadIdentity[]> = {};
+  const session = exec.agent!.session.id;
+  for (const row of rows(body)) {
+    if (!isPlainObject(row.document) || (row !== body && row.status !== 'ok')) continue;
+    const original = snapshot.originals.get(row.document);
+    if (!original || original.id !== row.id) continue;
+    const identity = (type: ChangeDocumentType, id: string) => {
+      const generation = generations.get(type + ':' + id);
+      return { type, id, ...(generation && { generation }) };
+    };
+    const target = identity((row.kind ?? body.kind) as ChangeDocumentType, row.id as string);
+    const ids = [target];
+    mapReferences(structuredClone(original), (type, id) => {
+      ids.push(identity(type, id));
+      return id;
+    });
+    const hash = digest(session, exec.callId, target);
+    const ref = 'r_' + String(parseInt(hash.slice(0, 13), 16) % 1e12).padStart(12, '0');
+    if (Object.hasOwn(identities, ref)) throw new RangeError('读取引用冲突，请分开读取。');
+    row.read_ref = ref;
+    identities[ref] = ids;
+  }
+  const visible = readPresentation(body);
+  if (body.items && Buffer.byteLength(JSON.stringify(visible)) > 64 * 1024) {
+    throw new RangeError('Use a smaller page or ids batch, or a single id');
+  }
+  const checksum = digest(session, exec.callId, args, visible, identities);
+  return { ...body, read_meta: { identities, checksum } };
+}
+
+export function collectReads(session: string, call: string, args: JsonObject, result: { seq: number; text: string; meta?: unknown },
+  reads: Reads) {
+  const body = JSON.parse(result.text.slice(result.text.lastIndexOf('\n') + 1));
+  const meta = result.meta;
+  const valid = isPlainObject(meta) && isPlainObject(meta.identities) &&
+    meta.checksum === digest(session, call, args, body, meta.identities);
+  for (const row of rows(body)) {
+    const ref = row.read_ref;
+    if (typeof ref !== 'string') continue;
+    const duplicate = reads.has(ref);
+    reads.set(ref, null);
+    if (duplicate || !valid || !isPlainObject(row.document) || (row !== body && row.status !== 'ok')) continue;
+    const identities = (meta.identities as Record<string, ReadIdentity[]>)[ref];
+    const target = identities[0];
+    if (target.id !== row.document.id || target.type !== (row.kind ?? body.kind)) continue;
+    // Force exact IDs through the normal name resolver, even if a name has
+    // since been reused. Only the new patch may introduce new references.
+    const document = structuredClone(row.document);
+    let index = 1;
+    const names = new Map<string, ReadIdentity>();
+    mapReferences(document, (type, displayed) => {
+      const item = identities[index++];
+      if (item.type !== type) throw new Error('Invalid read identity');
+      names.set(type + ':' + displayed, item);
+      return 'id:' + item.id;
+    });
+    if (index === identities.length) reads.set(ref, { seq: result.seq, document, identities, names });
+  }
+}
+
+export function readPatch(args: JsonObject, reads: Reads | undefined, beforeSeq = Infinity) {
+  const { read_ref, proposal, column_patch, key, ...extra } = args;
+  const fail = (message: string, path = '/read_ref'): never => {
+    throw invalidMetadata('get_knowledge', path, message + ' 请核对本会话完整读取的 read_ref。',
+      reads ? 'READ_REFERENCE' : 'CANDIDATE_SESSION_UNAVAILABLE');
+  };
+  const read = typeof read_ref === 'string' && reads?.get(read_ref);
+  if (!read || read.seq >= beforeSeq) return fail('找不到在先且唯一的有效读取。');
+  const { document, identities } = read;
+  const { type: kind, id } = identities[0];
+  const input: JsonObject = { ...(key !== undefined && { key }), kind, operation: 'update',
+    [kind + '_id']: namedKind(kind) ? 'id:' + id : id };
+  if (Object.keys(extra).length || (proposal !== undefined) === (column_patch !== undefined)) {
+    return fail('只附新 proposal 或 column_patch，不另传目标、操作或原值。');
+  }
+  if (proposal !== undefined) {
+    if (!isPlainObject(proposal)) return fail('请传对象补丁。', '/proposal');
+    input.proposal = structuredClone(proposal);
+    input.before = Object.fromEntries(Object.keys(proposal).map(k => [k, Object.hasOwn(document, k) ? document[k] : null]));
+  } else {
+    const columns = document.columns;
+    if (kind !== 'asset' || !Array.isArray(columns) || !Array.isArray(column_patch)) return fail('仅资产支持列补丁。', '/column_patch');
+    input.column_patch = column_patch.map((item, i) => {
+      const path = '/column_patch/' + i;
+      if (!isPlainObject(item) || Object.hasOwn(item, 'before') || typeof item.property !== 'string') {
+        return fail('仅传 name、property、after。', path);
+      }
+      const matches = columns.filter(c => c.name === item.name);
+      if (matches.length !== 1) return fail('读取时列名缺失或重复。', path + '/name');
+      return { ...item, before: Object.hasOwn(matches[0], item.property) ? matches[0][item.property] : null };
+    });
+  }
+  // A structural edit often copies most of a displayed array. Preserve those
+  // bindings across renames, but let explicitly selected new IDs through.
+  const used = new Set([identities[0]]);
+  const byId = new Map(identities.map(item => [item.type + ':' + item.id, item]));
+  mapReferences(input, (type, value) => {
+    const known = value.startsWith('id:') ? byId.get(type + ':' + value.slice(3)) : read.names.get(type + ':' + value);
+    if (!known) return value;
+    used.add(known);
+    return 'id:' + known.id;
+  });
+  return { input, read: [...used] };
+}
