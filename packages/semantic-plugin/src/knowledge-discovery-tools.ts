@@ -227,7 +227,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`),
     withProposalSchema(readTool('validate_knowledge_candidate', '预检知识候选',
-      'Read-only. Preflight creates and joint imports. Submit verified ordinary updates directly unless inspecting the projection. Single or each independent entry requires kind + operation. For create put the document under its kind. For update send *_id and proposal + before or asset column_patch. For joint asset creation add fields and optional metrics to asset. Use real IDs or unique @labels for new members and bindings. Check warnings, IDs and bindings, then submit the same-session candidate_ref with rationale and evidence. Never split an import.',
+      'Read-only. Preflight creates and joint imports. Submit verified ordinary updates directly unless inspecting the projection. Single or each independent entry requires kind + operation. For create put the document under its kind. For update send *_id and proposal + before or asset column_patch. For joint creation use kind=asset, operation=create, asset, fields and optional metrics. Use real IDs or unique @labels for new members and bindings. Check warnings, IDs and bindings, then submit the same-session candidate_ref with rationale and evidence. Never split an import.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
@@ -252,20 +252,11 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
           return { items: compactBatchDiagnostics(batch.items.map(({ key, ...item }, i) =>
             referencedReceipt(exec, 'batch', entries[i], candidates[i], { key, ...preflightReceipt(item) }))) };
         }
-        const { fields, metrics, ...single } = input;
-        if (fields !== undefined || metrics !== undefined) {
-          const { asset, kind, operation, ...extra } = single;
-          if ((kind !== undefined || operation !== undefined) && (kind !== 'asset' || operation !== 'create')) {
-            throw new ToolArgsError(['Joint fields or metrics require kind=asset and operation=create, or omit both.']);
-          }
-          if (Object.keys(extra).length) {
-            throw new ToolArgsError(Object.keys(extra).map(key => `/${key} 不适用于联合预检。请传 asset、fields 和可选的 metrics、include_candidate。`));
-          }
-          if (!asset || !fields) throw new ToolArgsError(['Joint creation requires asset and nonempty fields']);
-          const prepared = preflightImport(asset, fields, metrics);
+        if (input.fields !== undefined || input.metrics !== undefined) {
+          const prepared = preflightImport(input);
           return referencedReceipt(exec, 'import', input, prepared.pack, importReceipt(store, prepared, include_candidate));
         }
-        const prepared = prepareEntry(single, newDefinition);
+        const prepared = prepareEntry(input, newDefinition);
         return referencedReceipt(exec, 'single', input, prepared,
           preflightReceipt(store.validateKnowledgeProposalCandidate(prepared, include_candidate)));
       }, (result) => {

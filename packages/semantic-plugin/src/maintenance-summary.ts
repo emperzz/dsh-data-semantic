@@ -8,8 +8,7 @@ import { priorTools } from './session-tools.ts';
 
 type Submission = { session: string; turn: number; operation?: string; target?: string };
 const changeId = (id: unknown): id is string => typeof id === 'string' && /^[0-9A-HJKMNP-TV-Z]{26}$/u.test(id);
-// Earlier turns may still contain the three former asset tool names.
-const submit = /^submit_(asset_creation|asset_import|asset_update|(asset|field|metric|domain)_proposal|proposal_batch)$/u;
+const submit = /^submit_((asset|field|metric|domain)_proposal|proposal_batch)$/u;
 
 // Only the parent's own native results are read. In particular, no child transcript or
 // model-authored note can select a session or supply a publication decision.

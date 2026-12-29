@@ -245,7 +245,7 @@ search_knowledge 单词查询和字段批查 SHALL 保留候选、匹配依据�
 
 ### Requirement: 联合建档在提交前整体预检
 
-validate_knowledge_candidate SHALL 支持直接传联合建档的 asset、fields、metrics，以一个新资产、至少一个完整新字段和零个或多个完整新指标为一份候选。成员显式携带 ID，已发布对象仅通过引用复用。预检 SHALL 与正式提交共用成员处理、依赖检查、目标检查、查重和目录投影。预检只读，不写知识、提案、审计，不预留标识，不触发审批，不要求已有提案。
+validate_knowledge_candidate SHALL 要求联合建档传 kind=asset、operation=create、asset、fields 与可选的 metrics，以一个新资产、至少一个完整新字段和零个或多个完整新指标为一份候选。成员显式携带 ID，已发布对象仅通过引用复用。预检 SHALL 与正式提交共用成员处理、依赖检查、目标检查、查重和目录投影。预检只读，不写知识、提案、审计，不预留标识，不触发审批，不要求已有提案。
 
 #### Scenario: 混合复用及多级指标
 - **WHEN** 资产引用新字段和已发布对象，或通过新指标间接使用新字段、父指标以及已发布指标的计算字段
@@ -268,12 +268,16 @@ validate_knowledge_candidate SHALL 支持直接传联合建档的 asset、fields
 - **THEN** 明确拒绝。全复用新资产与既有资产更新仍走单项，独立条目仍不能引用同批尚未发布的定义或嵌套联合包
 
 #### Scenario: 用资产创建参数预检联合包
-- **WHEN** 传 asset 和 fields，省略 metrics，且给出 kind=asset 与 operation=create 或同时省略两者
+- **WHEN** 传 asset 和 fields，省略 metrics，且给出 kind=asset 与 operation=create
 - **THEN** 预检与引用重建 SHALL 统一按无新增指标处理。提交时复核资产与全部成员权限，漏传实际引用的新指标不能通过。直接提交纯字段包同样可省略 metrics
 
 #### Scenario: 重新检查真实目录
 - **WHEN** 预检后依赖或目标发生变化，或启用了自动审批
 - **THEN** 预检不产生状态。正式提交另附理由和可用证据，在写锁内按实时目录重新检查，失败不受理，成功保留实际依赖指纹、会话和证据，沿用联合建档的人工或自动审批、回执、审计与中断恢复规则
+
+#### Scenario: 联合包缺少创建标记
+- **WHEN** 新联合预检缺少 kind 或 operation，或提交引用对应的旧联合预检未包含两者
+- **THEN** 预检或引用核实拒绝，不受理提案，不写入成员。使用当前完整参数重新预检后可以提交
 
 ### Requirement: 联合预检可以使用包内临时标识
 

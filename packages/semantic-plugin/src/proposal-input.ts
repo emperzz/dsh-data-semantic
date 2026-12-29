@@ -131,8 +131,18 @@ export function importCandidate(asset: JsonObject, fields: JsonObject[], metrics
   return { asset, fields: fields.map(field => normalizeFieldCodes(normalizeAliases(field))), metrics: metrics.map(normalizeAliases) };
 }
 
-// Expand only typed binding slots, leaving descriptions and filter literals untouched.
-export function preflightImport(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[] | undefined, assigned?: JsonObject) {
+// Apply the same envelope checks when reconstructing a preflight from session events.
+export function preflightImport(input: {
+  kind?: string; operation?: string; asset?: JsonObject; fields?: JsonObject[]; metrics?: JsonObject[];
+}, assigned?: JsonObject) {
+  const { kind, operation, asset, fields, metrics, ...extra } = input;
+  if (kind !== 'asset' || operation !== 'create') {
+    throw new ToolArgsError(['联合建档预检需要 kind=asset 和 operation=create。']);
+  }
+  if (Object.keys(extra).length) {
+    throw new ToolArgsError(Object.keys(extra).map(key => `/${key} 不适用于联合预检。请传 kind=asset、operation=create、asset、fields 和可选的 metrics、include_candidate。`));
+  }
+  if (!asset || !fields) throw new ToolArgsError(['Joint creation requires asset and nonempty fields']);
   const pack = structuredClone(importCandidate(asset, fields, metrics));
   const labels = new Map<string, { kind: string; id: string }>();
   const diagnostics: { code: string; path: string; message: string }[] = [];

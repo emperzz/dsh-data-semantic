@@ -36,7 +36,7 @@ export function collectCandidates(session: string, call: string, args: JsonObjec
     const input = inputs[i];
     let payload: JsonObject;
     if (shape === 'import') {
-      const { pack, diagnostics } = preflightImport(input.asset, input.fields, input.metrics, receipt.local_ids ?? {});
+      const { pack, diagnostics } = preflightImport(input, receipt.local_ids ?? {});
       if (diagnostics.length) continue;
       payload = pack;
     } else {

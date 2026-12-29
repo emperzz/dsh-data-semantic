@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { KnowledgeStore, validateCandidate, validateCatalog } from 'dsh-semantic-core';
 import { BatchReceipt } from '../packages/semantic-fullpage/semantic-batch.mjs';
+import { referencedReceipt } from '../packages/semantic-plugin/src/candidate-reference.ts';
 import { maintenanceSummaryTool } from '../packages/semantic-plugin/src/maintenance-summary.ts';
 import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
 import { knowledgeDiscoveryTools } from '../packages/semantic-plugin/src/knowledge-discovery-tools.ts';
@@ -256,9 +257,12 @@ test('session summary counts import members, handles lost receipts and excludes 
   view.inheritedEventCount = 2;
   const pack = await track('submit_asset_proposal', { asset, fields: [field], metrics: [], rationale });
   const receipt = view.events.at(-1);
-  // A session started before consolidation still has its original tool names.
-  view.events.at(-2).data.name = 'submit_asset_import';
+  const event = view.events.at(-2);
+  event.data.name = 'submit_asset_import';
+  assert.equal((await summarize()).missing_receipts, 1, 'retired tool events cannot establish a current receipt');
+  event.data.name = 'submit_asset_proposal';
   let report = await summarize();
+  assert.equal(report.missing_receipts, 0);
   assert.equal(report.total, 1);
   assert.equal(report.checks, 0);
   assert.equal(report.submitted.pending, 1);
@@ -652,6 +656,20 @@ test('SQLite physical names survive joint registration, binding lookup, queries 
   assert.ok(validateCatalog(root).ok);
 });
 
+test('joint preflight and submission reject the former untyped package even with a matching receipt', async t => {
+  const { store, wrongBinding, validate, record, run } = await queryFixture(t);
+  const field = { ...entries[0].field, name: 'shipment_id' };
+  const asset = { ...wrongBinding, columns: [{ name: field.name, data_type: 'TEXT', field_id: field.id }] };
+  const pack = { asset, fields: [field], metrics: [] };
+  await assert.rejects(validate(pack), /kind=asset.*operation=create/u);
+  const receipt = store.validateAssetImportCandidate(pack);
+  assert.equal(receipt.ok, true);
+  const preflight = knowledgeDiscoveryTools(store).find(tool => tool.name === 'validate_knowledge_candidate');
+  const old = await record({ ...preflight, execute: (args, exec) => referencedReceipt(exec, 'import', args, pack, receipt) }, pack);
+  await assert.rejects(run('submit_asset_proposal', { candidate_ref: old.candidate_ref, rationale }), /CANDIDATE_REFERENCE/u);
+  assert.deepEqual(store.list('change'), []);
+});
+
 test('a wide joint reference reproduces all original bindings and runs current guards, evidence and dependency checks', async t => {
   const { validate, run, host, store, root, wrongBinding, order, query, sources } = await queryFixture(t);
   const fields = Array.from({ length: 20 }, (_, i) => ({
@@ -661,7 +679,7 @@ test('a wide joint reference reproduces all original bindings and runs current g
     function_id: 'count', operands: [{ field_id: '@f0' }] } } }];
   const asset = { ...wrongBinding, columns: [wrongBinding.columns[0], ...fields.map(field => ({
     name: field.name, data_type: 'TEXT', field_id: field.id })), { name: 'rows', data_type: 'INTEGER', metric_id: '@total' }] };
-  const args = { fields, metrics, asset };
+  const args = { kind: 'asset', operation: 'create', fields, metrics, asset };
   const failed = await validate({ ...args, fields: fields.slice(1) });
   assert.equal(failed.candidate_ref, undefined);
   assert.ok(failed.diagnostics.length);
@@ -775,7 +793,7 @@ test('compact maintenance receipts retain candidates, diagnostic paths and origi
   };
   const field = { id: '@shipment', name: 'shipment_id', description: '运单  原编号', semantic_type: 'identifier' };
   const asset = { ...wrongBinding, columns: [{ name: field.name, data_type: 'TEXT', field_id: field.id }] };
-  const check = await read('validate_knowledge_candidate', { asset, fields: [field], metrics: [], include_candidate: true });
+  const check = await read('validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset, fields: [field], include_candidate: true });
   assert.equal(check.candidate.fields[0].description, '运单  原编号');
   assert.equal(check.candidate.asset.columns[0].field_id, check.candidate.fields[0].id);
   const batch = await read('validate_knowledge_candidate', { entries: [entries[0], { ...entries[1], field: {} }] });

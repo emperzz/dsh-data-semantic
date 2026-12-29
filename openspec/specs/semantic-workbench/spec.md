@@ -375,6 +375,11 @@ Semantic 主会话 SHALL 可用 summarize_semantic_changes 按当前执行会话
 - **WHEN** 改换明细视图或上次核实的全范围结果发生变化，包括默认视图未列出的正常记录
 - **THEN** 原游标失效，须从首页重查。分页不重复累计全范围统计
 
+#### Scenario: 只识别当前提交工具的事件
+
+- **WHEN** 会话同时包含已下线工具与当前工具的调用
+- **THEN** 直接提交事件仅识别 submit_asset_proposal、submit_field_proposal、submit_metric_proposal、submit_domain_proposal 与 submit_proposal_batch。旧工具调用本身不计入提交或失败次数，现行工具的跨轮汇总和实际记录核实继续生效
+
 ### Requirement: 会话核实保留确证的提交关联冲突
 
 主会话汇总与建设交接 SHALL 将批次键、条目键、目标和变更的确证关联冲突与落盘核实区分开。不得以模型小结、当前文件匹配或之后的回查消除已确认的错配。

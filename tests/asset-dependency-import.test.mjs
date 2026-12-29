@@ -61,7 +61,7 @@ function importTools(store) {
   const check = knowledgeDiscoveryTools(store).find(tool => tool.name === "validate_knowledge_candidate");
   const submit = assetProposalTool(store);
   return {
-    validate: input => check.execute(input, context),
+    validate: input => check.execute(input.fields ? { kind: "asset", operation: "create", ...input } : input, context),
     submit: input => submit.execute({ ...input, rationale: "Register orders", evidence: [
       { source: "documentation", locator: "orders.md §2" },
     ] }, context),
