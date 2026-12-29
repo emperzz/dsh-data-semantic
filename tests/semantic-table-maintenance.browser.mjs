@@ -27,7 +27,7 @@ function toolJson(result) {
 test('locked DSH follows one maintenance request through a published orders import in the native session',
   { timeout: 150_000 }, async (t) => {
     const { home, start } = await hostFixture(t);
-    ordersFixture(home);
+    const { sources } = ordersFixture(home);
     // Keep the configured source and start with an independent, empty knowledge directory.
     const root = join(home, 'empty-catalog');
     const store = new KnowledgeStore(root);
@@ -218,7 +218,8 @@ test('locked DSH follows one maintenance request through a published orders impo
     assert.deepEqual(change.evidence[0], evidence[0]);
     assert.deepEqual(bound, evidence[1]);
     const { database_id, sql, ...visible } = query;
-    assert.equal(database_id, databaseId);
+    assert.match(databaseId, /^d_\d{12}$/u);
+    assert.equal(database_id, (await sources.list()).databases[0].id);
     assert.equal(sql, 'SELECT order_id, line_no, status, note FROM orders ORDER BY order_id, line_no LIMIT 10');
     assert.deepEqual({ ...visible, query_ref: bound.query_ref }, sample);
     assert.deepEqual(store.get('asset', assetId), change.apply.after);

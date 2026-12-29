@@ -15,8 +15,8 @@ const rows = (body: JsonObject): JsonObject[] => Array.isArray(body.items) ? bod
 export function readPresentation(body: JsonObject) {
   const compact = (row: JsonObject) => {
     if (!row.read_ref || !isPlainObject(row.document) || row.document.id !== row.id) return row;
-    const { id, ...item } = row;
-    return item;
+    const { id, via, ...item } = row;
+    return Array.isArray(via) && via.length ? { ...item, via } : item;
   };
   return Array.isArray(body.items) ? { ...body, items: body.items.map(compact) } : compact(body);
 }

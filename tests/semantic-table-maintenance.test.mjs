@@ -49,7 +49,8 @@ async function queryFixture(t) {
       return { ...view, [Symbol.dispose]() { host.released++; } };
     },
   }) };
-  const sqlite = sqliteTools(sources, { workbench: true }).find(tool => tool.name === 'query_sqlite');
+  const sqlTools = sqliteTools(sources, { workbench: true });
+  const sqlite = sqlTools.find(tool => tool.name === 'query_sqlite');
   const tools = [proposalBatchTool(store, host),
     assetProposalTool(store, host), knowledgeProposalTool(store, 'field', host), knowledgeProposalTool(store, 'domain', host),
     metricProposalTool(store, host)];
@@ -78,7 +79,7 @@ async function queryFixture(t) {
     request_id: 'from-query', rationale, evidence });
   const summary = maintenanceSummaryTool(store, () => host.sessions());
   const summarize = (args = {}) => summary.execute(args, call(summary.name, args));
-  const track = (name, args) => record([...tools, ...knowledgeDiscoveryTools(store, host)].find(tool => tool.name === name), args);
+  const track = (name, args) => record([...tools, ...sqlTools, ...knowledgeDiscoveryTools(store, host)].find(tool => tool.name === name), args);
   return { ...fixture, run, update, host, view, query, context, validate, summarize, track, call, record };
 }
 
@@ -526,7 +527,8 @@ test('missing operation and misplaced update arguments identify the exact input 
     incomplete, { key: 'wrong', ...edit, field: {} }, { key: 'missing', kind: 'field', operation: 'update' },
     { key: 'reason', ...edit, rationale }, { key: 'valid', ...edit },
   ] });
-  assert.match(view.events.at(-1).data.message.content[0].text, /mt16_totalgoals .*\/operation.*create.*update/u);
+  const visible = JSON.parse(view.events.at(-1).data.message.content[0].text.split('\n').at(-1));
+  assert.deepEqual(visible.items, items);
   assert.deepEqual(items.map(item => item.key), ['mt16_totalgoals', 'wrong', 'missing', 'reason', 'valid']);
   assert.deepEqual(items.slice(0, 4).map(i => i.diagnostics[0].path), ['/operation', '/field', '/field_id', '/rationale']);
   assert.ok(items[4].candidate_ref);
@@ -1110,6 +1112,28 @@ test('paired query evidence preserves ordered duplicate names and typed cells al
   assert.deepEqual({ query_ref: ref, ...rendered }, body);
 });
 
+test('listed and implicit SQLite targets bind raw calls to the same formal evidence', async t => {
+  const { sources, track, update, store, view } = await queryFixture(t);
+  const { databases: [{ id }], single } = await track('list_sqlite_databases', {});
+  assert.equal(single, true);
+  const formal = (await sources.list()).databases[0].id;
+  const sql = 'SELECT order_id FROM orders ORDER BY order_id';
+  const calls = [{ sql, max_rows: 1 }, { sql, database_id: id }];
+  const evidence = [];
+  for (const args of calls) evidence.push(queryLog((await track('query_sqlite', args)).query_ref));
+  const event = view.events.at(-1).data;
+  assert.ok(!event.message.content[0].text.includes(formal));
+  event.meta.database_id = 'other';
+  await assert.rejects(update(evidence), /QUERY_REFERENCE/u);
+  event.meta.database_id = formal;
+  const receipt = await update(evidence);
+  const saved = store.get('change', receipt.id).evidence;
+  for (const [i, args] of calls.entries()) {
+    const { query_ref, ...body } = JSON.parse(view.events[3 + i * 2].data.message.content[0].text);
+    assert.deepEqual(saved[i], { ...queryLog(query_ref), query: { ...args, database_id: formal, ...body } });
+  }
+});
+
 test('query evidence persists exact calls and visible results through approval and replay without a session', async t => {
   const { query, update, store, host, path, root, view } = await queryFixture(t);
   const count = await query('SELECT COUNT(*) AS total, COUNT(DISTINCT order_id) AS n FROM orders');
@@ -1157,8 +1181,8 @@ test('short query references detect copying errors, resist ambiguous receipts an
   assert.notEqual(a, b);
   assert.equal(Number(a.slice(2)) % 97, 0);
   const [first, second] = [view.events[1], view.events[3]];
-  assert.match(first.data.meta, /^[a-f0-9]{24}$/u);
-  assert.ok(!first.data.message.content[0].text.includes(first.data.meta));
+  assert.match(first.data.meta.query_digest, /^[a-f0-9]{24}$/u);
+  assert.ok(!first.data.message.content[0].text.includes(first.data.meta.query_digest));
   const swap = a.replace(/(\d)(?!\1)(\d)/u, '$2$1');
   for (const wrong of [a.slice(0, -1), swap, a.slice(0, -1) + (a.endsWith('3') ? '4' : '3'), 'c_' + 'a'.repeat(24)]) {
     await assert.rejects(update([queryLog(wrong)]), /evidence\/0\/query_ref/u);

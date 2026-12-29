@@ -1,6 +1,7 @@
 import { defineTool, ToolArgsError, type InferArgs, type InferValue, type ParameterSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { sqliteLimits, SQLiteSourceError, type SQLiteResult, type SQLiteSources } from 'dsh-semantic-core';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
 // The answer image ships this file alone. Load workbench services only in host paths.
@@ -47,7 +48,59 @@ export async function sqliteRequest(request: Request, sources: SQLiteSources, ev
 }
 
 const resultSchema = { type: 'object', additionalProperties: true } as const;
-const database_id = { type: 'string', required: true, description: 'Database ID returned by list_sqlite_databases.' } as const;
+const discoveredId = { type: 'string', required: true, description: 'Database ID returned by list_sqlite_databases.' } as const;
+
+type Session = NonNullable<ToolRunContext['agent']>['session'];
+type Target = { id: string; ref: string; snapshot: string };
+type Grant = { targets: Target[]; scope: { database_ids?: string[] } };
+
+export class SQLiteTargets {
+  private readonly discoveries = new WeakMap<Session, { targets: Target[]; single: boolean }>();
+
+  private readonly sources: SQLiteSources;
+  private readonly batches: Map<string, Grant>;
+
+  constructor(sources: SQLiteSources, batches = new Map<string, Grant>()) {
+    this.sources = sources;
+    this.batches = batches;
+  }
+
+  async list(session: Session, signal: AbortSignal) {
+    this.discoveries.delete(session);
+    const snapshots = new Map<string, string>();
+    const { source, databases, warning } = await this.sources.list(signal, snapshots);
+    const targets = databases.map(({ id }) => {
+      const snapshot = snapshots.get(id)!;
+      const hash = createHash('sha256').update(JSON.stringify([session.id, id, snapshot])).digest('hex');
+      return { id, snapshot, ref: 'd_' + String(parseInt(hash.slice(0, 13), 16) % 1e12).padStart(12, '0') };
+    });
+    if (new Set(targets.map(t => t.ref)).size !== targets.length) throw new Error('数据库短标识冲突，无法定位。');
+    const single = source?.kind === 'file' && !warning && targets.length === 1;
+    this.discoveries.set(session, { targets, single });
+    return { configured: !!source, databases: databases.map(({ path }, i) => ({ id: targets[i].ref, path })),
+      ...(single && { single }), ...(warning && { warning }) };
+  }
+
+  resolve(session: Session, key?: string) {
+    const batch = this.batches.get(session.id);
+    if (batch) {
+      const target = key === undefined ? batch.targets.length === 1 && batch.targets[0]
+        : batch.targets.find(t => t.ref === key || t.id === key);
+      if (target && batch.scope.database_ids?.includes(target.id)) return target;
+      throw new Error('database_id 不在本批授权范围，请使用交接中的完整数据库标识。');
+    }
+    const scope = this.discoveries.get(session);
+    if (key === undefined && scope?.single) return scope.targets[0];
+    if (key !== undefined) {
+      const target = scope?.targets.find(t => t.ref === key || t.id === key);
+      if (target) return target;
+      // An explicit ID from an independent review or a published change can
+      // identify a current source. Never bypass a session's pinned discovery.
+      if (!scope && /^[a-f0-9]{32}:/u.test(key)) return { id: key, ref: key, snapshot: this.sources.currentSnapshotId(key) };
+    }
+    throw new Error('请用 list_sqlite_databases 重新发现并传入准确的 database_id。');
+  }
+}
 
 function renderWorkbenchQuery(result: SQLiteResult) {
   if (!result.truncated && result.rows.length === 1 && result.columns.length > 1) {
@@ -67,10 +120,10 @@ function sqliteTool<const S extends ParameterSchemaSpec>(name: string, title: st
     presentCall: () => ({ card: 'generic', kind: 'read', title }),
     output: {
       schema: resultSchema,
-      render: (_args, { query_digest, ...result }) => [{
+      render: (_args, { query_meta, ...result }) => [{
         type: 'text', text: evidence ? renderWorkbenchQuery(result as SQLiteResult) : JSON.stringify(result),
       }],
-      ...(evidence && { presentationMeta: (_args: unknown, result: InferValue<typeof resultSchema>) => result.query_digest }),
+      ...(evidence && { presentationMeta: (_args: unknown, result: InferValue<typeof resultSchema>) => result.query_meta }),
     },
     async execute(args, exec) {
       if (!exec.agent?.session.id) throw new Error(`${name} requires a DSH agent session`);
@@ -83,33 +136,50 @@ function sqliteTool<const S extends ParameterSchemaSpec>(name: string, title: st
 }
 
 // Maintenance and answer sessions share the same physical schema contract.
-export function sqliteTools(sources: SQLiteSources, { workbench = false }: { workbench?: boolean } = {}) {
+export function sqliteTools(sources: SQLiteSources, { workbench = false, targets = new SQLiteTargets(sources) }:
+  { workbench?: boolean; targets?: SQLiteTargets } = {}) {
+  const database_id = workbench
+    ? { type: 'string', description: 'Listed or delegated id. Omit only for single=true or one delegated database.' } as const
+    : discoveredId;
+  const target = (exec: ToolRunContext, key?: string) => {
+    const { id, snapshot } = targets.resolve(exec.agent!.session, key);
+    return { id, snapshot, onSnapshot(actual: string) {
+      if (snapshot !== actual) throw new Error('SQLite 快照已变化，请重新发现或交接。');
+    } };
+  };
   const table = { type: 'string', description: 'Exact table or view name, case-sensitive.' } as const;
   return [
     sqliteTool('list_sqlite_databases', '发现 SQLite 数据库',
-      'List discovered SQLite databases from the SQLite source configured by the operator. Use a returned ID to read or query one database.',
-      {}, async (_args, signal) => {
+      workbench ? 'List authorized SQLite snapshots. Use id in this session or delegate it. Check warning.' : 'List discovered SQLite databases from the SQLite source configured by the operator. Use a returned ID to read or query one database.',
+      {}, async (_args, signal, exec) => {
+        if (workbench) return targets.list(exec.agent!.session, signal);
         const { source, databases, warning } = await sources.list(signal);
         return { configured: source !== null, databases, ...(warning && { warning }) };
       }),
     sqliteTool('get_sqlite_schema', '读取 SQLite 结构',
+      workbench ? 'Read declared columns, keys and views. Pass table for one relation, omit to discover all.' :
       'Pass table for one table or view. Omit it to discover or inspect the whole database in one call. ' +
         'Read ordinary tables and views, declared column names and types, primary key positions, and foreign key mappings for one configured SQLite database.',
-      { database_id, table }, async ({ database_id, table }, signal) => sources.metadata(database_id, signal, table)),
+      { database_id, table }, async ({ database_id, table }, signal, exec) => {
+        if (!workbench) return sources.metadata(database_id!, signal, table);
+        const { id, onSnapshot } = target(exec, database_id);
+        return sources.metadata(id, signal, table, onSnapshot);
+      }),
     sqliteTool('query_sqlite', '查询 SQLite',
+      workbench ? 'One read-only SELECT, WITH or VALUES. Include only statistics, groups and details needed. No routine profiling. ' +
+        'A complete single row may use ordered [column,value] pairs. truncated=false allows SQL LIMIT. ' +
+        'Copy query_ref for query_log. Cited SQL and visible results are saved.' :
       'Run a single read-only SQLite SELECT, WITH, or VALUES on one configured database. Refer to the names from get_sqlite_schema and quote identifiers as needed. ' +
-      (workbench ? 'For a complete single row with multiple columns, returns ordered pairs of [column,value] if they fit, otherwise columns and rows.' : 'Returns ordered columns and rows.') +
-      ' returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.' +
-      (workbench ? ' Skip routine profiling even on first import. Include only statistics, groups and details needed for the question. For a requested count, aggregate on the given condition and stop. Data cannot decide business policy. Copy query_ref (q_ and 12 digits) exactly for query_log evidence. Cited SQL and visible results are saved with the change. Select only needed data. truncated=false does not exclude a SQL LIMIT.' : ''),
+      'Returns ordered columns and rows. returned_rows counts the rows included in the response. If rows were omitted, truncated is true and truncation_reason is row_limit or byte_limit.',
       { database_id, sql: { type: 'string', required: true, description: 'One read-only SQLite query.' },
         max_rows: { type: 'integer', description: 'Maximum number of rows, from 1 to 500. Defaults to 100.' } },
       async (args, signal, exec) => {
         const { database_id, sql, max_rows } = args;
-        if (!workbench) return sources.query(database_id, sql, { maxRows: max_rows, signal });
+        if (!workbench) return sources.query(database_id!, sql, { maxRows: max_rows, signal });
         const { queryReference } = await import('./query-evidence.ts');
-        let snapshot_id = '';
-        const result = await sources.query(database_id, sql, { maxRows: max_rows, signal, onSnapshot: id => { snapshot_id = id; } });
-        const receipt = queryReference(exec.agent!.session.id, exec.callId, args, snapshot_id, result);
+        const { id, snapshot: snapshot_id, onSnapshot } = target(exec, database_id);
+        const result = await sources.query(id, sql, { maxRows: max_rows, signal, onSnapshot });
+        const receipt = queryReference(exec.agent!.session.id, exec.callId, args, id, snapshot_id, result);
         return { ...result, snapshot_id, ...receipt };
       }, workbench),
   ];

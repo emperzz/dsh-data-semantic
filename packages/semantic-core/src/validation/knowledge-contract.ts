@@ -20,14 +20,20 @@ export interface ContractQuery {
   path?: string;
 }
 
-// Keep array dimensions and scalar constraints. Show one level of object keys
-// without recursively expanding metric expressions, filters and formulas.
+// Inline the modeling shape. Detailed limits and nested patterns remain available by path.
 function shape(node: unknown, root: JsonObject, bundle: SchemaBundle): JsonObject {
   const resolved = resolveSchema(node, root, bundle);
   if (!resolved) throw new Error("Cannot resolve knowledge schema");
   const { schema, root: owner } = resolved;
-  if (schema.items) return { ...schema, items: shape(schema.items, owner, bundle) };
-  if (!isPlainObject(schema.properties)) return schema;
+  if (schema.items) {
+    const item = resolveSchema(schema.items, owner, bundle);
+    return { type: "array", items: item?.schema.items || item?.schema.properties
+      ? shape(schema.items, owner, bundle) : describeType(item, bundle) };
+  }
+  if (!isPlainObject(schema.properties)) {
+    const { description, ...constraints } = schema;
+    return constraints;
+  }
   const properties = Object.fromEntries(Object.entries(schema.properties).map(([key, child]) =>
     [key, describeType(resolveSchema(child, owner, bundle), bundle)]));
   return { type: schema.type, properties, ...(schema.required ? { required: schema.required } : {}),
@@ -75,7 +81,12 @@ export function readKnowledgeContract(kind: ChangeDocumentType, bundle: SchemaBu
   return {
     kind, view: "summary", id_optional_on_create: kind !== "asset",
     schema: { required, additionalProperties, ...(allOf ? { allOf } : {}),
-      properties: Object.fromEntries(Object.entries(properties).map(([key, node]) => [key, shape(node, schema, bundle)])) },
+      properties: Object.fromEntries(Object.entries(properties).map(([key, node]) => {
+        const resolved = resolveSchema(node, schema, bundle);
+        const detailed = required.includes(key) || key === "summary" || key === "grain_columns" ||
+          key === "enum_values" || resolved?.schema.properties || resolved?.schema.enum;
+        return [key, detailed ? shape(node, schema, bundle) : describeType(resolved, bundle)];
+      })) },
     ...(help ? { help: Object.fromEntries(help.map(field => [field.path, field.description])) } : {}),
   };
 }

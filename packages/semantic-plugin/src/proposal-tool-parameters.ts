@@ -9,7 +9,7 @@ export const rationaleParameter = {
 
 export const beforeParameter = {
   type: 'object', additionalProperties: true,
-  description: 'Explicit target only. Old values by patch key, null if absent.',
+  description: 'Explicit target: old values, null if absent.',
 } as const;
 
 const columnValue = { required: true, oneOf: [{ type: 'null' }, { type: 'boolean' }, { type: 'string' }] } as const;
@@ -20,12 +20,12 @@ export const columnNameParameter = {
 
 export const assetParameter = {
   type: 'object', additionalProperties: true,
-  description: 'Include id (database.table_name or table_name), kind, table_name, source_system and columns. Bind each column by field_id or metric_id. Copy physical names verbatim. Report unsupported names without renaming or dropping columns.',
+  description: 'id=[database.]table_name, kind, table_name, source_system, columns. Bind every column by field_id or metric_id. Preserve physical names or report limitations.',
 } as const;
 
 export const columnPatchParameter = {
   type: 'array',
-  description: 'Existing columns: name, property, after. Without read_ref include before (null if absent).',
+  description: 'Without read_ref include before (null if absent).',
   items: { type: 'object', additionalProperties: false, properties: {
     name: columnNameParameter, property: { type: 'string', required: true },
     before: { oneOf: columnValue.oneOf }, after: columnValue,
@@ -33,7 +33,7 @@ export const columnPatchParameter = {
 } as const;
 
 export const evidenceParameter = {
-  type: 'array', description: 'Support each claim. Queries alone cannot establish business rules.',
+  type: 'array', description: 'Support each claim. SQL alone cannot prove policy.',
   items: {
     type: 'object', additionalProperties: false,
     properties: {
@@ -42,9 +42,9 @@ export const evidenceParameter = {
         enum: commonSchema.$defs.EvidenceSource.enum,
         description: 'user = explicit user statement.',
       },
-      detail: { type: 'string', description: 'What the evidence supports.' },
-      locator: { type: 'string', description: 'Where to find non-query evidence. Omit for query_log.' },
-      query_ref: { type: 'string', description: 'query_log only: copy same-session q_ and 12 digits. Omit locator. SQL and visible results saved automatically.' },
+      detail: { type: 'string' },
+      locator: { type: 'string', description: 'Non-query sources only.' },
+      query_ref: { type: 'string', description: 'query_log only: copy same-session q_ + 12 digits.' },
     },
   },
 } as const;
@@ -77,7 +77,10 @@ export function boundedChecks({ items }: ReturnType<KnowledgeStore['verifyKnowle
 }
 
 export function verificationLines(verification?: Record<string, unknown>) {
-  return verification ? [`verification ${JSON.stringify(verification)}`] : [];
+  if (!verification) return [];
+  // Each submission line already identifies its change. Preserve any mismatch.
+  const { id, ...check } = verification;
+  return [`verification ${JSON.stringify(check.verified ? check : verification)}`];
 }
 
 // Only a confirmed mismatch survives later readback. Busy and unavailable
@@ -128,8 +131,11 @@ export function proposalReceipt(store: KnowledgeStore, sessionId: string, record
   };
 }
 
-export function bindingLines(item: { name?: string; bindings?: { type: string; id: string; name: string }[] }) {
-  return [...(item.name ? [item.name] : []), ...(item.bindings ?? []).map(ref => `${ref.type} ${ref.name} (${ref.id})`)];
+export function bindingLines(item: { name?: string; document?: { id: string; type: string }; bindings?: { type: string; id: string; name: string }[] }) {
+  const bindings = item.bindings ?? [];
+  const name = item.name && !bindings.some(ref => ref.name === item.name && ref.id === item.document?.id && ref.type === item.document.type)
+    ? [item.name] : [];
+  return [...name, ...bindings.map(ref => `${ref.type} ${ref.name} (${ref.id})`)];
 }
 
 // Keep the first copy of a shared directory failure in this receipt. Keep the

@@ -35,7 +35,7 @@ import { EvaluationSettingsService } from './evaluation-settings.ts';
 import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts';
 import { instanceSummary } from './instance-summary.ts';
 import { sqlitePath } from './sqlite-api.ts';
-import { sqliteRequest, sqliteTools } from './sqlite-host.ts';
+import { sqliteRequest, sqliteTools, SQLiteTargets } from './sqlite-host.ts';
 import { maintenanceSummaryTool } from './maintenance-summary.ts';
 import type { QueryEvidenceHost } from './query-evidence.ts';
 import {
@@ -660,12 +660,14 @@ export function apply(ctx: Context, config: Config): void {
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
     fetch: (request) => sqliteRequest(request, sqlite, isEvaluation ? home : undefined),
   });
+  const batches = new Map();
+  const targets = new SQLiteTargets(sqlite, batches);
   ctx.provide('semanticInstance', {
     resolveKnowledgeId: store.resolveKnowledgeId.bind(store),
     changeSummary: maintenanceSummaryTool(store, () => ctx.get('sessionQuery')),
-    isEvaluation, summary: instanceSummary(store.catalogRoot, store, sqlite), builderTools, batches: new Map(),
+    isEvaluation, summary: instanceSummary(store.catalogRoot, store, sqlite), builderTools, batches, targets,
   });
-  const sqliteDefinitions = sqliteTools(sqlite, { workbench: true });
+  const sqliteDefinitions = sqliteTools(sqlite, { workbench: true, targets });
   for (const tool of sqliteDefinitions) ctx.tools.register(tool);
   const queries: QueryEvidenceHost = {
     sources: sqlite, sessions: () => ctx.get('sessionQuery'),

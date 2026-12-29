@@ -8,16 +8,16 @@ import type { JsonObject } from '../../semantic-core/src/document.ts';
 import { referencedReceipt } from './candidate-reference.ts';
 import { assetParameter, beforeParameter, boundedChecks, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
 
-const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
+const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES } as const;
 const requiredKind = { ...kind, required: true } as const;
 const query = { type: 'string', description: 'ID, name, alias, keyword or registered physical column.' } as const;
-const id = { type: 'string', description: 'For fields and metrics prefer the published name or use its ID. For conflicts specify id:ID or name:NAME. Other kinds use IDs.' } as const;
-const limit = { type: 'integer', description: 'Maximum results from 1 to 50. Defaults to 20.' } as const;
-const cursor = { type: 'string', description: 'Opaque next_cursor from the previous page.' } as const;
+const id = { type: 'string', description: 'ID or official field/metric name. Resolve conflicts with id:ID or name:NAME.' } as const;
+const limit = { type: 'integer', description: '1–50, default 20.' } as const;
+const cursor = { type: 'string', description: 'Previous next_cursor.' } as const;
 const object = { type: 'object', additionalProperties: true } as const;
-const definition = { ...object, description: 'For create, omit id to allocate one. Use a string array for aliases.' } as const;
+
 const settlement = ' Check applying_changes by ID with get_knowledge_change. Do not resubmit.';
-const continuation = ' While truncated, pass next_cursor as cursor with the same inputs. Restart without cursor if stale. unresolved counts problems across all pages.';
+const continuation = ' Continue unchanged with next_cursor. Restart if stale. unresolved spans all pages.';
 const unresolvedHint = 'not_found 已确认该 ID 当前缺失，error 按诊断保留未知。无新线索就停止核对该 ID，不再查目录、搜索或历史。维护仍查开放变更。仅 too_large 改用 id 单读。';
 
 function pageSummary({ total, items, unresolved, truncated }: {
@@ -77,9 +77,10 @@ function readTool<const S extends ParameterSchemaSpec, R extends object>(
         const { read_meta, ...visible } = result;
         const receipt = visible as R & { applying_changes?: { id: string }[] };
         const warning = receipt.applying_changes
-          ? `待结算变更 ${receipt.applying_changes.map(item => item.id).join('、')}。文件落盘不能证明已结算，请勿重提。用 get_knowledge_change 逐条核对，由所有者从「变更」继续原记录。\n`
+          ? `待结算变更 ${receipt.applying_changes.map(item => item.id).join('、')}。文件落盘不能证明已结算，请勿重提。用 get_knowledge_change 逐条核对，由所有者从「变更」继续原记录。`
           : '';
-        return [{ type: 'text', text: `${warning}${summary(receipt, args)}\n${JSON.stringify(references ? readPresentation(visible) : receipt)}` }];
+        return [{ type: 'text', text: [warning, summary(receipt, args),
+          JSON.stringify(references ? readPresentation(visible) : receipt)].filter(Boolean).join('\n') }];
       },
     },
     async execute(args, exec) {
@@ -144,12 +145,15 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         : identical.length ? `同口径指标 · ${identical.map(({ id }) => id).join('、')}`
         : parents.length ? `找到 ${parents.length} 个可证明的上级指标。` : '未找到同口径指标或可证明的上级。', { search: true }),
     readTool('list_knowledge', '盘点已登记知识',
-      'Inventory by kind. For one database use kind=asset with database. Summaries only. Prefer search_knowledge or get_knowledge for specific questions.' + continuation + settlement,
+      'Inventory summaries. For specific targets use search_knowledge or get_knowledge.' + continuation + settlement,
       { kind: requiredKind, database: { type: 'string', description: 'Assets only. Exact logical database name. Omit for all.' }, limit, cursor },
-      ({ kind, ...page }, exec) => knowledgeReceipt(store.listKnowledge(kind, { ...page, sessionId: exec.agent!.session.id })),
-      pageSummary, { search: true }),
+      ({ kind, ...page }, exec) => {
+        const result = store.listKnowledge(kind, { ...page, sessionId: exec.agent!.session.id });
+        return knowledgeReceipt({ ...result, items: result.items.map(({ kind, ...item }) => item) });
+      },
+      page => page.unresolved ? '按诊断和待结算记录核实未解决项。' : '', { search: true }),
     readTool('search_knowledge', '检索已登记知识',
-      'Find candidates by table name or one business term. Verify scope with get_knowledge even for exact hits. For multiple columns use kind=field and queries instead of query and limit. Verify column roles even for exact hits. Check status=open before maintenance.' + settlement,
+      'Verify scope and column roles with get_knowledge even for exact hits. For multiple columns use kind=field and queries instead of query and limit.' + settlement,
       { kind: requiredKind, query, limit,
         queries: { type: 'array', description: '1–20 field names, aliases or columns. Unique key per query.',
           items: { type: 'object', additionalProperties: false, properties: {
@@ -169,7 +173,8 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         return { ...result, matches: matches.map(searchHit) };
       },
       result => {
-        if ('items' in result) return result.items.map(({ key, status }) => key + ' · ' + fieldStatus[status]).join('\n');
+        if ('items' in result) return host ? '' : result.items.map(({ key, status }) => key + ' · ' + fieldStatus[status]).join('\n');
+        if (host) return result.matches.length ? '' : '未找到匹配的已发布知识，勿据此断定无定义。';
         const { matches, truncated } = result;
         return matches.length ? [
           truncated ? `仅列出前 ${matches.length} 条知识记录。` : `找到 ${matches.length} 条知识记录。`,
@@ -181,10 +186,10 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         ].join('\n') : '本次检索未找到匹配的已发布知识。可按已有表名、列绑定或来源术语核对，勿凭此断定无定义。';
       }, { search: true }),
     readTool('get_knowledge', '读取已登记定义',
-      'Read one id or 1–20 distinct ids. Complete items: document.id and same-session read_ref for updates. Prefer official field and metric names, IDs also work. Search aliases first. Nested references use names when reliable. Follow via by stable ID. Expanded ok items contain full definitions. not_found/KNOWLEDGE_NOT_FOUND means missing, error means unknown. Only too_large needs id without expand.' + continuation + settlement,
-      { kind: requiredKind, id, ids: { type: 'array', items: id },
+      'One id or 1–20 distinct ids. Complete definitions include document.id and same-session read_ref. Nested references may use names. Follow via by ID. not_found means missing, error unknown. Read too_large singly without expand.' + continuation + settlement,
+      { kind: requiredKind, id, ids: { type: 'array', items: { type: 'string' } },
         expand: { type: 'string', enum: ['bindings', 'dependencies'],
-          description: 'bindings only for kind=asset (columns to fields and metrics). dependencies for asset or metric (also parents, formulas, filters and inputs). Omit for field and domain.' },
+          description: 'bindings: asset columns. dependencies: asset or metric, including calculations and filters.' },
         limit: { type: 'integer', description: 'Only with expand. Page size 1–50, default 50.' }, cursor },
       (args, exec) => {
         const { kind, id, ids, expand, limit, cursor } = args;
@@ -204,13 +209,15 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         const result = knowledgeReceipt(batch);
         return snapshot ? readReceipt(exec, args, result, snapshot) : result;
       }, result => {
+        if (host) return ('scope' in result ? result.unresolved :
+          'items' in result && result.items.some(item => item.status !== 'ok')) ? unresolvedHint : '';
         if ('scope' in result) return pageSummary(result);
-        if (!('items' in result)) return host ? '已读取完整定义。' : `已读取 ${result.id}。`;
+        if (!('items' in result)) return `已读取 ${result.id}。`;
         const count = result.items.filter(item => item.status === 'ok').length;
         return `已读取 ${count}/${result.items.length} 份定义。` + (count < result.items.length ? unresolvedHint : '');
       }, { references: !!host }),
     readTool('list_knowledge_changes', '查询变更与对象历史',
-      'For history use status=all with kind and document_id. Before maintenance use status=open to find pending and applying changes, even when a document is missing or already on disk. Includes package members, lineage participants and both rename IDs. Inspect matched_documents and use get_knowledge_change by change ID. While truncated, pass next_cursor as cursor with the same filters or narrow the query. Restart without cursor if stale.',
+      'Before maintenance check status=open including missing or written objects. History: all + kind + document_id. Includes members, lineage and rename IDs. Inspect matched_documents. Continue with next_cursor, restart if stale.',
       { kind, document_id: { type: 'string', description: 'Target or member ID. With kind=field or metric prefer its current official name. For rename history use the original ID.' },
         status: { type: 'string', enum: ['pending', 'applying', 'open', 'all'], description: 'Defaults to pending only. Applying is unsettled, open includes both.' },
         limit, cursor },
@@ -221,11 +228,8 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         }
         return store.listPendingChanges({ kind, documentId: document_id, status, limit, cursor });
       },
-      ({ changes, total, truncated }, { status }) =>
-        (status === 'all' ? '变更历史' : status === 'open' ? '待审与待结算变更' : status === 'applying' ? '待结算变更' : '仅查待审变更') +
-        `，本页 ${changes.length} 条，符合条件共 ${total} 条。` +
-        (truncated ? '还有后页，请用 next_cursor 继续查询或缩小范围。' : '') +
-        (changes.some(item => item.status === 'applying') ? '存在待结算变更，请用 get_knowledge_change 核对原记录。' : ''), { search: true }),
+      ({ changes }) => changes.some(item => item.status === 'applying')
+        ? '存在待结算变更，请用 get_knowledge_change 核对原记录。' : '', { search: true }),
     readTool('get_knowledge_change', '读取变更详情',
       'Use 26-character change IDs. Exclude batch and object IDs. Pass id alone for detail or ids with view=verify for decisions and current documents. Reuse current applied + verified=true. Only the owner can resume applying.',
       { id: { type: 'string', description: 'One change ID.' },
@@ -244,21 +248,21 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
       { kind: requiredKind, view: { type: 'string', enum: ['summary', 'example', 'full'] },
         path: { type: 'string', description: 'JSON Pointer to a declared property or item, e.g. /columns/0. For conditional branches read the parent, e.g. /where. Omit view.' } },
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
-      ({ kind }) => `已读取 ${kind} 契约。`),
+      () => ''),
     withProposalSchema(readTool('validate_knowledge_candidate', '预检知识候选',
-      'Preflight creates with kind, operation=create and document under kind. Joint asset: add fields and optional metrics with IDs or @labels. Never split. Keep field definitions to supported business meaning, units and essential qualifiers. Omit unverified claims in either direction. Submit ordinary updates directly. To inspect use read_ref + proposal or column_patch. Check warnings, IDs and bindings before using candidate_ref.',
+      'Preflight kind + operation=create + document under kind. Omit non-asset id to allocate. aliases: string array. Joint asset: fields and optional metrics with IDs or @labels, never split. Keep supported business meaning, units and qualifiers. Omit unverified claims in either direction. Updates: read_ref + proposal or column_patch. Check warnings, IDs and bindings before candidate_ref.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
         asset: assetParameter,
         fields: importFields, metrics: importMetrics,
-        field: definition, domain: definition, metric: definition,
-        asset_id: { type: 'string' }, field_id: id, domain_id: { type: 'string' }, metric_id: id,
+        field: object, domain: object, metric: object,
+        asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
         read_ref: readParameter, before: beforeParameter, column_patch: columnPatchParameter,
         entries: { type: 'array', description: '1–50 independent keyed checks. Published dependencies only.',
           items: { ...object, properties: { key: { type: 'string', required: true } } } },
-        include_candidate: { type: 'boolean', description: 'Optional full projection for inspection. Omit for references, assigned IDs, warnings and diagnostics.' },
+        include_candidate: { type: 'boolean', description: 'Include full candidate.' },
       },
       async (args, exec) => {
         const { entries, include_candidate, ...input } = args;
@@ -287,15 +291,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         return referencedReceipt(exec, 'single', input, patches.get(undefined) ?? prepared, preflightReceipt(result));
       }, (result) => {
         const items = 'items' in result ? result.items : [result];
-        return items.map((item) => {
-          const specific = item.diagnostics.filter(issue => issue.code !== 'if');
-          const issues = specific.length ? specific : item.diagnostics;
-          return [
-            'key' in item ? item.key : undefined,
-            item.ok ? '预检通过' : '预检有错误',
-            ...issues.map(({ code, path, message }) => [code, path, message].join(' ')),
-          ].filter(Boolean).join(' · ');
-        }).join('\n');
+        return items.every(item => item.ok) ? '预检通过' : '预检有错误，按 diagnostics 路径修正失败项。';
       })),
   ];
 }

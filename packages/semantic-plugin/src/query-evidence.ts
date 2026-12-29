@@ -11,7 +11,7 @@ import { isPlainObject } from '../../semantic-core/src/document.ts';
 import { candidateResolver, collectCandidates, type Candidates, type ProposalGuard } from './candidate-reference.ts';
 import { proposalToolError } from './proposal-tool-parameters.ts';
 
-type Query = { database_id: string; sql: string; max_rows?: number };
+type Query = { database_id?: string; sql: string; max_rows?: number };
 
 export interface QueryEvidenceHost {
   sources: SQLiteSources;
@@ -25,14 +25,14 @@ function digest(value: unknown) {
 }
 
 // A lookup key, never authority. Only the host's original event pair can establish a receipt.
-export function queryReference(session: string, call: string, args: Query, snapshot: string, result: SQLiteResult) {
-  const query_digest = digest([session, call, args.database_id, args.sql, args.max_rows, snapshot,
+export function queryReference(session: string, call: string, args: Query, database: string, snapshot: string, result: SQLiteResult) {
+  const query_digest = digest([session, call, database, args.database_id, args.sql, args.max_rows, snapshot,
     result.columns, result.rows, result.returned_rows, result.truncated, result.truncation_reason]);
   // All twelve digits form a multiple of 97. A single substitution or adjacent
   // transposition of different digits cannot produce another valid reference.
   const number = (Number.parseInt(query_digest.slice(0, 12), 16) % 10_000_000_000) * 100;
   const query_ref = 'q_' + String(number + (97 - number % 97) % 97).padStart(12, '0');
-  return { query_ref, query_digest };
+  return { query_ref, query_meta: { database_id: database, query_digest } };
 }
 
 const unavailable = { code: 'QUERY_SESSION_UNAVAILABLE', message: '无法读取本次提交所在会话的事件，请在原会话重试。' };
@@ -84,7 +84,8 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
         body.rows = [pairs.map(pair => pair[1])];
       }
       const args: Query = JSON.parse(call.data.arguments);
-      if (typeof args.database_id !== 'string' || typeof args.sql !== 'string' ||
+      if (!isPlainObject(result.meta) || typeof result.meta.database_id !== 'string' ||
+          (args.database_id !== undefined && typeof args.database_id !== 'string') || typeof args.sql !== 'string' ||
           (args.max_rows !== undefined && (!Number.isInteger(args.max_rows) || args.max_rows < 1 || args.max_rows > 500)) ||
           Object.keys(args).some(key => !['database_id', 'sql', 'max_rows'].includes(key)) ||
           Object.keys(body).some(key => !['snapshot_id', 'columns', 'rows', 'returned_rows', 'truncated', 'truncation_reason'].includes(key)) ||
@@ -94,9 +95,10 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
           !body.rows.every(row => Array.isArray(row) && row.length === body.columns.length) ||
           typeof body.truncated !== 'boolean' ||
           (body.truncated ? !['row_limit', 'byte_limit'].includes(body.truncation_reason) : body.truncation_reason !== undefined)) continue;
-      const expected = queryReference(view.header.id, callId, args, body.snapshot_id, body);
-      if (expected.query_ref !== query_ref || expected.query_digest !== result.meta) continue;
-      found.set(query_ref, { ...args, ...visible });
+      const { database_id, query_digest } = result.meta;
+      const expected = queryReference(view.header.id, callId, args, database_id, body.snapshot_id, body);
+      if (expected.query_ref !== query_ref || expected.query_meta.query_digest !== query_digest) continue;
+      found.set(query_ref, { ...args, database_id, ...visible });
     } catch {
       // A malformed or spilled result cannot establish facts for this reference.
     }

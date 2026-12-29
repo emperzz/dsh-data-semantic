@@ -90,7 +90,8 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   await send('read-published', /physical_order_key/u);
   await send('read-names', new RegExp(field.id, 'u'));
   await send('read-missing', /KNOWLEDGE_NOT_FOUND/u);
-  await send('resolve-fields', /缺失 · 无匹配/u, 'dsh-batch-fields.png');
+  const fields = await send('resolve-fields', /no_match/u, 'dsh-batch-fields.png');
+  assert.equal(JSON.parse(fields.content[0].text.split('\n').at(-1)).items.find(item => item.key === '缺失').status, 'no_match');
   await send('read-contract', /source_system/u);
   await send('preflight-error', /CATALOG_MISSING_FIELD/u, 'dsh-preflight-error.png');
   const checked = await send('preflight-fixed', /预检通过/u, 'dsh-preflight-passed.png');

@@ -12,7 +12,7 @@ const parameters = {
   type: 'object', required: ['scope'], additionalProperties: false,
   properties: {
     scope: { type: 'string', description: 'One authorized database or topic, goals, stage and dependencies. No transcripts, read, query or candidate references.' },
-    database_ids: list('Exact list_sqlite_databases IDs for read-only SQL. Each grants the whole database.'),
+    database_ids: list('Listed ids. Each grants read-only access to that database.'),
     files: list('Exact workspace-relative document paths, no directories, attachments or external paths.'),
     asset_ids: list('Exact asset IDs permitted for creation.'),
     asset_databases: list('Only for whole-database creation: logical database names for new assets.'),
@@ -225,8 +225,13 @@ async function maintain(ctx, args, { agent, signal, toolSet }) {
   if ([...batches.values()].some(batch => batch.parent === parent)) throw new Error('正在执行另一建设批次，请等待回执。');
   signal.throwIfAborted();
   const id = randomUUID();
+  const targets = [];
+  for (const key of args.database_ids ?? []) {
+    const target = ctx.semanticInstance.targets.resolve(agent.session, key);
+    if (!targets.some(item => item.id === target.id)) targets.push(target);
+  }
   const batch = {
-    id, parent, cwd, signal, scope: args, receipt: new BatchReceipt(),
+    id, parent, cwd, signal, targets, scope: { ...args, database_ids: targets.map(t => t.id) }, receipt: new BatchReceipt(),
     permitted: name => !!ctx.tools.executable(name, agent, toolSet) && !!ctx.tools.executable(name, agent),
   };
   batches.set(id, batch);
@@ -310,8 +315,9 @@ function builder(ctx) {
       try { if (!lstatSync(join(batch.cwd, args.file_path)).isFile()) return denied; }
       catch { return denied; }
     }
-    if (['get_sqlite_schema', 'query_sqlite'].includes(name) && !scope.database_ids?.includes(args.database_id)) {
-      return 'database_id 不在本批授权范围，请使用交接中的完整数据库 ID。';
+    if (['get_sqlite_schema', 'query_sqlite'].includes(name)) {
+      try { ctx.semanticInstance.targets.resolve(agent.session, args.database_id); }
+      catch { return 'database_id 不在本批授权范围，请使用交接中的完整数据库标识。'; }
     }
     if (name.startsWith('submit_') || name === 'validate_knowledge_candidate') {
       // Scope checks precede tool validation. Keep the whole request denied for incomplete targets.

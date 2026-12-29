@@ -6,7 +6,7 @@ description: 核对 SQLite 声明、粒度、空值、分布和关联，按需�
 
 先拆分问题。指定条件的计数直接按该条件聚合，不附加其他统计或抽取明细。业务要求另查适用依据。库表、快照和查询范围相同且结果仍有效就复用，不逐轮、逐列重查。来源、版本或条件变化只重核受影响的部分。物理声明看结构，数据规律查快照，只有业务方能回答的问题停止扩查。
 
-需要定位库时用 list_sqlite_databases 核对配置、warning 和相对路径。建设子会话仅用交接的发现 ID，缺失交回主会话。多库同名且不能定位时先澄清。单表调用 get_sqlite_schema 如 `{"database_id":"发现返回的 id","table":"daily_readings"}`，表或视图原名区分大小写。发现表名或盘点整库时省略 table，一次取全库结构并复用。结果不全只补查所需缺项。
+用 list_sqlite_databases 核对 warning 和相对路径，database_id 传当前会话返回的 id，single=true 可省略。建设子会话只用交接的 id，唯一时可省略，失效交回。多库同名定位不清先澄清。get_sqlite_schema 查单表传 table 原名，区分大小写。发现表名或整库盘点才省略 table。复用已读结构，只补缺项。
 
 核对列名与声明类型，按 primaryKeyPosition 排完整主键，按 foreignKeys 逐组对齐列。普通表的空列表表示本表未声明外键，业务关联仍未知。视图解析失败时说明局限。业务含义以适用的已发布定义为先，不能用列名或样本替代。按需用 search_knowledge 定位表，get_knowledge 传 expand=bindings 核对资产列，复用已读完整定义。
 

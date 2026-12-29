@@ -42,7 +42,7 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 - 同错仍在就停止该项，说明路径、期望类型、实际可见差异和未确认处。看不到实参就明说，不猜原值、不换工具试投、不另建重复定义绕过，也不据此断言平台不支持。
 - receipt_mismatch 表示提交关联冲突。核对原请求与变更详情，报告未核实。即使 publication_verified=true 也只能证明落盘一致。目录未核实按诊断报告缺口，请所有者核对，勿绕查或改写知识文件。
 - 部分成功逐项核对。修正输入用新批键，仅提交仍需处理的项。回执不明、引用失效或重试先查原请求、开放变更、历史和原决定。只对可重试故障在同会话用原批键和全部原始条目重放。引用失效且确认未受理，仍有必要时在本会话重新查证和预检。
-- 按单项 id 或批次各成功项 changeId 对照 verification.id。自动应用且 verified=true 表示程序已按本会话、目标、决定和批准快照核实落盘，approved 给出可用的主体和成员 ID。复用已核实候选，无需重复查变更或重读全部对象。预检检查契约，发布验证检查落盘一致，语义纠错仍需按原问题和正确用法定向验证。
+- 按变更 ID 核对同项 verification。自动应用且 verified=true 表示程序已按本会话、目标、决定和批准快照核实落盘，approved 给出可用的主体和成员 ID。复用已核实候选，无需重复查变更或重读全部对象。预检检查契约，发布验证检查落盘一致，语义纠错仍需按原问题和正确用法定向验证。
 - 续轮、超时或未决先核对当前状态。Semantic 主会话跨批按 semantic-build 用 summarize_semantic_changes，已有有效核实无需逐页展开正常项。缺口用 get_knowledge_change 传 view=verify 和 ids（1–50 个不同变更 ID），核对 id、目标、dsh_session_id、理由和 evidence。pending 待审，applying 待结算，均未发布。applied 按 review.automatic 区分自动与人工。拒绝、撤回、替代和诊断照实报告。
 - too_large、detail_required、编辑批准、恢复或需要理解完整内容时，用 id 查单条详情，按需用 get_knowledge 读对象，核对 apply.after、fields_after、metrics_after。different 保留原审批状态，按 later 核实后续变更，无依据时说明原因未知。verified=false 不直接引用。
 

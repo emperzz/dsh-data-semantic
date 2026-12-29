@@ -113,9 +113,11 @@ test('formula preflight explains numeric literals without converting them or hid
   assert.equal(bad.candidate_ref, undefined);
   assert.equal(args.entries[0].metric.formula.right.value, 12.5);
   assert.ok(bad.diagnostics.some(d => d.code === 'if'));
-  const summary = tool.output.render(args, result)[0].text.split('\n')[0];
-  assert.match(summary, /bad.*type \/formula\/right\/value.*number 12\.5.*字符串.*"value":"\+100"/u);
+  const [summary, json] = tool.output.render(args, result)[0].text.split('\n');
   assert.doesNotMatch(summary, /must match.*schema/u);
+  const issue = JSON.parse(json).items.find(item => item.key === 'bad').diagnostics
+    .find(d => d.code === 'type' && d.path === '/formula/right/value');
+  assert.match(issue.message, /number 12\.5.*字符串.*"value":"\+100"/u);
   assert.equal(one.diagnostics[0].code, 'METRIC_FORMULA_INPUT_COUNT');
   assert.ok(ok.ok && ok.candidate_ref);
   assert.equal(ok.candidate.formula.right.value, '12.5');

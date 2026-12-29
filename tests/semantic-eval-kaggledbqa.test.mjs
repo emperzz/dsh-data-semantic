@@ -77,22 +77,23 @@ test('KaggleDBQA maintenance obtains only the granted schema and filtered docume
   const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), undefined, evaluationSourceScope(home));
   const tools = sqliteTools(sqlite, { workbench: true });
   const schema = tools.find(tool => tool.name === 'get_sqlite_schema');
-  const read = id => schema.execute({ database_id: id, table: 'sample' },
-    { signal: new AbortController().signal, agent: { session: { id: 'maintenance' } } });
+  const exec = { signal: new AbortController().signal, agent: { session: { id: 'maintenance' } } };
+  const read = id => schema.execute({ database_id: id, table: 'sample' }, exec);
+  const discover = async () => (await tools.find(tool => tool.name === 'list_sqlite_databases').execute({}, exec)).databases;
   assert.deepEqual((await sqlite.list()).databases, []);
   const configure = async candidate => assert.equal((await sqliteRequest(new Request('http://localhost/', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ operation: 'configure', candidate, percent: 70 })
   }), sqlite, home)).status, 200);
   const index = () => readFile(join(home, 'deepseek-harness/default-workspace/database-documents/index.md'), 'utf8');
   await configure('*');
-  const all = (await sqlite.list()).databases;
+  const all = await discover();
   assert.equal(all.length, 8);
   const id = all.find(db => db.path.startsWith('Pesticide/')).id;
   assert.equal((await read(id)).documentation, undefined);
   assert.match(await index(), /Overview Pesticide/u);
   await configure('GeoNuclearData');
   await assert.rejects(read(id));
-  const [only] = (await sqlite.list()).databases;
+  const [only] = await discover();
   const data = await read(only.id);
   assert.equal(data.documentation, undefined);
   assert.equal(documentsAuthorized(home), true);

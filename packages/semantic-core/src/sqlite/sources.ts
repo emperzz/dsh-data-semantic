@@ -194,12 +194,28 @@ export class SQLiteSources {
     return '已配置，最近完整发现库数（5 分钟内）=' + count;
   }
 
-  async list(signal?: AbortSignal): Promise<SQLiteDiscovery> {
+  async list(signal?: AbortSignal, snapshots?: Map<string, string>): Promise<SQLiteDiscovery> {
     signal?.throwIfAborted();
     const source = this.configuration();
     if (!source) return { source, databases: [] };
     const scanId = ++this.nextScan;
     const result = await this.discover(source, signal);
+    // Pin the authorized scan in one pass. Resolving each ID here would
+    // revalidate the entire managed inventory once per database.
+    if (snapshots) {
+      const count = result.databases.length;
+      result.databases = result.databases.filter(db => {
+        const path = source.kind === 'file' ? source.path : join(source.path, db.path);
+        try {
+          snapshots.set(db.id, snapshotId(snapshotIdentity(path)));
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      const skipped = count - result.databases.length;
+      if (skipped) result.warning = (result.warning ?? '') + `有 ${skipped} 个快照不可用，已跳过。`;
+    }
     // Only a completed newer scan or a configuration change supersedes this result.
     if (scanId > this.lastAppliedScan) {
       this.lastAppliedScan = scanId;
@@ -253,8 +269,8 @@ export class SQLiteSources {
     }
   }
 
-  async metadata(id: string, signal?: AbortSignal, table?: string): Promise<SQLiteMetadata> {
-    return await this.read(id, { kind: 'metadata', table }, signal) as SQLiteMetadata;
+  async metadata(id: string, signal?: AbortSignal, table?: string, onSnapshot?: (id: string) => void): Promise<SQLiteMetadata> {
+    return await this.read(id, { kind: 'metadata', table }, signal, requestTimeoutMs, onSnapshot) as SQLiteMetadata;
   }
 
   /** Recheck the configured scope and file identity without repeating the SQL. */

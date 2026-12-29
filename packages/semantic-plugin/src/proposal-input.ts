@@ -6,7 +6,7 @@ import { isPlainObject, type JsonObject } from '../../semantic-core/src/document
 import { beforeParameter, columnPatchParameter } from './proposal-tool-parameters.ts';
 import { mapReferences } from '../../semantic-core/src/catalog/knowledge-references.ts';
 
-const referenceHelp = ' Use field/metric names or IDs, never aliases. Disambiguate with id:ID or name:NAME.';
+const referenceHelp = ' Field/metric references: official name or ID, not aliases. Resolve conflicts with id:ID or name:NAME.';
 
 export const readParameter = {
   type: 'string', description: 'From get_knowledge. Add only new values.',
@@ -28,18 +28,16 @@ export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation
 const aliasList = { type: 'array', items: { type: 'string' } } as const;
 const aliasPatch: JsonSchemaNode = { oneOf: [aliasList, { type: 'null' }] };
 export const metricConstantExample = '{"kind":"number","value":"+100"}';
-const metricObject = (description: string): JsonSchemaNode => ({ type: 'object', additionalProperties: true, description });
-const metricInputs = {
-  calculation: metricObject(`Atomic only. Row operands: field_id, nested row expressions or quoted decimal constants, e.g. ${metricConstantExample}. Aggregate and window functions accept fields only.`),
-  formula: metricObject(`Composite only. Reference at least two distinct metrics by name or ID. Use quoted decimal text for constants, e.g. ${metricConstantExample}.`),
-};
-const metricPatch = Object.fromEntries(Object.entries(metricInputs).map(([key, { description, ...schema }]) =>
-  [key, { description, oneOf: [schema, { type: 'null' }] }]));
+const metricHelp = ' Composite formula needs two distinct metrics. Row and formula constants use quoted decimals, e.g. ' +
+  metricConstantExample + '. Aggregate and window inputs: fields only.';
+const metricInputs = { calculation: { type: 'object' }, formula: { type: 'object' } } as const;
+const nullableObject: JsonSchemaNode = { oneOf: [{ type: 'object' }, { type: 'null' }] };
+const metricPatch = { calculation: nullableObject, formula: nullableObject };
 const enumValues: JsonSchemaNode = {
   type: 'array', items: {
     type: 'object', additionalProperties: false, required: ['value'],
     properties: {
-      value: { type: 'string', description: 'Exact code as text, including leading zeros.' },
+      value: { type: 'string', description: 'Keep leading zeros.' },
       label: { type: 'string' },
     },
   },
@@ -50,6 +48,11 @@ const enumValues: JsonSchemaNode = {
 export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
   const properties = structuredClone(tool.parameters.properties) as Record<string, JsonSchemaNode>;
   const { field, proposal, fields, metric, metrics, entries } = properties;
+  // Advertise the preferred array form on creates. Execution still validates
+  // the complete input, including aliases, before handling individual entries.
+  for (const member of [field, properties.domain, metric, fields?.items, metrics?.items]) {
+    if (member?.properties?.aliases) member.properties.aliases = aliasList;
+  }
   const patch: JsonSchemaNode = { oneOf: [enumValues, { type: 'null' }] };
   if (proposal && (field || properties.domain || metric)) {
     (proposal.properties ??= {}).aliases = aliasPatch;
@@ -71,21 +74,21 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
     item.read_ref = { type: 'string' };
     if (tool.name === 'submit_proposal_batch') {
       entries.items.required = ['rationale'];
-      item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
       item.rationale = { type: 'string' };
       item.candidate_ref = { type: 'string', description: 'Single or independent preflight. Omit key and content.' };
     } else {
       entries.items.required = ['key'];
-      item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
-      item.asset = properties.asset;
+      item.asset = { type: 'object' };
     }
-    for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = properties[kind + '_id'] ?? { type: 'string' };
-    item.metric = { type: 'object', additionalProperties: true, properties: metricInputs };
+    item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
+    for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = { type: 'string' };
+    item.metric = { type: 'object', properties: metricInputs };
     item.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
     item.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch, aliases: aliasPatch, ...metricPatch } };
   }
   return {
-    ...tool, description: tool.name === 'submit_domain_proposal' ? tool.description : tool.description + referenceHelp,
+    ...tool, description: tool.description + (tool.name === 'submit_domain_proposal' ? '' : referenceHelp) +
+      (metric || metrics || entries ? metricHelp : ''),
     parameters: { ...tool.parameters, properties },
     async execute(args, exec) {
       try {
@@ -128,9 +131,9 @@ const importMember = {
 } as const;
 
 export const importFields = { type: 'array', items: importMember,
-  description: 'At least one complete new field with explicit id. Reference published definitions by official name or ID.' } as const;
+  description: 'New fields with IDs. Required for joint creation.' } as const;
 export const importMetrics = { type: 'array', items: importMember,
-  description: 'Complete new metrics with explicit IDs. Omit when no new metrics are needed.' } as const;
+  description: 'Optional new metrics with IDs.' } as const;
 
 export function importCandidate(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[] = []) {
   return { asset, fields: fields.map(field => normalizeFieldCodes(normalizeAliases(field))), metrics: metrics.map(normalizeAliases) };
