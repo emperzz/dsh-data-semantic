@@ -5,7 +5,7 @@ import type { EvaluationExecutionPreview, ExecutionConditions } from '../../sema
 
 const conditions = { strategy: '策略', provider: '提供商', model: '模型',
   maxTokens: '输出上限', contextWindow: '上下文', reasoningEffort: '推理强度', retry: '重试与策略指纹',
-  settings: '配置指纹', image: '镜像', promptVersion: '指令版本', prompt: '指令原文', scorer: '创建时评分版本' };
+  settings: '配置指纹', promptVersion: '指令版本', prompt: '指令原文', scorer: '创建时评分版本' };
 
 export function Conditions({ a, b, preview }: { a?: ExecutionConditions; b?: ExecutionConditions; preview?: boolean }) {
   const keys = Object.keys(conditions) as (keyof typeof conditions)[];

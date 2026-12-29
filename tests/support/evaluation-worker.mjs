@@ -29,6 +29,8 @@ serveEvaluationWorker({
       }
     }
     if (await exists('image-unavailable')) throw new Error('Synthetic image unavailable');
+    if (tag === 'fixture-old' || await exists('old-image')) return { tag: 'fixture-old', id: 'sha256:' + '0'.repeat(64) };
+    if (await exists('rebuilt-image')) return { tag, id: 'sha256:' + 'b'.repeat(64) };
     return { tag, id: 'sha256:' + 'a'.repeat(64) };
   },
   score: async (...args) => {

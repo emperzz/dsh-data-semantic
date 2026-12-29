@@ -31,9 +31,9 @@ export async function fixture(t, synthetic = false, prepareModel = model => mode
       if (await exists('model-unavailable')) throw new Error('Synthetic model unavailable');
       return { model: prepareModel(model) };
     },
-    async answer(input, _model, _identity, signal) {
+    async answer(input, _model, identity, signal) {
       const { paths, question } = input;
-      observeAnswer?.(input);
+      observeAnswer?.(input, identity);
       assert.equal(isMainThread, true);
       if (await exists('model-unavailable')) assert.fail('An offline operation requested the model');
       const id = Number(question.match(/\d+$/u)[0]);

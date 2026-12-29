@@ -705,7 +705,7 @@ function Report({ report, membership, basis, onGroup, onBatch, criteria, onFilte
       {'batch' in report && <small>{report.batch.conditions?.strategy ? '策略 ' + report.batch.conditions.strategy : '策略未知'}
         {' · '}{report.batch.executionId}</small>}
       {'batch' in report && report.batch.message && <small role="alert">{report.batch.message}</small>}
-      {'mixedVersions' in report && report.mixedVersions && <small>各批次的模型设置、镜像、答题指令或评分规则存在版本差异。</small>}
+      {'mixedVersions' in report && report.mixedVersions && <small>各批次的模型设置、答题指令或评分规则存在版本差异。</small>}
       <small>观察时间 {date(report.observedAt)}</small>
     </section>
     {onGroup && <div className="sw-index sw-eval-action-bar">

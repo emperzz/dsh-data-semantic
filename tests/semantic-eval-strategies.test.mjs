@@ -82,6 +82,47 @@ test('P0 sampled strategies reject changed DSH settings before publication and a
   assert.deepEqual(jobs.round(roundId).graded, { A: 2, B: 2, C: 0 });
 });
 
+test('execution conditions omit image details from preview and results', async t => {
+  const f = await fixture(t, true);
+  const { jobs } = f;
+  const { id: batchId } = await frozen(f);
+  const preview = await jobs.previewExecution(batchId, 'A');
+  assert.equal(preview.conditions.image, undefined);
+  await prepareStrategy(jobs, batchId, { strategy: 'A', previewId: preview.previewId });
+  const { executions: [execution] } = await executionApi(f).get({ view: 'executions', batchId });
+  assert.equal(execution.conditions.strategy, 'A');
+  assert.equal(execution.conditions.image, undefined);
+});
+
+test('round plan resumes an older image on the current build without repeating the first answer', async t => {
+  const images = [];
+  const f = await fixture(t, true, undefined, (_, identity) => images.push(identity.image));
+  const { jobs, runRoot } = f;
+  await writeFile(join(runRoot, 'old-image'), '');
+  const a = await prepared(f);
+  const run = jobs.batchPath(a.id);
+  const plan = await readFile(join(run, 'batch.json'));
+  await writeFile(join(runRoot, 'hold-37'), '');
+  const start = jobs.change('start', a.id, a.revision, randomUUID());
+  await waitForFile(join(runRoot, 'entered-37'));
+  jobs.change('pause', a.id, jobs.executions(a.batch_id)[0].revision, randomUUID());
+  await writeFile(join(runRoot, 'release-37'), '');
+  assert.equal((await settled(jobs, start.jobId)).state, 'paused');
+  const first = join(run, 'questions', '37', 'answer.json');
+  const answer = await readFile(first);
+  await rm(join(runRoot, 'old-image'));
+  const preview = await jobs.previewPlan({ roundId: a.batch_id, strategies: ['A'] });
+  assert.deepEqual(preview.rows.map(r => [r.action, r.answers]), [['resume', 1]]);
+  await writeFile(join(runRoot, 'rebuilt-image'), '');
+  await jobs.confirmPlan(planCommand(preview, a.id));
+  const job = jobs.plans(a.batch_id)[0].items[0];
+  assert.equal((await settled(jobs, job.jobId)).state, 'completed');
+  assert.deepEqual(images, ['sha256:' + '0'.repeat(64), 'sha256:' + 'b'.repeat(64)]);
+  assert.deepEqual(await readFile(first), answer);
+  assert.deepEqual(await readFile(join(run, 'batch.json')), plan);
+  assert.deepEqual(savedPredictionIds(run), [37, 1]);
+});
+
 test('P0 an inaccessible parent cannot release a published strategy during recovery', async t => {
   const f = await fixture(t, true);
   const { id: batchId } = await frozen(f);

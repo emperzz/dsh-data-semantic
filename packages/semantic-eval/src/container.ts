@@ -75,7 +75,9 @@ export async function localAnswerImage(tag = dshAnswerImage) {
   try {
     const { stdout } = await promisify(execFile)('docker', ['image', 'inspect', '--format', '{{.Id}}', '--', tag],
       { windowsHide: true, timeout: 8000 });
-    return { tag, id: stdout.trim() };
+    const id = stdout.trim();
+    if (!/^sha256:[a-f0-9]{64}$/u.test(id)) throw new Error();
+    return { tag, id };
   } catch {
     throw new Error(`无法读取本地答题镜像 ${tag}。`);
   }

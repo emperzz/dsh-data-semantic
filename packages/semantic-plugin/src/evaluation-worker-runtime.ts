@@ -118,7 +118,7 @@ export function serveEvaluationWorker({
     const usable = material?.usable ?? true;
     if (previewId) requireMaterial(strategy, usable);
     const preview = previewId ? { previewId } : control.savePreview(target);
-    return { ...preview, usable, material, conditions: executionConditions(plan, model, local, strategy) };
+    return { ...preview, usable, material, conditions: executionConditions(plan, model, strategy) };
   }
 
   async function read({ id, input, kind }: EvaluationReadRequest) {
@@ -297,9 +297,10 @@ export function serveEvaluationWorker({
     });
   }
 
-  async function retirePrevious(batchId: string, imageId: string) {
+  async function retirePrevious(batchId: string) {
     for (const previous of control.containers(batchId)) {
-      if (previous.image !== imageId || !await recoverContainer(previous)) return false;
+      // Recovery verifies the recorded container against its own image, even after an upgrade.
+      if (!await recoverContainer(previous)) return false;
       control.forgetContainer(batchId, previous);
     }
     return true;
@@ -337,15 +338,15 @@ export function serveEvaluationWorker({
       // Share one recovery pass before dispatch. Score-only runs need no Docker access.
       let recovery: Promise<boolean> | undefined;
       const outcome = await runBatch(run, async (input) => {
-        recovery ??= retirePrevious(batch.id, runtime.image.id).catch(() => false);
+        recovery ??= retirePrevious(batch.id).catch(() => false);
         if (!await recovery) return block('orphan_unconfirmed');
-        const local = await image(runtime.image.tag).catch(() => undefined);
-        if (local?.id !== runtime.image.id || local.tag !== runtime.image.tag) return block('image_unavailable');
+        const local = await image(answerImageTag(runtime.strategy)).catch(() => undefined);
+        if (!local) return block('image_unavailable');
         const current = config().models.get(batch.model_id);
         if (!current || !matchesModelReference(current.descriptor, runtime.model)) {
           return block('runtime_mismatch');
         }
-        const identity = await identifyContainer(runtime.image.id).catch(() => undefined);
+        const identity = await identifyContainer(local.id).catch(() => undefined);
         if (!identity) return block('image_unavailable');
         // Native DSH prepares and verifies the actual first dispatch in answer().
         // Preserve the sampled-round diagnostic and check adapters without that guarantee.
@@ -379,11 +380,7 @@ export function serveEvaluationWorker({
         ordinaryHome: home, prepareMaterial: answerMaterials(config, semantic),
         score,
         files, checkpoints: schedule?.checkpoints, gradedIds: sampled ? rounds.gradedIds(batch.id) : undefined,
-        canAnswer: () => {
-          if (schedule?.answers.length === 0) return false;
-          if (link && runtime.image.tag !== answerImageTag(link.strategy)) blocked ??= 'retired_image';
-          return !blocked;
-        },
+        canAnswer: () => schedule?.answers.length !== 0 && !blocked,
         concurrency: config().concurrency,
         beforeQuestion: (id) => {
           if (stopping || !control.admitQuestion(batch.id, [...active, id])) return false;

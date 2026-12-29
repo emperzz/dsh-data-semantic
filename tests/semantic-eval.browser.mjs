@@ -918,6 +918,7 @@ test('locked DSH A/B previews native CSV, isolates both contracts and replays vi
     }
     await preview.getByText(/运行条件 · 差异项/).click();
     await preview.getByRole('cell', { name: 'bird-sqlite-v6-native-evidence-v1', exact: true }).waitFor();
+    assert.doesNotMatch(await preview.innerText(), /镜像|sha256:/u);
     await button('确认创建 B').click();
     await view.getByText('待启动', { exact: true }).waitFor({ timeout: 25000 });
     const executionId = await view.getByLabel('评测执行').inputValue();

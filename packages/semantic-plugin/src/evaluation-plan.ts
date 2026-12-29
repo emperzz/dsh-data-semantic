@@ -23,7 +23,7 @@ type Context = {
 };
 type Target = {
   batchId: string; strategy: Strategy; digest: string;
-  runtime?: { model: EvaluationModel; descriptor: DshModelDescriptor; image: Image };
+  runtime?: { model: EvaluationModel; descriptor: DshModelDescriptor; image?: Image };
   executionId?: string; revision?: number; planDigest?: string | null;
   action: PlanRow['action']; answers: number[]; awaiting: number[]; planned: number; checkpoints: Record<number, string>;
 };
@@ -62,9 +62,7 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
   let assigned = 0;
 
   async function answerConditions(plan: Plan, strategy: Strategy, modelId?: string) {
-    const local = plan.execution ? plan.image : undefined;
     const tag = answerImageTag(strategy);
-    if (local && local.tag !== tag) throw new EvaluationError('retired_image');
     const model = plan.execution ? config.models.get(modelId!) :
       [...config.models.values()].find(m => matchesModelReference(m.descriptor, plan.model));
     if (!model || !matchesModelReference(model.descriptor, plan.model)) throw new EvaluationError('execution_model');
@@ -75,7 +73,6 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
     const found = await images.get(tag)!.catch(() => {
       throw new EvaluationError(usesSemantic(strategy) ? 'semantic_image' : 'image_unavailable');
     });
-    if (local && (local.id !== found.id || local.tag !== found.tag)) throw new EvaluationError('image_unavailable');
     if (needsMaterial(strategy)) {
       const source = JSON.stringify([strategy, plan.snapshot_id, plan.source.digest, plan.source.databases]);
       if (!sources.has(source)) {
@@ -85,7 +82,8 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
       }
       requireMaterial(strategy, (await sources.get(source)!).usable);
     }
-    return { model, descriptor, image: found };
+    // Only publication needs a stable image between preview and confirmation.
+    return { model, descriptor, image: plan.execution ? undefined : found };
   }
 
   for (const batchId of ids) {
@@ -272,7 +270,7 @@ export async function confirmPlan(context: Context, command: PlanConfirmation) {
             current && (current.original !== path || current.source_digest !== digest || control.activeModel(current.id))) stale();
         const create = action === 'create' || action === 'retry';
         if (create) {
-          if (!runtime) stale();
+          if (!runtime?.image) stale();
           const data = { planId, batchId, sourceDigest: digest, model: runtime.descriptor, image: runtime.image, strategy };
           executionId = control.reserveExecution(batchId, strategy, path, digest, runtime.model, data).batch_id;
         }

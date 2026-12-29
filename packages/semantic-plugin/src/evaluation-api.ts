@@ -48,7 +48,7 @@ export type EvaluationSettings = {
 };
 export type ExecutionConditions = {
   strategy?: Strategy; provider?: string; model?: string; contextWindow?: number; maxTokens?: number;
-  reasoningEffort?: string; retry?: string; settings?: string; image?: string; promptVersion?: string; prompt?: string; scorer?: string;
+  reasoningEffort?: string; retry?: string; settings?: string; promptVersion?: string; prompt?: string; scorer?: string;
 };
 export type EvaluationExecutions = { executions: EvaluationBatch[]; availableStrategies: Strategy[]; issue?: string };
 export type EvaluationOverview = Omit<EvaluationExecutions, 'executions'> & {

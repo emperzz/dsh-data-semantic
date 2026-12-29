@@ -612,7 +612,8 @@ test('parallel questions refill a free slot, drain on pause and resume only unto
 });
 
 test('parallel resume retains every unconfirmed identity and refuses new dispatch until recovery succeeds', async t => {
-  const f = await fixture(t, true);
+  const images = [];
+  const f = await fixture(t, true, undefined, (_, identity) => images.push(identity.image));
   f.config.webSettings = { concurrency: 2 };
   await f.save();
   const batch = await prepared(f);
@@ -630,6 +631,7 @@ test('parallel resume retains every unconfirmed identity and refuses new dispatc
     for (const id of f.ids) await writeFile(join(f.runRoot, 'release-' + id), '');
     assert.equal((await settled(f.jobs, start.jobId)).code, 'orphan_unconfirmed');
   } finally { await rename(manifest + '.held', manifest); }
+  await writeFile(join(f.runRoot, 'rebuilt-image'), '');
   const jobs = await f.restart();
   const resume = () => settled(jobs, jobs.change('resume', batch.id, jobs.executions(batch.batch_id)[0].revision, randomUUID()).jobId);
   assert.equal((await resume()).code, 'orphan_unconfirmed');
@@ -638,6 +640,7 @@ test('parallel resume retains every unconfirmed identity and refuses new dispatc
   await rm(marker);
   await rm(join(f.runRoot, 'version-timeout'));
   assert.equal((await resume()).state, 'completed');
+  assert.deepEqual(images.slice(2), Array(2).fill('sha256:' + 'b'.repeat(64)));
   assert.deepEqual(savedContainers(f.runRoot, batch.id), []);
 });
 

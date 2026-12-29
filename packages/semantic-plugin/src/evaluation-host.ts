@@ -313,7 +313,7 @@ function preparing(entry: Entry) {
   return entry.managed?.state === 'preparing' || entry.managed?.state === 'prepare_failed';
 }
 
-type ConditionInput = Pick<Extract<Plan, { image: unknown }>, 'image' | 'model' | 'source' | 'prompt' | 'scorer'> &
+type ConditionInput = Pick<Extract<Plan, { execution: unknown }>, 'model' | 'source' | 'prompt' | 'scorer'> &
   { execution: { strategy: Strategy } };
 function conditions(plan: Plan | ConditionInput): ExecutionConditions {
   if (!plan.execution) return {};
@@ -322,7 +322,6 @@ function conditions(plan: Plan | ConditionInput): ExecutionConditions {
   const known = contract.version === plan.prompt.version && contract.text === plan.prompt.text;
   const fields: ExecutionConditions = {
     strategy: plan.execution.strategy,
-    image: typeof plan.image.id === 'string' && /^sha256:[a-f0-9]{64}$/u.test(plan.image.id) ? plan.image.id : undefined,
     promptVersion: known ? plan.prompt.version : undefined, prompt: known ? contract.text : undefined,
     scorer: scorer.version === plan.scorer.version ? plan.scorer.version : undefined,
   };
@@ -337,8 +336,8 @@ function conditions(plan: Plan | ConditionInput): ExecutionConditions {
   } catch { return fields; }
 }
 
-export function executionConditions(plan: Plan, model: Plan['model'], image: { id: string; tag: string }, strategy: Strategy): ExecutionConditions {
-  return conditions({ source: plan.source, image, model, scorer,
+export function executionConditions(plan: Plan, model: Plan['model'], strategy: Strategy): ExecutionConditions {
+  return conditions({ source: plan.source, model, scorer,
     execution: { strategy },
     prompt: strategyPrompt(strategy) });
 }

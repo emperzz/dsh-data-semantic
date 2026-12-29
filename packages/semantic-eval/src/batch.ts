@@ -265,9 +265,8 @@ function runPlan(run: string, files = batchFiles): RunPlan {
 }
 
 export function batchRuntime(run: string, files = batchFiles) {
-  const { model, image } = runPlan(run, files);
-  if (typeof image.id !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(image.id)) throw new Error('答题镜像标识无效。');
-  return { model: canonicalModel(model), image };
+  const { model, execution } = runPlan(run, files);
+  return { model: canonicalModel(model), strategy: execution.strategy };
 }
 
 export class BatchExecutionError extends Error {
