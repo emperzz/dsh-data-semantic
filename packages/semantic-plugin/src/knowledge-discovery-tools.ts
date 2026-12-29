@@ -5,6 +5,7 @@ import { readParameter, metricConstantExample, preflightImport, importFields, im
 import { readPresentation, readReceipt } from './read-reference.ts';
 import { submissionReferences, type QueryEvidenceHost } from './query-evidence.ts';
 import type { JsonObject } from '../../semantic-core/src/document.ts';
+import { checkRepairBindings, repairImport, repairReference } from './import-repair.ts';
 import { referencedReceipt } from './candidate-reference.ts';
 import { assetParameter, beforeParameter, boundedChecks, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
 
@@ -118,6 +119,11 @@ function preflightReceipt({ diagnostics, ...result }: Preflight) {
 function importReceipt(store: KnowledgeStore, { pack, labels, diagnostics }: ReturnType<typeof preflightImport>, include?: boolean) {
   if (diagnostics.length) return { ok: false, diagnostics };
   const result = preflightReceipt(store.validateAssetImportCandidate(pack, include));
+  for (const issue of result.diagnostics) {
+    if (issue.code !== 'ASSET_IMPORT_UNUSED_MEMBER') continue;
+    const label = [...labels].find(([, member]) => member.id === issue.relatedId)?.[0] ?? issue.relatedId;
+    issue.message = '资产列未直接或间接引用 ' + label + '。核对绑定，独立成员用 remove 移出后另行处理。';
+  }
   if (!labels.size) return result;
   // A warning can refer to a generated ID even when no candidate was returned.
   const ids = new Set(result.diagnostics.map(item => item.relatedId));
@@ -250,12 +256,15 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       () => ''),
     withProposalSchema(readTool('validate_knowledge_candidate', '预检知识候选',
-      'Preflight kind + operation=create + document under kind. Omit non-asset id to allocate. aliases: string array. Joint asset: fields and optional metrics with IDs or @labels, never split. Keep supported business meaning, units and qualifiers. Omit unverified claims in either direction. Updates: read_ref + proposal or column_patch. Check warnings, IDs and bindings before candidate_ref.',
+      'Preflight kind + operation=create + document under kind. Omit non-asset id to allocate. aliases: string array. Joint asset: fields and only column-reachable metrics with IDs or @labels. Never split. Keep supported business meaning, units and qualifiers. Omit unverified claims in either direction. Updates: {read_ref,proposal} or {read_ref,column_patch} only. Check warnings, IDs and bindings before candidate_ref.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
         asset: assetParameter,
         fields: importFields, metrics: importMetrics,
+        repair_ref: { type: 'string', description: 'Failed joint preflight only. Send cumulative edits against original: remove, full same-ID fields/metrics replacements or asset_patch. No kind or operation.' },
+        remove: { type: 'array', items: { type: 'string' }, description: 'Original IDs or @labels.' },
+        asset_patch: { ...object, description: 'Top-level changes, null removes. Keep identity.' },
         field: object, domain: object, metric: object,
         asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
@@ -266,7 +275,8 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
       },
       async (args, exec) => {
         const { entries, include_candidate, ...input } = args;
-        const { candidate } = await submissionReferences(host, exec, (entries ?? [input]).filter(item => item.read_ref !== undefined));
+        const { candidate, repairs } = await submissionReferences(host, exec,
+          entries?.filter(entry => entry.read_ref !== undefined) ?? [input]);
         const patches = new Map<unknown, JsonObject>();
         const resolveRead = (source: JsonObject) => {
           const resolved = candidate(source);
@@ -282,16 +292,34 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
           return { items: compactBatchDiagnostics(batch.items.map(({ key, ...item }, i) =>
             referencedReceipt(exec, 'batch', entries[i], patches.get(key) ?? candidates[i], { key, ...preflightReceipt(item) }))) };
         }
-        if (input.fields !== undefined || input.metrics !== undefined) {
-          const prepared = preflightImport(input);
-          return referencedReceipt(exec, 'import', input, prepared.pack, importReceipt(store, prepared, include_candidate));
+        if (input.repair_ref !== undefined || (input.read_ref === undefined && (input.fields !== undefined || input.metrics !== undefined))) {
+          const repair = input.repair_ref !== undefined ? repairImport(input, repairs) : undefined;
+          if (repair) for (const pack of [repair.original, repair.input]) {
+            const denial = host?.guard?.(exec, pack);
+            if (denial !== undefined) throw new ToolArgsError(['/repair_ref CANDIDATE_SCOPE ' + (denial || '当前授权不允许该联合包。')]);
+          }
+          const prepared = preflightImport(repair?.input ?? input);
+          const receipt = importReceipt(store, prepared, include_candidate);
+          if (!receipt.ok) {
+            if (repair || !input.fields?.length || !('bindings' in receipt) || !receipt.bindings) return receipt;
+            return { ...receipt, repair_ref: repairReference(exec.agent!.session.id, exec.callId, args, receipt) };
+          }
+          if (repair) {
+            if (!('bindings' in receipt) || !receipt.bindings) throw new ToolArgsError(['/repair_ref 无法核实纠正后的绑定，请完整预检。']);
+            checkRepairBindings(prepared.pack, repair.bindings, receipt.bindings);
+          }
+          return referencedReceipt(exec, 'import', input, prepared.pack, receipt);
         }
         const prepared = prepareEntry(input, newDefinition);
         const result = store.validateKnowledgeProposalCandidate(prepared, include_candidate, resolveRead);
         return referencedReceipt(exec, 'single', input, patches.get(undefined) ?? prepared, preflightReceipt(result));
-      }, (result) => {
-        const items = 'items' in result ? result.items : [result];
-        return items.every(item => item.ok) ? '预检通过' : '预检有错误，按 diagnostics 路径修正失败项。';
+      }, (result, args) => {
+        const items = 'items' in result && result.items ? result.items : [result];
+        if ('repair_ref' in result) return '纠正后整包预检：只传 repair_ref 和改动，不可直接提交。';
+        if (items.every(item => item.ok)) return '预检通过';
+        if (args.repair_ref) return '仍未通过。对原包累计修正后预检，同错停止。';
+        if (args.fields) return '无法安全复用，请核实标识与依赖，按诊断修正后完整预检。';
+        return '预检有错误，按 diagnostics 路径修正失败项。';
       })),
   ];
 }

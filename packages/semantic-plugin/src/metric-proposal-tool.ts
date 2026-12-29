@@ -8,7 +8,7 @@ import { proposalBatchLabels } from './review-api.ts';
 export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return withProposalSchema(defineTool({
     name: 'submit_metric_proposal',
-    description: 'Submit a metric: read_ref + proposal or candidate_ref. Preflight creates.',
+    description: 'Submit a metric. Choose {read_ref,proposal} or {candidate_ref} plus rationale and evidence. Other keys only without refs.',
     parameters: {
       operation: { type: 'string', enum: ['create', 'update'] },
       metric: {

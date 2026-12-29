@@ -28,7 +28,7 @@ const outputSchema = {
   properties: Object.fromEntries(noteFields.map(key => [key, { type: 'string' }])),
 };
 const denied = '当前操作不在建设批次的有效授权范围内。将缺口交回主会话。';
-const sessionReference = /dsh-session:|[qr]_[0-9]{12}|c_[0-9a-f]{24}/iu;
+const sessionReference = /dsh-session:|[qr]_[0-9]{12}|[cf]_[0-9a-f]{24}/iu;
 
 function validate(args) {
   const text = JSON.stringify(args);
@@ -71,6 +71,7 @@ function allowsProposal(scope, name, args, invalid, resolveKnowledgeId) {
   };
   // Only the host can expand references. It runs these guards again on
   // the resolved input (one entry at a time) before any new acceptance.
+  if (name === 'validate_knowledge_candidate' && Object.hasOwn(args, 'repair_ref') && !args.entries) return true;
   const referenced = item => item && (Object.hasOwn(item, 'read_ref') ||
     (name.startsWith('submit_') && Object.hasOwn(item, 'candidate_ref')));
   if (referenced(args) && !args.entries && !args.replaces && !args.operation && !args.asset_id &&

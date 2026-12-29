@@ -138,8 +138,8 @@ test('named preflight pins update and filter identities through renames and reus
   const original = sent.text;
   sent.text = sent.text.replace('"bindings":[{"type":"field","id":"' + payment, '"bindings":[{"type":"field","id":"' + id(7));
   assert.notEqual(sent.text, original);
-  const submit = target => run('submit_field_proposal', { ...change, field_id: target, candidate_ref: edit.candidate_ref, rationale });
-  await assert.rejects(submit(payment), /CANDIDATE_REFERENCE/u);
+  const submit = target => run('submit_field_proposal', { ...(target && { field_id: target }), candidate_ref: edit.candidate_ref, rationale });
+  await assert.rejects(submit(), /CANDIDATE_REFERENCE/u);
   sent.text = original;
   const replacement = { id: id(7), name: 'payment_status', semantic_type: 'text' };
   const old = store.get('field', payment);
@@ -147,7 +147,7 @@ test('named preflight pins update and filter identities through renames and reus
   const first = store.editKnowledgeObject({ id: id(101), kind: 'field', documentId: payment, before: old, after: renamed, by: 'owner' });
   seedDocument(root, 'field', replacement);
   await assert.rejects(submit(replacement.id), /CANDIDATE_REFERENCE/u);
-  const receipt = await submit(old.name);
+  const receipt = await submit();
   assert.equal(receipt.document_id, payment);
   assert.equal(receipt.name, renamed.name);
   assert.deepEqual(store.get('field', payment).aliases, ['付款标记']);
@@ -156,7 +156,7 @@ test('named preflight pins update and filter identities through renames and reus
   assert.deepEqual(await history(renamed.name), await history(payment));
   assert.deepEqual((await history(payment)).changes.map(row => row.id), [receipt.id, first.id]);
   assert.equal((await history(old.name)).total, 0);
-  const saved = await run('submit_metric_proposal', { operation: 'create', candidate_ref: create.candidate_ref, rationale,
+  const saved = await run('submit_metric_proposal', { candidate_ref: create.candidate_ref, rationale,
     evidence: [{ source: 'user', detail: 'payment_status' }] });
   assert.equal(saved.verification.verified, true);
   assert.equal(saved.bindings.find(ref => ref.type === 'field').id, payment);
@@ -181,7 +181,7 @@ test('preflight cannot cross a deletion even when the same stable ID and name ar
   const { candidate_ref } = await validate({ ...target, kind: 'metric', before: { description: null }, proposal: { description: '定义' } });
   assert.ok(candidate_ref);
   recreate(id(90));
-  await assert.rejects(run('submit_metric_proposal', { ...target, candidate_ref, rationale }), /KNOWLEDGE_IDENTITY_CHANGED/u);
+  await assert.rejects(run('submit_metric_proposal', { candidate_ref, rationale }), /KNOWLEDGE_IDENTITY_CHANGED/u);
   assert.deepEqual(store.get('metric', atomic.id), atomic);
   assert.equal(store.list('change').length, 2);
 });
@@ -204,7 +204,7 @@ test('package member IDs cannot shadow a published metric name, and @ names need
   const checked = await validate(pack);
   assert.ok(checked.ok, JSON.stringify(checked.diagnostics));
   assert.deepEqual(checked.candidate.asset.columns.slice(1).map(c => c.metric_id), [id(31), published.id]);
-  const receipt = await run('submit_asset_proposal', { operation: 'create', candidate_ref: checked.candidate_ref, rationale });
+  const receipt = await run('submit_asset_proposal', { candidate_ref: checked.candidate_ref, rationale });
   assert.deepEqual(store.get('change', receipt.id).proposal, checked.candidate.asset);
   const update = { operation: 'update', metric_id: '@other', before: { description: null }, proposal: { description: '更新' }, rationale };
   await assert.rejects(run('submit_metric_proposal', update), /INVALID_LOCAL_REFERENCE/u);
@@ -608,7 +608,7 @@ test('ordinary updates protect values read before another session publishes, inc
   const submit = args => track('submit_field_proposal', { ...args, rationale });
   await assert.rejects(submit(edit), /\/before/u);
   await assert.rejects(submit({ ...edit, before }), /\/before\/aliases.*重读.*重算/u);
-  await assert.rejects(submit({ operation: 'update', field_id: payment, candidate_ref }), /\/before\/aliases/u);
+  await assert.rejects(submit({ candidate_ref }), /\/before\/aliases/u);
   const stale = await validate({ kind, ...edit, before });
   assert.equal(stale.ok, false);
   assert.equal(stale.candidate_ref, undefined);
@@ -680,7 +680,7 @@ test('direct and referenced updates preserve the same decisions, patches, eviden
       const target = { [kind + '_id']: id };
       const payload = preflight ? { candidate_ref: (await validate({ kind, operation: 'update', ...target, ...patch })).candidate_ref } : patch;
       const receipt = await run('submit_' + kind + '_proposal',
-        { ...target, operation: 'update', ...payload, rationale, evidence });
+        { ...(!preflight && { ...target, operation: 'update' }), ...payload, rationale, evidence });
       const change = store.get('change', receipt.id);
       assert.equal(receipt.status, 'automatic-applied');
       assert.equal(receipt.verification.verified, true);
@@ -723,7 +723,7 @@ test('a candidate reference requires the original successful event pair, shape, 
   assert.equal((await validate({ ...draft, field: {} })).candidate_ref, undefined);
   assert.deepEqual(store.list('change'), []);
   const original = structuredClone(view);
-  const submit = (extra = {}) => run('submit_field_proposal', { candidate_ref, operation: 'create', rationale, ...extra });
+  const submit = (extra = {}) => run('submit_field_proposal', { candidate_ref, rationale, ...extra });
   const reject = async alter => {
     Object.assign(view, structuredClone(original));
     alter(view.events[0], view.events[1]);
@@ -749,7 +749,7 @@ test('a candidate reference requires the original successful event pair, shape, 
   await assert.rejects(submit({ field: draft.field }), /candidate_ref/u);
   await assert.rejects(submit({ candidate_ref: 'c_' + '0'.repeat(24) }), /CANDIDATE_REFERENCE/u);
   await assert.rejects(submit({ operation: 'update', field_id: order }), /CANDIDATE_REFERENCE/u);
-  await assert.rejects(run('submit_domain_proposal', { candidate_ref, operation: 'create', rationale }), /CANDIDATE_REFERENCE/u);
+  await assert.rejects(run('submit_domain_proposal', { candidate_ref, rationale }), /CANDIDATE_REFERENCE/u);
   await assert.rejects(run('submit_asset_proposal', { candidate_ref, rationale }), /CANDIDATE_REFERENCE/u);
   assert.deepEqual(store.list('change'), []);
   const result = await submit();
@@ -807,7 +807,7 @@ test('referenced column patches retain before checks, evidence and the original 
   const draft = { kind: 'asset', operation: 'update', asset_id, column_patch };
   const { candidate_ref } = await validate(draft);
   const another = await validate(draft);
-  const input = { asset_id, request_id: 'column', candidate_ref, rationale, evidence };
+  const input = { request_id: 'column', candidate_ref, rationale, evidence };
   const submit = extra => run('submit_asset_proposal', { ...input, ...extra });
   await assert.rejects(submit({ column_patch }), /candidate_ref/u);
   await assert.rejects(submit({ asset_id: 'sales.other' }), /CANDIDATE_REFERENCE/u);
@@ -900,6 +900,119 @@ test('joint preflight and submission reject the former untyped package even with
   assert.deepEqual(store.list('change'), []);
 });
 
+test('mixed reference keys fail per entry and exact string enum baselines survive read updates and replay', async t => {
+  const { validate, track, run, store, payment, order, host } = await queryFixture(t);
+  const before = store.get('field', payment);
+  const enum_values = [{ value: '0' }, { value: '01' }];
+  const edit = { kind: 'field', operation: 'update', field_id: payment, proposal: { enum_values } };
+  const { read_ref } = await track('get_knowledge', { kind: 'field', id: payment });
+  const mixed = { read_ref, ...edit, before: { enum_values: before.enum_values } };
+  const { items: [bad, good] } = await validate({ entries: [
+    { ...mixed, key: 'bad' }, { key: 'ok', read_ref, proposal: edit.proposal },
+  ] });
+  assert.match(bad.diagnostics[0].message, /移除.*kind.*operation.*field_id.*before.*read_ref/u);
+  assert.ok(!bad.candidate_ref && good.candidate_ref);
+  const candidate_ref = good.candidate_ref;
+  await assert.rejects(run('submit_field_proposal', { candidate_ref, field_id: order, operation: 'update', rationale }),
+    /移除.*field_id.*operation.*candidate_ref/u);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const send = () => run('submit_proposal_batch', { batch_key: 'mixed-keys', entries: [
+    { key: 'bad', candidate_ref, kind: 'field', operation: 'update', rationale },
+    { ...mixed, rationale }, { candidate_ref, rationale, evidence: [{ source: 'user', detail: '编码' }] },
+  ] });
+  const result = await send();
+  assert.match(result.items[0].diagnostics[0].message, /移除.*kind.*operation/u);
+  assert.match(result.items[1].diagnostics[0].message, /移除.*field_id.*before/u);
+  assert.ok(result.items[2].verification.verified);
+  assert.deepEqual(await send(), result);
+  assert.equal(store.list('change').length, 1);
+  assert.deepEqual(store.get('field', payment), { ...before, enum_values });
+  const wrong = await validate({ ...edit, before: { enum_values: [{ value: 0 }, { value: '01' }] },
+    proposal: { enum_values: [{ value: '0', label: '未知' }, { value: '01' }] } });
+  assert.equal(wrong.diagnostics[0].code, 'UPDATE_BEFORE_CONFLICT');
+  assert.match(wrong.diagnostics[0].message, /重读.*read_ref/u);
+  const fresh = await track('get_knowledge', { kind: 'field', id: payment });
+  const saved = await run('submit_field_proposal', { read_ref: fresh.read_ref, proposal: { enum_values: before.enum_values }, rationale });
+  assert.deepEqual(store.get('change', saved.id).apply.before.enum_values, enum_values);
+  host.sessions = () => undefined;
+  const missing = await run('submit_proposal_batch', { batch_key: 'unavailable', entries: [
+    { ...mixed, rationale }, { read_ref: fresh.read_ref, proposal: edit.proposal, rationale },
+  ] });
+  assert.deepEqual(missing.items.map(item => [item.retryable, item.diagnostics[0].code]),
+    [[false, 'READ_REFERENCE'], [true, 'CANDIDATE_SESSION_UNAVAILABLE']]);
+});
+
+test('joint repairs cannot switch a published name or adopt a removed member as a live dependency', async t => {
+  const { validate, store, root, wrongBinding, order } = await queryFixture(t);
+  const field = entries[0].field;
+  const fields = [field, entries[1].field, { id: '@unused', name: 'unused_code', semantic_type: 'text' }];
+  const asset = { ...wrongBinding, columns: [{ ...wrongBinding.columns[0], field_id: 'order_id' }, ...extra] };
+  const input = { kind: 'asset', operation: 'create', asset, fields };
+  const broken = await validate({ ...input, metrics: [{ ...atomic, id: '@bad', parent_metric_ids: ['@missing'] }] });
+  assert.equal(broken.diagnostics[0].code, 'INVALID_LOCAL_REFERENCE');
+  assert.equal(broken.repair_ref, undefined);
+  const { repair_ref } = await validate(input);
+  assert.ok(repair_ref);
+  await assert.rejects(validate({ repair_ref, remove: [field.id, '@unused'] }), /仍引用已移除成员/u);
+  const before = store.get('field', order);
+  store.editKnowledgeObject({ kind: 'field', documentId: order, id: id(101), before,
+    after: { ...before, name: 'renamed_order' }, by: 'owner' });
+  seedDocument(root, 'field', { ...before, id: id(7) });
+  await assert.rejects(validate({ repair_ref, remove: ['@unused'] }), /原依赖身份/u);
+});
+
+test('joint repairs replay the failed event, replace complete members and publish only the checked package', async t => {
+  const { validate, run, query, view, store, root, wrongBinding, order } = await queryFixture(t);
+  const field = { id: '@code', name: 'shipment_code', semantic_type: 'identifier' };
+  const metric = { ...atomic, id: '@count', calculation: { type: 'aggregate', expression: {
+    function_id: 'count', operands: [{ field_id: field.id }] } } };
+  const asset = { ...wrongBinding, tags: ['old'], columns: [
+    { ...wrongBinding.columns[0], field_id: 'order_id' }, { name: 'n', data_type: 'INTEGER', metric_id: metric.id },
+  ] };
+  const failed = await validate({ kind: 'asset', operation: 'create', asset,
+    fields: [{ ...field, description: '过时说明' }], metrics: [{ ...metric, name: '旧计数' }, { ...atomic, id: '@unused' }] });
+  const { repair_ref } = failed;
+  assert.ok(repair_ref && !failed.candidate_ref);
+  assert.match(failed.diagnostics.find(x => x.code === 'ASSET_IMPORT_UNUSED_MEMBER').message, /@unused.*remove/u);
+  const fix = { repair_ref, remove: ['@unused'], fields: [field], metrics: [metric],
+    asset_patch: { tags: null, usage_notes: ['按运单去重'] }, include_candidate: true };
+  const submit = candidate_ref => run('submit_asset_proposal', { candidate_ref, rationale });
+  await assert.rejects(submit(repair_ref), /CANDIDATE_REFERENCE.*repair_ref/u);
+  await assert.rejects(validate({ repair_ref }), /没有实际修正/u);
+  await assert.rejects(validate({ ...fix, asset_patch: { id: 'other' } }), /asset_patch\/id/u);
+  await assert.rejects(validate({ ...fix, fields: [{ ...field, id: '@count' }] }), /fields\/0\/id/u);
+  await assert.rejects(validate({ ...fix, remove: ['@count'] }), /只能移除或替换一次/u);
+  const dangling = await validate({ repair_ref, remove: ['@count', '@unused'] });
+  assert.ok(!dangling.candidate_ref && dangling.diagnostics.some(d => d.code === 'INVALID_LOCAL_REFERENCE'));
+  view.inheritedEventCount = 2;
+  await assert.rejects(validate(fix), /repair_ref/u);
+  view.inheritedEventCount = 0;
+  const checked = await validate(fix);
+  assert.ok(checked.candidate_ref, JSON.stringify(checked.diagnostics));
+  const { local_ids: ids, candidate_ref } = checked;
+  assert.deepEqual(Object.keys(ids), ['@code', '@count']);
+  const original = view.events[0].data.arguments;
+  view.events[0].data.arguments = original.replace('旧计数', '其他');
+  await assert.rejects(submit(candidate_ref), /CANDIDATE_REFERENCE/u);
+  view.events[0].data.arguments = original;
+  assert.deepEqual(store.list('change'), []);
+  const evidence = [queryLog(await query('SELECT COUNT(*) FROM shipments'))];
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const receipt = await run('submit_asset_proposal', { candidate_ref, rationale, evidence });
+  assert.ok(receipt.verification.verified);
+  const saved = store.get('change', receipt.id);
+  assert.equal(saved.evidence[0].query_ref, evidence[0].query_ref);
+  assert.deepEqual(saved.import_dependencies.map(x => x.id), [order]);
+  assert.deepEqual(saved.apply.after, checked.candidate.asset);
+  assert.deepEqual(saved.apply.fields_after, [{ ...field, id: ids['@code'] }]);
+  assert.deepEqual(saved.apply.metrics_after, checked.candidate.metrics);
+  assert.equal(saved.apply.after.tags, undefined);
+  assert.deepEqual(saved.apply.after.usage_notes, fix.asset_patch.usage_notes);
+  assert.equal(store.get('metric', ids['@count']).calculation.expression.operands[0].field_id, ids['@code']);
+  assert.equal(store.get('asset', asset.id).columns[1].metric_id, ids['@count']);
+  assert.ok(validateCatalog(root).ok);
+});
+
 test('a wide joint reference reproduces all original bindings and runs current guards, evidence and dependency checks', async t => {
   const { validate, run, host, store, root, wrongBinding, order, query, sources } = await queryFixture(t);
   const fields = Array.from({ length: 20 }, (_, i) => ({
@@ -920,7 +1033,7 @@ test('a wide joint reference reproduces all original bindings and runs current g
   assert.equal(Object.keys(local_ids).length, 21);
   const evidence = [queryLog(await query('SELECT COUNT(*) FROM shipments'))];
   const submit = extra => run('submit_asset_proposal', { candidate_ref, rationale, evidence, ...extra });
-  await assert.rejects(submit({ asset_id: asset.id }), /CANDIDATE_REFERENCE/u);
+  await assert.rejects(submit({ kind: 'asset', operation: 'create', asset_id: asset.id }), /CANDIDATE_REFERENCE.*kind.*operation.*asset_id/u);
   await assert.rejects(submit({ fields }), /CANDIDATE_REFERENCE/u);
   host.guard = (exec, args) => args.metrics?.length && '无新指标授权';
   await assert.rejects(submit(), /CANDIDATE_SCOPE.*无新指标授权/u);
@@ -961,9 +1074,9 @@ test('row constant preflight diagnoses the exact value and a corrected reference
   assert.match(bad.diagnostics.find(d => d.code === 'type' && d.path === path).message,
     /number 1\.13.*十进制字符串.*"value":"\+100"/u);
   assert.deepEqual(draft.metric, grossThousands(1.13));
-  const submit = input => run('submit_metric_proposal', { operation: 'create', ...input,
+  const submit = input => run('submit_metric_proposal', { ...input,
     rationale: '按约定换算含税千元', evidence: [{ source: 'user', detail: '净额乘以 1.13 再除以 1000' }] });
-  await assert.rejects(submit({ metric: draft.metric }), /operands\/1\/value/u);
+  await assert.rejects(submit({ operation: 'create', metric: draft.metric }), /operands\/1\/value/u);
   assert.deepEqual(store.list('change'), []);
 
   const corrected = grossThousands('+1.130');
@@ -991,7 +1104,7 @@ test('single references preserve asset, metric, domain and targeted update seman
   for (const [kind, draft] of [['domain', domain], ['metric', metric], ['asset', wrongBinding]]) {
     const { candidate, candidate_ref } = await validate({ kind, operation: 'create', [kind]: draft, include_candidate: true });
     const tool = 'submit_' + kind + '_proposal';
-    const receipt = await run(tool, { ...(kind !== 'asset' && { operation: 'create' }), candidate_ref, rationale, evidence });
+    const receipt = await run(tool, { candidate_ref, rationale, evidence });
     assert.deepEqual(store.get('change', receipt.id).evidence[0].query.rows, [[' \n']]);
     assert.equal(receipt.verification.verified, true);
     assert.deepEqual(store.get(kind, candidate.id), candidate);
@@ -1003,7 +1116,7 @@ test('single references preserve asset, metric, domain and targeted update seman
   const other = { ...original, description: '经人工校对的说明' };
   store.editKnowledgeObject({ kind: 'field', documentId: payment, id: '01K00000000000000000000090',
     before: original, after: other, by: 'owner' });
-  const receipt = await run('submit_field_proposal', { operation: 'update', candidate_ref, field_id: payment, rationale });
+  const receipt = await run('submit_field_proposal', { candidate_ref, rationale });
   assert.deepEqual(store.get('change', receipt.id).proposal, proposal);
   assert.equal(store.get('field', payment).description, other.description);
   assert.equal('enum_values' in store.get('field', payment), false);

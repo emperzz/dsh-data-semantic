@@ -350,7 +350,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
         case 18: return call('cross', 'submit_field_proposal', { operation: 'create',
           field: { name: 'bad_ref', semantic_type: 'identifier' }, rationale: '跨会话',
           evidence: [{ source: 'query_log', query_ref: ownRef, detail: '跨会话' }] });
-        case 19: return call('other-child', 'submit_field_proposal', { operation: 'create',
+        case 19: return call('other-child', 'submit_field_proposal', {
           candidate_ref: candidateRef, rationale: '前一个子会话' });
         case 20: return call('done', 'structured_output', { coverage: '复查依赖', reused: candidate.id,
           dependencies: accepted, unresolved: '' });

@@ -8,7 +8,7 @@ import { proposalBatchLabels } from './review-api.ts';
 export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return withProposalSchema(defineTool({
     name: 'submit_asset_proposal',
-    description: 'Update an asset with read_ref + proposal or column_patch. Submit preflighted assets and joint imports by candidate_ref.',
+    description: 'Choose {read_ref,proposal}, {read_ref,column_patch} or {candidate_ref} plus rationale and evidence. Joint imports stay whole. Retry keys only for updates.',
     parameters: {
       operation: { type: 'string', enum: ['create', 'update'] },
       asset: assetParameter, fields: importFields, metrics: importMetrics,
@@ -39,16 +39,16 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
       const { operation, ...input } = request;
       const { asset_id, proposal, before, rationale, evidence, column_patch, request_id, replaces, candidate_ref, read_ref,
         asset, fields, metrics, ...extra } = input;
+      const referenced = candidate_ref !== undefined || read_ref !== undefined;
       const unexpected = Object.keys(extra);
-      if (unexpected.length) throw new ToolArgsError(unexpected.map(key => '/' + key + ' 不适用于资产提案。'));
+      if (!referenced && unexpected.length) throw new ToolArgsError(unexpected.map(key => '/' + key + ' 不适用于资产提案。'));
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error('submit_asset_proposal requires a DSH agent session');
-      const referenced = candidate_ref !== undefined || read_ref !== undefined;
-      const update = asset_id !== undefined || read_ref !== undefined || (referenced && request_id !== undefined);
+      const update = referenced ? read_ref !== undefined || request_id !== undefined : asset_id !== undefined;
       if (!referenced && operation !== undefined && operation !== (update ? 'update' : 'create')) {
         throw new ToolArgsError(['/operation 不匹配。更新需要 asset_id，创建时省略 asset_id。']);
       }
-      if (update && (asset || fields || metrics)) throw new ToolArgsError(['资产更新不能混入 asset、fields 或 metrics。']);
+      if (!referenced && update && (asset || fields || metrics)) throw new ToolArgsError(['资产更新不能混入 asset、fields 或 metrics。']);
       if (!referenced && !update && [proposal, before, column_patch, request_id, replaces].some(value => value !== undefined)) {
         throw new ToolArgsError(['/asset_id 更新补丁或重试需要目标资产 ID。']);
       }
@@ -60,8 +60,8 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
         // history is unavailable. Only resolve early if we need to route a candidate.
         const resolved = referenced && !update ? candidate(request) : undefined;
         if (update || resolved?.input.operation === 'update') {
-          const { record, diagnostics, bindings } = store.submitAssistantAssetUpdate({ assetId: asset_id, rationale, evidence,
-            ...(!referenced && { proposal, before, columnPatch: column_patch }), requestId: request_id, replaces, dshSessionId }, queryEvidence,
+          const { record, diagnostics, bindings } = store.submitAssistantAssetUpdate({ rationale, evidence,
+            ...(!referenced && { assetId: asset_id, proposal, before, columnPatch: column_patch }), requestId: request_id, replaces, dshSessionId }, queryEvidence,
             referenced ? { request, resolve: () => resolved ?? candidate(request) } : undefined);
           return { ...proposalReceipt(store, dshSessionId, record, diagnostics, undefined, bindings), asset_id: record.document.id };
         }

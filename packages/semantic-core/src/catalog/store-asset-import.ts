@@ -20,7 +20,7 @@ import {
   KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
-import { bindProposal, type BindingCheck } from "./knowledge-references.ts";
+import { bindProposal, type BindingCheck, type KnowledgeBinding } from "./knowledge-references.ts";
 
 /** Joint asset creation with new fields and metrics, its preview and approval. */
 export class AssetImportStore {
@@ -42,11 +42,14 @@ export class AssetImportStore {
   }
 
   validateAssetImportCandidate(input: Pick<AssetImportInput, "asset" | "fields" | "metrics">, includeCandidate = false) {
+    // An empty list means binding completed with no published dependencies.
+    let bindings: KnowledgeBinding[] | undefined;
     try {
       const extra = Object.keys(input).find(key => !["asset", "fields", "metrics"].includes(key));
       if (extra) throw invalidMetadata(this.#core.directory("change"), "/" + extra, "联合预检只接受候选定义。", "ASSET_IMPORT_INPUT");
       const context = { ...this.#core.proposalContext(), preview: {} };
       const pack = bindProposal(context, input);
+      bindings = context.bindings;
       const record = this.#submitAssetImport({ ...pack, dshSessionId: "candidate-preflight", rationale: "Candidate preflight" }, context);
       return {
         ok: true, document: record.document, operation: record.operation, diagnostics: [],
@@ -57,7 +60,7 @@ export class AssetImportStore {
       };
     } catch (error) {
       if (!(error instanceof KnowledgeStorageError)) throw error;
-      return { ok: false, diagnostics: error.diagnostics, ...(error.warnings && { warnings: error.warnings }) };
+      return { ok: false, diagnostics: error.diagnostics, ...(bindings && { bindings }), ...(error.warnings && { warnings: error.warnings }) };
     }
   }
 
