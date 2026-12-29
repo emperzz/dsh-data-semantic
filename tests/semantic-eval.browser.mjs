@@ -73,7 +73,7 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
       if (nativeOnly) assert.ok(native, 'An A request reached a B-only evaluation');
       if (semantic) {
         assert.deepEqual(names, ['get_knowledge', 'get_sqlite_schema', 'list_sqlite_databases', 'match_metric',
-          'query_sqlite', 'resolve_knowledge_fields', 'search_knowledge', 'submit_answer']);
+          'query_sqlite', 'search_knowledge', 'submit_answer']);
         assert.match(messages[0].content, /use applicable published definitions/iu);
         const read = tools.find(t => t.function.name === 'get_knowledge').function;
         assert.match(read.description, /bindings.*dependencies/u);
@@ -137,7 +137,7 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
           assert.equal(asset.document.columns[0].notes, 'CURRENT_SEMANTIC_ONLY');
           assert.deepEqual(field.via, [{ asset_id: asset.id, column: 'value' }]);
           assert.ok(field.document.aliases.includes('结算点数'));
-          delta = tool('resolve_knowledge_fields', { queries: [{ key: 'v', query: 'NSP' }] });
+          delta = tool('search_knowledge', { kind: 'field', queries: [{ key: 'v', query: 'NSP' }] });
         } else if (semantic && step === 4) {
           const [resolved] = knowledgeResult().items;
           assert.equal(resolved.status, 'exact');

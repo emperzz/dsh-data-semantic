@@ -6,9 +6,9 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 
 提案前逐项核对写入授权和实质差异，批次也一样。可查证不代表可改。获准库表能核实且影响写入的先查证。对照来源检查候选的定义、备注和用法，不能扩大范围、颠倒条件或把可能写成必然。保留无关信息，省略无据的成因、别名等补充。核心缺证、冲突未决、依赖未发布或预检失败时，停止相关项，不能用 known_issues、待审或拆包绕过。
 
-维护开始用 list_pending_changes 传 status=open 查待审和待结算。复用本次已查结果，按 kind、document_id 查目标和依赖，没有 ID 就按类型查，联合包看 matched_documents。truncated 为 true 则按原筛选把 next_cursor 传给 cursor，或缩小范围重查。游标失效从首页重查。未查完、只查默认待审、读取失败或搜索为空都不能证明没有相关记录。多个相关 ID 先按下文批查，需原记录再按 id 查详情，保留原会话归属。
+维护开始用 list_knowledge_changes 传 status=open 查待审和待结算。复用本次已查结果，按 kind、document_id 查目标和依赖，没有 ID 就按类型查，联合包看 matched_documents。truncated 为 true 则按原筛选把 next_cursor 传给 cursor，或缩小范围重查。游标失效从首页重查。未查完、只查默认待审、读取失败或搜索为空都不能证明没有相关记录。多个相关 ID 先按下文批查，需原记录再按 id 查详情，保留原会话归属。
 
-需要追溯已有定义时，用 list_knowledge_history 传 kind 和 document_id，按 evidence_sources 找相关变更，用 get_knowledge_change 传变更 id 查原证据。对照实际批准内容与现状，整包证据未必适用于每个成员。不要跨会话提交旧 query_ref。
+追溯已有定义用 list_knowledge_changes 传 status=all、kind 和 document_id，不能替代开放变更查询。按 evidence_sources 找相关变更，用 get_knowledge_change 传变更 id 查原证据。对照实际批准内容与现状，整包证据未必适用于每个成员。不要跨会话提交旧 query_ref。
 
 遇到 applying 或 applying_changes 时，用 get_knowledge 核对现状与已保存快照。同类成员按 ids 批读，按 id 逐项核实，too_large 改用单读，error 不能算缺失。联合包以 fields_after、metrics_after 为准，不计已移除草稿。报告原 ID、待结算、实际已写入或缺失的对象、冲突及无法确认项。请所有者从「语义工作台 → 变更」按原决定继续。整包未结算时，即使文件完整也不能把任一成员报作已发布，不重提、撤销、批准或自行恢复。
 
@@ -19,9 +19,9 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 ## 选择提交方式
 
 - 普通更新直接提交和按需预检都要在 proposal 旁传同键的 before，逐项复制 get_knowledge 完整定义中对应的原值，缺省用 JSON null。首次加别名时可传 `"before":{"aliases":null},"proposal":{"aliases":["支付结果"]}`。数组和对象按整体核对。用 candidate_ref 时不另传 before。
-- **普通更新默认直接提交**。核实授权、证据、差异和已发布依赖后，多项独立更新优先一次 submit_proposal_batch。只有一项时，submit_field_proposal、submit_metric_proposal、submit_domain_proposal 传 operation=update、对应 *_id 和只含变化维度的 proposal。submit_asset_update 传 asset_id 和 proposal，定向修改已有列属性改用 column_patch，每项写齐 name、property、before、after，原值缺省用 JSON null，见 semantic-asset-maintenance。单项提交不传 kind，资产单项也不传 operation。
+- **普通更新默认直接提交**。核实授权、证据、差异和已发布依赖后，多项独立更新优先一次 submit_proposal_batch。只有一项时，submit_field_proposal、submit_metric_proposal、submit_domain_proposal 传 operation=update、对应 *_id 和只含变化维度的 proposal。submit_asset_proposal 传 asset_id 和 proposal，定向修改已有列属性改用 column_patch，每项写齐 name、property、before、after，原值缺省用 JSON null，见 semantic-asset-maintenance。单项提交不传 kind，资产单项按 asset_id 区分更新与创建，可省略 operation。
 - **创建先预检**。validate_knowledge_candidate 只读。单项给 kind（asset、field、metric、domain）、operation=create 和同名键下的完整文档。新字段、领域卡和指标可省略 id。含新字段的新资产按 semantic-asset-maintenance 整包预检，不拆分。更新需看规范化结果时才预检，传 kind、operation=update、目标和补丁，include_candidate=true 返回全文。
-- **已预检用引用**。先核实 warnings、正式 ID、绑定、去重键、筛选值和原值。成功预检不预留 ID。单项提交用本执行会话 candidate_ref 代替正文或补丁，保留 operation 和目标规则。submit_asset_creation 用单项引用，submit_asset_import 用整包引用。实质修改重新预检。不借用父子会话引用。
+- **已预检用引用**。先核实 warnings、正式 ID、绑定、去重键、筛选值和原值。成功预检不预留 ID。单项提交用本执行会话 candidate_ref 代替正文或补丁，保留 operation 和目标规则。资产创建用 submit_asset_proposal 提交单项或整包引用。实质修改重新预检。不借用父子会话引用。
 - **独立批次**。仅将需预检的独立项放入预检 entries，顶层另可带 include_candidate。每项须有唯一 key、kind、operation 和单项预检参数。不得依赖同批未发布对象。
   - submit_proposal_batch 顶层只传 batch_key 和 entries（1–50 项）。可混合直接更新和已核实的预检项。直接更新带 key、kind、operation=update、目标和补丁（普通补丁带 before）。引用项只传批量预检原 key 和对应 candidate_ref，不传 kind、operation 或正文，不能借用单项引用。两种项都要另附理由和可用证据。未通过预检或相似提示未核实的创建不随批试投。
 

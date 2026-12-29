@@ -10,9 +10,7 @@ import { CatalogCore } from '../packages/semantic-core/src/catalog/store-core.ts
 import { knowledgeDiscoveryTools } from '../packages/semantic-plugin/src/knowledge-discovery-tools.ts';
 import { knowledgeProposalTool } from '../packages/semantic-plugin/src/knowledge-proposal-tool.ts';
 import { metricProposalTool } from '../packages/semantic-plugin/src/metric-proposal-tool.ts';
-import { assetUpdateTool } from '../packages/semantic-plugin/src/asset-update-tool.ts';
 import { assetProposalTool } from '../packages/semantic-plugin/src/asset-proposal-tool.ts';
-import { assetImportTool } from '../packages/semantic-plugin/src/asset-import-tool.ts';
 import { proposalBatchTool } from '../packages/semantic-plugin/src/proposal-batch-tool.ts';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { atomic, id } from './support/metric-discovery.mjs';
@@ -32,7 +30,7 @@ function setup(t, automatic = false) {
   const { store, root } = ordersFixture(home);
   if (automatic) store.saveAutoReviewPolicy({ enabled: true }, null, owner);
   const tools = [...knowledgeDiscoveryTools(store), knowledgeProposalTool(store, 'domain'), knowledgeProposalTool(store, 'field'),
-    metricProposalTool(store), assetUpdateTool(store), assetProposalTool(store), assetImportTool(store), proposalBatchTool(store)];
+    metricProposalTool(store), assetProposalTool(store), proposalBatchTool(store)];
   const run = (name, input, session = 'session-a') => tools.find(tool => tool.name === name).execute(input,
     { agent: { session: { id: session } }, signal: new AbortController().signal });
   return { store, root, run };
@@ -42,14 +40,14 @@ test('original request replays, a fresh key cannot leave a second pending asset 
   const { store, root, run } = setup(t, true);
   const proposal = { description: '按订单号和行号区分明细' };
   const input = { asset_id, before: { description: null }, proposal, rationale, evidence, request_id: 'first' };
-  const first = await run('submit_asset_update', input);
+  const first = await run('submit_asset_proposal', input);
   assert.equal(first.status, 'automatic-applied');
   const file = join(root, 'changes', first.id + '.yaml');
   const original = readFileSync(file);
-  assert.deepEqual(await run('submit_asset_update', input), first);
-  await assert.rejects(run('submit_asset_update', { ...input, rationale: 'other' }), /ASSET_UPDATE_REQUEST_CONFLICT/);
+  assert.deepEqual(await run('submit_asset_proposal', input), first);
+  await assert.rejects(run('submit_asset_proposal', { ...input, rationale: 'other' }), /ASSET_UPDATE_REQUEST_CONFLICT/);
   const check = await run(preview, { kind: 'asset', operation: 'update', asset_id, before: proposal, proposal });
-  const next = await run('submit_asset_update', { ...input, before: proposal, request_id: 'next' }).catch(error => error.message);
+  const next = await run('submit_asset_proposal', { ...input, before: proposal, request_id: 'next' }).catch(error => error.message);
   assert.deepEqual([check.ok, store.list('change').length], [false, 1], JSON.stringify({ check, next }));
   assert.match(next, /ASSET_UPDATE_NO_CHANGE/);
   assert.equal(check.diagnostics[0].code, 'ASSET_UPDATE_NO_CHANGE');
@@ -90,7 +88,7 @@ test('the 51st pending definition is checked beyond the list limit', async t => 
     seedDocument(root, 'change', { ...original, id: id(200 + i), proposal, document: { type: 'field', id: proposal.id },
       created_at: new Date(Date.parse(original.created_at) + i).toISOString() });
   }
-  const { changes } = await run('list_pending_changes', { kind: 'field', limit: 50 });
+  const { changes } = await run('list_knowledge_changes', { kind: 'field', limit: 50 });
   assert.equal(changes.length, 50);
   assert.ok(!changes.some(item => item.id === first.id));
   const check = await run(preview, { kind: 'field', operation: 'create', field });
@@ -307,7 +305,7 @@ test('different asset sources and similar new import members retain physical ide
   const draft = { ...store.get('asset', asset_id), id: 'one.orders', database: 'one', description, grain: '行明细' };
   seedDocument(root, 'asset', draft);
   const other = { ...draft, id: 'two.orders', database: 'two' };
-  const next = await run('submit_asset_creation', { asset: other, rationale });
+  const next = await run('submit_asset_proposal', { asset: other, rationale });
   assert.equal(next.status, 'automatic-applied');
   assert.equal(next.warnings?.[0]?.relatedId, draft.id);
   const known = { ...field, id: id(20), description };
@@ -315,7 +313,7 @@ test('different asset sources and similar new import members retain physical ide
   const fresh = { ...known, id: id(21), name: known.name + '2' };
   const asset = { ...draft, id: 'three.orders', database: 'three',
     columns: [{ name: 'refund', data_type: 'TEXT', field_id: fresh.id }] };
-  const pack = await run('submit_asset_import', { asset, fields: [fresh], metrics: [], rationale, evidence });
+  const pack = await run('submit_asset_proposal', { asset, fields: [fresh], metrics: [], rationale, evidence });
   assert.equal(pack.status, 'automatic-applied');
   assert.ok(pack.warnings.some(item => item.candidateId === fresh.id && item.relatedId === known.id));
   assert.deepEqual(store.getAssetImport(pack.id).record.apply.fields_after, [fresh]);
@@ -397,7 +395,7 @@ test('a pending column patch uses current business text after an unrelated live 
   store.editAsset({ id: id(70), assetId: asset_id, by: 'owner', before: original, after: before });
   const columns = structuredClone(before.columns);
   columns[0].notes = 'verified';
-  const pending = await run('submit_asset_update', { asset_id, proposal: { columns }, rationale,
+  const pending = await run('submit_asset_proposal', { asset_id, proposal: { columns }, rationale,
     column_patch: [{ name: 'order_id', property: 'notes', before: null, after: 'verified' }] });
   const after = { ...before, description: '乙'.repeat(40) };
   store.editAsset({ id: id(71), assetId: asset_id, by: 'owner', before, after });

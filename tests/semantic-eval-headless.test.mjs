@@ -83,10 +83,11 @@ test('native DSH relay binds the route and accepts only the evaluation prompt, q
   assert.throws(() => checkDshModelRequest({ ...withDocs, tools: valid.tools }, route, 'session-1', question, true, b));
   const c = answerContract(strategyPrompt('C').version);
   assert.equal(answerContract('bird-sqlite-v6-semantic-v1'), undefined);
+  assert.equal(answerContract('bird-sqlite-v6-semantic-v2'), undefined);
   assert.ok(c.prompt.startsWith(prompt + '\n'));
   assert.match(c.prompt, /use applicable published definitions.*grain.*units/iu);
   assert.match(c.prompt, /rules disagree.*submit_answer.*"abstain":true/u);
-  assert.deepEqual(c.toolNames, [...tools, 'get_knowledge', 'search_knowledge', 'resolve_knowledge_fields', 'match_metric'].sort());
+  assert.deepEqual(c.toolNames, [...tools, 'get_knowledge', 'search_knowledge', 'match_metric'].sort());
   const withKnowledge = { ...valid, messages: [{ role: 'system', content: text(c.prompt) }, valid.messages[1]],
     tools: c.toolNames.map(name => ({ name, description: name, parameters: {} })) };
   assert.doesNotThrow(() => checkDshModelRequest(withKnowledge, route, 'session-1', question, true, c));

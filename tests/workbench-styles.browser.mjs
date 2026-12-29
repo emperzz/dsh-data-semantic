@@ -171,7 +171,7 @@ test('the full-page workbench follows the DSH theme beside the native session', 
       },
       rationale: 'Original evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }],
     },
-  }, 'submit_asset_update');
+  }, 'submit_asset_proposal');
   const environment = {
     SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key',
   };

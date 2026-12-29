@@ -68,13 +68,13 @@ export function candidateResolver(exec: ToolRunContext, found: Candidates | unde
         return fail('请按原 key 使用对应的 candidate_ref，不要混入候选正文。');
       }
       expanded = { ...payload, ...metadata };
-    } else if (exec.name === 'submit_asset_import') {
-      if (shape !== 'import' || Object.keys(target).length) return fail('请单独使用整包 candidate_ref。');
+    } else if (exec.name === 'submit_asset_proposal' && shape === 'import') {
+      if (Object.keys(target).length) return fail('请单独使用整包 candidate_ref。');
       expanded = { ...payload, ...metadata };
     } else {
       const { kind, operation, ...content } = payload;
       const asset = kind === 'asset';
-      const tool = asset ? operation === 'create' ? 'submit_asset_creation' : 'submit_asset_update' : 'submit_' + kind + '_proposal';
+      const tool = 'submit_' + kind + '_proposal';
       const id = kind + '_id';
       const allowed = new Set([...(asset ? [] : ['operation']), ...(operation === 'update' ? [id] : []),
         ...(asset && operation === 'update' ? ['request_id', 'replaces'] : [])]);

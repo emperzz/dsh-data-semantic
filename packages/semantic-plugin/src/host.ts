@@ -15,8 +15,6 @@ import {
   type AssetImportPreview, type AssetUpdateDiagnostic, type MaintenanceRequest,
 } from 'dsh-semantic-core';
 import { assetProposalTool } from './asset-proposal-tool.ts';
-import { assetImportTool } from './asset-import-tool.ts';
-import { assetUpdateTool, withdrawAssetUpdateTool } from './asset-update-tool.ts';
 import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
 import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discovery-tools.ts';
@@ -695,10 +693,7 @@ export function apply(ctx: Context, config: Config): void {
   });
 
   ctx.tools.register(assetProposalTool(store, queries));
-  ctx.tools.register(assetImportTool(store, queries));
-  ctx.tools.register(assetUpdateTool(store, queries));
   ctx.tools.register(proposalBatchTool(store, queries));
-  ctx.tools.register(withdrawAssetUpdateTool(store));
   ctx.tools.register(metricProposalTool(store, queries));
   for (const kind of ['field', 'domain'] as const) ctx.tools.register(knowledgeProposalTool(store, kind, queries));
   for (const tool of knowledgeDiscoveryTools(store)) ctx.tools.register(tool);

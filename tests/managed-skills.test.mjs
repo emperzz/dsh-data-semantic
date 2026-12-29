@@ -338,7 +338,7 @@ test('batch reports distinguish accepted writes, unresolved lookups, loss of ver
   assert.equal(unchecked.needs_recheck, true);
   assert.equal(unchecked.changes[0].verified, false);
   const partial = run(emit => {
-    emit('submit_asset_import', { status: 'automatic-applied', id, asset_id: 'sales.orders',
+    emit('submit_asset_proposal', { status: 'automatic-applied', id, asset_id: 'sales.orders',
       verification: { ...check, approved: [{ type: 'asset', id: 'sales.orders' }, document] } });
     return done;
   });

@@ -360,7 +360,7 @@ B SHALL 按需查阅原生说明，仅 BIRD Dev 随题提供本题非空 evidenc
 
 ### Requirement: Query current published Semantic knowledge for each C question
 
-C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve_knowledge_fields` 和 `match_metric`。C SHALL 沿用基础指令，按正式业务问答原则优先核实和使用适用的已发布定义，并以与 A 相同的选库、试查、提交和评分规则答题。每次模型请求 MUST 核对指令、工具和原题。C 不接收题目提示、原生说明、变更或写入工具。
+C 在基础工具上只能增加 `search_knowledge`、`get_knowledge` 和 `match_metric`。C SHALL 沿用基础指令，按正式业务问答原则优先核实和使用适用的已发布定义，并以与 A 相同的选库、试查、提交和评分规则答题。每次模型请求 MUST 核对指令、工具和原题。C 不接收题目提示、原生说明、变更或写入工具。
 
 #### Scenario: Select only settled definitions
 
@@ -383,7 +383,7 @@ C 在基础工具上只能增加 `search_knowledge`、`get_knowledge`、`resolve
 #### Scenario: 使用与展开能力匹配的 C 版本
 
 - **WHEN** 新建 C 执行或尝试用旧 C 提示续答
-- **THEN** 新执行绑定更新后的独立提示和可实际展开的镜像，旧提示不能混用续答。A/B 工具、提示、资料和评分保持不变
+- **THEN** 新执行绑定更新后的独立提示和支持 search_knowledge 字段批查的独立版本镜像，旧提示不能混用续答。A/B 工具、提示、资料和评分保持不变
 
 ### Requirement: KaggleDBQA 完整题集与私有评分
 

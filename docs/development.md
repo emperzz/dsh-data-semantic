@@ -15,7 +15,7 @@
 | 操作 | 在仓库中搜索的符号 |
 | --- | --- |
 | 「保存资产」 | [表单](../packages/semantic-fullpage/src/asset-form.tsx)的 `assetEditsPath` → `assetEditRequest` → `createAsset` 或 `editAsset` |
-| 助手提出更新 | [工具](../packages/semantic-plugin/src/asset-update-tool.ts) `submit_asset_update` → `submitAssistantAssetUpdate` |
+| 助手提出更新 | [工具](../packages/semantic-plugin/src/asset-proposal-tool.ts) `submit_asset_proposal` → `submitAssistantAssetUpdate` |
 | 「变更」中审阅更新 | [审阅接口](../packages/semantic-plugin/src/review-api.ts)的 `assetUpdatesPath` → `reviewRequest` → `preflightAssetUpdate` 或 `approveAssetUpdate` |
 
 这三条路径的资产写入都能在 [AssetUpdateStore](../packages/semantic-core/src/catalog/store-asset-update.ts) 找到。涉及目标列冲突时，再看 [column-patch.ts](../packages/semantic-core/src/changes/column-patch.ts)。查变更列表时，从 `changesPath` 追到 [store-query.ts](../packages/semantic-core/src/catalog/store-query.ts) 的 `listWorkbenchChanges`。资产创建、资产更新、指标、字段和领域卡提案按 ID 读取详情。文档历史使用 `listDocumentHistory(kind, id)`，人工编辑的快照按变更 ID 从 `getWorkbenchChangeDetail` 读取。人工写入示例见[文件仓储](../packages/semantic-core/schema/README.md#文件仓储)。

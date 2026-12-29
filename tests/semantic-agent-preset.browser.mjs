@@ -89,8 +89,8 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   assert.equal(handoff.match(/## 核对剩余范围和结果/gu)?.length, 1);
   assert.deepEqual(first.tools.map(tool => tool.name).sort(), [
     'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema', 'glob', 'grep',
-    'list_knowledge', 'list_knowledge_history', 'list_pending_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite',
-    'read', 'read_image', 'resolve_knowledge_fields', 'search_knowledge', 'skill',
+    'list_knowledge', 'list_knowledge_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite',
+    'read', 'read_image', 'search_knowledge', 'skill',
   ]);
   assert.equal(children.length, 5);
   assert.match(JSON.stringify(children[1].messages.at(-1)), /保留前导零/u);
@@ -130,7 +130,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
         kind: 'table', source_system: 'mysql', columns: [{ name: 'id', data_type: 'bigint', field_id: id }] },
       rationale: '核对订单表', evidence: [{ source: 'ddl', detail: 'CREATE TABLE orders', locator: 'orders.sql' }],
     },
-  }, (key) => ({ lookup: 'get_knowledge', review: 'skill', load: 'skill', standard: 'skill', propose: 'submit_asset_creation' })[key], undefined, (body) => {
+  }, (key) => ({ lookup: 'get_knowledge', review: 'skill', load: 'skill', standard: 'skill', propose: 'submit_asset_proposal' })[key], undefined, (body) => {
     if (body.tools?.length) requests.push(body);
   });
   // Seed the Standard comparison before the first native skill discovery.
@@ -172,11 +172,12 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const identity = JSON.stringify(first.system);
   assert.match(identity, /业务问答.*适用的已发布定义.*粒度.*单位.*明细.*汇总/u);
   assert.match(identity, /仅对.*缺口.*推断.*冲突.*中立澄清/u);
-  assert.match(identity, /一次未命中.*resolve_knowledge_fields/u);
+  assert.match(identity, /一次未命中.*search_knowledge/u);
   assert.match(identity, /list_knowledge.*database.*expand=bindings.*expand=dependencies.*不绕查知识文件/u);
   assert.match(identity, /not_found.*缺失.*error.*读取失败.*无新线索.*替代定义/u);
   assert.match(identity, /少量多库更新.*直接办.*串行调用 maintain_semantic_batch/u);
   assert.match(identity, /只读对象不算回查变更/u);
+  assert.match(identity, /本表列说明.*column_patch.*notes.*不改共享字段/u);
   assert.match(identity, /普通更新默认直接提交补丁.*创建和联合建档先预检.*更新按需预检.*candidate_ref/u);
   for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答和只读任务不写入',
     'create_goal', '简单单项维护不主动建目标', '自动续轮不继承', '全库', '按需加载',
@@ -193,10 +194,10 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const names = (request) => request.tools.map(({ name }) => name).sort();
   assert.deepEqual(names(first), [
     'ask_user_question', 'create_goal', 'get_goal', 'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema',
-    'glob', 'grep', 'list_knowledge', 'list_knowledge_history', 'list_pending_changes', 'list_sqlite_databases', 'maintain_semantic_batch', 'match_metric', 'query_sqlite', 'read',
-    'read_image', 'resolve_knowledge_fields', 'review_semantic_build', 'search_knowledge', 'skill', 'submit_asset_creation',
-    'submit_asset_import', 'submit_asset_update', 'submit_domain_proposal', 'submit_field_proposal',
-    'submit_metric_proposal', 'submit_proposal_batch', 'summarize_semantic_changes', 'update_goal', 'validate_knowledge_candidate', 'withdraw_asset_update',
+    'glob', 'grep', 'list_knowledge', 'list_knowledge_changes', 'list_sqlite_databases', 'maintain_semantic_batch', 'match_metric', 'query_sqlite', 'read',
+    'read_image', 'review_semantic_build', 'search_knowledge', 'skill', 'submit_asset_proposal',
+    'submit_domain_proposal', 'submit_field_proposal',
+    'submit_metric_proposal', 'submit_proposal_batch', 'summarize_semantic_changes', 'update_goal', 'validate_knowledge_candidate',
     'working_directory',
   ]);
   assert.match(JSON.stringify(model.results.at(-1)?.content), /order_key/u);
@@ -318,7 +319,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
         case 4: return call('wrong-db', 'query_sqlite', { ...query, database_id: 'other-db' });
         case 5: return call('schema', 'get_sqlite_schema', { database_id, table: 'orders' });
         case 6: return call('existing', 'get_knowledge', { kind: 'asset', id: 'sales.orders', expand: 'bindings' });
-        case 7: return call('pending', 'list_pending_changes', { status: 'open' });
+        case 7: return call('pending', 'list_knowledge_changes', { status: 'open' });
         case 8: return call('outside', 'submit_domain_proposal', { operation: 'create',
           domain: { name: 'outside' }, rationale: 'outside' });
         case 9: return call('check', 'validate_knowledge_candidate', { kind: 'field', operation: 'create',
@@ -337,9 +338,9 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
         case 13: return call('summary', 'structured_output', { coverage: '行号', reused: order, dependencies: '订单',
           unresolved: 'MODEL_CLAIMS_PUBLISHED' });
         case 14: return call('prior', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
-        case 15: return call('stale', 'submit_asset_update', { ...patch([]), rationale: '旧读数' });
+        case 15: return call('stale', 'submit_asset_proposal', { ...patch([]), rationale: '旧读数' });
         case 16: return call('reread', 'get_knowledge', { kind: 'asset', id: 'sales.orders' });
-        case 17: return call('bind', 'submit_asset_update', { ...patch(value().document.columns), rationale: '绑定已发布的订单行号',
+        case 17: return call('bind', 'submit_asset_proposal', { ...patch(value().document.columns), rationale: '绑定已发布的订单行号',
           evidence: [{ source: 'ddl', detail: '订单表行号为 INTEGER', locator: 'sales.orders.line_no' }] });
         case 18: return call('cross', 'submit_field_proposal', { operation: 'create',
           field: { name: 'bad_ref', semantic_type: 'identifier' }, rationale: '跨会话',

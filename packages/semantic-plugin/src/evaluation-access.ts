@@ -11,13 +11,13 @@ import { managedDataset } from './evaluation-datasets.ts';
 import { workspace } from './evaluation-environment.ts';
 
 const readers = new Set([
-  'get_knowledge', 'list_knowledge', 'search_knowledge', 'get_knowledge_schema', 'resolve_knowledge_fields', 'match_metric',
-  'get_knowledge_change', 'list_knowledge_history', 'list_pending_changes',
+  'get_knowledge', 'list_knowledge', 'search_knowledge', 'get_knowledge_schema', 'match_metric',
+  'get_knowledge_change', 'list_knowledge_changes',
   'list_sqlite_databases', 'get_sqlite_schema', 'query_sqlite',
   'read', 'read_image', 'glob', 'grep', 'skill',
 ]);
 const proposals = [
-  'submit_asset_creation', 'submit_asset_import', 'submit_asset_update',
+  'submit_asset_proposal',
   'submit_domain_proposal', 'submit_field_proposal', 'submit_metric_proposal', 'submit_proposal_batch',
   'validate_knowledge_candidate',
 ];
@@ -25,7 +25,7 @@ export const builderTools = new Set([...readers, ...proposals, 'structured_outpu
   .filter(name => !['list_sqlite_databases', 'glob', 'grep'].includes(name)));
 const maintainers = new Set([...readers, ...proposals,
   'working_directory', 'ask_user_question', 'create_goal', 'get_goal', 'update_goal', 'review_semantic_build',
-  'maintain_semantic_batch', 'summarize_semantic_changes', 'withdraw_asset_update',
+  'maintain_semantic_batch', 'summarize_semantic_changes',
 ]);
 
 export function restrictEvaluationAgents(ctx: Context, home: string) {

@@ -29,21 +29,21 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     'search-empty': ['search_knowledge', { kind: 'field', query: 'none-at-all' }],
     'read-published': ['get_knowledge', { kind: 'asset', id: asset.id }],
     'read-missing': ['get_knowledge', { kind: 'field', id: '01K00000000000000000000099' }],
-    'resolve-fields': ['resolve_knowledge_fields', { queries: [
+    'resolve-fields': ['search_knowledge', { kind: 'field', queries: [
       { key: '精准', query: '订单编号' }, { key: '歧义', query: '共享编号' }, { key: '缺失', query: '未登记' },
     ] }],
     'read-contract': ['get_knowledge_schema', { kind: 'asset' }],
     'preflight-error': ['validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset: invalid }],
     'preflight-fixed': ['validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset: candidate, include_candidate: true }],
-    'submit-fixed': ['submit_asset_creation', { rationale: '复用已登记订单编号' }],
-    'list-pending': ['list_pending_changes', pending],
-    'find-open': ['list_pending_changes', { ...pending, status: 'open' }],
+    'submit-fixed': ['submit_asset_proposal', { rationale: '复用已登记订单编号' }],
+    'list-pending': ['list_knowledge_changes', pending],
+    'find-open': ['list_knowledge_changes', { ...pending, status: 'open' }],
     'read-interrupted': ['get_knowledge', { kind: 'asset', id: candidate.id }],
     'read-batch': ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id] }],
     inventory: ['list_knowledge', { kind: 'asset', database: 'analytics' }],
     expand: ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id], expand: 'bindings' }],
-    'find-settled': ['list_pending_changes', { ...pending, status: 'open' }],
-    'read-history': ['list_knowledge_history', pending],
+    'find-settled': ['list_knowledge_changes', { ...pending, status: 'open' }],
+    'read-history': ['list_knowledge_changes', { ...pending, status: 'all' }],
     'read-settled': ['get_knowledge', { kind: 'asset', id: candidate.id }],
   };
   const args = Object.fromEntries(Object.entries(calls).map(([key, [, value]]) => [key, value]));

@@ -7,7 +7,7 @@ import { assetParameter, beforeParameter, boundedChecks, columnPatchParameter, c
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES, description: 'Knowledge object type.' } as const;
 const requiredKind = { ...kind, required: true } as const;
-const query = { type: 'string', required: true, description: 'ID, name, alias, keyword or registered physical column.' } as const;
+const query = { type: 'string', description: 'ID, name, alias, keyword or registered physical column.' } as const;
 const id = { type: 'string', description: 'Stable ID returned by a knowledge query.' } as const;
 const limit = { type: 'integer', description: 'Maximum results from 1 to 50. Defaults to 20.' } as const;
 const cursor = { type: 'string', description: 'Opaque next_cursor from the previous page.' } as const;
@@ -139,17 +139,35 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
       ({ kind, ...page }, exec) => knowledgeReceipt(store.listKnowledge(kind, { ...page, sessionId: exec.agent!.session.id })),
       pageSummary, { search: true }),
     readTool('search_knowledge', '检索已登记知识',
-      'Find candidates by table name or one business term. Verify scope with get_knowledge even for exact hits. Use resolve_knowledge_fields for columns. Check status=open before maintenance.' + settlement,
-      { kind: requiredKind, query, limit },
-      ({ kind, query, limit }) => store.searchKnowledge(kind, query, limit),
-      ({ matches, truncated }) => matches.length ? [
-        truncated ? `仅列出前 ${matches.length} 条知识记录。` : `找到 ${matches.length} 条知识记录。`,
-        ...matches.slice(0, 5).map(({ kind, id, match, bindings }) => {
-          const binding = match.by === 'binding' ? bindings?.[0] : undefined;
-          const column = binding && (kind === 'asset' ? binding.column : `${binding.assetId}.${binding.column}`);
-          return [id, matchReason[match.by], column].filter(Boolean).join(' · ');
-        }),
-      ].join('\n') : '本次检索未找到匹配的已发布知识。可按已有表名、列绑定或来源术语核对，勿凭此断定无定义。', { search: true }),
+      'Find candidates by table name or one business term. Verify scope with get_knowledge even for exact hits. For multiple columns use kind=field and queries instead of query and limit. Verify column roles even for exact hits. Check status=open before maintenance.' + settlement,
+      { kind: requiredKind, query, limit,
+        queries: { type: 'array', description: '1–20 field names, aliases or columns. Unique key per query.',
+          items: { type: 'object', additionalProperties: false, properties: {
+            key: { type: 'string', required: true }, query: { ...query, required: true },
+            limit: { type: 'integer', description: '1–10 candidates per query, default 5.' },
+          } } } },
+      ({ kind, query, limit, queries }) => {
+        if (queries !== undefined) {
+          if (kind !== 'field' || query !== undefined || limit !== undefined) {
+            throw new RangeError('Use queries with kind=field only. Put query and optional limit inside each item.');
+          }
+          return store.resolveKnowledgeFields(queries);
+        }
+        if (query === undefined) throw new RangeError('Provide query or use queries with kind=field');
+        return store.searchKnowledge(kind, query, limit);
+      },
+      result => {
+        if ('items' in result) return result.items.map(({ key, status }) => key + ' · ' + fieldStatus[status]).join('\n');
+        const { matches, truncated } = result;
+        return matches.length ? [
+          truncated ? `仅列出前 ${matches.length} 条知识记录。` : `找到 ${matches.length} 条知识记录。`,
+          ...matches.slice(0, 5).map(({ kind, id, match, bindings }) => {
+            const binding = match.by === 'binding' ? bindings?.[0] : undefined;
+            const column = binding && (kind === 'asset' ? binding.column : `${binding.assetId}.${binding.column}`);
+            return [id, matchReason[match.by], column].filter(Boolean).join(' · ');
+          }),
+        ].join('\n') : '本次检索未找到匹配的已发布知识。可按已有表名、列绑定或来源术语核对，勿凭此断定无定义。';
+      }, { search: true }),
     readTool('get_knowledge', '读取已登记定义',
       'Read by kind and id or 1–20 distinct ids. Expanded ok items already contain full definitions. Follow via and reuse without rereading. not_found/KNOWLEDGE_NOT_FOUND means this ID is missing, error means unknown. Only too_large needs id without expand.' + continuation + settlement,
       { kind: requiredKind, id, ids: { type: 'array', items: { type: 'string' } },
@@ -172,28 +190,20 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         const count = result.items.filter(item => item.status === 'ok').length;
         return `已读取 ${count}/${result.items.length} 份定义。` + (count < result.items.length ? unresolvedHint : '');
       }),
-    readTool('resolve_knowledge_fields', '批量解析字段',
-      'Batch 1–20 column names, field names or aliases. Exact is a hit only. Verify the relevant asset, column role and full definition before reuse.' + settlement,
-      { queries: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
-        key: { type: 'string', required: true, description: 'Unique correlation key.' }, query,
-        limit: { type: 'integer', description: 'Candidates per query from 1 to 10. Defaults to 5.' },
-      } } } },
-      ({ queries }) => store.resolveKnowledgeFields(queries),
-      ({ items }) => items.map(({ key, status }) => `${key} · ${fieldStatus[status]}`).join('\n'), { search: true }),
-    readTool('list_knowledge_history', '查询知识对象变更历史',
-      'Trace provenance or recover changes, newest first. Skip for reconfirming not_found. Pass next_cursor while truncated. get_knowledge_change gives evidence for the whole change, including joint imports. Never submit query_ref across sessions.',
-      { kind: requiredKind, document_id: { ...id, required: true }, limit, cursor },
-      ({ kind, document_id, limit, cursor }) => store.listKnowledgeHistory(kind, document_id, limit, cursor),
-      ({ changes, total, truncated }) => `变更历史，本页 ${changes.length} 条，共 ${total} 条。` +
-        (truncated ? '还有后页，请用 next_cursor 继续查询。' : ''), { search: true }),
-    readTool('list_pending_changes', '查询待审与待结算变更',
-      'Before maintenance use status=open to find pending and applying changes, even when a document is missing or already on disk. Includes package members, lineage participants and both rename IDs. Inspect matched_documents and use get_knowledge_change by change ID. While truncated, pass next_cursor as cursor with the same filters or narrow the query. Restart without cursor if stale.',
+    readTool('list_knowledge_changes', '查询变更与对象历史',
+      'For history use status=all with kind and document_id. Before maintenance use status=open to find pending and applying changes, even when a document is missing or already on disk. Includes package members, lineage participants and both rename IDs. Inspect matched_documents and use get_knowledge_change by change ID. While truncated, pass next_cursor as cursor with the same filters or narrow the query. Restart without cursor if stale.',
       { kind, document_id: { type: 'string', description: 'Target or member knowledge object ID.' },
-        status: { type: 'string', enum: ['pending', 'applying', 'open'], description: 'Defaults to pending only. Applying is unsettled, open includes both.' },
+        status: { type: 'string', enum: ['pending', 'applying', 'open', 'all'], description: 'Defaults to pending only. Applying is unsettled, open includes both.' },
         limit, cursor },
-      ({ kind, document_id, status, limit, cursor }) => store.listPendingChanges({ kind, documentId: document_id, status, limit, cursor }),
+      ({ kind, document_id, status, limit, cursor }) => {
+        if (status === 'all') {
+          if (!kind || !document_id) throw new RangeError('History requires kind and document_id');
+          return store.listKnowledgeHistory(kind, document_id, limit, cursor);
+        }
+        return store.listPendingChanges({ kind, documentId: document_id, status, limit, cursor });
+      },
       ({ changes, total, truncated }, { status }) =>
-        (status === 'open' ? '待审与待结算变更' : status === 'applying' ? '待结算变更' : '仅查待审变更') +
+        (status === 'all' ? '变更历史' : status === 'open' ? '待审与待结算变更' : status === 'applying' ? '待结算变更' : '仅查待审变更') +
         `，本页 ${changes.length} 条，符合条件共 ${total} 条。` +
         (truncated ? '还有后页，请用 next_cursor 继续查询或缩小范围。' : '') +
         (changes.some(item => item.status === 'applying') ? '存在待结算变更，请用 get_knowledge_change 核对原记录。' : ''), { search: true }),
@@ -211,13 +221,13 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         ? `批准内容与现状一致且已结算 ${result.items.filter(item => item.verified).length}/${result.items.length}。未核实项按 id 查详情，勿重提。`
         : `变更 ${result.change.id} · ${result.change.document.id} · ${result.change.status}`),
     readTool('get_knowledge_schema', '读取知识契约',
-      'Kind alone gives a modeling summary. Request path for constraints or view for an example or full JSON Schema, references and model.',
+      'For modeling, prefer kind alone (summary), view=example for a template or path for one constraint. Reserve view=full for cases requiring the entire schema and model.',
       { kind: requiredKind, view: { type: 'string', enum: ['summary', 'example', 'full'] },
         path: { type: 'string', description: 'JSON Pointer to a declared property or item, e.g. /columns/0. For conditional branches read the parent, e.g. /where. Omit view.' } },
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       ({ kind }) => `已读取 ${kind} 契约。`),
     withProposalSchema(readTool('validate_knowledge_candidate', '预检知识候选',
-      'Read-only. Preflight creates and joint imports. Submit verified ordinary updates directly unless inspecting the projection. Single or each independent entry requires kind + operation. For create put the document under its kind. For update send *_id and proposal + before or asset column_patch. Joint import only: asset + fields + metrics, with real IDs or unique @labels for new members and their bindings. Check warnings, IDs and bindings, then submit the same-session candidate_ref with rationale and evidence. Never split an import.',
+      'Read-only. Preflight creates and joint imports. Submit verified ordinary updates directly unless inspecting the projection. Single or each independent entry requires kind + operation. For create put the document under its kind. For update send *_id and proposal + before or asset column_patch. For joint asset creation add fields and optional metrics to asset. Use real IDs or unique @labels for new members and bindings. Check warnings, IDs and bindings, then submit the same-session candidate_ref with rationale and evidence. Never split an import.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
@@ -244,11 +254,14 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore) {
         }
         const { fields, metrics, ...single } = input;
         if (fields !== undefined || metrics !== undefined) {
-          const { asset, ...extra } = single;
-          if (Object.keys(extra).length) {
-            throw new ToolArgsError(Object.keys(extra).map(key => `/${key} 不适用于联合预检。请传 asset、fields、metrics 和可选的 include_candidate。`));
+          const { asset, kind, operation, ...extra } = single;
+          if ((kind !== undefined || operation !== undefined) && (kind !== 'asset' || operation !== 'create')) {
+            throw new ToolArgsError(['Joint fields or metrics require kind=asset and operation=create, or omit both.']);
           }
-          if (!asset || !fields || !metrics) throw new ToolArgsError(['Joint imports require asset, fields and metrics (use [] for no metrics)']);
+          if (Object.keys(extra).length) {
+            throw new ToolArgsError(Object.keys(extra).map(key => `/${key} 不适用于联合预检。请传 asset、fields 和可选的 metrics、include_candidate。`));
+          }
+          if (!asset || !fields) throw new ToolArgsError(['Joint creation requires asset and nonempty fields']);
           const prepared = preflightImport(asset, fields, metrics);
           return referencedReceipt(exec, 'import', input, prepared.pack, importReceipt(store, prepared, include_candidate));
         }

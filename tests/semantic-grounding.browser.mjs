@@ -20,7 +20,7 @@ test('Semantic reads the instance and only sent references through native DSH', 
     schema: ['get_sqlite_schema', { database_id: id }],
     grain: ['query_sqlite', { database_id: id, sql: 'SELECT count(*), count(distinct order_id) FROM orders' }],
     lookup: ['search_knowledge', { kind: 'asset', query: 'orders' }],
-    resolve: ['resolve_knowledge_fields', { queries: [{ key: 's', query: 'status' }] }],
+    resolve: ['search_knowledge', { kind: 'field', queries: [{ key: 's', query: 'status' }] }],
     detail: ['get_knowledge', { kind: 'field', id: payment }],
   };
   const model = await proposalModel(t, Object.fromEntries(Object.entries(calls).map(([key, [, args]]) => [key, args])),

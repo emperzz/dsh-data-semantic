@@ -19,7 +19,7 @@ export const columnNameParameter = {
 
 export const assetParameter = {
   type: 'object', additionalProperties: true,
-  description: 'All columns bound by field_id or metric_id. Copy physical names verbatim. Report unsupported names without renaming or dropping columns.',
+  description: 'Include id (database.table_name or table_name), kind, table_name, source_system and columns. Bind each column by field_id or metric_id. Copy physical names verbatim. Report unsupported names without renaming or dropping columns.',
 } as const;
 
 export const columnPatchParameter = {

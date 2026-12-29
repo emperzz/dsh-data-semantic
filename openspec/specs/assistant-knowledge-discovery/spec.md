@@ -22,12 +22,16 @@
 
 ### Requirement: 会话可批量解析字段并查询待审变更
 
-字段解析工具 SHALL 一次接收有界的查询项列表，复用同批目录读取，按输入顺序逐项返回精确匹配、其他候选或无匹配。返回的字段 SHALL 携带可用的资产 ID 和物理列绑定摘要，歧义 SHALL 作为候选反馈。只读变更查询 SHALL 支持按对象类型和目标筛选待审提案，并可按变更 ID 查看候选、状态和可用诊断。
+search_knowledge 使用 kind=field 与 queries 时 SHALL 一次接收有界的查询项列表，复用同批目录读取，按输入顺序逐项返回精确匹配、其他候选或无匹配。返回的字段 SHALL 携带可用的资产 ID 和物理列绑定摘要，歧义 SHALL 作为候选反馈。只读变更查询 SHALL 支持按对象类型和目标筛选待审提案，并可按变更 ID 查看候选、状态和可用诊断。
 
 #### Scenario: 同一批中包含精确命中、歧义和无匹配
 
 - **WHEN** 助手一次提交多个列名或别名，随后按候选 ID 查找同一目标的待审提案
 - **THEN** 返回保持逐项对应，显示有区分度的绑定证据，助手可以按变更 ID 检查原提案而无需再次提交
+
+#### Scenario: 互斥检索模式
+- **WHEN** 同时给 query 和 queries、都不给、批查非字段或在批查顶层给 limit
+- **THEN** 明确拒绝，单词查询保持原命中依据和结果结构
 
 ### Requirement: 助手可以先读取契约并预检候选
 
@@ -108,7 +112,7 @@
 
 ### Requirement: 按目标分页发现开放变更
 
-list_pending_changes SHALL 默认只返回 pending，支持显式 status 为 pending、applying、open（前两者的并集）。kind 与 document_id 可独立使用，组合时必须命中同一对象。每个变更只出现一次，保留原 id、document、状态、已有摘要与可用的 dsh_session_id，以 matched_documents 指出命中对象。
+list_knowledge_changes SHALL 默认只返回 pending，支持显式 status 为 pending、applying、open（前两者的并集）及 all（按对象追溯历史）。查询开放变更时，kind 与 document_id 可独立使用，组合时必须命中同一对象。每个变更只出现一次，保留原 id、document、状态、已有摘要与可用的 dsh_session_id，以 matched_documents 指出命中对象。
 
 #### Scenario: 新会话仅知道目标
 
@@ -133,7 +137,7 @@ list_pending_changes SHALL 默认只返回 pending，支持显式 status 为 pen
 
 ### Requirement: 助手按知识对象追溯变更和证据
 
-`list_knowledge_history` SHALL 要求 `kind` 和 `document_id`，只读返回资产、字段、指标或领域卡的工作台对象历史。沿用开放变更的排序、分页和游标失效规则。每项保留变更 ID、原主文档、操作、状态、创建时间、可用的理由摘要与来源会话，并用 `evidence_sources` 列出该变更去重后的证据类型。完整证据仍由 `get_knowledge_change` 按变更 ID 读取。
+`list_knowledge_changes` 传 status=all 时 SHALL 要求 `kind` 和 `document_id`，只读返回资产、字段、指标或领域卡的工作台对象历史。沿用开放变更的排序、分页和游标失效规则。每项保留变更 ID、原主文档、操作、状态、创建时间、可用的理由摘要与来源会话，并用 `evidence_sources` 列出该变更去重后的证据类型。完整证据仍由 `get_knowledge_change` 按变更 ID 读取。
 
 #### Scenario: 新会话仅知道对象 ID
 
@@ -153,7 +157,7 @@ list_pending_changes SHALL 默认只返回 pending，支持显式 status 为 pen
 
 ### Requirement: 已落盘对象提示尚未结算
 
-get_knowledge、search_knowledge、resolve_knowledge_fields 和 match_metric SHALL 在命中关联对象时附加轻量 applying_changes，含变更 ID、applying 状态与命中对象，提示按 ID 核实。正常结果保留原数据与顺序。查询 SHALL 只读，不触发审批、撤销、写入、结算或恢复。
+get_knowledge、search_knowledge 和 match_metric SHALL 在命中关联对象时附加轻量 applying_changes，含变更 ID、applying 状态与命中对象，提示按 ID 核实。正常结果保留原数据与顺序。查询 SHALL 只读，不触发审批、撤销、写入、结算或恢复。
 
 #### Scenario: 文件已存在但操作中断
 
@@ -227,7 +231,7 @@ get_knowledge SHALL 保留 kind 与 id 单读，支持 kind 与 1 到 20 个不�
 
 ### Requirement: 检索证据可区分局部使用和业务含义
 
-search_knowledge 与 resolve_knowledge_fields SHALL 保留候选、匹配依据和可用的资产列绑定，附上已有的简短列说明，并明确候选、绑定及列说明的省略。查询状态 exact SHALL 仅表示裁剪前恰有一个精确检索命中。每个候选的 match.exact 只描述该候选是否精确命中。工具不决定绑定、复用或修改。
+search_knowledge 单词查询和字段批查 SHALL 保留候选、匹配依据和可用的资产列绑定，附上已有的简短列说明，并明确候选、绑定及列说明的省略。查询状态 exact SHALL 仅表示裁剪前恰有一个精确检索命中。每个候选的 match.exact 只描述该候选是否精确命中。工具不决定绑定、复用或修改。
 
 #### Scenario: 别名和同名状态
 
@@ -241,7 +245,7 @@ search_knowledge 与 resolve_knowledge_fields SHALL 保留候选、匹配依据�
 
 ### Requirement: 联合建档在提交前整体预检
 
-validate_knowledge_candidate SHALL 支持直接传与 submit_asset_import 同形的 asset、fields、metrics，以一个新资产、至少一个完整新字段和零个或多个完整新指标为一份候选。成员显式携带 ID，已发布对象仅通过引用复用。预检 SHALL 与正式提交共用成员处理、依赖检查、目标检查、查重和目录投影。预检只读，不写知识、提案、审计，不预留标识，不触发审批，不要求已有提案。
+validate_knowledge_candidate SHALL 支持直接传联合建档的 asset、fields、metrics，以一个新资产、至少一个完整新字段和零个或多个完整新指标为一份候选。成员显式携带 ID，已发布对象仅通过引用复用。预检 SHALL 与正式提交共用成员处理、依赖检查、目标检查、查重和目录投影。预检只读，不写知识、提案、审计，不预留标识，不触发审批，不要求已有提案。
 
 #### Scenario: 混合复用及多级指标
 - **WHEN** 资产引用新字段和已发布对象，或通过新指标间接使用新字段、父指标以及已发布指标的计算字段
@@ -260,8 +264,12 @@ validate_knowledge_candidate SHALL 支持直接传与 submit_asset_import 同形
 - **THEN** 确定冲突阻止整包通过并提示回查原对象或变更。相似提示与硬错误分列，保留成员、关联标识及相似度，由助手按证据复核
 
 #### Scenario: 调用分流
-- **WHEN** 联合参数与单项或 entries 混用，成员清单不全、fields 为空，或预检混入提交参数
-- **THEN** 明确拒绝。纯字段包传 metrics 空数组。全复用新资产与既有资产更新仍走单项，独立条目仍不能引用同批尚未发布的定义或嵌套联合包
+- **WHEN** 联合参数与其他类型、更新、单项补丁或 entries 混用，缺资产、缺少新字段、fields 为空，或预检混入提交参数
+- **THEN** 明确拒绝。全复用新资产与既有资产更新仍走单项，独立条目仍不能引用同批尚未发布的定义或嵌套联合包
+
+#### Scenario: 用资产创建参数预检联合包
+- **WHEN** 传 asset 和 fields，省略 metrics，且给出 kind=asset 与 operation=create 或同时省略两者
+- **THEN** 预检与引用重建 SHALL 统一按无新增指标处理。提交时复核资产与全部成员权限，漏传实际引用的新指标不能通过。直接提交纯字段包同样可省略 metrics
 
 #### Scenario: 重新检查真实目录
 - **WHEN** 预检后依赖或目标发生变化，或启用了自动审批

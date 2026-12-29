@@ -400,8 +400,14 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   assert.equal(binding.notes_truncated, true);
   assert.equal((await run('get_knowledge', { kind: 'asset', id: second.id })).document.columns[0].notes, notes);
   await assert.rejects(run('search_knowledge', { kind: 'asset', query: '', limit: 51 }), /limit/u);
+  const queries = [{ key: 'status', query: 'status' }];
+  for (const args of [{ kind: 'asset', queries }, { kind: 'field', queries, query: 'status' },
+    { kind: 'field', queries, limit: 1 }, { kind: 'field' }]) {
+    await assert.rejects(run('search_knowledge', args), /queries/u);
+  }
+  await assert.rejects(run('list_knowledge_changes', { status: 'all', kind: 'asset' }), /document_id/u);
   const beforeBatch = changeScans();
-  const { items } = await run('resolve_knowledge_fields', { queries: [
+  const { items } = await run('search_knowledge', { kind: 'field', queries: [
     { key: 'normalized', query: '  ＬＯＯＫＵＰ  ' }, { key: 'duplicate', query: 'shared' },
     { key: 'missing', query: 'absent' }, { key: 'physical', query: 'return_order_key' },
     { key: 'limited', query: 'shared', limit: 1 },
@@ -415,13 +421,13 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   assert.equal(items[3].candidates[0].bindings_truncated, true);
   assert.equal(items[4].candidates.length, 1);
   assert.equal(items[4].truncated, true);
-  assert.deepEqual((await run('list_pending_changes', { kind: 'field', document_id: pending.id })).changes.map(({ id }) => id), [receipt.id]);
-  assert.deepEqual((await run('list_pending_changes', { kind: 'asset', document_id: pending.id })).changes, []);
+  assert.deepEqual((await run('list_knowledge_changes', { kind: 'field', document_id: pending.id })).changes.map(({ id }) => id), [receipt.id]);
+  assert.deepEqual((await run('list_knowledge_changes', { kind: 'asset', document_id: pending.id })).changes, []);
   const { change } = await run('get_knowledge_change', { id: receipt.id });
   assert.deepEqual(change.proposal, pending);
   assert.equal(change.status, 'pending');
   assert.equal(store.list('change').length, 1);
-  const update = await run('submit_asset_update', { asset_id: discoveryAsset.id, before: { description: discoveryAsset.description ?? null }, proposal: { description: 'Candidate description' }, rationale: 'Review first' });
+  const update = await run('submit_asset_proposal', { asset_id: discoveryAsset.id, before: { description: discoveryAsset.description ?? null }, proposal: { description: 'Candidate description' }, rationale: 'Review first' });
   await writeFile(join(catalogRoot, 'assets', assetFileName(discoveryAsset.kind, discoveryAsset.id)),
     stringify({ ...discoveryAsset, description: 'Later catalog edit' }));
   const lock = join(catalogRoot, '.write-lock');
@@ -432,7 +438,7 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   assert.deepEqual(await readdir(lock), []);
   await rmdir(lock);
   await writeFile(join(catalogRoot, 'assets', assetFileName(second.kind, second.id)), 'id: [\n');
-  await assert.rejects(run('resolve_knowledge_fields', { queries: [{ key: 'unreadable', query: 'return_order_key' }] }), /CATALOG_YAML/u);
+  await assert.rejects(run('search_knowledge', { kind: 'field', queries: [{ key: 'unreadable', query: 'return_order_key' }] }), /CATALOG_YAML/u);
   await assert.rejects(run('get_knowledge', { kind: 'field', id: pending.id }), /KNOWLEDGE_NOT_FOUND/u);
   await assert.rejects(run('get_knowledge', { kind: 'field', id: other.id, path: '../outside.yaml' }), /path/u);
   await writeFile(join(catalogRoot, 'fields', `${other.id}.yaml`), stringify({ ...other, name: discoveryField.name }));
@@ -781,7 +787,7 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
   const items = preflight.entries.items.properties;
   const metric = params('submit_metric_proposal');
   for (const input of [preflight.metric, items.metric, batch.metric, metric.metric, preflight.metrics.items,
-    params('submit_asset_import').metrics.items, preflight.proposal, items.proposal, metric.proposal, batch.proposal]) {
+    params('submit_asset_proposal').metrics.items, preflight.proposal, items.proposal, metric.proposal, batch.proposal]) {
     assert.match(input.properties.formula.description, /two distinct.*\{"kind":"number","value":"\+100"\}/u);
     assert.match(input.properties.calculation.description, /[Rr]ow.*\{"kind":"number","value":"\+100"\}.*[Aa]ggregate and window.*fields only/u);
   }
@@ -794,10 +800,10 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
     assert.ok(item.kind.enum.includes('metric'));
   }
   assert.ok(!params('submit_proposal_batch').entries.items.required.includes('operation'));
-  assert.deepEqual(batch.column_patch, params('submit_asset_update').column_patch);
+  assert.deepEqual(batch.column_patch, params('submit_asset_proposal').column_patch);
   for (const kind of batch.kind.enum) assert.equal(batch[kind + '_id'].type, 'string');
   for (const input of [single.field, preflight.field, items.field, batch.field,
-    preflight.fields.items, params('submit_asset_import').fields.items]) {
+    preflight.fields.items, params('submit_asset_proposal').fields.items]) {
     const check = ajv.compile(input);
     const field = { ...discoveryField, semantic_type: 'enum', enum_values: [{ value: '01' }] };
     assert.ok(check(field));
@@ -818,7 +824,7 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
       assert.equal(check({ aliases: { item: ['ETA'] } }), false);
     }
   }
-  assert.equal(params('submit_asset_update').proposal.properties?.aliases, undefined);
+  assert.equal(params('submit_asset_proposal').proposal.properties?.aliases, undefined);
 });
 
 test('DSH contract and candidate tools reuse proposal rules without writing even under automatic approval', async (t) => {
@@ -890,7 +896,7 @@ test('DSH contract and candidate tools reuse proposal rules without writing even
 
   // Simulate a later catalog write by an external publisher, then submit via the ordinary tool.
   await unlink(join(catalogRoot, 'fields', `${discoveryField.id}.yaml`));
-  await assert.rejects(run('submit_asset_creation', { asset, rationale: 'Live recheck' }), /field_id/u);
+  await assert.rejects(run('submit_asset_proposal', { asset, rationale: 'Live recheck' }), /field_id/u);
   assert.equal(store.list('change').length, 0);
 });
 
@@ -922,7 +928,7 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   }), peer);
   const plugin = mount();
   await plugin.await();
-  const tool = tools.get('submit_asset_creation');
+  const tool = tools.get('submit_asset_proposal');
   assert.ok(tool, 'the host registered the proposal tool');
   const store = new KnowledgeStore(catalogRoot);
   const field = { id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
@@ -941,8 +947,12 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
   assert.deepEqual(store.list('change'), []);
   assert.deepEqual(store.list('asset'), []);
 
+  await assert.rejects(tool.execute({ ...args, operation: 'update' }, exec), /asset_id/u);
+  await assert.rejects(tool.execute({ ...args, asset_id: asset.id }, exec), /资产更新/u);
+  await assert.rejects(tool.execute({ ...args, metrics: [] }, exec), /fields/u);
+  assert.deepEqual(store.list('change'), []);
   const changeScans = countChangeScans(t, catalogRoot);
-  const receipt = await tool.execute(args, exec);
+  const receipt = await tool.execute({ ...args, operation: 'create' }, exec);
   assert.equal(changeScans(), 1, 'single pending submission reads one change baseline');
   const { id } = receipt;
   const assetQuery = (id, peer = connection.browserPeer) => shared.fetch(new Request(`http://127.0.0.1/api/semantic-workbench.assets${id ? `?id=${id}` : ''}`), peer);
@@ -1001,7 +1011,7 @@ test('DSH tool and owner review route use the same catalog and bind trusted acto
 
   await plugin.dispose();
   assert.equal((await query(id)).status, 404);
-  assert.equal(tools.get('submit_asset_creation'), undefined);
+  assert.equal(tools.get('submit_asset_proposal'), undefined);
 });
 
 test('owner approval resumes an applying record with the original review', async (t) => {
@@ -1102,7 +1112,7 @@ test('the DSH owner controls global auto-review for both single and batch propos
   assert.equal((await post(policyPath, body)).status, 409);
   const exec = { agent: { session: { id: 'dsh-auto-review-session' } }, signal: new AbortController().signal };
   const batch = tools.get('submit_proposal_batch');
-  const single = tools.get('submit_asset_update');
+  const single = tools.get('submit_asset_proposal');
   const metricTool = tools.get('submit_metric_proposal');
   const metric = { id: '01K00000000000000000000002', name: 'Order count',
     type: 'atomic', calculation: { type: 'aggregate', expression: { function_id: 'count_rows', operands: [] } } };
@@ -1128,7 +1138,7 @@ test('the DSH owner controls global auto-review for both single and batch propos
     id: '01K00000000000000000000003', name: 'Return count' } }, exec);
   assert.equal(standalone.status, 'automatic-applied');
   assert.equal(store.list('metric').length, 2);
-  const assetCreation = tools.get('submit_asset_creation');
+  const assetCreation = tools.get('submit_asset_proposal');
   const created = await assetCreation.execute({ asset: { ...asset, id: 'analytics.returns', table_name: 'returns' },
     rationale: 'Register return source' }, exec);
   assert.equal(created.status, 'automatic-applied');
@@ -1434,21 +1444,22 @@ test('metric history links to the original asset package without exposing it as 
   });
 });
 
-test('the import tool binds the source DSH session and only the owner can review', async (t) => {
+test('the asset proposal tool binds joint creation to the source DSH session and only the owner can review', async (t) => {
   const { catalogRoot, connection, shared, tools, mount } = await setup(t);
   await mount().await();
   const field = { id: '01K00000000000000000000001', name: 'order_id', semantic_type: 'identifier' };
   const asset = { id: 'orders', kind: 'table', table_name: 'orders', source_system: 'warehouse',
     columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }] };
-  const tool = tools.get('submit_asset_import');
+  const tool = tools.get('submit_asset_proposal');
   const exec = { signal: new AbortController().signal };
   const input = { asset, fields: [{ ...field, aliases: { item: '0012' } }], metrics: [], rationale: 'Register orders and the identifier together' };
   await assert.rejects(() => tool.execute(input, exec), /requires a DSH agent session/);
   const session = { agent: { session: { id: 'actual-import-session' } }, ...exec };
-  await assert.rejects(() => tool.execute({ ...input, dshSessionId: 'forged' }, session), /unexpected argument/);
+  await assert.rejects(() => tool.execute({ ...input, dshSessionId: 'forged' }, session), /\/dshSessionId/u);
   await assert.rejects(() => tool.execute({ ...input, fields: [{ ...field, name: 12 }] }, session),
     /name.*string/u);
-  const receipt = await tool.execute(input, session);
+  const { metrics, ...fieldOnly } = input;
+  const receipt = await tool.execute(fieldOnly, session);
   const guest = connection.createPeer({ principal: { kind: 'guest' } });
   const call = (path, body, peer = connection.browserPeer) => shared.fetch(
     new Request('http://127.0.0.1/api/semantic-workbench.' + path, body === undefined ? undefined : {
@@ -1467,8 +1478,8 @@ test('the import tool binds the source DSH session and only the owner can review
   const previewRequest = { action: 'preview', id: receipt.id, candidate };
   assert.equal((await call('asset-imports', previewRequest, guest)).status, 403);
   assert.equal((await call('asset-imports', { ...review, candidate }, guest)).status, 403);
-  await assert.rejects(() => tool.execute({ ...input, candidate }, session), /unexpected argument/);
-  await assert.rejects(() => tool.execute({ ...input, confirmation: 'forged' }, session), /unexpected argument/);
+  await assert.rejects(() => tool.execute({ ...input, candidate }, session), /\/candidate/u);
+  await assert.rejects(() => tool.execute({ ...input, confirmation: 'forged' }, session), /\/confirmation/u);
   const preview = await (await call('asset-imports', previewRequest)).json();
   assert.deepEqual(preview.diagnostics, []);
   assert.deepEqual(preview.plan.asset, candidate.asset);
@@ -1531,7 +1542,7 @@ test('asset update and manual edit bind the DSH session and owner separately', a
     columns: [{ name: 'id', data_type: 'bigint', field_id: field.id }],
   };
   seedDocument(catalogRoot, 'asset', asset);
-  const tool = tools.get('submit_asset_update');
+  const tool = tools.get('submit_asset_proposal');
   assert.ok(tool);
   const args = { asset_id: asset.id, before: { description: asset.description ?? null }, proposal: { description: 'Assistant proposal' }, rationale: 'Verified orders' };
   const exec = { agent: { session: { id: 'update-session' } }, signal: new AbortController().signal };
@@ -1642,17 +1653,17 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   const denied = (name, args = {}) => tools.checkGuards({ agent: child, name, arguments: args, signal: controller.signal });
   const order = { id: 'sales.orders', database: 'sales', table_name: 'orders' };
   const update = { kind: 'field', operation: 'update', field_id: 'allowed' };
-  assert.equal(denied('submit_asset_import', { asset: order, fields: [{}], metrics: [] }), undefined);
+  assert.equal(denied('submit_asset_proposal', { asset: order, fields: [{}], metrics: [] }), undefined);
   assert.equal(denied('submit_field_proposal', update), undefined);
   assert.equal(denied('submit_proposal_batch', { entries: [update] }), undefined);
   assert.equal(denied('query_sqlite', { database_id: 'orders-db' }), undefined);
   assert.ok(denied('structured_output', { coverage: '订单', dependencies: '', unresolved: '', reused: 'q_' + '3'.repeat(12) }));
   assert.match(denied('query_sqlite', { database_id: 'orders' }).reason, /database_id.*完整/u);
-  assert.match(denied('submit_asset_update', { asset_id: order.id }).reason, /更新目标/u);
+  assert.match(denied('submit_asset_proposal', { asset_id: order.id }).reason, /更新目标/u);
   assert.match(denied('submit_domain_proposal', { operation: 'create' }).reason, /未授权创建.*domain/u);
-  assert.ok(denied('submit_asset_creation', { asset: { ...order, id: 'sales.private' } }));
-  for (const name of ['validate_knowledge_candidate', 'submit_asset_import']) {
-    assert.match(denied(name, { asset: order, fields: [{}] }).reason, /\/metrics.*\[\]/u);
+  assert.ok(denied('submit_asset_proposal', { asset: { ...order, id: 'sales.private' } }));
+  for (const name of ['validate_knowledge_candidate', 'submit_asset_proposal']) {
+    assert.equal(denied(name, { asset: order, fields: [{}] }), undefined);
     assert.match(denied(name, { asset: order, fields: [{}], metrics: [{ id: 'other' }] }).reason, /未授权创建.*metric/u);
   }
   for (const name of ['validate_knowledge_candidate', 'submit_proposal_batch']) {
@@ -1663,7 +1674,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     assert.match(denied(name, { entries: [update, noTarget] }).reason, /status.*\/field_id.*目标/u);
   }
   assert.match(denied('submit_field_proposal', { operation: 'update' }).reason, /\/field_id.*目标/u);
-  assert.match(denied('submit_asset_update', { proposal: {} }).reason, /\/asset_id.*目标/u);
+  assert.match(denied('submit_asset_proposal', { proposal: {} }).reason, /\/asset_id.*目标/u);
   for (const name of ['create_goal', 'ask_user_question', 'maintain_semantic_batch', 'summarize_semantic_changes', 'review_semantic_build',
     'withdraw_asset_update', 'spawn', 'bash', 'approve', 'list_sqlite_databases']) assert.ok(denied(name));
   // Run the actual plugin and scoped guards, narrowing the live handoff
@@ -1688,7 +1699,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   };
   const field = { name: 'item_code', semantic_type: 'identifier' };
   const pack = { asset: { ...order, kind: 'table', source_system: 'sqlite',
-    columns: [{ name: field.name, data_type: 'TEXT', field_id: '@item' }] }, fields: [{ ...field, id: '@item' }], metrics: [] };
+    columns: [{ name: field.name, data_type: 'TEXT', field_id: '@item' }] }, fields: [{ ...field, id: '@item' }], kind: 'asset', operation: 'create' };
   const { candidate_ref } = await invoke('validate_knowledge_candidate', pack);
   assert.match(candidate_ref, /^c_/u);
   assert.ok(denied('structured_output', { coverage: candidate_ref, dependencies: '', unresolved: '', reused: '' }));
@@ -1698,14 +1709,16 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     { key: 'field', kind: 'field', operation: 'create', field },
     { key: 'domain', kind: 'domain', operation: 'create', domain: { title: '订单', summary: '订单口径', status: 'active', body: '按行计' } },
   ] });
+  scopeGrant.create = [];
+  await assert.rejects(invoke('submit_asset_proposal', { candidate_ref, rationale: '订单' }), /CANDIDATE_SCOPE/u);
   scopeGrant.create = ['field'];
   scopeGrant.asset_ids = ['sales.other'];
-  await assert.rejects(invoke('submit_asset_import', { candidate_ref, rationale: '订单' }), /CANDIDATE_SCOPE/u);
+  await assert.rejects(invoke('submit_asset_proposal', { candidate_ref, rationale: '订单' }), /CANDIDATE_SCOPE/u);
   const result = await invoke('submit_proposal_batch', { batch_key: 'changed', entries: items.map(({ key, candidate_ref }) =>
     ({ key, candidate_ref, rationale: '核对权限' })) });
   assert.equal(result.items[0].status, 'pending');
   assert.equal(result.items[1].diagnostics[0].code, 'CANDIDATE_SCOPE');
-  assert.ok(denied('submit_asset_update', { candidate_ref, asset_id: order.id, replaces: 'old' }));
+  assert.ok(denied('submit_asset_proposal', { candidate_ref, asset_id: order.id, replaces: 'old' }));
   assert.equal(new KnowledgeStore(join(home, 'knowledge')).list('change').length, 1);
   child.session.header.parentSession = 'other';
   assert.ok(denied('submit_field_proposal', update));

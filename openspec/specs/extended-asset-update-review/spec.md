@@ -27,7 +27,7 @@
 #### Scenario: 仅给既有列的属性变化
 
 - **WHEN** 助手提供 `asset_id` 和非空 `column_patch`，逐项明确 `name`、`property`、`before`、`after`，以 null 表示属性缺省
-- **THEN** `validate_knowledge_candidate` 的 asset/update 单项及独立批次、`submit_asset_update` 与 `submit_proposal_batch` 的资产更新项均 SHALL 允许省略 `proposal`。默认技能指引助手根据已核实的含义和原值仅提交变化
+- **THEN** `validate_knowledge_candidate` 的 asset/update 单项及独立批次、`submit_asset_proposal` 与 `submit_proposal_batch` 的资产更新项均 SHALL 允许省略 `proposal`。默认技能指引助手根据已核实的含义和原值仅提交变化
 - **AND** 预检只读，按需返回完整候选。正式提交沿用原理由、可用证据、会话及批次键要求，在锁内按本项实际基线生成与等价双传相同的完整列提案，保存原基线和列意图
 
 #### Scenario: 兼容与校验

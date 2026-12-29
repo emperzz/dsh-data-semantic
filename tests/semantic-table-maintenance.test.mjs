@@ -7,10 +7,8 @@ import { KnowledgeStore, validateCandidate, validateCatalog } from 'dsh-semantic
 import { BatchReceipt } from '../packages/semantic-fullpage/semantic-batch.mjs';
 import { maintenanceSummaryTool } from '../packages/semantic-plugin/src/maintenance-summary.ts';
 import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
-import { assetImportTool } from '../packages/semantic-plugin/src/asset-import-tool.ts';
 import { knowledgeDiscoveryTools } from '../packages/semantic-plugin/src/knowledge-discovery-tools.ts';
 import { assetProposalTool } from '../packages/semantic-plugin/src/asset-proposal-tool.ts';
-import { assetUpdateTool } from '../packages/semantic-plugin/src/asset-update-tool.ts';
 import { knowledgeProposalTool } from '../packages/semantic-plugin/src/knowledge-proposal-tool.ts';
 import { metricProposalTool } from '../packages/semantic-plugin/src/metric-proposal-tool.ts';
 import { proposalBatchTool } from '../packages/semantic-plugin/src/proposal-batch-tool.ts';
@@ -20,7 +18,7 @@ import { ordersFixture } from './support/orders-fixture.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
 function toolsFor(store) {
-  const tools = [...knowledgeDiscoveryTools(store), assetProposalTool(store), assetUpdateTool(store), proposalBatchTool(store)];
+  const tools = [...knowledgeDiscoveryTools(store), assetProposalTool(store), proposalBatchTool(store)];
   const context = { agent: { session: { id: 'maintenance' } }, signal: new AbortController().signal };
   return (name, args) => tools.find((tool) => tool.name === name).execute(args, context);
 }
@@ -51,7 +49,7 @@ async function queryFixture(t) {
     },
   }) };
   const sqlite = sqliteTools(sources, { workbench: true }).find(tool => tool.name === 'query_sqlite');
-  const tools = [assetUpdateTool(store, host), assetImportTool(store, host), proposalBatchTool(store, host),
+  const tools = [proposalBatchTool(store, host),
     assetProposalTool(store, host), knowledgeProposalTool(store, 'field', host), knowledgeProposalTool(store, 'domain', host),
     metricProposalTool(store, host)];
   const preflight = knowledgeDiscoveryTools(store).find(tool => tool.name === 'validate_knowledge_candidate');
@@ -75,7 +73,7 @@ async function queryFixture(t) {
     return (await record(sqlite, { database_id, sql, ...(max_rows && { max_rows }) })).query_ref;
   }
   const run = (name, args) => tools.find(tool => tool.name === name).execute(args, call(name, args));
-  const update = evidence => run('submit_asset_update', { asset_id, before: { description: null }, proposal: { description: '按订单与行号记录销售明细' },
+  const update = evidence => run('submit_asset_proposal', { asset_id, before: { description: null }, proposal: { description: '按订单与行号记录销售明细' },
     request_id: 'from-query', rationale, evidence });
   const summary = maintenanceSummaryTool(store, () => host.sessions());
   const summarize = (args = {}) => summary.execute(args, call(summary.name, args));
@@ -174,7 +172,7 @@ test('oversized summary rows keep association conflicts separate from publicatio
     id: '01K1' + String(i).padStart(22, '0'), name: 'attribute_' + i, semantic_type: 'text',
   }));
   const asset = { ...wrongBinding, columns: fields.map(({ id, name }) => ({ name, field_id: id, data_type: 'TEXT' })) };
-  const pack = await track('submit_asset_import', { asset, fields, metrics: [], rationale });
+  const pack = await track('submit_asset_proposal', { asset, fields, metrics: [], rationale });
   store.reviewAssetImport(pack.id, 'approve', { by: 'owner' });
   view.events.at(-1).data.meta.changes[0].read = 'receipt_mismatch';
   const { items: [row], submitted } = await summarize();
@@ -231,7 +229,7 @@ test('summary flags lost and truncated Builder receipts without attributing unli
 
 test('owner replacements retain session provenance but do not count as assistant submissions', async t => {
   const { store, track, summarize } = await queryFixture(t);
-  const first = await track('submit_asset_update', { asset_id, before: { description: null }, proposal: { description: '订单表已核实的原始说明' }, rationale });
+  const first = await track('submit_asset_proposal', { asset_id, before: { description: null }, proposal: { description: '订单表已核实的原始说明' }, rationale });
   const owner = { by: 'dsh-owner', owner: true };
   const next = store.submitAssetUpdate({ assetId: asset_id, replaces: first.id, proposer: owner.by,
     requestId: 'owner', dshSessionId: 'query-session', before: { description: null }, proposal: { description: '订单表经所有者修订后的说明' }, rationale }, owner);
@@ -256,8 +254,10 @@ test('session summary counts import members, handles lost receipts and excludes 
     rationale, proposer: 'assistant', dshSessionId: 'other' });
   await track('get_knowledge_change', { id: other.id });
   view.inheritedEventCount = 2;
-  const pack = await track('submit_asset_import', { asset, fields: [field], metrics: [], rationale });
+  const pack = await track('submit_asset_proposal', { asset, fields: [field], metrics: [], rationale });
   const receipt = view.events.at(-1);
+  // A session started before consolidation still has its original tool names.
+  view.events.at(-2).data.name = 'submit_asset_import';
   let report = await summarize();
   assert.equal(report.total, 1);
   assert.equal(report.checks, 0);
@@ -313,10 +313,10 @@ test('missing operation and misplaced update arguments identify the exact input 
   await assert.rejects(run('submit_metric_proposal', { metric: atomic, rationale }), /\/operation.*create.*update/u);
   await assert.rejects(run('submit_field_proposal', { operation: 'update', field_id: payment, rationale }),
     /\/proposal.*补丁/u);
-  await assert.rejects(run('submit_asset_update', { asset_id, rationale }), /\/proposal.*column_patch/u);
-  await assert.rejects(run('submit_asset_update', { asset_id: '  ', proposal: {}, rationale }), /\/asset_id/u);
+  await assert.rejects(run('submit_asset_proposal', { asset_id, rationale }), /\/proposal.*column_patch/u);
+  await assert.rejects(run('submit_asset_proposal', { asset_id: '  ', proposal: {}, rationale }), /\/asset_id/u);
   const partial = { asset_id, column_patch: [{ name: 'status', property: 'notes' }] };
-  await assert.rejects(run('submit_asset_update', { ...partial, rationale }),
+  await assert.rejects(run('submit_asset_proposal', { ...partial, rationale }),
     /column_patch\[0\].before.*column_patch\[0\].after.*\/column_patch\/0\/before.*原值.*null/u);
   await assert.rejects(validate({ ...partial, kind: 'asset', operation: 'update' }), /\/column_patch\/0\/before.*原值.*null/u);
   assert.deepEqual(store.listProposalBatches(), []);
@@ -419,7 +419,7 @@ test('batch reads guard every changed dimension and asset request replay checks 
     assert.match(invalid.diagnostics[0].path, /^\/before/u);
   }
   const input = { request_id: 'remove', asset_id, proposal: draft.proposal, before: { description: '经核对的订单数据新版说明', display_name: null }, rationale };
-  const submit = args => track('submit_asset_update', args);
+  const submit = args => track('submit_asset_proposal', args);
   const result = await submit(input);
   assert.equal(result.verification.verified, true);
   assert.equal(store.get('asset', asset_id).description, undefined);
@@ -445,8 +445,8 @@ test('direct and referenced updates preserve the same decisions, patches, eviden
     ]) {
       const target = { [kind + '_id']: id };
       const payload = preflight ? { candidate_ref: (await validate({ kind, operation: 'update', ...target, ...patch })).candidate_ref } : patch;
-      const receipt = await run(kind === 'asset' ? 'submit_asset_update' : 'submit_' + kind + '_proposal',
-        { ...target, ...(kind !== 'asset' && { operation: 'update' }), ...payload, rationale, evidence });
+      const receipt = await run('submit_' + kind + '_proposal',
+        { ...target, operation: 'update', ...payload, rationale, evidence });
       const change = store.get('change', receipt.id);
       assert.equal(receipt.status, 'automatic-applied');
       assert.equal(receipt.verification.verified, true);
@@ -516,7 +516,7 @@ test('a candidate reference requires the original successful event pair, shape, 
   await assert.rejects(submit({ candidate_ref: 'c_' + '0'.repeat(24) }), /CANDIDATE_REFERENCE/u);
   await assert.rejects(submit({ operation: 'update', field_id: order }), /CANDIDATE_REFERENCE/u);
   await assert.rejects(run('submit_domain_proposal', { candidate_ref, operation: 'create', rationale }), /CANDIDATE_REFERENCE/u);
-  await assert.rejects(run('submit_asset_import', { candidate_ref, rationale }), /CANDIDATE_REFERENCE/u);
+  await assert.rejects(run('submit_asset_proposal', { candidate_ref, rationale }), /CANDIDATE_REFERENCE/u);
   assert.deepEqual(store.list('change'), []);
   const result = await submit();
   assert.equal(result.document_id, document.id);
@@ -574,7 +574,7 @@ test('referenced column patches retain before checks, evidence and the original 
   const { candidate_ref } = await validate(draft);
   const another = await validate(draft);
   const input = { asset_id, request_id: 'column', candidate_ref, rationale, evidence };
-  const submit = extra => run('submit_asset_update', { ...input, ...extra });
+  const submit = extra => run('submit_asset_proposal', { ...input, ...extra });
   await assert.rejects(submit({ column_patch }), /candidate_ref/u);
   await assert.rejects(submit({ asset_id: 'sales.other' }), /CANDIDATE_REFERENCE/u);
   await assert.rejects(submit({ evidence: [queryLog('q_' + '1'.repeat(12))] }), /QUERY_REFERENCE/u);
@@ -614,19 +614,19 @@ test('SQLite physical names survive joint registration, binding lookup, queries 
   const columns = table.columns.map(({ name, type }, i) => ({ name, data_type: type, field_id: fields[i].id }));
   const asset = { id: 'sales.inventory', database: 'sales', table_name: table.name, source_system: 'sqlite',
     kind: table.kind, columns, grain_columns: [['@id']], partitioning: { keys: ['#_Records'] } };
-  const draft = { asset, fields, metrics: [] };
+  const draft = { kind: 'asset', operation: 'create', asset, fields };
   const blocked = await validate({ ...draft, asset: { ...asset, columns: [...columns, { ...columns[1], name: 'unit.price' }] } });
   assert.equal(blocked.candidate_ref, undefined);
   assert.ok(blocked.diagnostics.some(d => d.path === '/asset/columns/5/name' && /unit\.price.*半角点号.*勿改名/u.test(d.message)));
   const check = await validate(draft);
   assert.ok(check.ok, JSON.stringify(check.diagnostics));
-  const { id } = await run('submit_asset_import', { candidate_ref: check.candidate_ref, rationale: '库存表及全部列' });
+  const { id } = await run('submit_asset_proposal', { candidate_ref: check.candidate_ref, rationale: '库存表及全部列' });
   const before = { ...asset, columns: columns.map(c => ({ ...c, field_id: check.local_ids[c.field_id] })) };
   assert.deepEqual(store.reviewAssetImport(id, 'approve', { by: 'owner' }).apply.after, before);
   const { items: [saved, ...bindings] } = await track('get_knowledge', { kind: 'asset', id: asset.id, expand: 'bindings' });
   assert.deepEqual(saved.document, before);
   assert.deepEqual(bindings.map(b => b.via), names.map(column => [{ asset_id: asset.id, column }]));
-  const { items: [lookup] } = await track('resolve_knowledge_fields', { queries: [{ key: 'counts', query: '#_Records' }] });
+  const { items: [lookup] } = await track('search_knowledge', { kind: 'field', queries: [{ key: 'counts', query: '#_Records' }] });
   assert.equal(lookup.status, 'candidates');
   assert.deepEqual(lookup.candidates.map(c => c.bindings[0].column).sort(), ['#_Records', '＃_Records ']);
   const select = bindings.map(b => 't."' + b.via[0].column.replaceAll('"', '""') + '"').join(', ');
@@ -641,7 +641,7 @@ test('SQLite physical names survive joint registration, binding lookup, queries 
   const patch = { name: '#_Records', property: 'notes', before: null, after: '入库' };
   const trimmed = await validate({ ...update, column_patch: [{ ...patch, name: '＃_Records' }] });
   assert.equal(trimmed.diagnostics[0].path, '/column_patch/0/name');
-  const receipt = await run('submit_asset_update', { asset_id: asset.id, column_patch: [patch], rationale: '说明入库列' });
+  const receipt = await run('submit_asset_proposal', { asset_id: asset.id, column_patch: [patch], rationale: '说明入库列' });
   const { basis } = store.preflightAssetUpdate(receipt.id);
   const applied = store.approveAssetUpdate(receipt.id, { by: 'owner', basis });
   const after = structuredClone(before);
@@ -671,7 +671,8 @@ test('a wide joint reference reproduces all original bindings and runs current g
   const { candidate_ref, local_ids } = check;
   assert.equal(Object.keys(local_ids).length, 21);
   const evidence = [queryLog(await query('SELECT COUNT(*) FROM shipments'))];
-  const submit = extra => run('submit_asset_import', { candidate_ref, rationale, evidence, ...extra });
+  const submit = extra => run('submit_asset_proposal', { candidate_ref, rationale, evidence, ...extra });
+  await assert.rejects(submit({ asset_id: asset.id }), /CANDIDATE_REFERENCE/u);
   await assert.rejects(submit({ fields }), /CANDIDATE_REFERENCE/u);
   host.guard = (exec, args) => args.metrics?.length && '无新指标授权';
   await assert.rejects(submit(), /CANDIDATE_SCOPE.*无新指标授权/u);
@@ -738,7 +739,7 @@ test('single references preserve asset, metric, domain and targeted update seman
   const domain = { title: '结算周期', summary: '按月汇总', status: 'active', body: '保留  空格' };
   for (const [kind, draft] of [['domain', domain], ['metric', metric], ['asset', wrongBinding]]) {
     const { candidate, candidate_ref } = await validate({ kind, operation: 'create', [kind]: draft, include_candidate: true });
-    const tool = kind === 'asset' ? 'submit_asset_creation' : 'submit_' + kind + '_proposal';
+    const tool = 'submit_' + kind + '_proposal';
     const receipt = await run(tool, { ...(kind !== 'asset' && { operation: 'create' }), candidate_ref, rationale });
     assert.equal(receipt.verification.verified, true);
     assert.deepEqual(store.get(kind, candidate.id), candidate);
@@ -779,8 +780,8 @@ test('compact maintenance receipts retain candidates, diagnostic paths and origi
   assert.equal(batch.items[0].ok, true);
   assert.ok(batch.items[1].diagnostics[0].path);
   const evidence = [{ source: 'documentation', locator: '发运表  §2', detail: '原样保留\n第二行' }];
-  const { id } = await assetImportTool(store).execute({ ...check.candidate, rationale: '补运单编号', evidence }, context);
-  const list = await read('list_pending_changes', { status: 'open' });
+  const { id } = await assetProposalTool(store).execute({ ...check.candidate, rationale: '补运单编号', evidence }, context);
+  const list = await read('list_knowledge_changes', { status: 'open' });
   assert.equal(list.changes[0].id, id);
   assert.deepEqual((await read('get_knowledge_change', { id })).change.evidence, evidence);
 });
@@ -794,13 +795,13 @@ test('a new session traces field history through an approved import to its origi
   const evidence = [queryLog(await query('SELECT COUNT(*) FROM shipments')),
     queryLog(await query('SELECT COUNT(DISTINCT shipment_id) FROM shipments'))];
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
-  const pack = await run('submit_asset_import', { asset, fields: [field], metrics: [], rationale: '核对发货单号', evidence });
+  const pack = await run('submit_asset_proposal', { asset, fields: [field], metrics: [], rationale: '核对发货单号', evidence });
   assert.equal(pack.status, 'automatic-applied');
   const next = store.submitKnowledgeProposal({ kind: 'field', documentId: field.id, operation: 'update',
     before: { description: null }, proposal: { description: '发货单号' }, rationale: '补充说明', proposer: 'assistant', dshSessionId: 'other' });
 
   const read = toolsFor(new KnowledgeStore(root));
-  const history = args => read('list_knowledge_history', { kind: 'field', document_id: field.id, ...args });
+  const history = args => read('list_knowledge_changes', { status: 'all', kind: 'field', document_id: field.id, ...args });
   assert.equal((await history({ document_id: order })).total, 0);
   const first = await history({ limit: 1 });
   assert.equal(first.total, 2);
@@ -955,7 +956,7 @@ test('only a prior unique successful query and result from the executing session
   Object.assign(view, structuredClone(original));
   const asset = { ...store.get('asset', asset_id), id: 'sales.new', table_name: 'new',
     columns: [{ name: 'note', data_type: 'TEXT', field_id: entries[1].field.id }] };
-  await assert.rejects(run('submit_asset_import', { asset, fields: [entries[1].field], metrics: [], rationale,
+  await assert.rejects(run('submit_asset_proposal', { asset, fields: [entries[1].field], metrics: [], rationale,
     evidence: [...evidence, queryLog('q_' + '0'.repeat(12))] }), /QUERY_REFERENCE.*evidence\/1\/query_ref/u);
   assert.equal(store.get('field', entries[1].field.id), undefined);
   const db = new DatabaseSync(path);
@@ -1021,7 +1022,7 @@ test('column-only requests preflight, publish and replay after later edits witho
   assert.deepEqual(store.list('change'), []);
   const reason = { rationale: '核对订单字典', evidence: [{ source: 'documentation', locator: 'orders §2' }] };
   const input = { asset_id, column_patch, ...reason, request_id: 'notes' };
-  const first = await run('submit_asset_update', input);
+  const first = await run('submit_asset_proposal', input);
   assert.equal(first.status, 'automatic-applied');
   const record = store.getAssetUpdate(first.id);
   assert.deepEqual(record.proposal_base, before);
@@ -1044,12 +1045,12 @@ test('column-only requests preflight, publish and replay after later edits witho
   assert.deepEqual(store.getAssetUpdate(receipt.items[0].changeId).apply.before, after);
   const replay = toolsFor(new KnowledgeStore(root));
   assert.deepEqual(await replay('submit_proposal_batch', batch), receipt);
-  const repeated = await replay('submit_asset_update', input);
+  const repeated = await replay('submit_asset_proposal', input);
   assert.equal(first.verification.verified, true);
   assert.equal(repeated.verification.verified, false);
   assert.deepEqual(repeated.verification.approved[0].later, [receipt.items[0].changeId]);
   assert.deepEqual({ ...repeated, verification: first.verification }, first);
-  await assert.rejects(replay('submit_asset_update', { ...input, column_patch: item.column_patch }), /ASSET_UPDATE_REQUEST_CONFLICT/);
+  await assert.rejects(replay('submit_asset_proposal', { ...input, column_patch: item.column_patch }), /ASSET_UPDATE_REQUEST_CONFLICT/);
   await assert.rejects(replay('submit_proposal_batch', { ...batch, entries: [{ ...batch.entries[0], evidence: [] }] }), /BATCH_REQUEST_CONFLICT/);
   assert.deepEqual(store.get('asset', asset_id), final);
   assert.equal(store.list('change').length, 2);
@@ -1075,7 +1076,7 @@ test('a busy catalog after commit leaves the automatic decision intact and can b
     mkdirSync(lock);
     return result;
   });
-  const receipt = await run('submit_asset_update', { asset_id, before: { description: null }, proposal: { description: '核实过的销售订单明细表' }, rationale });
+  const receipt = await run('submit_asset_proposal', { asset_id, before: { description: null }, proposal: { description: '核实过的销售订单明细表' }, rationale });
   assert.equal(receipt.status, 'automatic-applied');
   assert.equal(receipt.verification.verified, false);
   assert.equal(receipt.verification.diagnostics[0].code, 'CATALOG_BUSY');
@@ -1095,7 +1096,7 @@ test('single submission metadata keeps a confirmed record mismatch even if the a
     writeFileSync(join(root, 'changes', record.id + '.yaml'), JSON.stringify({ ...record, rationale: '其他理由' }));
     return result;
   });
-  const receipt = await track('submit_asset_update', { asset_id, before: { description: null },
+  const receipt = await track('submit_asset_proposal', { asset_id, before: { description: null },
     proposal: { description: '核实过的销售订单明细表' }, rationale });
   assert.equal(receipt.verification.diagnostics[0].code, 'RECEIPT_MISMATCH');
   const report = await summarize();
@@ -1189,7 +1190,7 @@ test('shared catalog failures count invalid records once and bound diagnostics a
   assert.equal(new Set(report.diagnostics.map(item => item.source)).size, 180);
   for (const [name, args] of [
     ['list_knowledge', { kind: 'asset' }], ['get_knowledge', { kind: 'asset', id: asset_id, expand: 'bindings' }],
-    ['list_pending_changes', { status: 'open' }],
+    ['list_knowledge_changes', { status: 'open' }],
   ]) {
     await assert.rejects(track(name, args), error => {
       assert.ok(error.message.length <= 4096, name + ' chars=' + error.message.length);
@@ -1274,7 +1275,7 @@ test('invalid column intents fail each item without accepting partial changes', 
       assert.match(item.diagnostics[0].message, /原值.*null/u);
     }
   }
-  await assert.rejects(run('submit_asset_update', { asset_id, column_patch: entries[1].column_patch, rationale }),
+  await assert.rejects(run('submit_asset_proposal', { asset_id, column_patch: entries[1].column_patch, rationale }),
     /\/column_patch\/0\/before.*原值.*null/u);
   assert.deepEqual(store.list('change'), []);
   assert.deepEqual(store.get('asset', asset_id), before);
@@ -1305,15 +1306,15 @@ for (const enabled of [false, true]) {
     const check = await run('validate_knowledge_candidate', update);
     assert.equal(check.ok, enabled, JSON.stringify(check));
     if (!enabled) {
-      assert.equal((await run('list_pending_changes', { kind: 'field' })).changes.length, 2);
+      assert.equal((await run('list_knowledge_changes', { kind: 'field' })).changes.length, 2);
       assert.deepEqual(await read(), before);
       assert.equal(store.list('change').length, 2);
       return;
     }
     const input = { asset_id, before: update.before, proposal, rationale, request_id: 'complete-columns' };
-    const receipt = await run('submit_asset_update', input);
+    const receipt = await run('submit_asset_proposal', input);
     assert.equal(receipt.status, 'automatic-applied');
-    assert.deepEqual(await run('submit_asset_update', input), receipt);
+    assert.deepEqual(await run('submit_asset_proposal', input), receipt);
     const { change } = await run('get_knowledge_change', { id: receipt.id });
     assert.deepEqual(change.apply.before, before);
     assert.deepEqual(change.apply.after, await read());
@@ -1333,8 +1334,8 @@ test('all dependencies published, create once and inspect pending by target, rej
   const baseline = original.get('asset', asset_id);
   const asset = { ...baseline, columns: completeColumns(baseline.columns), grain_columns };
   assert.ok((await run('validate_knowledge_candidate', { kind: 'asset', operation: 'create', asset })).ok);
-  const { id } = await run('submit_asset_creation', { asset, rationale });
-  const pending = await run('list_pending_changes', { kind: 'asset', document_id: asset_id });
+  const { id } = await run('submit_asset_proposal', { asset, rationale });
+  const pending = await run('list_knowledge_changes', { kind: 'asset', document_id: asset_id });
   assert.deepEqual(pending.changes.map((item) => item.id), [id]);
   const detail = () => run('get_knowledge_change', { id });
   assert.deepEqual((await detail()).candidate, asset);
@@ -1344,7 +1345,7 @@ test('all dependencies published, create once and inspect pending by target, rej
   assert.deepEqual(applied.apply.after, asset);
   assert.ok(validateCatalog(root).ok);
   const file = join(root, 'changes', id + '.yml');
-  const list = () => run('list_pending_changes', { status: 'open' });
+  const list = () => run('list_knowledge_changes', { status: 'open' });
   const get = () => run('get_knowledge', { kind: 'asset', id: asset_id });
   writeFileSync(file, JSON.stringify(applied));
   await assert.rejects(detail(), /DUPLICATE_ID/u);
@@ -1353,7 +1354,7 @@ test('all dependencies published, create once and inspect pending by target, rej
   writeFileSync(file, 'invalid: [');
   await assert.rejects(detail(), /YAML/u);
   await assert.rejects(list(), /YAML/u);
-  await assert.rejects(run('list_knowledge_history', { kind: 'asset', document_id: asset_id }), /YAML/u);
+  await assert.rejects(run('list_knowledge_changes', { status: 'all', kind: 'asset', document_id: asset_id }), /YAML/u);
   await assert.rejects(get(), /YAML/u);
   renameSync(join(root, 'changes'), join(root, 'saved'));
   writeFileSync(join(root, 'changes'), 'broken directory');
@@ -1366,7 +1367,7 @@ test('open changes page filtered records once, with stable ties, explicit totals
   const root = join(home, 'pages');
   const store = new KnowledgeStore(root);
   const run = toolsFor(store);
-  const list = (args) => run('list_pending_changes', args);
+  const list = (args) => run('list_knowledge_changes', args);
   const sample = store.submitKnowledgeProposal({ kind: 'field', operation: 'create', document: entries[0].field,
     rationale, dshSessionId: 'first', proposer: 'assistant' });
   const file = (id) => join(root, 'changes', id + '.yaml');
@@ -1506,7 +1507,7 @@ test('batch preflight allocates reusable IDs and keeps invalid members independe
     const field = items.slice(0, 2).find(item => item.key === col.name);
     return field ? { ...col, field_id: field.document.id } : col;
   });
-  const update = await run('submit_asset_update', { asset_id, before: { columns: store.get('asset', asset_id).columns, grain_columns: null }, proposal: { columns, grain_columns }, rationale });
+  const update = await run('submit_asset_proposal', { asset_id, before: { columns: store.get('asset', asset_id).columns, grain_columns: null }, proposal: { columns, grain_columns }, rationale });
   assert.equal(update.status, 'automatic-applied');
   assert.deepEqual(store.get('asset', asset_id).grain_columns, grain_columns);
   assert.ok(validateCatalog(root).ok);

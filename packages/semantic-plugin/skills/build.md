@@ -24,7 +24,7 @@ description: 整库、主题或材料的整体建设与纠错。确认已有知�
 
 先问：下次使用时，缺了这条知识会选错什么、算错什么？保留有据的定义和例外。快照计数和一次性观察留在证据或答复里。已有知识够用就复用，不为润色、可选标记或刷新数字预检、提交。
 
-1. 核对已发布知识和 list_pending_changes 的 status=open 相关页，含联合成员。相关待审和待结算依赖用 get_knowledge_change 按原 ID 核实后交接。已知对象 ID 直接 get_knowledge，同类可传 ids。核对列用资产 expand=bindings，追计算用 expand=dependencies，按 via 看绑定和引用。ok 已含完整定义，未变化不另读。查词用 search_knowledge，需要列全才用 list_knowledge 按 kind 盘点，指定库资产传逻辑库名 database，字段、指标、领域卡全局共享。
+1. 核对已发布知识和 list_knowledge_changes 的 status=open 相关页，含联合成员。相关待审和待结算依赖用 get_knowledge_change 按原 ID 核实后交接。已知对象 ID 直接 get_knowledge，同类可传 ids。核对列用资产 expand=bindings，追计算用 expand=dependencies，按 via 看绑定和引用。ok 已含完整定义，未变化不另读。查词用 search_knowledge，需要列全才用 list_knowledge 按 kind 盘点，指定库资产传逻辑库名 database，字段、指标、领域卡全局共享。
 2. 盘点和展开按 scope、total、unresolved 核对范围，truncated 时同条件传 next_cursor 给 cursor，失效从首页重查。too_large 用 id 单读。精确 ID 的 not_found 表示缺失，error 按诊断保留未知。无新线索停止重复读或搜该对象，有新证据再在授权内核对替代定义。
 3. 有库按 semantic-source-profiling 核实真实结构及必要数据。整库 get_sqlite_schema 省略 table，复用已查结果。材料按 semantic-source-library 核实出处、版本与例外。完整 DDL 或字典可独立支持建档，只有业务说明时推进有依据的定义。缺结构不造资产，缺规则不猜口径。
 4. 按 semantic-maintenance 核对表或视图、全部列、粒度和绑定。即使目录为空也按 semantic-field-modeling 合看同表和跨表相关列，逐列区分共享与同名异义。名称、aliases 或描述保留业务原词、缩写和限定。只有确证违规或出错才记 known_issues。

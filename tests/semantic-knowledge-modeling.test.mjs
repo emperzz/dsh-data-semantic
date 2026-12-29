@@ -65,8 +65,8 @@ test('an alias update preserves the definition and resolves business terms and t
   assert.deepEqual(store.list('change'), []);
   await send(aliases, { aliases: null });
   assert.deepEqual(store.get('field', order), { ...original, aliases });
-  const resolve = knowledgeDiscoveryTools(store).find(tool => tool.name === 'resolve_knowledge_fields');
-  const { items } = await resolve.execute({ queries: [...aliases, 'order_id'].map(query => ({ key: query, query })) }, exec);
+  const resolve = knowledgeDiscoveryTools(store).find(tool => tool.name === 'search_knowledge');
+  const { items } = await resolve.execute({ kind: 'field', queries: [...aliases, 'order_id'].map(query => ({ key: query, query })) }, exec);
   for (const { candidates } of items) {
     assert.equal(candidates[0].id, order);
     assert.equal(candidates[0].bindings[0].assetId, 'sales.orders');

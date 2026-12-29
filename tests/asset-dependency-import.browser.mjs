@@ -50,7 +50,7 @@ test('locked DSH edits both asset import shapes, reconfirms changed dependencies
       'manifests-import': { asset: manifests, fields: [manifestId], metrics: [manifestCount], rationale: '登记清单及其统计口径' },
       'refunds-import': { asset: refunds, fields: [refundId], metrics: [], rationale: '登记退款表和退款 ID' },
       'orders-create': { asset: orders, rationale: '单独登记已有字段的订单表' },
-    }, (key) => key === 'orders-create' ? 'submit_asset_creation' : 'submit_asset_import');
+    });
     const environment = { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'synthetic-import-browser-key' };
     const host = start(0, environment);
     const url = await host.ready;

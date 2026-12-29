@@ -77,15 +77,15 @@ test('locked DSH follows one maintenance request through a published orders impo
       ['search', 'search_knowledge', { kind: 'asset', query: 'orders' }, (result) => {
         assert.deepEqual(toolJson(result).matches, []);
       }],
-      ['open', 'list_pending_changes', { kind: 'asset', document_id: assetId, status: 'open' }, (result) => {
+      ['open', 'list_knowledge_changes', { kind: 'asset', document_id: assetId, status: 'open' }, (result) => {
         assert.deepEqual(toolJson(result).changes, []);
       }],
-      ['resolve-fields', 'resolve_knowledge_fields', { queries: ['order_id', 'line_no', 'status', 'note'].map((name) =>
+      ['resolve-fields', 'search_knowledge', { kind: 'field', queries: ['order_id', 'line_no', 'status', 'note'].map((name) =>
         ({ key: name, query: name })) }, (result) => {
         assert.deepEqual(toolJson(result).items.map(({ status }) => status), Array(4).fill('no_match'));
       }],
       ['asset-skill', 'skill', { name: 'semantic-asset-maintenance' }, (result) => {
-        assert.match(toolText(result), /submit_asset_import/u);
+        assert.match(toolText(result), /submit_asset_proposal/u);
         assert.match(toolText(result), /只有明确加工链路才填 upstream/u);
       }],
       ['proposal-skill', 'skill', { name: 'semantic-proposal-tools' }, (result) => assert.match(toolText(result), /get_knowledge_change/u)],
@@ -114,7 +114,7 @@ test('locked DSH follows one maintenance request through a published orders impo
           source_system: 'sqlite', grain: '一个订单标识下的一行', grain_columns: [['order_id', 'line_no']],
           columns: fields.map(({ id, name }, index) => ({ name, data_type: index === 1 ? 'INTEGER' : 'TEXT', field_id: id })) };
       }],
-      ['preflight-import', 'validate_knowledge_candidate', () => ({ asset, fields, metrics: [] }), (result) => {
+      ['preflight-import', 'validate_knowledge_candidate', () => ({ kind: 'asset', operation: 'create', asset, fields }), (result) => {
         const check = toolJson(result);
         assert.ok(check.ok, JSON.stringify(check.diagnostics));
         candidate_ref = check.candidate_ref;
@@ -127,9 +127,9 @@ test('locked DSH follows one maintenance request through a published orders impo
         assert.deepEqual(store.list('field'), []);
         assert.deepEqual(store.listWorkbenchChanges(), []);
       }],
-      ['submit', 'submit_asset_import', () => ({ candidate_ref, evidence,
+      ['submit', 'submit_asset_proposal', () => ({ candidate_ref, evidence,
         rationale: '登记经 SQLite 结构和样本核对的订单表及四个源字段' }), (result) => {
-        const match = /Asset import ([0-9A-Z]{26}) for sales\.orders · 已自动应用/u.exec(toolText(result));
+        const match = /资产提案 ([0-9A-Z]{26}) · sales\.orders · 已自动应用/u.exec(toolText(result));
         assert.ok(match, toolText(result));
         changeId = match[1];
         const check = toolJson(result);

@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { parse, stringify } from "yaml";
-import { assetImportTool } from "../packages/semantic-plugin/src/asset-import-tool.ts";
+import { assetProposalTool } from "../packages/semantic-plugin/src/asset-proposal-tool.ts";
 import { knowledgeDiscoveryTools } from "../packages/semantic-plugin/src/knowledge-discovery-tools.ts";
 import { seedDocument } from "./support/seed-document.mjs";
 
@@ -59,7 +59,7 @@ function candidateFor(record) {
 function importTools(store) {
   const context = { agent: { session: { id: "import-session" } }, signal: new AbortController().signal };
   const check = knowledgeDiscoveryTools(store).find(tool => tool.name === "validate_knowledge_candidate");
-  const submit = assetImportTool(store);
+  const submit = assetProposalTool(store);
   return {
     validate: input => check.execute(input, context),
     submit: input => submit.execute({ ...input, rationale: "Register orders", evidence: [
@@ -264,7 +264,7 @@ test("joint preflight locates invalid members and dependencies without changing 
     assert.ok(result.diagnostics.some(item => item.path === path && item.code === code), JSON.stringify(result.diagnostics));
   }
   await assert.rejects(validate({ ...pack, entries: [] }), /entries/u);
-  await assert.rejects(validate({ asset, fields }), /metrics/u);
+  assert.equal((await validate({ asset, fields })).ok, false, "Missing referenced metrics still fail the joint check");
   await assert.rejects(validate({ ...pack, rationale: "premature" }), /rationale/u);
   await assert.rejects(validate({ ...pack, kind: "asset", operation: "update" }), /asset|fields/u);
   const { items } = await validate({ entries: [

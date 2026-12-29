@@ -125,14 +125,14 @@ const importMember = {
 export const importFields = { type: 'array', items: importMember,
   description: 'At least one complete new field with explicit id. Reference existing definitions by ID only.' } as const;
 export const importMetrics = { type: 'array', items: importMember,
-  description: 'Complete new metrics with explicit IDs. Use [] for a field-only import.' } as const;
+  description: 'Complete new metrics with explicit IDs. Omit when no new metrics are needed.' } as const;
 
-export function importCandidate(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[]) {
+export function importCandidate(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[] = []) {
   return { asset, fields: fields.map(field => normalizeFieldCodes(normalizeAliases(field))), metrics: metrics.map(normalizeAliases) };
 }
 
 // Expand only typed binding slots, leaving descriptions and filter literals untouched.
-export function preflightImport(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[], assigned?: JsonObject) {
+export function preflightImport(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[] | undefined, assigned?: JsonObject) {
   const pack = structuredClone(importCandidate(asset, fields, metrics));
   const labels = new Map<string, { kind: string; id: string }>();
   const diagnostics: { code: string; path: string; message: string }[] = [];

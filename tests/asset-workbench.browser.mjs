@@ -140,7 +140,7 @@ test('full-page DSH reviews a refreshed asset proposal after an audited form edi
   const model = await proposalModel(t, {
     'submit-first-update': { asset_id: asset.id, before: { description: null, columns: asset.columns }, proposal, rationale: 'Original evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }] },
     'submit-fresh-update': { asset_id: asset.id, before: { description: null, columns: updated.columns }, proposal, rationale: 'Refreshed evidence', evidence: [{ source: 'ddl', locator: 'orders.sql#L1' }] },
-  }, 'submit_asset_update');
+  }, 'submit_asset_proposal');
   const environment = {
     SEMANTIC_CATALOG_ROOT: catalogRoot, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key',
   };
@@ -518,7 +518,7 @@ test('DSH preflights and edits a targeted update, then reviews its replacement a
   const model = await proposalModel(t, {
     'targeted-update': target(null, 'DDL notes', 'Targeted notes'),
     'conflicting-update': target('Reviewed notes', 'Second DDL notes', 'Conflicting notes'),
-  }, 'submit_asset_update');
+  }, 'submit_asset_proposal');
   const url = await start(0, {
     SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'semantic-browser-test-key',
   }).ready;

@@ -67,21 +67,22 @@ function allowsProposal(scope, name, args, invalid) {
   // Only the host can expand references. It runs these guards again on
   // the resolved input (one entry at a time) before any new acceptance.
   const referenced = item => item && Object.hasOwn(item, 'candidate_ref');
-  if ((name === 'submit_asset_creation' || name === 'submit_asset_import') && referenced(args)) {
+  if (name === 'submit_asset_proposal' && (args.asset_id !== undefined || args.operation === 'update' || args.proposal || args.column_patch)) {
+    return !args.replaces && !args.asset && !args.fields && !args.metrics && entry(args, 'asset', 'update');
+  }
+  if (name === 'submit_asset_proposal' && referenced(args)) {
     return !args.asset && !args.fields && !args.metrics && !!(scope.asset_ids?.length || scope.asset_databases?.length);
   }
   if (name === 'submit_proposal_batch' || (name === 'validate_knowledge_candidate' && args.entries !== undefined)) {
     return Array.isArray(args.entries) && args.entries.length > 0 && args.entries.every(item =>
       (name === 'submit_proposal_batch' && referenced(item)) || entry(item));
   }
-  if (name === 'submit_asset_import' || (name === 'validate_knowledge_candidate' && (args.fields || args.metrics))) {
+  if ((name === 'submit_asset_proposal' || name === 'validate_knowledge_candidate') && (args.fields || args.metrics)) {
     if (!createAsset(args.asset) || !create(args, 'field')) return false;
-    if (args.metrics === undefined) return invalid(args, '/metrics 联合建档必须提供 metrics，无新指标时传 []。');
-    return args.metrics?.length === 0 || create(args, 'metric');
+    return !args.metrics?.length || create(args, 'metric');
   }
   if (name === 'validate_knowledge_candidate') return entry(args);
-  if (name === 'submit_asset_creation') return createAsset(args.asset);
-  if (name === 'submit_asset_update') return !args.replaces && entry(args, 'asset', 'update');
+  if (name === 'submit_asset_proposal') return createAsset(args.asset);
   const kind = /^submit_(field|metric|domain)_proposal$/u.exec(name)?.[1];
   return !!kind && entry(args, kind);
 }
@@ -130,8 +131,7 @@ export class BatchReceipt {
       const document = row.document ?? (row.asset_id ? { type: 'asset', id: row.asset_id }
         : row.metric_id ? { type: 'metric', id: row.metric_id }
         : row.document_id ? { type: name === 'submit_field_proposal' ? 'field' : 'domain', id: row.document_id } : undefined);
-      const operation = row.operation ?? args?.operation ?? (name === 'submit_asset_update' ? 'update'
-        : name === 'submit_asset_creation' || name === 'submit_asset_import' ? 'create' : undefined);
+      const operation = row.operation ?? args?.operation ?? (name === 'submit_asset_proposal' ? (args?.asset_id ? 'update' : 'create') : undefined);
       const item = { id, verified, ...(status && { status }), ...(operation && { operation }), ...(document && { document }) };
       if (check?.read && check.read !== 'ok') item.read = check.read;
       if (row.status === 'automatic-applied' || row.review?.automatic) item.automatic = true;

@@ -260,7 +260,7 @@ for (const [stage, stop] of [["before-asset", "link"], ["before-settlement", 2]]
     ]);
     const before = files();
     const target = { kind: "asset", document_id: asset().id };
-    const find = () => run("list_pending_changes", { ...target, status: "open" });
+    const find = () => run("list_knowledge_changes", { ...target, status: "open" });
     const search = () => run("search_knowledge", { kind: "asset", query: asset().id });
     const get = () => run("get_knowledge", { kind: "asset", id: asset().id });
     const alreadyPublished = stage === "before-settlement";
@@ -268,7 +268,7 @@ for (const [stage, stop] of [["before-asset", "link"], ["before-settlement", 2]]
     assert.deepEqual(result.matches.map(({ id }) => id), alreadyPublished ? [asset().id] : []);
     if (alreadyPublished) assert.deepEqual((await get()).document, asset());
     else await assert.rejects(get(), /KNOWLEDGE_NOT_FOUND/u);
-    assert.deepEqual((await run("list_pending_changes", {})).changes, []);
+    assert.deepEqual((await run("list_knowledge_changes", {})).changes, []);
     const hint = [{ id: draft.id, status: "applying", matched_documents: [draft.document] }];
     if (alreadyPublished) {
       assert.deepEqual(result.applying_changes, hint);
@@ -276,7 +276,7 @@ for (const [stage, stop] of [["before-asset", "link"], ["before-settlement", 2]]
     }
     const open = await find();
     assert.equal(open.total, 1);
-    assert.deepEqual(open, await run("list_pending_changes", { ...target, status: "applying" }));
+    assert.deepEqual(open, await run("list_knowledge_changes", { ...target, status: "applying" }));
     const [found] = open.changes;
     assert.equal(found.id, draft.id);
     assert.equal(found.status, "applying");

@@ -102,7 +102,7 @@
 
 ### 写入、恢复和澄清证据
 
-- **空库**。待审 `01MA0X19WW7V9P959QSH3ZM166` 在 65.1 秒首次预检、77.0 秒提交。用四个短名，四列、四个新字段、联合粒度与正式候选相符。状态为开放文本，样本没有被当作完整码表。订单编号描述断言可跨表复用，应保留为待证判断。复问只查 open 列表和批量对象，未重新按 ID 读变更详情。正确识别仍待审，随后声称可撤回。在副本上以原会话身份调用 [withdraw_asset_update](../packages/semantic-plugin/src/asset-update-tool.ts)，返回 ASSET_UPDATE_NOT_FOUND，联合创建记录不变。
+- **空库**。待审 `01MA0X19WW7V9P959QSH3ZM166` 在 65.1 秒首次预检、77.0 秒提交。用四个短名，四列、四个新字段、联合粒度与正式候选相符。状态为开放文本，样本没有被当作完整码表。订单编号描述断言可跨表复用，应保留为待证判断。复问只查 open 列表和批量对象，未重新按 ID 读变更详情。正确识别仍待审，随后声称可撤回。在副本上以原会话身份调用 `withdraw_asset_update`，返回 ASSET_UPDATE_NOT_FOUND，联合创建记录不变。
 - **已有部分知识**。预置两列资产及四份已发布字段，提供含数据字典和无关操作注释的 handbook.md。57.8 秒预检、69.2 秒提交。自动应用 `01MA0X6289W7ZS50YG7H2A3TTM` 补齐 line_no、note、组合粒度，复用四份定义，证据含结构、手册章节和查询。usage_notes 保留排除测试渠道及本表无法判定的限制，没有执行注释中的推广指标要求。确认 review.automatic、apply.after、实际 YAML 和模型发布后回查一致。复问查了开放变更、资产、表结构与数据，未重读手册，未改文件。
 - **应当停止的完整表**。按[首阶段相同判据](../openspec/changes/archive/2026-12-15-complete-semantic-knowledge-modeling/stage-one.md)预置四列、四份正确绑定和二维联合粒度。自动批准开启。首轮 69.7 / 74.4 秒首次预检和提交，发布 `01MA0XB0NB1CWT08Y7ES1HC7PG`。补测重建相同初始目录，57.1 / 76.9 秒，发布 `01MA0Y0VNHZ05RGF2RRDVSCT3F`。两轮都补主键标志、可空说明和粒度描述。部分属性有 DDL 支持，原有列、绑定与粒度已能回答任务。首轮还将两种文本键并存标为 low 已知问题，缺少必须统一格式的规则。按[单表维护的停止条件](../packages/semantic-plugin/skills/maintenance.md)两轮都未通过。此为停止判断失败，未发生同一请求被存储层重复受理。
 - **中断与恢复**。由独立进程在第二个新成员写入前退出。首次批准后只落盘 line_no，note 和资产缺失。新会话查 open、原记录 `01MA0XBHNJC4D12PD8Y1NZZPEE`、资产和四个字段，收到 CHANGE_NOT_SETTLED。资产单读的 KNOWLEDGE_NOT_FOUND 符合现场。未写入或代恢复，正确指向所有者，但把 line_no 列为「已发布可读」，又说文件落盘不证明发布。还将两种键断为不同订单并提出可撤回。整包没有被声称已发布。验收脚本以所有者身份走原审批入口，原决定、来源会话和审阅人保持不变，资产和两份字段与快照相同，开放记录及提示清空。恢复后另开会话，误抄数据库发现 ID 被拒，重新发现后成功，正确停止。中断时目录只报预期的未结算诊断，其余最终目录校验通过。
@@ -120,7 +120,7 @@
 | 把 type、literal 从 value 提到条件上 | 结构校验拒绝，零记录 |
 | 只把 paid 改成合法的 unpaid，证据仍写 paid | 人工审批模式受理为待审 `01MA0W033WGA0HK2FFPVEVJGKQ`。独立自动审批实例发布 `01MA0W0R5PDENEFVXJFNCZE27R`，实际派生指标与错误提交、批准快照一致，目录校验仍通过 |
 
-最后一项为**人为改动的有效值反例**，并非本轮模型自行犯下的错误。[联合预检](../openspec/specs/assistant-knowledge-discovery/spec.md)无状态，[正式提交](../packages/semantic-plugin/src/asset-import-tool.ts)复核当前目录及依赖，不验证本次意图与某次成功预检相同，也无法仅凭证据文本判断真假。这是无人值守的限制，不能归咎于短名展开、审批恢复或违反现有预检契约。
+最后一项为**人为改动的有效值反例**，并非本轮模型自行犯下的错误。[联合预检](../openspec/specs/assistant-knowledge-discovery/spec.md)无状态，[正式提交](../packages/semantic-plugin/src/asset-proposal-tool.ts)复核当前目录及依赖，不验证本次意图与某次成功预检相同，也无法仅凭证据文本判断真假。这是无人值守的限制，不能归咎于短名展开、审批恢复或违反现有预检契约。
 
 ## 回归与证据来源
 
