@@ -56,7 +56,7 @@ test('Semantic reads policy files through native Office and checks published dom
         inputs[kind] = candidate;
         references[kind] = candidate_ref;
       }],
-      ['submit_' + kind + '_proposal', () => ({ operation: 'create', rationale, evidence: facts,
+      ['submit_' + kind + '_proposal', () => ({ rationale, evidence: facts,
         candidate_ref: references[kind] }), (result) => {
         const match = /Proposal ([0-9A-Z]{26}) for ([0-9A-Z]{26}) · 已自动应用/u.exec(text(result));
         assert.equal(match?.[2], inputs[kind].id, text(result));

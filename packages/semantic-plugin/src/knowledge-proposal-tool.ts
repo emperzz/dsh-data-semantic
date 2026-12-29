@@ -21,7 +21,7 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
   const idParameter = { type: 'string', description: kind === 'field' ? 'Existing field name or ID.' : 'Domain knowledge card ID.' } as const;
   return withProposalSchema(defineTool({
     name,
-    description: `Submit a ${label}: read_ref + proposal or candidate_ref. Preflight creates.`,
+    description: `Submit a ${label}. Choose {read_ref,proposal} or {candidate_ref} plus rationale and evidence. Other keys only without refs.`,
     parameters: {
       operation: { type: 'string', enum: ['create', 'update'] },
       ...({ [kind]: documentParameter } as Partial<Record<KnowledgeProposalKind, typeof documentParameter>>),

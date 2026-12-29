@@ -181,7 +181,7 @@ export function requireUpdateBefore(source: string, base: JsonObject, proposal: 
       throw invalidMetadata(source, path, "before 须与 proposal 的顶层键完全相同，原值缺省用 JSON null。", "UPDATE_BEFORE_KEYS");
     }
     if (!isDeepStrictEqual(before[key], Object.hasOwn(base, key) ? base[key] : null)) {
-      throw invalidMetadata(source, path, "与当前原值不符，请用 get_knowledge 重读目标，保留并发修改并重算补丁。", "UPDATE_BEFORE_CONFLICT");
+      throw invalidMetadata(source, path, "与当前原值不符，请用 get_knowledge 重读目标，保留并发修改并重算补丁。核对 JSON 类型，用新 read_ref，不猜 before。", "UPDATE_BEFORE_CONFLICT");
     }
   }
 }

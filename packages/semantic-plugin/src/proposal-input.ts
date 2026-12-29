@@ -6,15 +6,15 @@ import { isPlainObject, type JsonObject } from '../../semantic-core/src/document
 import { beforeParameter, columnPatchParameter } from './proposal-tool-parameters.ts';
 import { mapReferences } from '../../semantic-core/src/catalog/knowledge-references.ts';
 
-const referenceHelp = ' Field/metric references: official name or ID, not aliases. Resolve conflicts with id:ID or name:NAME.';
+const referenceHelp = ' Fields/metrics: official name or ID, never alias. Disambiguate with id: or name:.';
 
 export const readParameter = {
-  type: 'string', description: 'From get_knowledge. Add only new values.',
+  type: 'string', description: 'get_knowledge. No kind, operation, target or before.',
 } as const;
 
 export const candidateParameter = {
   type: 'string',
-  description: 'From preflight. Omit target and content.',
+  description: 'Successful preflight only.',
 } as const;
 
 export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation: string | undefined, payload: JsonObject) {
@@ -71,20 +71,33 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
     item.kind = { type: 'string', enum: [...CHANGE_DOCUMENT_TYPES] };
     item.operation = { type: 'string', enum: ['create', 'update'] };
     item.before = { ...beforeParameter, properties: { aliases: aliasPatch } };
-    item.read_ref = { type: 'string' };
+    const read_ref = { type: 'string' } as const;
     if (tool.name === 'submit_proposal_batch') {
-      entries.items.required = ['rationale'];
       item.rationale = { type: 'string' };
-      item.candidate_ref = { type: 'string', description: 'Single or independent preflight. Omit key and content.' };
-    } else {
-      entries.items.required = ['key'];
-      item.asset = { type: 'object' };
+      item.evidence = { type: 'array' };
     }
+    item.asset = { type: 'object' };
+    item.domain = { type: 'object' };
     item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
     for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = { type: 'string' };
     item.metric = { type: 'object', properties: metricInputs };
     item.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
     item.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch, aliases: aliasPatch, ...metricPatch } };
+    const common: Record<string, JsonSchemaNode> = { key: { type: 'string' } };
+    if (item.rationale) Object.assign(common, { rationale: item.rationale, evidence: item.evidence });
+    const branch = (properties: Record<string, JsonSchemaNode>, ...required: string[]): JsonSchemaNode => ({
+      type: 'object', additionalProperties: false, properties: { ...common, ...properties },
+      required: [item.rationale ? 'rationale' : 'key', ...required],
+    });
+    const column = structuredClone(item.column_patch);
+    delete column.description;
+    delete column.items!.properties!.before;
+    entries.items = { oneOf: [
+      ...(item.rationale ? [branch({ candidate_ref: { type: 'string' } }, 'candidate_ref')] : []),
+      branch({ read_ref, proposal: item.proposal }, 'read_ref', 'proposal'),
+      branch({ read_ref, column_patch: column }, 'read_ref', 'column_patch'),
+      branch(item, 'kind', 'operation', ...(item.rationale ? ['key'] : [])),
+    ] };
   }
   return {
     ...tool, description: tool.description + (tool.name === 'submit_domain_proposal' ? '' : referenceHelp) +
@@ -133,7 +146,7 @@ const importMember = {
 export const importFields = { type: 'array', items: importMember,
   description: 'New fields with IDs. Required for joint creation.' } as const;
 export const importMetrics = { type: 'array', items: importMember,
-  description: 'Optional new metrics with IDs.' } as const;
+  description: 'Only new metrics reachable from asset columns. Omit independent KPIs.' } as const;
 
 export function importCandidate(asset: JsonObject, fields: JsonObject[], metrics: JsonObject[] = []) {
   return { asset, fields: fields.map(field => normalizeFieldCodes(normalizeAliases(field))), metrics: metrics.map(normalizeAliases) };

@@ -88,18 +88,23 @@ export function collectReads(session: string, call: string, args: JsonObject, re
 export function readPatch(args: JsonObject, reads: Reads | undefined, beforeSeq = Infinity) {
   const { read_ref, proposal, column_patch, key, ...extra } = args;
   const fail = (message: string, path = '/read_ref'): never => {
-    throw invalidMetadata('get_knowledge', path, message + ' 请核对本会话完整读取的 read_ref。',
-      reads ? 'READ_REFERENCE' : 'CANDIDATE_SESSION_UNAVAILABLE');
+    throw invalidMetadata('get_knowledge', path, message, 'READ_REFERENCE');
   };
-  const read = typeof read_ref === 'string' && reads?.get(read_ref);
-  if (!read || read.seq >= beforeSeq) return fail('找不到在先且唯一的有效读取。');
+  if (Object.keys(extra).length) {
+    return fail('请移除 ' + Object.keys(extra).map(k => '/' + k).join('、') +
+      '。read_ref 只附新 proposal 或 column_patch，目标不符请重新读取。');
+  }
+  if ((proposal !== undefined) === (column_patch !== undefined)) {
+    return fail('read_ref 只附一份新 proposal 或 column_patch，不另传目标、操作或原值。');
+  }
+  if (typeof read_ref !== 'string' || !/^r_[0-9]{12}$/u.test(read_ref)) return fail('请从完整读取回执复制 read_ref。');
+  if (!reads) throw invalidMetadata('get_knowledge', '/read_ref', '无法核实本会话读取，请在原会话重试。', 'CANDIDATE_SESSION_UNAVAILABLE');
+  const read = reads.get(read_ref);
+  if (!read || read.seq >= beforeSeq) return fail('找不到在先且唯一的有效读取，请在本会话重新读取并核对 read_ref。');
   const { document, identities } = read;
   const { type: kind, id } = identities[0];
   const input: JsonObject = { ...(key !== undefined && { key }), kind, operation: 'update',
     [kind + '_id']: namedKind(kind) ? 'id:' + id : id };
-  if (Object.keys(extra).length || (proposal !== undefined) === (column_patch !== undefined)) {
-    return fail('只附新 proposal 或 column_patch，不另传目标、操作或原值。');
-  }
   if (proposal !== undefined) {
     if (!isPlainObject(proposal)) return fail('请传对象补丁。', '/proposal');
     input.proposal = structuredClone(proposal);
@@ -110,7 +115,7 @@ export function readPatch(args: JsonObject, reads: Reads | undefined, beforeSeq 
     input.column_patch = column_patch.map((item, i) => {
       const path = '/column_patch/' + i;
       if (!isPlainObject(item) || Object.hasOwn(item, 'before') || typeof item.property !== 'string') {
-        return fail('仅传 name、property、after。', path);
+        return fail('请移除 before，仅传 name、property、after。', path);
       }
       const matches = columns.filter(c => c.name === item.name);
       if (matches.length !== 1) return fail('读取时列名缺失或重复。', path + '/name');

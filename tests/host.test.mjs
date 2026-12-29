@@ -804,8 +804,9 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
   const params = name => tools.get(name).parameters.properties;
   const preflight = params('validate_knowledge_candidate');
   const single = params('submit_field_proposal');
-  const batch = params('submit_proposal_batch').entries.items.properties;
-  const items = preflight.entries.items.properties;
+  const submissions = params('submit_proposal_batch').entries;
+  const batch = submissions.items.oneOf.at(-1).properties;
+  const items = preflight.entries.items.oneOf.at(-1).properties;
   const metric = params('submit_metric_proposal');
   for (const input of [preflight.metric, items.metric, batch.metric, metric.metric, preflight.metrics.items,
     params('submit_asset_proposal').metrics.items, preflight.proposal, items.proposal, metric.proposal, batch.proposal]) {
@@ -819,7 +820,7 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
   assert.ok(ajv.compile(metric.proposal)({ formula: null, calculation: null }));
   assert.equal(single.proposal.properties.formula, undefined);
   assert.equal(single.proposal.properties.calculation, undefined);
-  assert.deepEqual(preflight.entries.items.required, ['key']);
+  assert.ok(preflight.entries.items.oneOf.every(branch => branch.required.includes('key')));
   const patch = { read_ref: 'r_123456789012', proposal: { aliases: ['付款'] } };
   assert.ok(ajv.compile(preflight.entries)([{ key: 'status', ...patch }]));
   assert.ok(ajv.compile(params('submit_proposal_batch').entries)([
@@ -834,7 +835,10 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
     assert.deepEqual(item.operation.enum, ['create', 'update']);
     assert.ok(item.kind.enum.includes('metric'));
   }
-  assert.ok(!params('submit_proposal_batch').entries.items.required.includes('operation'));
+  for (const mixed of [{ ...patch, kind: 'field' }, { candidate_ref: 'c_1', operation: 'create' },
+    { read_ref: patch.read_ref, column_patch: [{ name: 'a', property: 'notes', before: null, after: 'A' }] }]) {
+    assert.ok(!ajv.compile(submissions)([{ ...mixed, rationale: '修改' }]));
+  }
   assert.deepEqual(batch.column_patch, params('submit_asset_proposal').column_patch);
   for (const kind of batch.kind.enum) assert.equal(batch[kind + '_id'].type, 'string');
   for (const input of [single.field, preflight.field, items.field, batch.field,
@@ -1764,6 +1768,13 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   const { candidate_ref } = await invoke('validate_knowledge_candidate', pack);
   assert.match(candidate_ref, /^c_/u);
   assert.ok(denied('structured_output', { coverage: candidate_ref, dependencies: '', unresolved: '', reused: '' }));
+  const { repair_ref } = await invoke('validate_knowledge_candidate', {
+    ...pack, fields: [...pack.fields, { ...field, id: '@unused', name: 'extra_code' }],
+  });
+  assert.match(repair_ref, /^f_/u);
+  assert.ok(denied('structured_output', { coverage: repair_ref, dependencies: '', unresolved: '', reused: '' }));
+  const fix = { repair_ref, remove: ['@unused'] };
+  assert.ok((await invoke('validate_knowledge_candidate', fix)).candidate_ref);
   scopeGrant.create = ['field', 'metric', 'domain'];
   assert.equal(denied('submit_metric_proposal', { operation: 'create' }), undefined);
   const { items } = await invoke('validate_knowledge_candidate', { entries: [
@@ -1771,6 +1782,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     { key: 'domain', kind: 'domain', operation: 'create', domain: { title: '订单', summary: '订单口径', status: 'active', body: '按行计' } },
   ] });
   scopeGrant.create = [];
+  await assert.rejects(invoke('validate_knowledge_candidate', fix), /CANDIDATE_SCOPE/u);
   await assert.rejects(invoke('submit_asset_proposal', { candidate_ref, rationale: '订单' }), /CANDIDATE_SCOPE/u);
   scopeGrant.create = ['field'];
   scopeGrant.asset_ids = ['sales.other'];
@@ -1797,10 +1809,10 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   scopeGrant.updates = ['field:' + discoveryField.id];
   const namedCheck = await invoke('validate_knowledge_candidate', { kind: 'field', ...named });
   assert.equal(namedCheck.document.id, discoveryField.id);
-  const submit = { field_id: discoveryField.name, operation: 'update', candidate_ref: namedCheck.candidate_ref, rationale: '核实字段身份' };
+  const submit = { candidate_ref: namedCheck.candidate_ref, rationale: '核实字段身份' };
   assert.equal(denied('submit_field_proposal', submit), undefined);
   scopeGrant.updates = [];
-  assert.ok(denied('submit_field_proposal', submit));
+  await assert.rejects(invoke('submit_field_proposal', submit), /CANDIDATE_SCOPE/u);
   scopeGrant.updates = ['field:' + discoveryField.id];
   const approvedScope = await invoke('submit_field_proposal', { ...named, rationale: '核实字段身份' });
   assert.equal(approvedScope.document_id, discoveryField.id);

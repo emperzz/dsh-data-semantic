@@ -25,7 +25,8 @@ columns[].name 逐字照录结构中的物理列原名，保留大小写、空�
 
 - 引用全已发布且定义相符，预检完整资产后用 candidate_ref 调 submit_asset_proposal。
 - 至少一个新字段与表一起登记时，直接整包预检。新成员已有正式 ID 就沿用，未取号时可用包内唯一的 @短名，两种写法可以混用。共享的新字段只放一份，如 id 为 @supplier_id，两列的 field_id 都填 @supplier_id。已发布对象的 field_id、metric_id 优先写正式名称，也可用 ID。别名只用于检索。已有等价待审则报告原变更 ID 并等待，不能重新打包。
-- 用 validate_knowledge_candidate 传 kind=asset、operation=create、完整 asset、非空 fields，有新指标时再传 metrics。需要核对完整规范化包时才传 include_candidate=true。不要带 entries。fields、metrics 只放由资产直接或间接用到的新定义，每个都带 id。逐一核对列、指标输入和父指标的引用。
+- 用 validate_knowledge_candidate 传 kind=asset、operation=create、完整 asset、非空 fields，有新指标时再传 metrics。需要核对完整规范化包时才传 include_candidate=true。不要带 entries。fields、metrics 只放由资产直接或间接用到的新定义，每个都带 id。从 columns 的绑定沿计算输入和父指标逐一核对。没有列绑定新指标就省略 metrics。用本表字段计算的独立指标等依赖发布后另提，不能为凑绑定虚构列或改变列含义。
+- 失败时核对诊断路径和原标识。ASSET_IMPORT_UNUSED_MEMBER 先查漏绑，确实独立才移出。可在本会话向 validate_knowledge_candidate 只传 repair_ref 和改动，例如 `{"repair_ref":"原回执值","remove":["@total"],"asset_patch":{"usage_notes":["按已确认口径汇总"]}}`。fields 或 metrics 只列要完整替换的同类同 ID 成员。asset_patch 改非身份顶层属性，数组整换，null 删除可选项。未完成标识解析时无 repair_ref。纠正仍失败时对原包合并有依据的修正，同错停止。新增、改身份、定位不唯一或来源失效需重新核实并完整预检。repair_ref 不可提交、交接或当证据。
 - 依据 local_ids 对照诊断或相似提示中的正式 ID 与短名。整包 ok=true 并核实 warnings 后，用本次 candidate_ref 调 submit_asset_proposal，另附理由和可用证据，程序沿用全部正式 ID 和绑定。不要重传 asset、fields 或 metrics。定义或绑定有变则重新整包预检，短名会重新取号。按 semantic-proposal-tools 回查整包，不拆开提交。
 - 已授权且只缺新指标时先走指标提案，确认发布后再预检、创建资产。不能传空 fields 凑包。
 

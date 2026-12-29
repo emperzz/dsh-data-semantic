@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { JsonObject } from '../../semantic-core/src/document.ts';
 import { invalidMetadata } from '../../semantic-core/src/catalog/store-shared.ts';
-import { boundId, namedKind, restoreReferences, type BoundProposal, type KnowledgeBinding } from '../../semantic-core/src/catalog/knowledge-references.ts';
+import { namedKind, restoreReferences, type BoundProposal, type KnowledgeBinding } from '../../semantic-core/src/catalog/knowledge-references.ts';
+import { repairImport, type Repairs } from './import-repair.ts';
 import { readPatch, type Reads } from './read-reference.ts';
 import { newDefinition, preflightImport, prepareEntry } from './proposal-input.ts';
 
@@ -22,9 +23,10 @@ export function referencedReceipt<T extends JsonObject>(exec: ToolRunContext, sh
 }
 
 export function collectCandidates(session: string, call: string, args: JsonObject, body: JsonObject,
-  wanted: Set<string>, found: Candidates, reads: Reads, seq: number) {
+  wanted: Set<string>, found: Candidates, reads: Reads, seq: number, repairs: Repairs) {
   const { include_candidate, entries, ...single } = args;
-  const shape = entries !== undefined ? 'batch' : single.fields !== undefined ? 'import' : 'single';
+  const joint = single.fields !== undefined || single.repair_ref !== undefined;
+  const shape = entries !== undefined ? 'batch' : joint ? 'import' : 'single';
   const inputs = shape === 'batch' ? entries : [single];
   const items = shape === 'batch' ? body.items : [body];
   if (!Array.isArray(inputs) || !Array.isArray(items) || inputs.length !== items.length ||
@@ -43,7 +45,8 @@ export function collectCandidates(session: string, call: string, args: JsonObjec
       let payload: JsonObject;
       let read: BoundProposal['read'];
       if (shape === 'import') {
-        const { pack, diagnostics } = preflightImport(input, receipt.local_ids ?? {});
+        const full = input.repair_ref === undefined ? input : repairImport(input, repairs, seq).input;
+        const { pack, diagnostics } = preflightImport(full, receipt.local_ids ?? {});
         if (diagnostics.length) continue;
         payload = pack;
       } else {
@@ -89,12 +92,14 @@ export function candidateResolver(exec: ToolRunContext, found: Candidates | unde
         denial || '当前范围不允许提交该候选。', 'CANDIDATE_SCOPE');
     };
     if (args.read_ref !== undefined) {
-      const { request_id, replaces, ...source } = target;
-      if (candidate_ref !== undefined || (!assetTool && (request_id !== undefined || replaces !== undefined)) ||
-          (!batch && !preview && target.key !== undefined) || (preview && (rationale !== undefined || evidence !== undefined))) {
-        throw invalidMetadata(exec.name, '/read_ref', '读取引用不可混入其他提交参数。', 'READ_REFERENCE');
+      const source = { ...args };
+      if (!preview) { delete source.rationale; delete source.evidence; }
+      if (assetTool) { delete source.request_id; delete source.replaces; }
+      if (!batch && !preview && source.key !== undefined) {
+        throw invalidMetadata(exec.name, '/read_ref', '单项提交请移除 /key。', 'READ_REFERENCE');
       }
       const { input, read } = readPatch(source, reads);
+      const { request_id, replaces } = args;
       const prepared = prepareEntry(input, newDefinition);
       if (preview) {
         authorize(prepared);
@@ -109,36 +114,33 @@ export function candidateResolver(exec: ToolRunContext, found: Candidates | unde
       authorize(expanded);
       return { input: expanded, read };
     }
+    const extra = Object.keys(target).filter(k => !(batch && k === 'key') && !(assetTool && (k === 'request_id' || k === 'replaces')));
+    if (extra.length) throw invalidMetadata(exec.name, '/candidate_ref',
+      '请移除 ' + extra.map(k => '/' + k).join('、') + '。candidate_ref 只附 rationale 和 evidence，内容有变请重新预检。', 'CANDIDATE_REFERENCE');
+    if (typeof candidate_ref === 'string' && candidate_ref.startsWith('f_')) {
+      return fail('repair_ref 只能用于 validate_knowledge_candidate 纠正失败联合包，不能提交。');
+    }
     if (typeof candidate_ref !== 'string' || !/^c_[a-f0-9]{24}$/u.test(candidate_ref)) return fail('candidate_ref 格式无效。');
     if (!found) return fail('无法核实当前会话的 candidate_ref。', 'CANDIDATE_SESSION_UNAVAILABLE');
     const candidate = found.get(candidate_ref);
     if (!candidate) return fail('找不到本会话先前匹配的成功预检 candidate_ref。');
     const { payload, shape, bindings, read } = candidate;
     let expanded: JsonObject;
-    if (exec.name === 'submit_proposal_batch') {
-      if (shape === 'import' || (shape === 'batch' && target.key !== payload.key && target.key !== candidate_ref) || Object.keys(target).length !== 1) {
-        return fail('请按原 key 使用对应的 candidate_ref，不要混入候选正文。');
+    if (batch) {
+      if (shape === 'import') return fail('联合包请用 submit_asset_proposal 整包提交。');
+      if (shape === 'batch' && target.key !== payload.key && target.key !== candidate_ref) {
+        return fail('/key 不匹配，请省略或沿用该项原 key。');
       }
       expanded = { ...payload, key: target.key, ...metadata };
-    } else if (exec.name === 'submit_asset_proposal' && shape === 'import') {
-      if (Object.keys(target).some(k => k !== 'operation' || target.operation !== 'create')) {
-        return fail('请单独使用整包 candidate_ref。');
-      }
-      expanded = { ...payload, ...metadata };
     } else {
-      const { kind, operation, key, ...content } = payload;
-      const asset = kind === 'asset';
-      const tool = 'submit_' + kind + '_proposal';
-      const id = kind + '_id';
-      const requested = target[id];
-      const targetId = namedKind(kind) && typeof requested === 'string' ? boundId(kind, requested, bindings) : requested;
-      const allowed = new Set(['operation', ...(operation === 'update' ? [id] : []),
-        ...(asset && operation === 'update' ? ['request_id', 'replaces'] : [])]);
-      if (shape === 'import' || exec.name !== tool || (target.operation !== undefined && target.operation !== operation) ||
-          (requested !== undefined && targetId !== content[id]) || Object.keys(target).some(key => !allowed.has(key))) {
-        return fail('candidate_ref 与工具、操作或目标不符，或混入了候选正文。');
+      const { kind, key, ...content } = payload;
+      if (shape === 'import' ? !assetTool : exec.name !== 'submit_' + kind + '_proposal') {
+        return fail('candidate_ref 与提交工具类型不符。');
       }
-      expanded = { ...target, operation, ...content, ...metadata };
+      if (Object.keys(target).length && content.operation !== 'update') {
+        return fail('请移除 ' + Object.keys(target).join('、') + '，只有资产更新可重试或替代。');
+      }
+      expanded = { ...content, ...target, ...metadata };
     }
     authorize(expanded);
     return { input: expanded, bindings, read };
