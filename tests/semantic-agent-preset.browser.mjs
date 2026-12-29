@@ -425,7 +425,10 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.match(handoff, /业务原词.*缩写.*限定/u);
   assert.match(JSON.stringify(result('schema')), /line_no/u);
   assert.match(JSON.stringify(result('existing')), /前导零/u);
-  assert.match(JSON.stringify(result('pending')), /待审/u);
+  const open = JSON.parse(result('pending').content[0].text.split('\n').at(-1));
+  assert.deepEqual(open.changes, []);
+  assert.equal(open.total, 0);
+  assert.equal(open.truncated, false);
   assert.ok(children.every(b => b.tools.every(t => !/goal|withdraw|review_semantic|maintain_semantic|ask_user|office|spawn|shell|write|bash|session/u.test(t.name))));
   assert.doesNotMatch(JSON.stringify(children), /PARENT_PRIVATE|UNRELATED_DOCUMENT/u);
   assert.equal((await page.request.post(new URL('/api/semantic-workbench.field-proposals', url).href,

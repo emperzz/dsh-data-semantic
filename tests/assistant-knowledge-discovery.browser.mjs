@@ -69,7 +69,7 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     await finished.nth(turn++).waitFor();
     const block = model.results.find(({ tool_use_id }) => tool_use_id === `semantic-${key}`);
     assert.ok(block, key);
-    assert.match(JSON.stringify(block.content), proof, key);
+    if (proof) assert.match(JSON.stringify(block.content), proof, key);
     if (evidence) {
       await page.getByText(/^Completed in /u).last().click();
       await page.getByText('Called tools', { exact: true }).last().click();
@@ -175,7 +175,10 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   await detail.getByRole('button', { name: '确认批准', exact: true }).click();
   await detail.getByText('已批准', { exact: true }).waitFor();
   assert.deepEqual(store.getAssetCreation(found.id), { ...detailReceipt.change, status: 'applied' });
-  assert.equal(json(await send('find-settled', /共 0 条/u)).total, 0);
+  const settledOpen = json(await send('find-settled'));
+  assert.deepEqual(settledOpen.changes, []);
+  assert.equal(settledOpen.total, 0);
+  assert.equal(settledOpen.truncated, false);
   const history = json(await send('read-history', /复用已登记订单编号/u));
   assert.deepEqual(history.changes.map(item => [item.id, item.status, item.dsh_session_id]), [[change.id, 'applied', session]]);
   const { read_ref, ...settled } = json(await send('read-settled', /physical_order_key/u));
