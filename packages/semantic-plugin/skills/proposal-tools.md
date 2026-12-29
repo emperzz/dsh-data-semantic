@@ -31,7 +31,7 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 
 正式提交时加非空 rationale 说明改动及影响，附可用 evidence。按对象和结论分条给 source 和 detail。非查询证据用 locator 标明出处。结构声明用 ddl，原文用 documentation（文件、版本与位置），用户直接说明或澄清用 user，推断用 agent_inference，不能替代核心证据。
 
-- query_log 按本会话每次成功的 query_sqlite 分条。逐项核对库表、列、条件和结果，原样复制 q_ 和 12 位数字（保留前导零），不要用预检的 candidate_ref 或猜改数字。用 `{"source":"query_log","query_ref":"回执中的原值","detail":"支持的结论与适用范围、局限"}`。不要填 locator，程序按实际查询生成定位，对简单 COUNT 自动附上计数。无需抄 SQL 或这些数字。rationale 写改动和影响，不重复粘贴候选、原文或查询回执。总行数不能代替各列非空数，推算注明算法。工具截断仅支持可见行，truncated=false 也可能有 SQL LIMIT。
+- query_log 按本会话每次成功的 query_sqlite 分条。逐项核对库表、列、条件和结果，原样复制 q_ 和 12 位数字（保留前导零），不要用预检的 candidate_ref 或猜改数字。用 `{"source":"query_log","query_ref":"回执中的原值","detail":"支持的结论与适用范围、局限"}`。不要填 locator 或 query。系统自动保存实际 SQL 和返回给你的结果，按需选列，避免引用无关敏感数据。rationale 写改动和影响，不重复粘贴候选、原文或查询回执。总行数不能代替各列非空数，推算注明算法。工具截断仅支持可见行，truncated=false 也可能有 SQL LIMIT。
 - 引用无效、会话不可查、权限或快照变化时保留未知。在获准范围内按需重新查证，沿用原请求重试先查受理状态。不要拼接回执、改作手写、把新结果当历史事实，或为不依赖查询的证据额外执行 SQL。
 
 ## 处理回执

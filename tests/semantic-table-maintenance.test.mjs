@@ -733,14 +733,16 @@ test('row constant preflight diagnoses the exact value and a corrected reference
 });
 
 test('single references preserve asset, metric, domain and targeted update semantics', async t => {
-  const { validate, run, store, wrongBinding, payment } = await queryFixture(t);
+  const { validate, run, store, wrongBinding, payment, query } = await queryFixture(t);
+  const evidence = [queryLog(await query('SELECT char(32, 10) AS whitespace'))];
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
   const { id, ...metric } = atomic;
   const domain = { title: '结算周期', summary: '按月汇总', status: 'active', body: '保留  空格' };
   for (const [kind, draft] of [['domain', domain], ['metric', metric], ['asset', wrongBinding]]) {
     const { candidate, candidate_ref } = await validate({ kind, operation: 'create', [kind]: draft, include_candidate: true });
     const tool = 'submit_' + kind + '_proposal';
-    const receipt = await run(tool, { ...(kind !== 'asset' && { operation: 'create' }), candidate_ref, rationale });
+    const receipt = await run(tool, { ...(kind !== 'asset' && { operation: 'create' }), candidate_ref, rationale, evidence });
+    assert.deepEqual(store.get('change', receipt.id).evidence[0].query.rows, [[' \n']]);
     assert.equal(receipt.verification.verified, true);
     assert.deepEqual(store.get(kind, candidate.id), candidate);
   }
@@ -817,8 +819,9 @@ test('a new session traces field history through an approved import to its origi
   assert.equal(row.dsh_session_id, 'query-session');
   assert.ok(!('apply' in row || 'evidence' in row));
   const { change } = await read('get_knowledge_change', { id: row.id });
-  assert.deepEqual(change.evidence.map(({ locator, ...item }) => item), evidence);
-  assert.match(change.evidence[0].locator, /COUNT\(\*\)=2/u);
+  assert.deepEqual(change.evidence.map(({ query, ...item }) => item), evidence);
+  assert.equal(change.evidence[0].query.sql, 'SELECT COUNT(*) FROM shipments');
+  assert.deepEqual(change.evidence[0].query.rows, [[2]]);
   assert.deepEqual(store.get('field', field.id), field);
   store.reviewKnowledgeProposal('field', next.id, { by: 'owner' }, 'rejected');
   await assert.rejects(history({ cursor: first.next_cursor }), /stale cursor/u);
@@ -852,33 +855,43 @@ test('paired query evidence preserves ordered duplicate names and typed cells al
   const receipt = await update(evidence);
   const saved = store.get('change', receipt.id).evidence;
   assert.deepEqual(saved.map(item => item.query_ref), [previous, ref]);
-  assert.match(saved[0].locator, /#1 COUNT\(\*\)=3, #2 COUNT\(note\)=1$/u);
-  assert.match(saved[1].locator, /returned_rows=1 truncated=false$/u);
+  assert.deepEqual(saved[0].query.columns, ['n', 'n']);
+  assert.deepEqual(saved[0].query.rows, [[3, 1]]);
+  const { database_id, sql, ...rendered } = saved[1].query;
+  assert.deepEqual({ database_id, sql }, JSON.parse(view.events[2].data.arguments));
+  assert.deepEqual({ query_ref: ref, ...rendered }, body);
 });
 
-test('query evidence binds real counts but never promotes short details, literals, aliases or truncated rows', async t => {
-  const { query, update, store, host, path, root } = await queryFixture(t);
-  const setup = new DatabaseSync(path);
-  try { setup.exec('ALTER TABLE orders ADD COLUMN "note\u00a0" TEXT DEFAULT \'other\''); } finally { setup.close(); }
-  const count = await query('SELECT COUNT(*) AS secret_alias, COUNT("note") AS n, COUNT(DISTINCT "order_id") AS "k" FROM "orders";');
-  const sample = await query("SELECT 424242 AS private_id, 'hidden-value' FROM orders LIMIT 1");
+test('query evidence persists exact calls and visible results through approval and replay without a session', async t => {
+  const { query, update, store, host, path, root, view } = await queryFixture(t);
+  const count = await query('SELECT COUNT(*) AS total, COUNT(DISTINCT order_id) AS n FROM orders');
+  const sample = await query("SELECT 424242 AS id, '0012' AS code FROM orders LIMIT 1");
   const limited = await query('SELECT * FROM orders ORDER BY order_id', 1);
-  const ambiguous = await query('SELECT COUNT(note\u00a0) FROM orders');
-  const evidence = [count, sample, limited, ambiguous].map(queryLog);
+  const large = await query('SELECT zeroblob(524288) AS payload');
+  const empty = await query('SELECT note FROM orders WHERE 0');
+  const evidence = [count, sample, limited, large, empty].map(queryLog);
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
   const first = await update(evidence);
   assert.equal(first.verification.verified, true);
   assert.equal(host.observations, 1);
   assert.equal(host.released, 1);
   const record = new KnowledgeStore(root).getKnowledgeChange(first.id).change;
-  const locators = record.evidence.map(item => item.locator);
-  assert.deepEqual(record.evidence.map(({ locator, ...rest }) => rest), evidence);
-  assert.match(locators[0], /seq=0→1 .*"orders" #1 COUNT\(\*\)=3, #2 COUNT\("note"\)=1, #3 COUNT\(DISTINCT "order_id"\)=2/u);
-  assert.match(locators[1], /returned_rows=1 truncated=false$/u);
-  assert.match(locators[2], /returned_rows=1 truncated=true \(row_limit\)$/u);
-  assert.doesNotMatch(locators[3], /COUNT/u);
-  assert.doesNotMatch(locators.join(' '), /secret_alias|private_id|424242|hidden-value|0012|SELECT|sales.sqlite|LIMIT 1/iu);
-  assert.equal(validateCandidate('change', { ...record, evidence: [{ source: 'user', query_ref: count }] }).ok, false);
+  assert.deepEqual(record.evidence, evidence.map((item, i) => {
+    const args = JSON.parse(view.events[2 * i].data.arguments);
+    const { query_ref, ...result } = JSON.parse(view.events[2 * i + 1].data.message.content[0].text);
+    assert.equal(query_ref, item.query_ref);
+    return { ...item, query: { ...args, ...result } };
+  }));
+  assert.equal(record.evidence[2].query.truncation_reason, 'row_limit');
+  assert.equal(record.evidence[3].query.truncation_reason, 'byte_limit');
+  assert.deepEqual(record.evidence[4].query.rows, []);
+  const valid = record.evidence[0];
+  const matrix = record.evidence[2].query;
+  for (const item of [{ source: 'user', query: valid.query },
+    { ...valid, query: { ...matrix, rows: [] } }, { ...valid, query: { ...matrix, rows: [[1]] } }, { ...valid, query: { ...valid.query, rows: [] } },
+    { ...valid, query: { ...valid.query, pairs: [['broken']] } }, { ...evidence[0], locator: 'old' }]) {
+    assert.equal(validateCandidate('change', { ...record, evidence: [item] }).ok, false);
+  }
   const db = new DatabaseSync(path);
   try { db.exec("UPDATE orders SET note='filled'"); } finally { db.close(); }
   host.sessions = () => { throw new Error('session removed'); };
@@ -911,10 +924,10 @@ test('short query references detect copying errors, resist ambiguous receipts an
     ...entry, rationale, evidence: [queryLog(i ? a : b)],
   })) });
   const saved = batch.items.map(({ changeId }) => store.get('change', changeId));
-  assert.match(saved[0].evidence[0].locator, /shipments #1 COUNT\(\*\)=2/u);
-  assert.match(saved[1].evidence[0].locator, /orders #1 COUNT\(\*\)=3/u);
+  assert.deepEqual(saved.map(item => item.evidence[0].query.sql), ['SELECT COUNT(*) FROM shipments', 'SELECT COUNT(*) FROM orders']);
+  assert.deepEqual(saved.map(item => item.evidence[0].query.rows), [[[2]], [[3]]]);
   for (const query_ref of ['q_' + '1'.repeat(24), 'c_' + '1'.repeat(24), 123]) {
-    assert.equal(validateCandidate('change', { ...saved[0], evidence: [queryLog(query_ref)] }).ok, false);
+    assert.equal(validateCandidate('change', { ...saved[0], evidence: [{ ...saved[0].evidence[0], query_ref }] }).ok, false);
   }
 });
 
@@ -930,6 +943,7 @@ test('only a prior unique successful query and result from the executing session
     assert.equal(store.list('change').length, 0);
   };
   await assert.rejects(update([{ ...evidence[0], locator: 'hand-written' }]), /QUERY_LOCATOR/u);
+  await assert.rejects(update([{ ...evidence[0], query: { sql: 'fake' } }]), /evidence\[0\]\.query.*not a declared property/u);
   await reject(() => { view.header.id = 'other'; }, /QUERY_SESSION_UNAVAILABLE/u);
   await reject(() => { view.inheritedEventCount = 1; });
   await reject(call => { call.data.name = 'read'; });
@@ -1179,7 +1193,8 @@ test('shared catalog failures count invalid records once and bound diagnostics a
   const { root, store, track, validate } = await queryFixture(t);
   const sample = store.submitKnowledgeProposal({ kind: 'field', operation: 'create', document: entries[0].field,
     rationale, dshSessionId: 'other', proposer: 'assistant' });
-  const evidence = [{ ...queryLog('q_' + 'a'.repeat(24)), locator: 'query' }];
+  const evidence = [{ ...queryLog('q_' + 'a'.repeat(24)), query: { database_id: 'db', sql: 'SELECT 1',
+    snapshot_id: 'a'.repeat(24), columns: ['1'], rows: [[1]], returned_rows: 1, truncated: false } }];
   for (let i = 0; i < 180; i++) {
     const id = '01K'.padEnd(23, '0') + String(i).padStart(3, '0');
     seedDocument(root, 'change', { ...sample, id, evidence, document: { type: 'field', id },

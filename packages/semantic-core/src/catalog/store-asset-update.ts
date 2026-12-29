@@ -111,7 +111,7 @@ export class AssetUpdateStore {
               !isDeepStrictEqual(before, Object.fromEntries(Object.keys(previous.proposal).map(key => [key, previous.proposal_base[key] ?? null])))) ||
             !isDeepStrictEqual(previous.evidence?.map(item => {
               if (!item.query_ref) return item;
-              const { locator, ...original } = item;
+              const { query, ...original } = item;
               return original;
             }), evidence) ||
             (!reference && !isDeepStrictEqual(previous.column_patch, columns)) ||
@@ -156,7 +156,6 @@ export class AssetUpdateStore {
         ...(requestId && reference ? { candidate_ref: reference.ref } : {}),
         ...(replaces === undefined ? {} : { replaces }),
       };
-      this.#core.validateDocument("change", record);
       const candidate = this.#core.validateDocument("asset", assetUpdateCandidate(record));
       const documentWrite = this.#core.projection("asset", existing.fileName, candidate, knowledgeYaml);
       return this.#core.acceptProposal(submission, record, documentWrite);

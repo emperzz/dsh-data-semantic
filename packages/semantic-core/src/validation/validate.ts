@@ -1,5 +1,6 @@
 import type { ErrorObject, ValidateFunction } from "ajv";
 import type { ValidateResponse, ValidationError } from "../api-types.ts";
+import type { ChangeRecord } from "../changes/types.ts";
 import { isPlainObject } from "../document.ts";
 import { METRIC_TREE_DEPTH } from "../metrics/metric.ts";
 import type { SchemaBundle } from "./types.ts";
@@ -49,7 +50,19 @@ export function validateChangeDocument(
   bundle: SchemaBundle,
   data: unknown,
 ): ValidateResponse {
-  return run(bundle.validateChange, data);
+  const result = run(bundle.validateChange, data);
+  if (!result.ok) return result;
+  // JSON Schema checks cell types, but cannot compare the dimensions with sibling values.
+  for (const [index, { query }] of ((data as ChangeRecord).evidence ?? []).entries()) {
+    if (!query || !("rows" in query)) continue;
+    if (query.rows.length !== query.returned_rows || query.rows.some(row => row.length !== query.columns.length)) {
+      return { ok: false, errors: [{
+        keyword: "queryDimensions", instancePath: "/evidence/" + index + "/query/rows",
+        message: "查询结果行数或列宽与 returned_rows、columns 不一致。", params: {},
+      }] };
+    }
+  }
+  return result;
 }
 
 export function validateMetricDocument(

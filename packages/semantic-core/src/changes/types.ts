@@ -1,3 +1,4 @@
+import type { SQLiteResult, SQLiteValue } from "../sqlite/types.ts";
 import type { MetricDocument } from "../metrics/metric.ts";
 import type { LineageIntent } from "./lineage-attachment.ts";
 
@@ -24,11 +25,19 @@ export interface ChangeDocumentRef {
   id: string;
 }
 
+export type QueryEvidence = {
+  database_id: string;
+  sql: string;
+  max_rows?: number;
+  snapshot_id: string;
+} & (SQLiteResult | { pairs: [string, SQLiteValue][]; returned_rows: 1; truncated: false });
+
 export interface ChangeEvidence {
   source: string;
   detail?: string;
   locator?: string;
   query_ref?: string;
+  query?: QueryEvidence;
 }
 
 export interface ChangeReview {

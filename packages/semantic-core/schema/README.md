@@ -270,7 +270,7 @@ const history = store.listDocumentHistory("field", fieldDocument.id);
 
 领域卡及其提案、快照不再接受 `owner`，变更证据不再接受 `data_owner` 或 `ticket`。如有这类记录，请先在旧实例处理未结算操作，保留原审计记录。校验失败的目录不能直接切换到新版，可在新目录中按现行契约重新建档。使用自定义技能的实例也需检查其中的字段和来源指引。
 
-助手变更缺少 `dsh_session_id`、`query_log` 证据缺少 `query_ref` 时，目录校验失败。不要根据旧文本猜测查询引用或补写会话。新提案的证据写法见[提案工具](../../semantic-plugin/skills/proposal-tools.md)。
+助手变更缺少 `dsh_session_id`、`query_log` 证据缺少 `query_ref` 或 `query` 时，目录校验失败。仅含旧定位的查询证据不兼容。变更包含实际 SQL 和返回数据，交接目录前请核对数据共享范围。新提案的证据写法见[提案工具](../../semantic-plugin/skills/proposal-tools.md)。
 
 变更记录不接收旧宿主字段 `thread`、`tool_call_id`、`tool_item_index`，也不接收缺基线的资产更新提案和只有 ID 前像的改名。系统不自动重写历史。可按[实例与数据](../../../README.md#实例与数据)为新实例指定空目录。自动审批配置另见[工作台说明](../../../docs/workbench.md#再说明要发布什么)。
 

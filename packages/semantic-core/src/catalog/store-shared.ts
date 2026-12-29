@@ -3,7 +3,7 @@ import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmd
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ProposalDiagnostic, ProposalWarning } from "../changes/proposal-batch.ts";
-import type { ChangeRecord } from "../changes/types.ts";
+import type { ChangeRecord, QueryEvidence } from "../changes/types.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
 import { assetFileName } from "../fs/file-names.ts";
 import type { KnowledgeKind } from "../validation/candidate.ts";
@@ -21,7 +21,7 @@ export const assistant = "dsh-assistant";
 export type CandidateResolver = (input: JsonObject) => JsonObject;
 
 export type QueryEvidenceResolver = (session: string, ref: string) =>
-  { locator: string } | { code: string; message: string };
+  { query: QueryEvidence } | { code: string; message: string };
 
 export interface ProposalContext {
   queryEvidence?: QueryEvidenceResolver;

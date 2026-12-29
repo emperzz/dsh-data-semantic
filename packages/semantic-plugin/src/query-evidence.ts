@@ -3,6 +3,7 @@ import { priorTools } from './session-tools.ts';
 import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-session-query';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { sqliteLimits, type SQLiteResult, type SQLiteSources } from 'dsh-semantic-core';
+import type { QueryEvidence } from '../../semantic-core/src/changes/types.ts';
 import type { QueryEvidenceResolver } from '../../semantic-core/src/catalog/store-shared.ts';
 import { isPlainObject } from '../../semantic-core/src/document.ts';
 import { candidateResolver, collectCandidates, type Candidates, type ProposalGuard } from './candidate-reference.ts';
@@ -32,35 +33,13 @@ export function queryReference(session: string, call: string, args: Query, snaps
   return { query_ref, query_digest };
 }
 
-// Deliberately accept only an entire, unfiltered, single-table count projection.
-// Never copy arbitrary SQL, output labels, expressions or cells from a short result.
-function countFacts(sql: string, result: SQLiteResult): string {
-  // Non-ASCII whitespace can be part of an unquoted SQLite identifier.
-  if (result.truncated || result.rows.length !== 1 || result.columns.length > 8 || /[^\t\n\r\f -~]/u.test(sql)) return '';
-  // SQLite's workbench reader disables double-quoted string literals.
-  const select = /^\s*select\s+([^;]{1,2048}?)\s+from\s+([a-z_]\w{0,63}|"[a-z_]\w{0,63}")\s*;?\s*$/iu.exec(sql);
-  if (!select) return '';
-  const expressions = select[1].split(',');
-  if (expressions.length !== result.columns.length) return '';
-  const facts: string[] = [];
-  for (const [index, expression] of expressions.entries()) {
-    const match = /^\s*count\s*\(\s*(distinct\s+)?(\*|[a-z_]\w{0,63}|"[a-z_]\w{0,63}")\s*\)(?:\s+(?:as\s+)?(?:[a-z_]\w{0,63}|"[a-z_]\w{0,63}"))?\s*$/iu.exec(expression);
-    const value = result.rows[0][index];
-    if (!match || typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return '';
-    if (/^(?:null|true|false|current_date|current_time|current_timestamp)$/iu.test(match[2])) return '';
-    facts.push('#' + (index + 1) + ' COUNT(' + (match[1] ? 'DISTINCT ' : '') + match[2] + ')=' + value);
-  }
-  return ' · ' + select[2] + ' ' + facts.join(', ');
-}
-
-type Receipt = { database: string; snapshot: string; locator: string };
 const unavailable = { code: 'QUERY_SESSION_UNAVAILABLE', message: '无法读取本次提交所在会话的事件，请在原会话重试。' };
 const invalid = { code: 'QUERY_REFERENCE', message: '找不到本会话提交前唯一且匹配的成功查询回执，请核对 query_ref 或重新查证。' };
 
 function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<string>, refs: Set<string>) {
   const history = priorTools(view, exec);
   if (!history) return;
-  const found = new Map<string, Receipt>();
+  const found = new Map<string, QueryEvidence>();
   const seen = new Set<string>();
   const candidates: Candidates = new Map();
   for (const call of history.calls) {
@@ -76,14 +55,15 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
           JSON.parse(result.text.slice(result.text.lastIndexOf('\n') + 1)), refs, candidates);
         continue;
       }
-      const { pairs, ...body }: SQLiteResult & { query_ref: string; snapshot_id: string; pairs?: unknown } = JSON.parse(result.text);
-      if (!wanted.has(body.query_ref)) continue;
+      const { query_ref, ...visible } = JSON.parse(result.text);
+      const { pairs, ...body }: SQLiteResult & { snapshot_id: string; pairs?: unknown } = visible;
+      if (!wanted.has(query_ref)) continue;
       // A second claim poisons the lookup even when one of the digests is invalid.
-      if (seen.has(body.query_ref)) {
-        found.delete(body.query_ref);
+      if (seen.has(query_ref)) {
+        found.delete(query_ref);
         continue;
       }
-      seen.add(body.query_ref);
+      seen.add(query_ref);
       // Recover the original projection before verifying the same digest as a columns/rows receipt.
       if (pairs !== undefined) {
         if (Object.hasOwn(body, 'columns') || Object.hasOwn(body, 'rows') || body.truncated !== false ||
@@ -96,7 +76,7 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
       if (typeof args.database_id !== 'string' || typeof args.sql !== 'string' ||
           (args.max_rows !== undefined && (!Number.isInteger(args.max_rows) || args.max_rows < 1 || args.max_rows > 500)) ||
           Object.keys(args).some(key => !['database_id', 'sql', 'max_rows'].includes(key)) ||
-          Object.keys(body).some(key => !['query_ref', 'snapshot_id', 'columns', 'rows', 'returned_rows', 'truncated', 'truncation_reason'].includes(key)) ||
+          Object.keys(body).some(key => !['snapshot_id', 'columns', 'rows', 'returned_rows', 'truncated', 'truncation_reason'].includes(key)) ||
           typeof body.snapshot_id !== 'string' || !/^[a-f0-9]{24}$/u.test(body.snapshot_id) ||
           !Array.isArray(body.columns) || !body.columns.every(c => typeof c === 'string') ||
           !Array.isArray(body.rows) || body.returned_rows !== body.rows.length ||
@@ -104,12 +84,8 @@ function receipts(view: SessionObservation, exec: ToolRunContext, wanted: Set<st
           typeof body.truncated !== 'boolean' ||
           (body.truncated ? !['row_limit', 'byte_limit'].includes(body.truncation_reason) : body.truncation_reason !== undefined)) continue;
       const expected = queryReference(view.header.id, callId, args, body.snapshot_id, body);
-      if (expected.query_ref !== body.query_ref || expected.query_digest !== result.meta) continue;
-      const locator = 'query_sqlite seq=' + call.seq + '→' + result.seq + ' db_hash=' + digest(args.database_id) +
-        ' snapshot=' + body.snapshot_id + ' returned_rows=' + body.returned_rows +
-        ' truncated=' + body.truncated + (body.truncated ? ' (' + body.truncation_reason + ')' : '') +
-        countFacts(args.sql, body);
-      found.set(body.query_ref, { database: args.database_id, snapshot: body.snapshot_id, locator });
+      if (expected.query_ref !== query_ref || expected.query_digest !== result.meta) continue;
+      found.set(query_ref, { ...args, ...visible });
     } catch {
       // A malformed or spilled result cannot establish facts for this reference.
     }
@@ -145,17 +121,17 @@ export async function submissionReferences(host: QueryEvidenceHost | undefined, 
   exec.signal.throwIfAborted();
   const queryEvidence: QueryEvidenceResolver = (sessionId, reference) => {
     if (!host || !found || sessionId !== session) return unavailable;
-    const receipt = found.queries.get(reference);
-    if (!receipt) return invalid;
+    const query = found.queries.get(reference);
+    if (!query) return invalid;
     try {
-      if (!host.allowed(exec, receipt.database)) return { code: 'QUERY_TOOL_UNAVAILABLE', message: '当前执行范围不允许使用 query_sqlite。' };
-      if (host.sources.currentSnapshotId(receipt.database) !== receipt.snapshot) {
+      if (!host.allowed(exec, query.database_id)) return { code: 'QUERY_TOOL_UNAVAILABLE', message: '当前执行范围不允许使用 query_sqlite。' };
+      if (host.sources.currentSnapshotId(query.database_id) !== query.snapshot_id) {
         return { code: 'QUERY_SNAPSHOT_CHANGED', message: '查询时的快照已变化，请重新查证后再提交。' };
       }
     } catch {
       return { code: 'QUERY_SOURCE_UNAVAILABLE', message: '查询来源已超出配置范围或当前不可用。' };
     }
-    return { locator: receipt.locator };
+    return { query };
   };
   return { queryEvidence, candidate: candidateResolver(exec, found?.candidates, host?.guard) };
 }

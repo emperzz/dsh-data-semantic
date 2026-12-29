@@ -2,8 +2,6 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parse, type CreateNodeOptions } from "yaml";
 import type { AssetCreationReviewInput } from "../changes/asset-creation.ts";
-import { isAssetImport } from "../changes/asset-import.ts";
-import { isKnowledgeEdit, isKnowledgeProposal } from "../changes/knowledge-object.ts";
 import type { ProposalDiagnostic, ProposalWarning } from "../changes/proposal-batch.ts";
 import type { ChangeRecord, ChangeReview } from "../changes/types.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
@@ -17,16 +15,10 @@ import { readDiagnostics } from "./read-diagnostics.ts";
 import { catalogDirectories, scanDocuments, type CatalogBaseline, type CatalogEntry, type CatalogWrite } from "./scan.ts";
 import {
   asChange, codeOf, invalidMetadata, knowledgeKinds, knowledgeYaml, publishedTarget, requireDirectory, requireText,
-  requireUnoccupiedPath, reviewYaml, storageError, withWriteLock, KnowledgeStorageError, type ProposalContext,
+  requireUnoccupiedPath, storageError, withWriteLock, KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 import type { CatalogDiagnostic } from "./types.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
-
-function changeYaml(record: ChangeRecord) {
-  const assetUpdate = record.document.type === "asset" && record.operation === "update";
-  return assetUpdate || isKnowledgeEdit(record) || isKnowledgeProposal(record) || isAssetImport(record)
-    ? knowledgeYaml : reviewYaml;
-}
 
 /**
  * Submit a managed proposal under the catalog write lock and immediately run the
@@ -151,8 +143,11 @@ export class CatalogCore {
         if (item?.source !== "query_log") return item;
         const path = "/evidence/" + index;
         const source = this.directory("change");
+        if (item.query !== undefined) {
+          throw invalidMetadata(source, path + "/query", "查询内容由系统从回执生成，请仅提供 query_ref 和结论。", "QUERY_CONTENT");
+        }
         if (item.locator !== undefined) {
-          throw invalidMetadata(source, path + "/locator", "查询定位由系统生成，请仅提供 query_ref 和结论。", "QUERY_LOCATOR");
+          throw invalidMetadata(source, path + "/locator", "查询证据不接受 locator，请仅提供 query_ref 和结论。", "QUERY_LOCATOR");
         }
         if (!item.query_ref || typeof item.query_ref !== "string") {
           throw invalidMetadata(source, path + "/query_ref", "请提供本会话 query_sqlite 成功回执中的 query_ref。", "QUERY_REFERENCE");
@@ -162,10 +157,11 @@ export class CatalogCore {
           throw invalidMetadata(source, path + "/query_ref", result ? result.message : "需从原会话重试以核实查询。",
             result ? result.code : "QUERY_SESSION_UNAVAILABLE");
         }
-        return { ...item, locator: result.locator };
+        return { ...item, query: result.query };
       });
     }
-    const change = this.projection("change", record.id + ".yaml", record, changeYaml(record));
+    this.validateDocument("change", record);
+    const change = this.projection("change", record.id + ".yaml", record, knowledgeYaml);
     const source = join(this.directory("change"), change.fileName);
     if (!preview) requireUnoccupiedPath("change", source);
     const persisted = parse(change.text) as T;
@@ -246,14 +242,13 @@ export class CatalogCore {
   ): T {
     const fileName = entry?.fileName ?? applying.id + ".yaml";
     const applied: T = { ...applying, status: "applied" };
-    const yaml = changeYaml(applying);
-    const settledWrite = this.projection("change", fileName, applied, yaml);
+    const settledWrite = this.projection("change", fileName, applied, knowledgeYaml);
     const writes = Array.isArray(write) ? write : write ? [write] : [];
     const projection = [...writes, settledWrite];
     if (entry?.document.status === "pending") this.validateApproval(applying, projection);
     else this.validateProjection(projection, candidateSource, undefined, guard?.ignoreDiagnostic);
     if (entry?.document.status !== "applying") {
-      this.publish(this.projection("change", fileName, applying, yaml), entry ? "replace" : "create");
+      this.publish(this.projection("change", fileName, applying, knowledgeYaml), entry ? "replace" : "create");
     }
     for (const member of writes) {
       guard?.check(member, settledWrite);

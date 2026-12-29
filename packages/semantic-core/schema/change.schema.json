@@ -148,14 +148,15 @@
             "type": "string",
             "minLength": 1
           },
+          "query": { "$ref": "#/$defs/QueryEvidence" },
           "query_ref": {
             "type": "string",
             "pattern": "^q_[0-9]{12}$", "maxLength": 14
           }
         },
         "if": { "required": ["source"], "properties": { "source": { "const": "query_log" } } },
-        "then": { "required": ["query_ref"] },
-        "else": { "properties": { "query_ref": false } }
+        "then": { "required": ["query_ref", "query"], "properties": { "locator": false } },
+        "else": { "properties": { "query_ref": false, "query": false } }
       }
     },
     "proposer": {
@@ -848,6 +849,55 @@
     }
   ],
   "$defs": {
+    "QueryEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["database_id", "sql", "snapshot_id", "returned_rows", "truncated"],
+      "properties": {
+        "database_id": { "type": "string", "minLength": 1 },
+        "sql": { "type": "string", "minLength": 1 },
+        "max_rows": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "snapshot_id": { "type": "string", "pattern": "^[a-f0-9]{24}$" },
+        "returned_rows": { "type": "integer", "minimum": 0, "maximum": 500 },
+        "truncated": { "type": "boolean" },
+        "truncation_reason": { "enum": ["row_limit", "byte_limit"] },
+        "columns": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "rows": {
+          "type": "array", "maxItems": 500,
+          "items": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/SQLiteValue" } }
+        },
+        "pairs": {
+          "type": "array", "minItems": 2,
+          "items": {
+            "type": "array", "minItems": 2, "maxItems": 2,
+            "prefixItems": [{ "type": "string" }, { "$ref": "#/$defs/SQLiteValue" }]
+          }
+        }
+      },
+      "if": { "required": ["pairs"] },
+      "then": {
+        "properties": { "columns": false, "rows": false, "returned_rows": { "const": 1 }, "truncated": { "const": false } }
+      },
+      "else": { "required": ["columns", "rows"] },
+      "allOf": [{
+        "if": { "properties": { "truncated": { "const": true } } },
+        "then": { "required": ["truncation_reason"] },
+        "else": { "properties": { "truncation_reason": false } }
+      }]
+    },
+    "SQLiteValue": {
+      "anyOf": [
+        { "type": "null" }, { "type": "number" }, { "type": "string" },
+        {
+          "type": "object", "additionalProperties": false, "required": ["type", "value"],
+          "properties": { "type": { "enum": ["integer", "real"] }, "value": { "type": "string" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["type", "hex"],
+          "properties": { "type": { "const": "blob" }, "hex": { "type": "string" } }
+        }
+      ]
+    },
     "LineageFile": { "type": "string", "pattern": "^[^./\\\\:][^/\\\\:]*\\.[yY][aA]?[mM][lL]$" },
     "LineageDigest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
     "AssetUpdateSnapshots": {

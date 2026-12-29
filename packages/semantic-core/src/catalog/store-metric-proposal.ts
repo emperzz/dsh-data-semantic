@@ -15,7 +15,7 @@ import type { CatalogEntry } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, publishedTarget, requireText, requireUpdateBefore,
-  requireUnoccupiedPath, reviewYaml, storageError,
+  requireUnoccupiedPath, knowledgeYaml, reviewYaml, storageError,
   type ProposalContext,
 } from "./store-shared.ts";
 
@@ -75,7 +75,6 @@ export class MetricProposalStore {
       const record: MetricProposalRecord = existing
         ? { ...common, operation: "update", proposal_base: existing.document }
         : { ...common, operation: "create" };
-      this.#core.validateDocument("change", record);
       const candidate = this.#core.validateDocument("metric", metricProposalCandidate(record));
       const fileName = existing?.fileName ?? fileNameFor("metric", id, candidate);
       if (!existing) this.#core.requireProposalTargetAvailable("metric", fileName, baseline);
@@ -118,7 +117,7 @@ export class MetricProposalStore {
       const review = this.#core.reviewDecision(input, entry.source, outcome, "METRIC_PROPOSAL_METADATA");
       if (outcome === "rejected") {
         const rejected: MetricProposalRecord = { ...record, status: "rejected", review };
-        const write = this.#core.projection("change", entry.fileName, rejected, reviewYaml);
+        const write = this.#core.projection("change", entry.fileName, rejected, knowledgeYaml);
         this.#core.validateProjection(write);
         this.#core.publish(write, "replace");
         return rejected;

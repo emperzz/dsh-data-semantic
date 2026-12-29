@@ -5,7 +5,7 @@ import { asString } from '../../semantic-core/src/document.ts';
 import { ReviewComparison } from '../../semantic-plugin/src/review-comparison.tsx';
 import { sameValue } from '../../semantic-plugin/src/review-diff.ts';
 import {
-  AutomaticReviewDecision, ProposalDocument, reviewFeedback, ReviewStatus, useWorkbenchQuery,
+  AutomaticReviewDecision, ProposalDocument, ProposalEvidence, reviewFeedback, ReviewStatus, useWorkbenchQuery,
 } from '../../semantic-plugin/src/proposal-reviews.tsx';
 import {
   assetBindingsPath, assetImportsPath, type AssetBindingOption, type AssetBindings, type ReviewDecision, type WorkbenchDiagnostic,
@@ -116,10 +116,7 @@ export function AssetImportDetails({ id, revision, saving, setSaving, onRefresh,
     <section className="sw-review-source" aria-label="提案来源">
       {record.evidence?.length ? <div>
         <h4>证据</h4>
-        <ul className="sw-review-list">{record.evidence.map(({ source, locator, detail }, index) => <li key={index} className="sw-review-text">
-          <strong>{source}</strong>{locator && <> · <code>{locator}</code></>}
-          {detail && <div>{detail}</div>}
-        </li>)}</ul>
+        <ProposalEvidence evidence={record.evidence} />
       </div> : null}
       <div>
         <h4>来源会话</h4>

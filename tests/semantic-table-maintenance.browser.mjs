@@ -35,7 +35,7 @@ test('locked DSH follows one maintenance request through a published orders impo
     assert.deepEqual(store.list('asset'), []);
     assert.deepEqual(store.list('field'), []);
 
-    let databaseId, asset, fields, candidate_ref, changeId;
+    let sample, databaseId, asset, fields, candidate_ref, changeId;
     const fieldDrafts = [
       ['order_id', 'identifier', '文本订单标识，样本包含前导零。'],
       ['line_no', 'identifier', '联合主键中的行号。'],
@@ -69,7 +69,8 @@ test('locked DSH follows one maintenance request through a published orders impo
       }],
       ['sample', 'query_sqlite', () => ({ database_id: databaseId, sql:
         'SELECT order_id, line_no, status, note FROM orders ORDER BY order_id, line_no LIMIT 10' }), (result) => {
-        const { query_ref, rows } = toolJson(result);
+        sample = toolJson(result);
+        const { query_ref, rows } = sample;
         assert.match(query_ref, /^q_[0-9]{12}$/u);
         evidence[1].query_ref = query_ref;
         assert.deepEqual(rows, [['0012', 1, 'paid', null], ['0012', 2, 'paid', 'gift'], ['12', 1, 'unpaid', null]]);
@@ -207,11 +208,13 @@ test('locked DSH follows one maintenance request through a published orders impo
     assert.equal(change.origin, 'agent');
     assert.equal(change.dsh_session_id, current);
     assert.equal(change.review.policy.version, policy.version);
-    const [, { locator, ...bound }] = change.evidence;
+    const [, { query, ...bound }] = change.evidence;
     assert.deepEqual(change.evidence[0], evidence[0]);
     assert.deepEqual(bound, evidence[1]);
-    assert.match(locator, /query_sqlite seq=.*returned_rows=3 truncated=false/u);
-    assert.doesNotMatch(locator, /0012|gift|SELECT|LIMIT/u);
+    const { database_id, sql, ...visible } = query;
+    assert.equal(database_id, databaseId);
+    assert.equal(sql, 'SELECT order_id, line_no, status, note FROM orders ORDER BY order_id, line_no LIMIT 10');
+    assert.deepEqual({ ...visible, query_ref: bound.query_ref }, sample);
     assert.deepEqual(store.get('asset', assetId), change.apply.after);
     for (const field of change.apply.fields_after) assert.deepEqual(store.get('field', field.id), field);
     assert.equal(validateCatalog(root).ok, true);
@@ -224,6 +227,9 @@ test('locked DSH follows one maintenance request through a published orders impo
     await audit.locator('summary').click();
     await audit.getByRole('button', { name: '查看资产依赖包', exact: true }).click();
     const detail = page.getByRole('region', { name: '提案详情', exact: true });
+    await detail.getByText(bound.query_ref, { exact: false }).click();
+    await detail.getByText(sql, { exact: true }).waitFor();
+    await detail.getByText(/gift/u).first().waitFor();
     await detail.getByRole('button', { name: '打开来源会话', exact: true }).click();
     await page.getByText(question, { exact: true }).filter({ visible: true }).first().waitFor();
     assert.equal(await session(), current);

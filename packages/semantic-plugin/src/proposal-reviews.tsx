@@ -181,14 +181,7 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
     <div>
       <h4>证据</h4>
       {record.evidence?.length ? (
-        <ul className="sw-review-list">
-          {record.evidence.map(({ source, detail, locator }, index) => (
-            <li key={index} className="sw-review-text">
-              <strong>{source}</strong>{locator && <> · <code>{locator}</code></>}
-              {detail && <div>{detail}</div>}
-            </li>
-          ))}
-        </ul>
+        <ProposalEvidence evidence={record.evidence} />
       ) : <p className="sw-review-text sw-review-subdued">未提供证据。</p>}
     </div>
     <div>
@@ -270,6 +263,23 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
       {renderContext?.(record)}
     </>
   );
+}
+
+export function ProposalEvidence({ evidence }: { evidence: NonNullable<ChangeRecord['evidence']> }) {
+  return <ul className="sw-review-list">
+    {evidence.map(({ source, detail, locator, query_ref, query }, index) => {
+      const { sql, ...result } = query ?? {};
+      return <li key={index} className="sw-review-text">
+        <strong>{source}</strong>{locator && <> · <code>{locator}</code></>}
+        {detail && <div>{detail}</div>}
+        {query && <details className="sw-snapshots">
+          <summary>查看 SQL 和结果 · {query_ref} · {query.returned_rows} 行{query.truncated && '（已截断）'}</summary>
+          <pre tabIndex={0} className="sw-review-code">{sql}</pre>
+          <ProposalDocument title="查询回执" value={result} />
+        </details>}
+      </li>;
+    })}
+  </ul>;
 }
 
 export function ProposalDocument({ title, value }: { title: string; value: Record<string, unknown> }) {

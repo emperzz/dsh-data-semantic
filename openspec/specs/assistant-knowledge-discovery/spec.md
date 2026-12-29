@@ -142,7 +142,7 @@ list_knowledge_changes SHALL 默认只返回 pending，支持显式 status 为 p
 #### Scenario: 新会话仅知道对象 ID
 
 - **WHEN** 新会话查询已有变更的对象
-- **THEN** 即使开放变更为空，也能从历史摘要找到已应用的变更，通过详情读取原有 `query_log` 的 `query_ref`、定位和已有说明
+- **THEN** 即使开放变更为空，也能从历史摘要找到已应用的变更，通过详情读取原有 `query_log` 的 `query_ref`、实际查询参数、可见结果和已有说明，无需访问来源会话
 - **AND** 查询不改写对象、变更或审批状态，不授予在新会话中提交旧查询引用的权限
 
 #### Scenario: 联合建档和身份变化

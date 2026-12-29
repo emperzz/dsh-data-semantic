@@ -12,7 +12,7 @@ import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import type { CatalogEntry, CatalogWrite } from "./scan.ts";
 import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, requireText, reviewYaml, storageError,
+  asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, requireText, knowledgeYaml, reviewYaml, storageError,
   type ProposalContext,
 } from "./store-shared.ts";
 
@@ -64,7 +64,6 @@ export class AssetCreationStore {
         dsh_session_id: dshSessionId,
         created_at: new Date(now).toISOString(),
       };
-      this.#core.validateDocument("change", record);
       return this.#core.acceptProposal(submission, record, assetWrite);
     });
   }
@@ -105,7 +104,7 @@ export class AssetCreationStore {
       const review = this.#core.reviewDecision(input, entry.source, outcome);
       if (outcome === "rejected") {
         const rejected: AssetCreationRecord = { ...record, status: "rejected", review };
-        const write = this.#core.projection("change", entry.fileName, rejected, reviewYaml);
+        const write = this.#core.projection("change", entry.fileName, rejected, knowledgeYaml);
         this.#core.validateProjection(write);
         this.#core.publish(write, "replace");
         return rejected;
