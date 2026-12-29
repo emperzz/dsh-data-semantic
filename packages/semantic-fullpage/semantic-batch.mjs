@@ -234,6 +234,10 @@ async function maintain(ctx, args, { agent, signal, toolSet }) {
   const batch = {
     id, parent, cwd, signal, targets, scope: { ...args, database_ids: targets.map(t => t.id) }, receipt: new BatchReceipt(),
     permitted: name => !!ctx.tools.executable(name, agent, toolSet) && !!ctx.tools.executable(name, agent),
+    canCiteUser: () => {
+      const facts = batch.scope.confirmed_facts;
+      return batches.get(id) === batch && !signal.aborted && typeof facts === 'string' && !!facts.trim();
+    },
   };
   batches.set(id, batch);
   try {

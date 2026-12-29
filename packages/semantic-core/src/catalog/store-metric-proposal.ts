@@ -84,9 +84,9 @@ export class MetricProposalStore {
     });
   }
 
-  submitAssistantMetricProposal(input: MetricProposalInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
+  submitAssistantMetricProposal(input: MetricProposalInput, evidenceChecks?: ProposalContext["evidenceChecks"], check?: BindingCheck) {
     return this.#submitForAutomaticReview((context) =>
-      this.submitMetricProposal({ ...bindProposal(context, input, check), proposer: assistant }, { ...context, queryEvidence }));
+      this.submitMetricProposal({ ...bindProposal(context, input, check), proposer: assistant }, { ...context, evidenceChecks }));
   }
 
   approveMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {

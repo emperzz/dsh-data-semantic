@@ -60,6 +60,16 @@ function isPolicyInput(value: unknown): value is AutoReviewPolicyInput {
   return isPlainObject(value) && Object.keys(value).length === 1 && typeof value.enabled === "boolean";
 }
 
+function hasUserEvidence(input: JsonObject) {
+  return Array.isArray(input.evidence) && input.evidence.some(item => item?.source === "user");
+}
+
+// Older direct requests did not distinguish an ordinary session from a builder.
+function unmarkedUserEvidence(entry: StoredProposalBatch["entries"][number]) {
+  return entry.requiresSession === undefined && !Object.hasOwn(entry.input, "candidate_ref") &&
+    !Object.hasOwn(entry.input, "read_ref") && hasUserEvidence(entry.input);
+}
+
 export function batchTarget(input: JsonObject): Pick<ProposalBatchItem, "document" | "operation"> {
   const { kind, operation } = input;
   if (kind !== "asset" && kind !== "field" && kind !== "domain" && kind !== "metric") return {};
@@ -148,7 +158,7 @@ export class ProposalBatchStore {
     });
   }
 
-  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], queryEvidence?: ProposalContext["queryEvidence"],
+  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], evidenceChecks?: ProposalContext["evidenceChecks"],
     resolveCandidate?: CandidateResolver, { authorize, restricted }: { authorize?: AuthorizeTarget; restricted?: boolean } = {}): ProposalBatchResult {
     const directory = join(this.#core.root, ".proposal-batches");
     const invalid = (path: string, message: string) => invalidMetadata(directory, path, message, "BATCH_METADATA");
@@ -168,7 +178,7 @@ export class ProposalBatchStore {
             input.some(entry => original.get(entry.key) !== importFingerprint(entry.input))) {
           throw storageError("change", directory, "BATCH_REQUEST_CONFLICT", "此批次键已绑定其他条目内容。");
         }
-        return this.#processBatch(existing, undefined, undefined, queryEvidence, resolveCandidate, authorize);
+        return this.#processBatch(existing, undefined, undefined, evidenceChecks, resolveCandidate, authorize);
       }
       const first = this.#core.proposalContext();
       const now = this.#core.nextChangeTime(first.changes.entries);
@@ -192,15 +202,17 @@ export class ProposalBatchStore {
               }
               return { ...saved, bindings: first.names.bind(resolved?.input ?? entry.input).bindings };
             }
-            const requiresSession = restricted && namedKind(entry.input.kind) && entry.input.operation === "update";
-            return { ...saved, ...first.names.bind(entry.input), ...(requiresSession && { requiresSession: true as const }) };
+            let requiresSession: boolean | undefined;
+            if (restricted && namedKind(entry.input.kind) && entry.input.operation === "update") requiresSession = true;
+            else if (hasUserEvidence(entry.input)) requiresSession = !!evidenceChecks?.canCiteUser;
+            return { ...saved, ...first.names.bind(entry.input), requiresSession };
           } catch (error) {
             if (!(error instanceof KnowledgeStorageError)) throw error;
             return { ...saved, failure: { diagnostics: proposalDiagnostics(error), retryable: false } };
           }
         }) };
       this.#writeBatch(batch, "create");
-      return this.#processBatch(batch, undefined, first, queryEvidence, resolveCandidate, authorize);
+      return this.#processBatch(batch, undefined, first, evidenceChecks, resolveCandidate, authorize);
     });
   }
 
@@ -280,13 +292,19 @@ export class ProposalBatchStore {
     return batch && this.#batchResult(batch, this.#core.read("change").byId);
   }
 
-  retryProposalBatchItem(id: string, key: string): ProposalBatchResult {
+  unmarkedUserSession(id: string, key: string) {
+    const batch = this.#readBatch(id);
+    const entry = batch?.entries.find(item => item.key === key);
+    if (entry && !entry.accepted && entry.failure?.retryable !== false && unmarkedUserEvidence(entry)) return batch?.sessionId;
+  }
+
+  retryProposalBatchItem(id: string, key: string, verifiedSession?: string): ProposalBatchResult {
     return this.#core.withCatalogWrite(() => {
       const batch = this.#readBatch(id);
       if (!batch?.entries.some((entry) => entry.key === key)) {
         throw storageError("change", this.#core.root, "BATCH_NOT_FOUND", "找不到批次条目。");
       }
-      return this.#processBatch(batch, key);
+      return this.#processBatch(batch, { key, verifiedSession });
     });
   }
 
@@ -331,11 +349,11 @@ export class ProposalBatchStore {
     return { ...summary, counts, items };
   }
 
-  #processBatch(batch: StoredProposalBatch, key?: string, first?: ProposalContext,
-    queryEvidence?: ProposalContext["queryEvidence"],
+  #processBatch(batch: StoredProposalBatch, retry?: { key: string; verifiedSession?: string }, first?: ProposalContext,
+    evidenceChecks?: ProposalContext["evidenceChecks"],
     resolveCandidate?: CandidateResolver, authorize?: AuthorizeTarget): ProposalBatchResult {
     for (const entry of batch.entries) {
-      if ((key !== undefined && key !== entry.key) || entry.accepted || entry.failure?.retryable === false) continue;
+      if ((retry && retry.key !== entry.key) || entry.accepted || entry.failure?.retryable === false) continue;
       const context = first ?? this.#core.proposalContext();
       first = undefined;
       const existing = context.changes.byId.get(entry.changeId)?.[0];
@@ -353,8 +371,11 @@ export class ProposalBatchStore {
       try {
         // Do not expand references on the web or before reconciling a lost receipt.
         let input = entry.input;
-        if (entry.requiresSession && !authorize) throw invalidMetadata(this.#core.directory("change"), "/entries",
-          "受限会话更新需要在原执行会话重新核实授权。", "CANDIDATE_SESSION_UNAVAILABLE");
+        if ((entry.requiresSession && !authorize) ||
+            (retry && retry.verifiedSession !== batch.sessionId && unmarkedUserEvidence(entry))) {
+          throw invalidMetadata(this.#core.directory("change"), "/entries",
+            "请回到原执行会话核实授权和证据后重试。", "CANDIDATE_SESSION_UNAVAILABLE");
+        }
         let pinned = entry.bindings;
         if (Object.hasOwn(input, "candidate_ref") || Object.hasOwn(input, "read_ref")) {
           if (!resolveCandidate) throw invalidMetadata(this.#core.directory("change"), input.read_ref ? "/read_ref" : "/candidate_ref",
@@ -373,7 +394,7 @@ export class ProposalBatchStore {
         // rename must still be able to restore the original patch next time.
         if (entry.input.candidate_ref) entry.bindings = context.bindings;
         const record = this.#submitBatchEntry(batch.sessionId, input, {
-          ...context, queryEvidence, reservedId: entry.changeId,
+          ...context, evidenceChecks, reservedId: entry.changeId,
           beforePublish: () => {
             // If the final receipt is interrupted, replay must not recompute warnings against the new catalog.
             if (!(entry.input.candidate_ref && entry.bindings?.length) && isDeepStrictEqual(entry.warnings ?? [], context.warnings)) return;

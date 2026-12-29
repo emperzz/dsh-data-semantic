@@ -54,14 +54,14 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
       }
       exec.signal.throwIfAborted();
       try {
-        const { queryEvidence, candidate } = await submissionReferences(queries, exec, [input]);
+        const { evidenceChecks, candidate } = await submissionReferences(queries, exec, [input]);
         exec.signal.throwIfAborted();
         // With a request ID, the store can reconcile an accepted update even when
         // history is unavailable. Only resolve early if we need to route a candidate.
         const resolved = referenced && !update ? candidate(request) : undefined;
         if (update || resolved?.input.operation === 'update') {
           const { record, diagnostics, bindings } = store.submitAssistantAssetUpdate({ rationale, evidence,
-            ...(!referenced && { assetId: asset_id, proposal, before, columnPatch: column_patch }), requestId: request_id, replaces, dshSessionId }, queryEvidence,
+            ...(!referenced && { assetId: asset_id, proposal, before, columnPatch: column_patch }), requestId: request_id, replaces, dshSessionId }, evidenceChecks,
             referenced ? { request, resolve: () => resolved ?? candidate(request) } : undefined);
           return { ...proposalReceipt(store, dshSessionId, record, diagnostics, undefined, bindings), asset_id: record.document.id };
         }
@@ -71,8 +71,8 @@ export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidence
         if (create.metrics && !create.fields) throw new ToolArgsError(['Joint creation requires nonempty fields']);
         const check = { pinned: resolved?.bindings };
         const { record, diagnostics, warnings, bindings } = create.fields
-          ? store.submitAssistantAssetImport({ ...importCandidate(create.asset, create.fields, create.metrics), ...metadata }, queryEvidence, check)
-          : store.submitAssistantAssetCreation({ asset: create.asset, ...metadata }, queryEvidence, check);
+          ? store.submitAssistantAssetImport({ ...importCandidate(create.asset, create.fields, create.metrics), ...metadata }, evidenceChecks, check)
+          : store.submitAssistantAssetCreation({ asset: create.asset, ...metadata }, evidenceChecks, check);
         return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings, bindings), asset_id: record.document.id };
       } catch (error) {
         if (error instanceof ToolArgsError) throw error;

@@ -18,6 +18,7 @@ export interface QueryEvidenceHost {
   sources: SQLiteSources;
   sessions: () => Pick<SessionQueryEngine, 'observeSession'> | undefined;
   allowed: (exec: ToolRunContext, database: string) => boolean;
+  userEvidenceGuard?: (session: string) => (() => boolean) | undefined;
   guard?: ProposalGuard;
 }
 
@@ -130,6 +131,8 @@ export async function submissionReferences(host: QueryEvidenceHost | undefined, 
     }
   }
   const session = exec.agent?.session.id;
+  // Capture the host's grant before awaiting history. Losing it cannot turn a builder into a main session.
+  const canCiteUser = session ? host?.userEvidenceGuard?.(session) : undefined;
   let found: ReturnType<typeof receipts>;
   if ((wanted.size || refs.size) && host && session) {
     try {
@@ -163,16 +166,17 @@ export async function submissionReferences(host: QueryEvidenceHost | undefined, 
     const denial = host?.guard?.(exec, key ? { entries: [{ key, kind, ...update }] } : update);
     if (denial !== undefined) throw invalidMetadata(exec.name, '/' + kind + '_id', denial, 'CANDIDATE_SCOPE');
   };
-  return { queryEvidence, repairs: found?.repairs, candidate: candidateResolver(exec, found?.candidates, found?.reads, host?.guard), authorize };
+  return { evidenceChecks: { query: queryEvidence, canCiteUser }, repairs: found?.repairs,
+    candidate: candidateResolver(exec, found?.candidates, found?.reads, host?.guard), authorize };
 }
 
 export async function singleSubmission<T extends Record<string, unknown>>(host: QueryEvidenceHost | undefined,
   exec: ToolRunContext, args: T) {
   exec.signal.throwIfAborted();
-  const { queryEvidence, candidate, authorize } = await submissionReferences(host, exec, [args]);
+  const { evidenceChecks, candidate, authorize } = await submissionReferences(host, exec, [args]);
   try {
     const resolved = args.candidate_ref === undefined && args.read_ref === undefined ? undefined : candidate(args);
-    return { input: (resolved?.input ?? args) as T, queryEvidence, check: { pinned: resolved?.bindings, read: resolved?.read, authorize } };
+    return { input: (resolved?.input ?? args) as T, evidenceChecks, check: { pinned: resolved?.bindings, read: resolved?.read, authorize } };
   } catch (error) {
     throw proposalToolError(error);
   }

@@ -265,9 +265,9 @@ export class KnowledgeStore {
     return this.#batches.saveAutoReviewPolicy(scope, version, actor);
   }
 
-  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], queryEvidence?: ProposalContext["queryEvidence"],
+  submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], evidenceChecks?: ProposalContext["evidenceChecks"],
     resolveCandidate?: CandidateResolver, scope?: { authorize?: AuthorizeTarget; restricted?: boolean }): ProposalBatchResult {
-    return this.#batches.submitProposalBatch(sessionId, requestId, entries, queryEvidence, resolveCandidate, scope);
+    return this.#batches.submitProposalBatch(sessionId, requestId, entries, evidenceChecks, resolveCandidate, scope);
   }
 
   validateKnowledgeProposalCandidate(input: JsonObject, includeCandidate = false, resolveRead?: CandidateResolver) {
@@ -286,8 +286,12 @@ export class KnowledgeStore {
     return this.#batches.getProposalBatch(id);
   }
 
-  retryProposalBatchItem(id: string, key: string): ProposalBatchResult {
-    return this.#batches.retryProposalBatchItem(id, key);
+  unmarkedUserSession(id: string, key: string) {
+    return this.#batches.unmarkedUserSession(id, key);
+  }
+
+  retryProposalBatchItem(id: string, key: string, verifiedSession?: string): ProposalBatchResult {
+    return this.#batches.retryProposalBatchItem(id, key, verifiedSession);
   }
 
   getAssetUpdate(id: string): AssetUpdateRecord | undefined {
@@ -298,9 +302,9 @@ export class KnowledgeStore {
     return this.#updates.submitAssetUpdate(input, owner);
   }
 
-  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase" | "assetId"> & { assetId?: string }, queryEvidence?: ProposalContext["queryEvidence"],
+  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase" | "assetId"> & { assetId?: string }, evidenceChecks?: ProposalContext["evidenceChecks"],
     reference?: AssetUpdateReference) {
-    return this.#updates.submitAssistantAssetUpdate(input, queryEvidence, reference);
+    return this.#updates.submitAssistantAssetUpdate(input, evidenceChecks, reference);
   }
 
   preflightAssetUpdate(id: string, candidate?: unknown, draftBase?: unknown): AssetUpdatePreflight {
@@ -335,8 +339,8 @@ export class KnowledgeStore {
     return this.#imports.submitAssetImport(input);
   }
 
-  submitAssistantAssetImport(input: AssetImportInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
-    return this.#imports.submitAssistantAssetImport(input, queryEvidence, check);
+  submitAssistantAssetImport(input: AssetImportInput, evidenceChecks?: ProposalContext["evidenceChecks"], check?: BindingCheck) {
+    return this.#imports.submitAssistantAssetImport(input, evidenceChecks, check);
   }
 
   validateAssetImportCandidate(input: Pick<AssetImportInput, "asset" | "fields" | "metrics">, includeCandidate = false) {
@@ -364,8 +368,8 @@ export class KnowledgeStore {
     return this.#knowledge.submitKnowledgeProposal(input);
   }
 
-  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
-    return this.#knowledge.submitAssistantKnowledgeProposal(input, queryEvidence, check);
+  submitAssistantKnowledgeProposal(input: KnowledgeProposalInput, evidenceChecks?: ProposalContext["evidenceChecks"], check?: BindingCheck) {
+    return this.#knowledge.submitAssistantKnowledgeProposal(input, evidenceChecks, check);
   }
 
   reviewKnowledgeProposal(kind: KnowledgeProposalKind, id: string, input: AssetCreationReviewInput,
@@ -393,8 +397,8 @@ export class KnowledgeStore {
     return this.#metrics.submitMetricProposal(input);
   }
 
-  submitAssistantMetricProposal(input: MetricProposalInput, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
-    return this.#metrics.submitAssistantMetricProposal(input, queryEvidence, check);
+  submitAssistantMetricProposal(input: MetricProposalInput, evidenceChecks?: ProposalContext["evidenceChecks"], check?: BindingCheck) {
+    return this.#metrics.submitAssistantMetricProposal(input, evidenceChecks, check);
   }
 
   approveMetricProposal(id: string, review: AssetCreationReviewInput): MetricProposalRecord {
@@ -413,8 +417,8 @@ export class KnowledgeStore {
     return this.#creations.submitAssetCreation(input);
   }
 
-  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">, queryEvidence?: ProposalContext["queryEvidence"], check?: BindingCheck) {
-    return this.#creations.submitAssistantAssetCreation(input, queryEvidence, check);
+  submitAssistantAssetCreation(input: Omit<AssetCreationInput, "proposer">, evidenceChecks?: ProposalContext["evidenceChecks"], check?: BindingCheck) {
+    return this.#creations.submitAssistantAssetCreation(input, evidenceChecks, check);
   }
 
   approveAssetCreation(id: string, review: AssetCreationReviewInput): AssetCreationRecord {

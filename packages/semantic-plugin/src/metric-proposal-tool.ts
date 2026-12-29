@@ -55,7 +55,7 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
       }],
     },
     async execute(request, exec) {
-      const { input, queryEvidence: resolve, check } = await singleSubmission(queries, exec, request);
+      const { input, evidenceChecks, check } = await singleSubmission(queries, exec, request);
       const { operation, rationale, evidence, ...args } = input;
       const dshSessionId = exec.agent?.session.id;
       if (!dshSessionId) throw new Error('submit_metric_proposal requires a DSH agent session');
@@ -66,7 +66,7 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
         ? { ...metadata, operation: payload.operation, metric: payload.document }
         : { ...metadata, operation: payload.operation, metricId: payload.documentId, proposal: payload.proposal, before: payload.before };
       try {
-        const { record, diagnostics, warnings, bindings } = store.submitAssistantMetricProposal(draft, resolve, check);
+        const { record, diagnostics, warnings, bindings } = store.submitAssistantMetricProposal(draft, evidenceChecks, check);
         return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings, bindings), metric_id: record.document.id };
       } catch (error) {
         throw proposalToolError(error);

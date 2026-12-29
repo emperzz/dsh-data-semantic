@@ -160,10 +160,10 @@ export class AssetUpdateStore {
     });
   }
 
-  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase" | "assetId"> & { assetId?: string }, queryEvidence?: ProposalContext["queryEvidence"],
+  submitAssistantAssetUpdate(input: Omit<AssetUpdateInput, "proposer" | "replacementBase" | "assetId"> & { assetId?: string }, evidenceChecks?: ProposalContext["evidenceChecks"],
     reference?: AssetUpdateReference) {
     return this.#submitForAutomaticReview((context) =>
-      this.submitAssetUpdate({ ...input, proposer: assistant }, undefined, { ...context, queryEvidence }, reference));
+      this.submitAssetUpdate({ ...input, proposer: assistant }, undefined, { ...context, evidenceChecks }, reference));
   }
 
   preflightAssetUpdate(id: string, candidate?: unknown, draftBase?: unknown): AssetUpdatePreflight {

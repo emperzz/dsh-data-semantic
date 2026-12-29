@@ -53,7 +53,8 @@ export interface StoredProposalBatch {
     key: string;
     input: JsonObject;
     fingerprint: string;
-    requiresSession?: true;
+    /** For direct user evidence, false records an unrestricted submission. Older requests can omit it. */
+    requiresSession?: boolean;
     bindings?: KnowledgeBinding[];
     changeId: string;
     accepted?: true;

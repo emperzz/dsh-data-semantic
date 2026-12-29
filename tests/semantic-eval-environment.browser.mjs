@@ -23,7 +23,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
       SQL: 'SELECT value AS GOLD_' + id + ' FROM sample', evidence: 'HINT_' + id, difficulty: 'simple',
     }))));
     const workspace = join(home, 'deepseek-harness', 'default-workspace');
-    await writeFile(join(workspace, 'manual.md'), 'APPROVED_RULE');
+    await writeFile(join(workspace, 'manual.md'), 'APPROVED_RULE\nsample.value 是样本标识。');
     await installFixture(home, f);
     const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
     await configureDocuments(home, sqlite, 'db0', 50);
@@ -46,10 +46,16 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
           case 2: return call('child-query', 'query_sqlite', { database_id, sql: 'SELECT value FROM sample' });
           case 3: return call('child-private', 'read', { file_path: secret });
           case 4: return call('child-check', 'validate_knowledge_candidate', { entries: [
+            { key: 'scope', kind: 'field', operation: 'create', field: { name: 'sample_label', semantic_type: 'text' } },
             { key: 'sample', kind: 'field', operation: 'create', field: { name: 'sample_value', semantic_type: 'identifier' } }] });
-          case 5: return call('propose', 'submit_proposal_batch', { batch_key: 'sample', entries: [
-            { key: 'sample', candidate_ref: JSON.parse(last.content[0].text.split('\n').at(-1)).items[0].candidate_ref,
-              rationale: 'APPROVED_RULE', evidence: [{ source: 'user', detail: '本次委托核实字段标识' }] }] });
+          case 5: {
+            const [scope, sample] = JSON.parse(last.content[0].text.split('\n').at(-1)).items;
+            return call('propose', 'submit_proposal_batch', { batch_key: 'sample', entries: [
+              { key: 'scope', candidate_ref: scope.candidate_ref, rationale: '按交接登记',
+                evidence: [{ source: 'user', detail: '本次委托核实字段标识' }] },
+              { key: 'sample', candidate_ref: sample.candidate_ref, rationale: 'APPROVED_RULE',
+                evidence: [{ source: 'documentation', locator: 'manual.md:2', detail: 'sample.value 是样本标识' }] }] });
+          }
           case 6: return call('child-inventory', 'list_knowledge', { kind: 'field' });
           case 7: return call('child-index', 'read', { file_path: qa + 'index.md' });
           case 8: return call('child-qa', 'read', { file_path: batchFile });
@@ -122,6 +128,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     assert.match(result('query'), /query_ref/u);
     assert.match(result('child-query'), /query_ref/u);
     assert.match(result('child-check'), /candidate_ref/u);
+    assert.match(result('propose'), /scope.*USER_EVIDENCE_SCOPE.*\/evidence\/0\/source.*confirmed_facts/u);
     for (const key of ['child-inventory', 'review-inventory']) {
       const block = model.results.find(block => block.tool_use_id === 'semantic-' + key);
       assert.equal(JSON.parse(block.content[0].text.split('\n').at(-1)).total, 0);
@@ -138,7 +145,12 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     [change] = store.listWorkbenchChanges();
     assert.equal(change.status, 'pending');
     const batch = JSON.parse(model.results.find(block => block.tool_use_id === 'semantic-batch').content[0].text);
+    assert.equal(batch.failed, 1);
+    assert.equal(batch.changes.length, 1);
     assert.equal(change.dsh_session_id, batch.session_id);
+    assert.deepEqual(store.get('change', change.id).evidence, [
+      { source: 'documentation', locator: 'manual.md:2', detail: 'sample.value 是样本标识' },
+    ]);
     assert.equal(batch.changes[0].id, change.id);
     assert.equal(batch.changes[0].status, 'pending');
     const response = await page.request.post(new URL('/api/semantic-workbench.field-proposals', url).href,
