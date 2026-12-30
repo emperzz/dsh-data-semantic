@@ -8,6 +8,7 @@ import { createEvaluationHome } from '../scripts/evaluation.mjs';
 import { readDataset, kaggleDatabases } from '../packages/semantic-eval/src/dataset.ts';
 import { inspectRoundSource, verifyBatchSource } from '../packages/semantic-eval/src/batch.ts';
 import { kaggleDocumentation } from '../packages/semantic-eval/src/descriptions.ts';
+import { documentFilter } from '../packages/semantic-eval/src/document-filter.ts';
 import { managedDataset } from '../packages/semantic-plugin/src/evaluation-datasets.ts';
 import { evaluationSourceScope } from '../packages/semantic-plugin/src/evaluation-access.ts';
 import { documentsAuthorized } from '../packages/semantic-plugin/src/maintenance-documents.ts';
@@ -70,6 +71,16 @@ test('KaggleDBQA filters descriptions by physical table and never lends a state 
   assert.deepEqual(tables.flatMap(t => t.records.map(r => r.value_description)), ['', '', JSON.stringify(states), '']);
   assert.equal(diagnostics.length, 3);
   assert.doesNotMatch(JSON.stringify(tables), /wildcard|EXCLUDED_ALIAS/u);
+});
+
+test('KaggleDBQA still filters question text, hints and gold SQL from descriptions', async t => {
+  const { dbRoot } = await kaggleFixture(t);
+  const { clean } = documentFilter(dbRoot, 'kaggledbqa');
+  assert.equal(clean('Total scores\ncommonsense evidence: Rate = x/y'), 'Total scores');
+  for (const value of ['Read sample 0-1', 'SELECT value FROM sample', 'Q: which school? A: first', '参考答案：first'])
+    assert.equal(clean(value), '');
+  const codes = 'Full Time Result (H: Home Win, D: Draw, A: Away Win)';
+  assert.equal(clean(codes), codes);
 });
 
 test('KaggleDBQA maintenance obtains only the granted schema and filtered documentation and loses access on replacement', async t => {

@@ -28,9 +28,14 @@ export function documentFilter(dbRoot: string, kind: DatasetKind) {
   checkPath(path, kind === 'bird-dev' ? 'file' : 'directory');
   const { questions, prompts, text: input } = readDataset(path);
   const fingerprint = { source: 'document-screening-input', sha256: digest(input) };
-  const copied = copiedText(questions.flatMap((q, i) => [prompts[i].question, q.evidence, q.SQL]));
+  // BIRD hints can duplicate legitimate CSV formulas. Match the question and gold SQL only.
+  const copied = copiedText(questions.flatMap((q, i) => [prompts[i].question, q.SQL]));
   function clean(raw: string) {
-    // BIRD appends labeled hints after otherwise usable business definitions.
+    if (kind === 'bird-dev') {
+      const prefix = raw.split(/(?:\b(?:question|answer|gold[_ ]sql|reference[_ ]sql)|^\s*[qa]|(?:参考)?答案|参考\s*SQL)\s*[:：]/imu, 1)[0];
+      if (copied(prefix)) return '';
+      return prefix === raw ? raw : prefix.trimEnd();
+    }
     const prefix = raw.split(/\b(?:commonsense\s+)?(?:evidence|question|answer|hint|gold[_ ]sql|reference[_ ]sql)\s*[:：]/iu, 1)[0];
     const text = prefix === raw ? raw : prefix.trimEnd();
     if (!text) return '';

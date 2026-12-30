@@ -51,12 +51,10 @@ function bindRows(table: Table, source: string, bytes: Buffer, diagnostics: Diag
   for (const [index, values] of data.entries()) {
     if (!values.some(value => value.trim())) continue;
     const record = index + 2; // Logical record number, including the header.
-    if (values.slice(fields.length).some(value => value.trim())) {
-      diagnostics.push({ code: 'invalid_csv', source, record });
-      continue;
-    }
     if (values.some(value => value.includes('\ufffd'))) diagnostics.push({ code: 'replacement_character', source, record });
-    const [original_column_name, column_name = '', column_description = '', data_format = '', value_description = ''] = values;
+    // Some BIRD files put the value legend in an unnamed trailing column.
+    const [original_column_name, column_name = '', column_description = '', data_format = '', ...legend] = values;
+    const value_description = legend.filter(value => value.trim()).join('\n');
     const found = matches(original_column_name, table.columns);
     if (found.length !== 1) {
       diagnostics.push({ code: found.length ? 'ambiguous_column' : 'unknown_column', source, record, column: original_column_name });
@@ -159,7 +157,8 @@ export function kaggleDocumentation(dbRoot: string) {
     } };
 }
 
-export async function inspectDescriptions(dbRoot: string, snapshot?: SnapshotFingerprint, kind: DatasetKind = 'bird-dev') {
+export async function inspectDescriptions(dbRoot: string, snapshot?: SnapshotFingerprint, kind: DatasetKind = 'bird-dev',
+  audience: 'answer' | 'maintenance' = 'answer') {
   const original = await candidateDatabases(dbRoot, [], kind);
   const checked = await fingerprintSnapshot(original);
   const snapshotId = snapshotVersion(checked.manifest);
@@ -213,6 +212,7 @@ export async function inspectDescriptions(dbRoot: string, snapshot?: SnapshotFin
   }
   const screening = documentFilter(original.db_root, kind);
   for (const db of material.databases) {
+    if (kind === 'bird-dev' && audience === 'maintenance') continue;
     if (db.overview) {
       const overview = screening.clean(db.overview);
       if (overview !== db.overview) diagnostics.push({ code: 'excluded_text', source: db.id });

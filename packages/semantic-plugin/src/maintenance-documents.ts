@@ -200,7 +200,7 @@ async function prepareGrant(home: string, saved: Authorization, candidate: strin
   const stamp = release(dataset);
   const { input, split } = assignment(dataset, saved, percent);
   const rows = split.databases.filter(row => candidate === '*' || row.database === candidate);
-  const checked = await inspectDescriptions(dataset.dbRoot, undefined, dataset.id)
+  const checked = await inspectDescriptions(dataset.dbRoot, undefined, dataset.id, 'maintenance')
     .catch(() => { throw new SQLiteSourceError(422, '受管候选库或业务文档不可用，请核对数据集。'); });
   return {
     source, basis: split.basis,

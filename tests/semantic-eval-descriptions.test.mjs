@@ -6,31 +6,25 @@ import { test } from 'node:test';
 import { createBatch, createExecution, planDigest, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { inspectDescriptions } from '../packages/semantic-eval/src/descriptions.ts';
 import { birdFixture, fixtureAnswer, installFixture } from './support/evaluation-fixture.mjs';
-import { loadDescriptions } from '../packages/semantic-eval/headless/descriptions.ts';
-import { documentFilter } from '../packages/semantic-eval/src/document-filter.ts';
+import { loadDescriptions, writeDocuments } from '../packages/semantic-eval/headless/descriptions.ts';
 import { createEvaluationHome } from '../scripts/evaluation.mjs';
 import { SQLiteSources } from 'dsh-semantic-core';
 import { sqliteRequest } from '../packages/semantic-plugin/src/sqlite-host.ts';
 import { restoreDocuments } from '../packages/semantic-plugin/src/maintenance-documents.ts';
 
-test('release documents exclude question text, hints and gold SQL while retaining business definitions', async t => {
-  const { dbRoot } = await birdFixture(t);
-  const { clean: filter } = documentFilter(dbRoot, 'bird-dev');
-  assert.equal(filter('Total SAT scores\ncommonsense evidence: Excellence Rate = x/y'), 'Total SAT scores');
-  for (const value of ['Compare <script>fixture</script> for 37', 'private evidence', 'SELECT value FROM sample',
-    'Q: which school? A: first', '参考答案：first']) assert.equal(filter(value), '');
-  assert.equal(filter('Total SAT scores'), 'Total SAT scores');
-  const resultCodes = 'Full Time Result (H: Home Win, D: Draw, A: Away Win)';
-  assert.equal(filter(resultCodes), resultCodes);
-});
-
-test('configuring BIRD publishes a complete authorized document directory and preserves owner files', async t => {
+test('BIRD shares business descriptions, excludes answers only from B and preserves owner files', async t => {
   const f = await birdFixture(t);
   const db = new DatabaseSync(join(f.dbRoot, 'db0/db0.sqlite'));
   db.exec('ALTER TABLE sample ADD COLUMN flag INTEGER');
+  db.exec('ALTER TABLE sample ADD COLUMN note TEXT');
   db.close();
-  await csv(f.dbRoot, 'db0', 'sample', header +
-    '\nvalue,  ,Business definition,,commonsense evidence: private evidence\nflag,Status,,integer,"0: no\n1: yes"');
+  const questions = JSON.parse(await readFile(f.dataset, 'utf8'));
+  questions[0].evidence = 'Rate = passed / total';
+  await writeFile(f.dataset, JSON.stringify(questions));
+  await csv(f.dbRoot, 'db0', 'sample', header + ',' +
+    '\nvalue,  ,Business definition,,"Commonsense evidence:\nNormal range: N < 200\nRate = passed / total\nExample: SELECT flag FROM sample"' +
+    '\nflag,Status,Active?,integer,,"0: no\n1: yes"' +
+    '\nnote,Note,select  VALUE from sample,text,"Business note\nAnswer: hidden result"');
   const home = createEvaluationHome(join(f.directory, 'bird-dev'));
   await installFixture(home, f);
   const sources = new SQLiteSources(join(home, 'semantic-sqlite-source.json'));
@@ -45,10 +39,20 @@ test('configuring BIRD publishes a complete authorized document directory and pr
   const content = await readFile(join(docs, 'db-0/table-0.md'), 'utf8');
   assert.equal(content, [
     '# db0.sample',
-    '## value', 'column_description: Business definition', 'Source: db0/database_description/sample.csv · 2',
-    '## flag', 'column_name: Status', 'data_format: integer', 'value_description: 0: no\n1: yes',
+    '## value', 'column_description: Business definition',
+    'value_description: Commonsense evidence:\nNormal range: N < 200\nRate = passed / total\nExample: SELECT flag FROM sample',
+    'Source: db0/database_description/sample.csv · 2',
+    '## flag', 'column_name: Status', 'column_description: Active?', 'data_format: integer', 'value_description: 0: no\n1: yes',
     'Source: db0/database_description/sample.csv · 3',
+    '## note', 'column_name: Note', 'column_description: select  VALUE from sample', 'data_format: text',
+    'value_description: Business note\nAnswer: hidden result', 'Source: db0/database_description/sample.csv · 4',
   ].join('\n\n'));
+  const { material, preview } = await inspectDescriptions(f.dbRoot);
+  assert.doesNotMatch(JSON.stringify({ material, preview }), /select\s+value from sample|hidden result/i);
+  const answerDocs = join(f.directory, 'answer-documents');
+  writeDocuments(answerDocs, material);
+  assert.equal(await readFile(join(answerDocs, 'db-0/table-0.md'), 'utf8'),
+    content.replace('column_description: select  VALUE from sample\n\n', '').replace('\nAnswer: hidden result', ''));
   assert.equal((await configure('db0')).status, 200);
   // A host exit between the directory renames leaves the committed source grant intact.
   await rename(docs, join(home, 'tmp', 'interrupted-previous'));
@@ -79,7 +83,7 @@ test('preflight counts physical columns, preserves CSV fields and excludes ambig
   await csv(dbRoot, 'db0', 'SAMPLE', '\uFEFF' + header + ',\r\nvalue,"code, ""A""","line 1\r\nline 2",text,0 means green,\r\n');
   await csv(dbRoot, 'db0', 'Sample logs', header + '\nid,,first,,\nID,,second,,\n group,,ambiguous,,\nannotation,,,,\ncategory,,valid,,\nother,,unknown,,');
   await csv(dbRoot, 'db1', 'sample', Buffer.from(header + '\nvalue,,1 \x96 red,,', 'latin1'));
-  await csv(dbRoot, 'db2', 'sample', header + '\nvalue,,bad,,,extra');
+  await csv(dbRoot, 'db2', 'sample', header + ',unexpected_header\nvalue,,bad,,,extra');
   await csv(dbRoot, 'db3', 'other', header + '\nvalue,,unknown,,');
   const { preview, material } = await inspectDescriptions(dbRoot, snapshot);
   assert.deepEqual(preview.coverage, { databases: [2, 11], tables: [3, 12], columns: [3, 17] });
