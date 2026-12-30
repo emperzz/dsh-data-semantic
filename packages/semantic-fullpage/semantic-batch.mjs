@@ -14,9 +14,9 @@ const parameters = {
     prompt: { type: 'string', description: '简述目标、依赖和交付阶段。用户确认只填 confirmed_facts。不传历史、步骤或预判。' },
     name: { type: 'string', description: 'Optional short agent name.' },
     agent_preset: { type: 'string', enum: ['semantic-builder', 'semantic-reviewer'] },
-    sources: { type: 'string', description: 'Reviewer only. Authorized sources.' },
-    database_ids: list('Listed ids. Each grants read-only access to that database.'),
-    files: list('Exact workspace-relative document paths, no directories, attachments or external paths.'),
+    sources: { type: 'string', description: 'Reviewer only. Authorized paths or DB names and known snapshot_id. No session IDs.' },
+    database_ids: list('Builder only. Listed IDs grant whole-database read access.'),
+    files: list('Builder only. Exact workspace-relative file paths.'),
     asset_ids: list('Exact asset IDs permitted for creation.'),
     asset_databases: list('Only for whole-database creation: logical database names for new assets.'),
     create: { ...list('New definitions, including joint members. Omit to deny.'), items: { type: 'string', enum: ['field', 'metric', 'domain'] } },
@@ -331,7 +331,7 @@ export function apply(ctx, config = {}) {
   ctx.tools.register(ctx.semanticInstance.changeSummary);
   ctx.tools.register({
     name: 'subagent', parameters,
-    description: 'Start an independent semantic-builder (default, one at a time) or read-only semantic-reviewer. Returns its name. Wait for automatic completion. Use send_message to steer or resume within unchanged grants.',
+    description: 'Start one semantic-builder (default) or read-only semantic-reviewer. Reviewer scope: prompt, sources and confirmed_facts only. Wait for completion. Use send_message within unchanged grants.',
     output: {
       schema: { type: 'object', additionalProperties: true },
       presentationMeta: (_args, value) => value.grant,

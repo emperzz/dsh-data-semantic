@@ -61,6 +61,8 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(field.content, /业务对象.*单位、口径.*表粒度、物理类型.*留给资产/u);
   assert.match(field.content, /未获证实的规则及其反面都不写.*semantic_type/u);
   assert.match(field.content, /业务用语.*aliases.*缩写.*限定/u);
+  assert.match(field.content, /映射.*完整合法值域.*不证明封闭.*text.*不声称开放/u);
+  assert.match(field.content, /name.*描述.*枚举.*残留冲突.*端点取等/u);
   const proposal = await provider.get(catalog.find(({ locator }) => locator === 'proposal-tools'));
   assert.match(proposal.content, /正式名称.*id:正式ID.*name:正式名称.*bindings.*before/u);
   assert.match(proposal.content, /不能单独证明.*核心缺证.*自动审批[\s\S]*粒度、条件和可见结果/u);
@@ -68,6 +70,8 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(proposal.content, /可混合直接更新.*read_ref.*candidate_ref.*可省略 key/u);
   assert.match(proposal.content, /明确未受理.*路径[\s\S]*回执不明.*先查/u);
   assert.match(proposal.content, /预检或直接提交前.*联合.*semantic-metric-modeling.*必要依赖/u);
+  assert.match(proposal.content, /默认省略 include_candidate.*规范化全文/u);
+  assert.match(proposal.content, /match.*revised.*later.*unverified.*id 单查/u);
   const build = catalog.find(({ locator }) => locator === 'build');
   const buildGuide = (await provider.get(build)).content;
   assert.match(buildGuide, /整体维护.*资产、字段、指标和领域卡.*证据/u);
@@ -80,6 +84,7 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(execution, /反例.*粒度.*汇总/u);
   assert.match(buildGuide, /create.*field.*metric.*domain.*专项/u);
   assert.match(buildGuide, /完成 Goal 前[^。]*semantic-reviewer/u);
+  assert.match(buildGuide, /sources.*库名.*snapshot_id.*不要传父会话短 ID/u);
   const review = catalog.find(({ locator }) => locator === 'review');
   assert.match(review.description, /语义知识复核.*纠错/u);
   const reviewGuide = (await provider.get(review)).content;
@@ -89,6 +94,8 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(reviewGuide, /先核必要性、依据和归属[\s\S]*未检验、缺业务依据和已有反例/u);
   assert.match(reviewGuide, /摘要.*正文.*用法/u);
   assert.match(reviewGuide, /分组.*同组.*拆分/u);
+  assert.match(reviewGuide, /全部现值.*不能排除.*描述.*enum_values/u);
+  assert.match(reviewGuide, /端点.*取等.*重叠.*快照极值/u);
   for (const skill of [build, review, metric]) {
     const { content } = await provider.get(skill);
     for (const name of ['list_knowledge', 'expand=dependencies', 'next_cursor', 'unresolved']) assert.ok(content.includes(name));

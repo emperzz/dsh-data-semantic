@@ -639,7 +639,8 @@ test("publication checks isolate damaged files, compare every approved member an
   assert.deepEqual(mixed.map(item => [item.id, item.read]), [[corrupt, "error"], [missing, "not_found"], [id, "ok"]]);
   assert.equal(mixed[2].status, "pending");
   assert.equal(mixed[2].dsh_session_id, pending.dsh_session_id);
-  assert.equal(mixed[2].rationale, pending.rationale);
+  assert.equal(mixed[2].comparison, "not_applied");
+  assert.equal(mixed[2].rationale, undefined);
   assert.equal(mixed[2].verified, false);
   await assert.rejects(verify([id, id]), /distinct/);
   await assert.rejects(verify(Array.from({ length: 51 }, (_, i) => String(i))), /50/);
@@ -650,35 +651,51 @@ test("publication checks isolate damaged files, compare every approved member an
   const check = async () => (await verify([id])).items[0];
   const initial = await check();
   assert.equal(initial.verified, true);
-  assert.deepEqual(initial.approved.map(item => item.id), [applied.document.id, fresh.id, another.id, metric.id]);
+  assert.equal(initial.compared, 4);
+  assert.equal(initial.comparison, "match");
+  assert.equal(initial.exceptions, undefined);
   writeFileSync(recordFile, stringify({ ...applied, status: "applying" }));
   const unsettled = await check();
   assert.equal(unsettled.status, "applying");
   assert.equal(unsettled.verified, false);
-  assert.ok(unsettled.approved.every(item => item.comparison === "match" && item.applying.includes(id)));
+  assert.equal(unsettled.comparison, "unsettled");
+  assert.deepEqual(unsettled.exceptions.map(item => item.id), [applied.document.id, fresh.id, another.id, metric.id]);
+  assert.ok(unsettled.exceptions.every(item => item.comparison === "match" && item.applying.includes(id)));
   assert.equal(store.getKnowledgeChange(id).change.status, "applying");
   writeFileSync(recordFile, stringify(applied));
+  const revision = store.submitKnowledgeProposal({ kind: "field", operation: "update", documentId: another.id,
+    before: { description: null }, proposal: { description: "updated" },
+    proposer: "dsh-assistant", dshSessionId: "correction", rationale: "correct definition" });
+  store.reviewKnowledgeProposal("field", revision.id, review, "approved");
+  const revised = await check();
+  assert.equal(revised.status, "applied");
+  assert.equal(revised.verified, false);
+  assert.equal(revised.comparison, "revised");
+  assert.deepEqual(revised.exceptions, [{ type: "field", id: another.id, comparison: "different", later: [revision.id] }]);
   const path = join(root, "fields", fresh.id + ".yaml");
   writeFileSync(path, stringify({ ...fresh, description: "unrecorded" }));
   const different = await check();
   assert.equal(different.status, "applied");
   assert.equal(different.verified, false);
-  assert.equal(different.approved[1].comparison, "different");
-  assert.equal(different.approved[1].later, undefined);
+  assert.equal(different.comparison, "unverified");
+  assert.equal(different.detail_required, true);
+  assert.equal(different.exceptions[0].comparison, "different");
+  assert.equal(different.exceptions[0].later, undefined);
+  assert.deepEqual(different.exceptions[1].later, [revision.id]);
   writeFileSync(path, "id: [");
-  assert.equal((await check()).approved[1].comparison, "error");
+  assert.equal((await check()).exceptions.find(item => item.id === fresh.id).comparison, "error");
   rmSync(path);
-  assert.equal((await check()).approved[1].comparison, "not_found");
+  assert.equal((await check()).exceptions.find(item => item.id === fresh.id).comparison, "not_found");
   const [assetFile] = readdirSync(join(root, "assets"));
   rmSync(join(root, "assets", assetFile));
   const absent = await check();
   assert.equal(absent.status, "applied");
-  assert.equal(absent.approved[0].comparison, "not_found");
+  assert.equal(absent.exceptions[0].comparison, "not_found");
   mkdirSync(join(root, ".write-lock"));
   assert.equal((await check()).diagnostics[0].code, "CATALOG_BUSY");
 });
 
-test("verification explicitly falls back to detail for oversized evidence", async t => {
+test("long evidence stays in the audit without displacing verification or later IDs", async t => {
   const { store, request } = setup(t);
   const detail = "长".repeat(26000);
   const { id } = store.submitAssetImport({ ...request(), evidence: [{ source: "documentation", detail }] });
@@ -686,10 +703,38 @@ test("verification explicitly falls back to detail for oversized evidence", asyn
   const ctx = { agent: { session: { id: "history" } }, signal: new AbortController().signal };
   const args = { ids: [id, "absent"], view: "verify" };
   const receipt = await tool.execute(args, ctx);
-  assert.deepEqual(receipt.items.map(item => item.read), ["too_large", "not_found"]);
-  assert.equal(receipt.items[0].detail_required, true);
-  assert.ok(Buffer.byteLength(tool.output.render(args, receipt)[0].text) <= 64 * 1024);
+  assert.deepEqual(receipt.items.map(item => item.read), ["ok", "not_found"]);
+  assert.equal(receipt.items[0].status, "pending");
+  assert.equal(receipt.items[0].evidence, undefined);
+  assert.ok(Buffer.byteLength(tool.output.render(args, receipt)[0].text) < 1024);
   assert.equal((await tool.execute({ id }, ctx)).change.evidence[0].detail, detail);
+});
+
+test("verification keeps every decision and flags oversized exceptions before DSH can spill the text", async () => {
+  const ids = Array.from({ length: 50 }, (_, i) => field(String(i).padStart(2, "0")).id);
+  const document = { type: "asset", id: "shipping.loads" };
+  const items = ids.map((id, i) => ({
+    id, document, read: "ok", status: "applied", operation: "create", verified: i > 1,
+    approved: [{ ...document, comparison: i > 1 ? "match" : "different",
+      ...(i === 0 && { later: Array.from({ length: 2000 }, (_, j) => String(j).padStart(26, "0")) }) }],
+  }));
+  const tool = knowledgeDiscoveryTools({ verifyKnowledgeChanges: () => ({ items }) })
+    .find(tool => tool.name === "get_knowledge_change");
+  const args = { ids, view: "verify" };
+  const receipt = await tool.execute(args, { agent: { session: { id: "test" } }, signal: new AbortController().signal });
+  const text = tool.output.render(args, receipt)[0].text;
+  assert.ok(text.length < 49984 && Buffer.byteLength(text) <= 64 * 1024);
+  assert.match(text, /已应用 50 条.*现状匹配 48.*后续修订 1.*无法核实 1.*1 条省略明细/u);
+  const visible = JSON.parse(text.slice(text.indexOf("{"))).items;
+  assert.deepEqual(visible.map(row => row.id), ids);
+  assert.equal(visible[0].status, "applied");
+  assert.equal(visible[0].comparison, "revised");
+  assert.equal(visible[0].verified, false);
+  assert.equal(visible[0].detail_required, true);
+  assert.ok(visible[0].omitted);
+  assert.equal(visible[1].comparison, "unverified");
+  assert.deepEqual(visible[1].exceptions, items[1].approved);
+  assert.equal(visible.at(-1).verified, true);
 });
 
 test("resumes a partially published automatic import after disabling the global policy", async (t) => {

@@ -150,14 +150,14 @@ export function sqliteTools(sources: SQLiteSources, { workbench = false, targets
   const table = { type: 'string', description: 'Exact table or view name, case-sensitive.' } as const;
   return [
     sqliteTool('list_sqlite_databases', '发现 SQLite 数据库',
-      workbench ? 'List authorized SQLite snapshots. Use id in this session or delegate it. Check warning.' : 'List discovered SQLite databases from the SQLite source configured by the operator. Use a returned ID to read or query one database.',
+      workbench ? 'Check path and warning. Short IDs are session-local except formal builder grants. Reviewers rediscover here.' : 'List discovered SQLite databases from the SQLite source configured by the operator. Use a returned ID to read or query one database.',
       {}, async (_args, signal, exec) => {
         if (workbench) return targets.list(exec.agent!.session, signal);
         const { source, databases, warning } = await sources.list(signal);
         return { configured: source !== null, databases, ...(warning && { warning }) };
       }),
     sqliteTool('get_sqlite_schema', '读取 SQLite 结构',
-      workbench ? 'Read declared columns, keys and views. Pass table for one relation, omit to discover all.' :
+      workbench ? 'Declared columns, keys and views. Pass the unqualified table name or omit to discover all.' :
       'Pass table for one table or view. Omit it to discover or inspect the whole database in one call. ' +
         'Read ordinary tables and views, declared column names and types, primary key positions, and foreign key mappings for one configured SQLite database.',
       { database_id, table }, async ({ database_id, table }, signal, exec) => {

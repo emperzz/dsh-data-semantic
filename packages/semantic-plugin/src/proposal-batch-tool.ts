@@ -11,12 +11,12 @@ import { proposalBatchLabels } from './review-api.ts';
 export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return withProposalSchema(defineTool({
     name: 'submit_proposal_batch',
-    description: 'Submit independent changes with published dependencies. Check each key and verification. Reconcile before replay. New batch key for corrections.',
+    description: 'Independent changes, published dependencies only. Verify each key before replay. New batch_key for corrections.',
     parameters: {
       batch_key: { type: 'string', required: true, description: 'Stable batch key scoped to this session.' },
       entries: {
         type: 'array', required: true,
-        description: '1–50 items. Choose {candidate_ref}, {read_ref,proposal} or {read_ref,column_patch}. No kind, operation, target or before with refs. No joint imports. Give rationale and matching evidence per item. Queries alone cannot establish business rules. Use {source:"query_log",query_ref,detail} from this session. Omit locator and query.',
+        description: '1–50 items, no joint imports. Use candidate_ref or read_ref + one patch. No kind, target, operation or before with refs. Evidence per item. Same-session query_log: query_ref and detail only. SQL alone cannot prove policy.',
         items: {
           type: 'object', additionalProperties: true,
           properties: { key: { type: 'string', description: 'Unique key. Defaults to the reference.' } },

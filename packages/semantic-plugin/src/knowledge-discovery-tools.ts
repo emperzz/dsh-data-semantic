@@ -7,7 +7,8 @@ import { submissionReferences, type QueryEvidenceHost } from './query-evidence.t
 import type { JsonObject } from '../../semantic-core/src/document.ts';
 import { checkRepairBindings, repairImport, repairReference } from './import-repair.ts';
 import { referencedReceipt } from './candidate-reference.ts';
-import { assetParameter, beforeParameter, boundedChecks, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
+import { assetParameter, beforeParameter, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
+import { verificationReceipt, verificationSummary } from './change-verification.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES } as const;
 const requiredKind = { ...kind, required: true } as const;
@@ -17,8 +18,8 @@ const limit = { type: 'integer', description: '1–50, default 20.' } as const;
 const cursor = { type: 'string', description: 'Previous next_cursor.' } as const;
 const object = { type: 'object', additionalProperties: true } as const;
 
-const settlement = ' Check applying_changes by ID with get_knowledge_change. Do not resubmit.';
-const continuation = ' Continue unchanged with next_cursor. Restart if stale. unresolved spans all pages.';
+const settlement = ' Check applying_changes by ID. Never resubmit.';
+const continuation = ' Page with next_cursor, restart if stale. unresolved is global.';
 const unresolvedHint = 'not_found 已确认该 ID 当前缺失，error 按诊断保留未知。无新线索就停止核对该 ID，不再查目录、搜索或历史。维护仍查开放变更。仅 too_large 改用 id 单读。';
 
 function pageSummary({ total, items, unresolved, truncated }: {
@@ -195,7 +196,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
       'One id or 1–20 distinct ids. Complete definitions include document.id and same-session read_ref. Nested references may use names. Follow via by ID. not_found means missing, error unknown. Read too_large singly without expand.' + continuation + settlement,
       { kind: requiredKind, id, ids: { type: 'array', items: { type: 'string' } },
         expand: { type: 'string', enum: ['bindings', 'dependencies'],
-          description: 'bindings: asset columns. dependencies: asset or metric, including calculations and filters.' },
+          description: 'bindings for asset only. dependencies for asset or metric. Omit for field/domain.' },
         limit: { type: 'integer', description: 'Only with expand. Page size 1–50, default 50.' }, cursor },
       (args, exec) => {
         const { kind, id, ids, expand, limit, cursor } = args;
@@ -223,9 +224,9 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         return `已读取 ${count}/${result.items.length} 份定义。` + (count < result.items.length ? unresolvedHint : '');
       }, { references: !!host }),
     readTool('list_knowledge_changes', '查询变更与对象历史',
-      'Before maintenance check status=open including missing or written objects. History: all + kind + document_id. Includes members, lineage and rename IDs. Inspect matched_documents. Continue with next_cursor, restart if stale.',
+      'Before maintenance check status=open and matched_documents. Follow next_cursor, restart if stale.',
       { kind, document_id: { type: 'string', description: 'Target or member ID. With kind=field or metric prefer its current official name. For rename history use the original ID.' },
-        status: { type: 'string', enum: ['pending', 'applying', 'open', 'all'], description: 'Defaults to pending only. Applying is unsettled, open includes both.' },
+        status: { type: 'string', enum: ['pending', 'applying', 'open', 'all'], description: 'Default pending. open includes applying. all requires both kind and document_id.' },
         limit, cursor },
       ({ kind, document_id, status, limit, cursor }) => {
         if (status === 'all') {
@@ -237,17 +238,17 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
       ({ changes }) => changes.some(item => item.status === 'applying')
         ? '存在待结算变更，请用 get_knowledge_change 核对原记录。' : '', { search: true }),
     readTool('get_knowledge_change', '读取变更详情',
-      'Use 26-character change IDs. Exclude batch and object IDs. Pass id alone for detail or ids with view=verify for decisions and current documents. Reuse current applied + verified=true. Only the owner can resume applying.',
+      'Change IDs only. id for full audit. ids + view=verify compares approved members, listing exceptions and linked revisions (later). Only verified=true confirms a current match. Owner resumes applying.',
       { id: { type: 'string', description: 'One change ID.' },
         ids: { type: 'array', items: { type: 'string' }, description: '1–50 distinct change IDs. Requires view=verify.' },
         view: { type: 'string', enum: ['verify'] } },
       ({ id, ids, view }) => {
-        if (id === undefined && ids && view === 'verify') return { items: boundedChecks(store.verifyKnowledgeChanges(ids)) };
+        if (id === undefined && ids && view === 'verify') return verificationReceipt(store.verifyKnowledgeChanges(ids));
         if (id === undefined || ids !== undefined || view !== undefined) throw new RangeError('Use id alone or ids with view=verify');
         const { diagnostics, ...detail } = store.getKnowledgeChange(id);
         return { ...detail, diagnostics: diagnostics.map(diagnostic) };
-      }, result => result.items
-        ? `批准内容与现状一致且已结算 ${result.items.filter(item => item.verified).length}/${result.items.length}。未核实项按 id 查详情，勿重提。`
+      }, result => 'items' in result
+        ? verificationSummary(result)
         : `变更 ${result.change.id} · ${result.change.document.id} · ${result.change.status}`),
     readTool('get_knowledge_schema', '读取知识契约',
       'For modeling, prefer kind alone (summary), view=example for a template or path for one constraint. Reserve view=full for cases requiring the entire schema and model.',
@@ -256,22 +257,22 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
       ({ kind, view, path }) => store.getKnowledgeSchema(kind, { view, path }),
       () => ''),
     withProposalSchema(readTool('validate_knowledge_candidate', '预检知识候选',
-      'Preflight kind + operation=create + document under kind. Omit non-asset id to allocate. aliases: string array. Joint asset: fields and only column-reachable metrics with IDs or @labels. Never split. Keep supported business meaning, units and qualifiers. Omit unverified claims in either direction. Updates: {read_ref,proposal} or {read_ref,column_patch} only. Check warnings, IDs and bindings before candidate_ref.',
+      'Batch: entries alone. Single create: kind, operation=create, document under kind. Omit non-asset id to allocate. Use alias arrays and string enum codes ("01"). Joint asset: column-reachable fields/metrics with IDs or @labels. Update: read_ref + proposal or column_patch. Keep supported business meaning, omit unverified claims in either direction. Check warnings and bindings.',
       {
         kind,
         operation: { type: 'string', enum: ['create', 'update'] },
         asset: assetParameter,
         fields: importFields, metrics: importMetrics,
-        repair_ref: { type: 'string', description: 'Failed joint preflight only. Send cumulative edits against original: remove, full same-ID fields/metrics replacements or asset_patch. No kind or operation.' },
+        repair_ref: { type: 'string', description: 'Failed joint preflight only. Cumulative edits, no kind or operation.' },
         remove: { type: 'array', items: { type: 'string' }, description: 'Original IDs or @labels.' },
         asset_patch: { ...object, description: 'Top-level changes, null removes. Keep identity.' },
         field: object, domain: object, metric: object,
         asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
         read_ref: readParameter, before: beforeParameter, column_patch: columnPatchParameter,
-        entries: { type: 'array', description: '1–50 independent keyed checks. Published dependencies only.',
+        entries: { type: 'array', description: '1–50 independent checks. Put key and inputs inside each item. Published dependencies only.',
           items: { ...object, properties: { key: { type: 'string', required: true } } } },
-        include_candidate: { type: 'boolean', description: 'Include full candidate.' },
+        include_candidate: { type: 'boolean', description: 'Omit by default. True only to inspect the normalized document.' },
       },
       async (args, exec) => {
         const { entries, include_candidate, ...input } = args;
@@ -315,7 +316,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         return referencedReceipt(exec, 'single', input, patches.get(undefined) ?? prepared, preflightReceipt(result));
       }, (result, args) => {
         const items = 'items' in result && result.items ? result.items : [result];
-        if ('repair_ref' in result) return '纠正后整包预检：只传 repair_ref 和改动，不可直接提交。';
+        if ('repair_ref' in result) return '本会话仅用 repair_ref 加累计改动整包预检。remove 移出成员，fields/metrics 按同类同 ID 整项替换，asset_patch 修改非身份属性。不能提交失败引用。';
         if (items.every(item => item.ok)) return '预检通过';
         if (args.repair_ref) return '仍未通过。对原包累计修正后预检，同错停止。';
         if (args.fields) return '无法安全复用，请核实标识与依赖，按诊断修正后完整预检。';

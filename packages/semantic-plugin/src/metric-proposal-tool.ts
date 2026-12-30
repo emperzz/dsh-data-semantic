@@ -8,18 +8,18 @@ import { proposalBatchLabels } from './review-api.ts';
 export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return withProposalSchema(defineTool({
     name: 'submit_metric_proposal',
-    description: 'Submit a metric. Choose {read_ref,proposal} or {candidate_ref} plus rationale and evidence. Other keys only without refs.',
+    description: 'Metric: read_ref + proposal or candidate_ref. Add rationale and evidence.',
     parameters: {
       operation: { type: 'string', enum: ['create', 'update'] },
       metric: {
-        type: 'object', additionalProperties: true, description: 'For create, the complete metric definition.',
+        type: 'object', additionalProperties: true,
         properties: {
           ...createProperties,
           name: { type: 'string', required: true },
           type: { type: 'string', required: true, enum: ['atomic', 'derived', 'composite'] },
           parent_metric_ids: { type: 'array', items: { type: 'string' }, description: 'Derived only. Published parent names or IDs.' },
           where: {
-            type: 'object', additionalProperties: false, description: 'Derived filter group. Preserve the preflight arrays, even for one item.',
+            type: 'object', additionalProperties: false, description: 'Derived filter group. Keep arrays.',
             properties: {
               conjunction: { type: 'string', required: true, enum: ['AND', 'OR'] },
               conditions: { type: 'array', required: true, items: { type: 'object', additionalProperties: true } },

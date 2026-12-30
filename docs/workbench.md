@@ -134,12 +134,13 @@ Semantic 主助手可直接办理，或用 `subagent` 委派独立任务。授�
 | 任务 | 工具 | 关键输入或结果 |
 | --- | --- | --- |
 | 核对本会话维护 | `summarize_semantic_changes` | Semantic 主会话跨轮核实直接提交和建设批次，区分仅回查和实际提交。默认给全范围统计及异常和待办，按需用 `view=all` 展开全部明细。传同一视图的 `cursor` 续查，统计不累加。按目标另核对复用和遗漏。 |
-| 找库、看结构、查数据 | `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` | 将发现的 `id` 作为 `database_id`。看结构时可传 `table` 指定表或视图原名，区分大小写，省略时返回全库结构。查询另传 `sql`，可设 `max_rows` 为 1 至 500。 |
+| 找库、看结构、查数据 | `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` | 用本会话发现的 `id` 或建设正式交接的库标识。独立复核按授权路径或库名重新发现，核对 `snapshot_id`。结构查询传区分大小写的表或视图原名 `table`，省略时返回全库结构。查询另传 `sql`，可设 `max_rows` 为 1 至 500。 |
 | 盘点知识 | `list_knowledge` | 按 `kind` 列出资产、字段、指标或领域卡摘要。只有资产可按逻辑库名 `database` 精确筛选。带 `diagnostics` 的摘要仅用于定位。目录和展开都按 `scope`、`total` 核对范围。`truncated` 为真时，同一会话按原条件将 `next_cursor` 传给 `cursor`，失效从首页重查。`unresolved` 统计所有页中缺失、失败、超大或待结算的对象。 |
 | 查找候选 | `search_knowledge`、`match_metric` | 多列用 `kind=field` 与 `queries` 批查，每项给唯一 `key` 和 `query`。核对命中依据、绑定列和表内说明。`exact` 仅表示检索命中，支付状态和发货状态都可能叫 status。 |
 | 追查绑定与口径 | `get_knowledge` | 传资产 `id` 或 `ids` 和 `expand=bindings` 读取直接绑定的字段和指标。从资产或指标用 `expand=dependencies` 追到公式、父指标、窗口、计算和筛选字段。根与引用对象一同分页，按 `via` 对照列名或引用路径。读完后仍须核实依据。 |
 | 比对定义 | `get_knowledge` | 同一 `kind` 传 `id` 单读或 `ids` 批读 1–20 个不同 ID。按 `items` 区分完整定义、缺失和失败，`too_large` 改用单读。出现 `applying_changes` 时按变更 ID 核对，即使文件完整，也要由所有者[继续原记录](#审阅与恢复)。 |
-| 查待审与待结算 | `list_knowledge_changes`、`get_knowledge_change` | 默认只查待审。按对象追溯历史传 `status=all`、`kind` 和 `document_id`。传 `status=open` 同查待结算，或用 `applying` 单查待结算。按 `kind` 和 `document_id` 可找到联合包，查看 `matched_documents`。若 `truncated` 为真，用原条件将 `next_cursor` 传给 `cursor` 续查，游标失效从首页重查。 |
+| 查待审与待结算 | `list_knowledge_changes` | 默认只查待审。按对象追溯历史传 `status=all`、`kind` 和 `document_id`。传 `status=open` 同查待结算，或用 `applying` 单查待结算。按 `kind` 和 `document_id` 可找到联合包，查看 `matched_documents`。若 `truncated` 为真，用原条件将 `next_cursor` 传给 `cursor` 续查，游标失效从首页重查。 |
+| 核实变更和后续修订 | `get_knowledge_change` | 用 `view=verify` 和 `ids` 批查 1–50 个变更。`status` 是处理状态，`comparison` 是现状比对。`revised` 说明差异可追溯至后续修订，按 `exceptions` 中的成员和 `later` 查后继。`unverified` 表示无法核实。遇 `omitted` 缩小批次或查对象历史。用单个 `id` 查看理由、证据与批准快照。 |
 | 准备候选 | `get_knowledge_schema`、`validate_knowledge_candidate` | 只传 `kind` 看概要。加 `path`（如 `/columns/0`）查局部约束，或用 `view=example` 看示例、`view=full` 取原完整契约。单项和独立批次预检新字段、领域卡和指标可省略 `id`。成功时返回 `candidate_ref` 和实际 ID，按需设 `include_candidate: true` 查看完整候选。 |
 | 创建资产 | `submit_asset_proposal` | 引用的字段或指标均已发布，先预检完整资产，核对相似提示、ID 和绑定，提交单项 `candidate_ref`。 |
 | 联合建档 | `validate_knowledge_candidate`、`submit_asset_proposal` | 按 `kind=asset`、`operation=create` 预检，新资产 `asset` 附至少一个新字段 `fields` 和可选新指标 `metrics`，不能放入独立批次。提交整包的 `candidate_ref`。 |
