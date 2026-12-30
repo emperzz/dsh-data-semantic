@@ -9,7 +9,6 @@ import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
 import { CatalogCore } from '../packages/semantic-core/src/catalog/store-core.ts';
 import { knowledgeDiscoveryTools } from '../packages/semantic-plugin/src/knowledge-discovery-tools.ts';
 import { knowledgeProposalTool } from '../packages/semantic-plugin/src/knowledge-proposal-tool.ts';
-import { metricProposalTool } from '../packages/semantic-plugin/src/metric-proposal-tool.ts';
 import { assetProposalTool } from '../packages/semantic-plugin/src/asset-proposal-tool.ts';
 import { proposalBatchTool } from '../packages/semantic-plugin/src/proposal-batch-tool.ts';
 import { ordersFixture } from './support/orders-fixture.mjs';
@@ -30,7 +29,7 @@ function setup(t, automatic = false) {
   const { store, root } = ordersFixture(home);
   if (automatic) store.saveAutoReviewPolicy({ enabled: true }, null, owner);
   const tools = [...knowledgeDiscoveryTools(store), knowledgeProposalTool(store, 'domain'), knowledgeProposalTool(store, 'field'),
-    metricProposalTool(store), assetProposalTool(store), proposalBatchTool(store)];
+    knowledgeProposalTool(store, 'metric'), assetProposalTool(store), proposalBatchTool(store)];
   const run = (name, input, session = 'session-a') => tools.find(tool => tool.name === name).execute(input,
     { agent: { session: { id: session } }, signal: new AbortController().signal });
   return { store, root, run };

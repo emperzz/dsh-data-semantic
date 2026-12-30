@@ -1,5 +1,5 @@
 import { MessageChannel, type MessagePort } from 'node:worker_threads';
-import type { AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
+import { answerTimeoutMs, type AnswerContainerIdentity } from '../../semantic-eval/src/container.ts';
 import { snapshotPublicationTimeoutMs } from '../../semantic-eval/src/docker-snapshot.ts';
 import type { DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import type { AnswerInput, AnswerOutcome } from '../../semantic-eval/src/single.ts';
@@ -44,5 +44,7 @@ export function requestReview(host: Endpoint, jobId: string, questionId: number,
 }
 
 export function requestAnswer(host: Endpoint, model: DshModelDescriptor, input: AnswerInput, identity: AnswerContainerIdentity) {
-  return request<AnswerOutcome>(host, { kind: 'answer-question', model, input, identity }, snapshotPublicationTimeoutMs + 400_000);
+  // Cover model preparation, Docker preflight and teardown in addition to both timed stages.
+  const timeout = snapshotPublicationTimeoutMs + answerTimeoutMs + 100_000;
+  return request<AnswerOutcome>(host, { kind: 'answer-question', model, input, identity }, timeout);
 }

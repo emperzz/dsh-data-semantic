@@ -80,7 +80,7 @@ function canonicalizeCycle(ids: string[]): string[] {
  * edges; `locator` edges have no cataloged target. Cycles that do not include
  * `startId` are reported on their own members.
  */
-export function findLineageCycle(
+function findLineageCycle(
   startId: string,
   documents: ReadonlyMap<string, AssetDocument>,
   startDocument = documents.get(startId),

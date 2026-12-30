@@ -12,7 +12,6 @@ import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
 import { knowledgeDiscoveryTools } from '../packages/semantic-plugin/src/knowledge-discovery-tools.ts';
 import { assetProposalTool } from '../packages/semantic-plugin/src/asset-proposal-tool.ts';
 import { knowledgeProposalTool } from '../packages/semantic-plugin/src/knowledge-proposal-tool.ts';
-import { metricProposalTool } from '../packages/semantic-plugin/src/metric-proposal-tool.ts';
 import { proposalBatchTool } from '../packages/semantic-plugin/src/proposal-batch-tool.ts';
 import { hostFixture } from './support/dev-host.mjs';
 import { atomic, condition, derived, group, grossThousands, id, netAmount, ratio } from './support/metric-discovery.mjs';
@@ -54,7 +53,7 @@ async function queryFixture(t) {
   const sqlite = sqlTools.find(tool => tool.name === 'query_sqlite');
   const tools = [proposalBatchTool(store, host),
     assetProposalTool(store, host), knowledgeProposalTool(store, 'field', host), knowledgeProposalTool(store, 'domain', host),
-    metricProposalTool(store, host)];
+    knowledgeProposalTool(store, 'metric', host)];
   const preflight = knowledgeDiscoveryTools(store, host).find(tool => tool.name === 'validate_knowledge_candidate');
   const call = (name, args) => {
     const seq = ++view.cursor;

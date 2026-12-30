@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import { validateCandidate, validateCatalog } from 'dsh-semantic-core';
 import { knowledgeDiscoveryTools } from '../packages/semantic-plugin/src/knowledge-discovery-tools.ts';
 import { knowledgeProposalTool } from '../packages/semantic-plugin/src/knowledge-proposal-tool.ts';
-import { metricProposalTool } from '../packages/semantic-plugin/src/metric-proposal-tool.ts';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { atomic, condition, derived, group, id, ratio } from './support/metric-discovery.mjs';
@@ -127,7 +126,7 @@ test('formula preflight explains numeric literals without converting them or hid
 test('metric creation keeps the preflight scope, distinguishes detail counts and checks ratio inputs', async (t) => {
   const { home } = await hostFixture(t);
   const { store, order, payment, root, path } = ordersFixture(home);
-  const tools = [...knowledgeDiscoveryTools(store), metricProposalTool(store)];
+  const tools = [...knowledgeDiscoveryTools(store), knowledgeProposalTool(store, 'metric')];
   const context = { agent: { session: { id: 'modeling' } }, signal: new AbortController().signal };
   const run = (name, args) => tools.find((tool) => tool.name === name).execute(args, context);
   const preview = (metric) => run('validate_knowledge_candidate', { kind: 'metric', operation: 'create', metric, include_candidate: true });
@@ -215,7 +214,7 @@ test('a single text alias survives metric preflight, resubmission and approval w
     expression: { function_id: 'count_distinct', operands: [{ field_id: order }] } } };
   seedDocument(root, 'metric', orders);
   const preview = knowledgeDiscoveryTools(store).find(tool => tool.name === 'validate_knowledge_candidate');
-  const tool = metricProposalTool(store);
+  const tool = knowledgeProposalTool(store, 'metric');
   const context = { agent: { session: { id: 'paid' } }, signal: new AbortController().signal };
   const metric = { name: '已支付订单数', type: 'derived', aliases: { item: '支付成功订单量' },
     parent_metric_ids: [orders.id], where: group(condition({ id: payment }, 'paid')) };

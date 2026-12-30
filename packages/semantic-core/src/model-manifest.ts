@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-export const SEMANTIC_TYPE_IDS = [
+const SEMANTIC_TYPE_IDS = [
   "identifier",
   "measure",
   "dimension",

@@ -44,7 +44,7 @@ export const outcomeLabels = {
   scored: '已发布评分', interrupted: '执行中断', model_error: '模型故障', host_error: '宿主故障',
 };
 
-export const publicStageLabels = { prediction: '预测 SQL', reference: '参考 SQL', infrastructure: '基础设施' };
+const publicStageLabels = { prediction: '预测 SQL', reference: '参考 SQL', infrastructure: '基础设施' };
 
 // Validate the formal result as a unit. The original comparison can already
 // have finished when the subsequent column projection fails.
@@ -83,7 +83,7 @@ const knownCodes = new Set([
   'MALFORMED_RESPONSE', 'PI_AI_ERROR', 'QUOTA', 'RATE_LIMIT', 'SERVER', 'STREAM_CLOSED', 'TIMEOUT', 'TRANSPORT',
 ]);
 
-export function publicAttemptCode(value: unknown) {
+function publicAttemptCode(value: unknown) {
   return typeof value === 'string' && (knownCodes.has(value) || /^(?:model_http_|HTTP_)[1-5][0-9]{2}$/u.test(value))
     ? value : undefined;
 }

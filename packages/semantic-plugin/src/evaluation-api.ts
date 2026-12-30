@@ -1,6 +1,5 @@
-import type { ReviewSummary, compareReports, projectAttempts, projectEvidence, projectReport, summarizeBatch } from '../../semantic-eval/src/report.ts';
+import type { ReviewSummary, compareReports, projectAttempts, projectEvidence, projectReport } from '../../semantic-eval/src/report.ts';
 import type { Strategy, BatchState, EvaluationAction, EvaluationCode, JobState } from './evaluation-control.ts';
-import type { ScoringVersion } from '../../semantic-eval/src/run.ts';
 import type { SemanticPreview } from '../../semantic-eval/src/semantic.ts';
 import type { DescriptionPreview } from '../../semantic-eval/src/descriptions.ts';
 export type { EvaluationRound, EvaluationSampling } from './evaluation-rounds.ts';

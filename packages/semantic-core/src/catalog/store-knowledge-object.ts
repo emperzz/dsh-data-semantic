@@ -16,7 +16,7 @@ import { bindProposal, type BindingCheck } from "./knowledge-references.ts";
 import { CatalogCore, type ApprovalEntry, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, knowledgeYaml, openProposalConflict, publishedTarget, requireUpdateBefore,
-  requireText, requireUnoccupiedPath, storageError,
+  requireProposalMetadata, requireText, requireUnoccupiedPath, storageError,
   KnowledgeStorageError, type ProposalContext,
 } from "./store-shared.ts";
 
@@ -44,9 +44,7 @@ export class KnowledgeObjectStore {
     const { kind, operation, proposer, rationale, evidence, dshSessionId } = draft;
     if (kind !== "field" && kind !== "domain") throw invalidMetadata(source, "/document/type", "Expected field or domain", code);
     if (operation !== "create" && operation !== "update") throw invalidMetadata(source, "/operation", "Expected create or update", code);
-    requireText(proposer, source, "/proposer", code);
-    requireText(rationale, source, "/rationale", code);
-    requireText(dshSessionId, source, "/dsh_session_id", code);
+    requireProposalMetadata(draft, source, code);
     const proposal = operation === "create" ? this.#core.validateDocument(kind, draft.document) : draft.proposal;
     if (!isPlainObject(proposal) || !Object.keys(proposal).length) {
       throw invalidMetadata(source, "/proposal", "Expected a non-empty proposal", code);

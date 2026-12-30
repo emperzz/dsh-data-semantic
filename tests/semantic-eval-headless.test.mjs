@@ -4,8 +4,27 @@ import { test } from 'node:test';
 import { queryReference } from '../packages/semantic-eval/headless/query-reference.ts';
 import { answerContract, prompt, promptVersion } from '../packages/semantic-eval/src/model-gateway.ts';
 import { submittedAnswer } from '../packages/semantic-eval/src/telemetry.ts';
-import { readSessionExport } from '../packages/semantic-eval/src/container.ts';
+import { requestAnswer } from '../packages/semantic-plugin/src/evaluation-answer-rpc.ts';
+import { snapshotPublicationTimeoutMs } from '../packages/semantic-eval/src/docker-snapshot.ts';
+import { answerTimeoutMs, readSessionExport } from '../packages/semantic-eval/src/container.ts';
 import { reportReason } from '../packages/semantic-eval/src/report.ts';
+
+test('answer RPC keeps the full ten minutes after snapshot preparation and closes a stalled request', async t => {
+  assert.equal(answerTimeoutMs, 600_000);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let port;
+  const host = { postMessage: request => { port = request.port; } };
+  const budget = snapshotPublicationTimeoutMs + 600_000 + 100_000;
+  const answer = requestAnswer(host, {}, {}, {});
+  t.mock.timers.tick(budget - 1);
+  port.postMessage({ status: 'completed' });
+  assert.deepEqual(await answer, { status: 'completed' });
+
+  const stalled = requestAnswer(host, {}, {}, {});
+  t.mock.timers.tick(budget);
+  port.postMessage({ status: 'completed' }); // A late answer cannot reopen the request.
+  await assert.rejects(stalled, /request closed/);
+});
 
 test('only a complete stream of events for this session is archived', async () => {
   const event = { type: 'step/start', seq: 0, data: { turn: 1, step: 1 } };

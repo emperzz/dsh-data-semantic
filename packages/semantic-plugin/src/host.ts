@@ -1,3 +1,4 @@
+import { json } from './json-response.ts';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +16,6 @@ import {
   type AssetImportPreview, type AssetUpdateDiagnostic, type MaintenanceRequest,
 } from 'dsh-semantic-core';
 import { assetProposalTool } from './asset-proposal-tool.ts';
-import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
 import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discovery-tools.ts';
 import { proposalBatchTool } from './proposal-batch-tool.ts';
@@ -24,6 +24,7 @@ import { managedSkillsPath } from './skill-api.ts';
 import { isDatasetId, type DatasetId, environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
 import { checkEvaluationHome, checkFormalPaths } from './evaluation-environment.ts';
 import { EvaluationWrites, registerEvaluationControl, registerEnvironmentList } from './evaluation-launcher.ts';
+export { isReviewerTool } from './evaluation-access.ts';
 import { evaluationSourceScope, builderTools, restrictEvaluationAgents } from './evaluation-access.ts';
 import { documentRevision, restoreDocuments } from './maintenance-documents.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
@@ -57,10 +58,6 @@ export interface Config {
 
 const owner = 'dsh-owner';
 const changeId = /^[0-9A-HJKMNP-TV-Z]{26}$/u;
-
-function json(value: unknown, status = 200) {
-  return Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
-}
 
 function isReviewRequest(value: unknown): value is ReviewRequest {
   return typeof value === 'object' && value !== null &&
@@ -709,8 +706,9 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(writes.tool(assetProposalTool(store, queries)));
   ctx.tools.register(writes.tool(proposalBatchTool(store, queries,
     isEvaluation ? new URL('./proposal-batch-worker.js', import.meta.url) : undefined)));
-  ctx.tools.register(writes.tool(metricProposalTool(store, queries)));
-  for (const kind of ['field', 'domain'] as const) ctx.tools.register(writes.tool(knowledgeProposalTool(store, kind, queries)));
+  for (const kind of ['metric', 'field', 'domain'] as const) {
+    ctx.tools.register(writes.tool(knowledgeProposalTool(store, kind, queries)));
+  }
   for (const tool of knowledgeDiscoveryTools(store, queries)) ctx.tools.register(tool);
   for (const [kind, path] of [['asset', assetCreationsPath], ['asset-update', assetUpdatesPath],
     ['metric', metricProposalsPath], ['field', knowledgeProposalPaths.field], ['domain', knowledgeProposalPaths.domain]] as const) {

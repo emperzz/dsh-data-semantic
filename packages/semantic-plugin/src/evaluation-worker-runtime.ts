@@ -15,7 +15,8 @@ import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts'
 import { isSnapshotCheckCode } from '../../semantic-eval/src/report.ts';
 import { scoreAnswer } from '../../semantic-eval/src/single.ts';
 import { managedEvaluationConfig, type EvaluationModel } from './evaluation-config.ts';
-import { checkedPlan, executionConditions, indexAssignments, managedParentPlan, registeredFiles, roundParent } from './evaluation-host.ts';
+import { executionConditions } from './evaluation-conditions.ts';
+import { checkedPlan, indexAssignments, managedParentPlan, registeredFiles, roundParent } from './evaluation-records.ts';
 import { confirmPlan, previewPlan, type Schedule } from './evaluation-plan.ts';
 import { enqueueReviews, runReview } from './evaluation-review-worker.ts';
 import { EvaluationControl, EvaluationError, verifyPreview, type BatchState, type EvaluationCode, type JobRecord, type JobState,

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { createEvaluationHome } from '../../scripts/evaluation.mjs';
 import { isMainThread } from 'node:worker_threads';
+import { readItem, readPlan } from '../../packages/semantic-eval/src/batch.ts';
 import { EvaluationJobs } from '../../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { EvaluationReader, readBatchReport } from '../../packages/semantic-plugin/src/evaluation-host.ts';
 import { birdFixture, installFixture, publishFixture } from './evaluation-fixture.mjs';
@@ -44,7 +45,7 @@ export async function fixture(t, synthetic = false, prepareModel = model => mode
         return { status: 'host_error', code: 'process_interrupted', evidence: {} };
       }
       if (await exists('hold-' + id)) {
-        for (let i = 0; i < 250 && !await exists('release-' + id); i++) await setTimeout(25);
+        await waitForFile(join(runRoot, 'release-' + id), signal);
       }
       if (await exists('failure-' + id)) return { status: 'model_error', code: 'RATE_LIMIT', evidence: {} };
       if (await exists('version-timeout')) return { status: 'host_error', code: 'snapshot_version_timeout',
@@ -70,6 +71,11 @@ export async function fixture(t, synthetic = false, prepareModel = model => mode
   await restart();
   const preview = (questionIds = [37, 1]) => jobs.preview({ datasetId: 'dev', modelId: 'fixture', questionIds });
   return { ...source, runRoot, jobs, preview, config, file, save, restart, dshModels };
+}
+
+export function savedPredictionIds(run) {
+  return readPlan(run).questions.filter(question => readItem(run, question, undefined, true).answer)
+    .map(question => question.question_id);
 }
 
 export async function frozen(fixture, questionIds) {
@@ -113,10 +119,10 @@ export async function runStrategy(jobs, batchId, selection) {
 
 // B now scans the candidate databases before its first request. Under a
 // concurrent full run this can exceed both the old 5s gate and 10s job wait.
-export async function waitForFile(path) {
+export async function waitForFile(path, signal) {
   for (let attempt = 0; attempt < 1200; attempt++) {
     if (await access(path).then(() => true, () => false)) return;
-    await setTimeout(25);
+    await setTimeout(25, undefined, { signal });
   }
   assert.fail('Missing fixture checkpoint: ' + path);
 }

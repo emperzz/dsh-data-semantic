@@ -6,7 +6,7 @@ import { access, appendFile, mkdir, readFile, readdir, rename, rm, symlink, writ
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
+import { publishedGrades, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { EvaluationReader } from '../packages/semantic-plugin/src/evaluation-host.ts';
 import { groupAnalysis } from '../packages/semantic-fullpage/src/evaluation-groups.ts';
@@ -14,7 +14,7 @@ import { roundStrategies } from '../packages/semantic-fullpage/src/evaluation-st
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { seedDocument } from './support/seed-document.mjs';
 import { completeSampledExecutions, publishFixture } from './support/evaluation-fixture.mjs';
-import { fixture, frozen, nativePreview, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand, inlineReports } from './support/evaluation-job-fixture.mjs';
+import { fixture, frozen, savedPredictionIds, nativePreview, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand, inlineReports } from './support/evaluation-job-fixture.mjs';
 
 test('P0 zero-execution rounds expose only assigned questions', async t => {
   const f = await fixture(t, true);
@@ -456,14 +456,20 @@ test('round plan runs B questions concurrently and counts each published grade o
   f.config.webSettings = { concurrency: 2 };
   await f.save();
   const [first, second] = readPlan(jobs.batchPath(batchId)).questions.map(q => q.question_id);
-  await writeFile(join(runRoot, 'hold-' + first), '');
+  const pair = [first, second];
+  await Promise.all(pair.map(id => writeFile(join(runRoot, 'hold-' + id), '')));
   await jobs.confirmPlan(planCommand(await f.plan('B')));
   const [item] = jobs.plans(roundId)[0].items;
-  await waitForFile(join(runRoot, 'entered-' + second));
-  // Wait for the second question to finish scoring while the first is still held.
-  await t.waitFor(() => assert.equal(jobs.round(roundId).graded.B, 1), { timeout: 10_000 });
-  assert.equal(jobs.job(item.jobId).state, 'running');
-  await writeFile(join(runRoot, 'release-' + first), '');
+  try {
+    // Neither question can finish until both have reached the answerer.
+    await Promise.all(pair.map(id => waitForFile(join(runRoot, 'entered-' + id))));
+    await writeFile(join(runRoot, 'release-' + second), '');
+    await t.waitFor(() => assert.equal(jobs.round(roundId).graded.B, 1), { timeout: 10_000 });
+    assert.deepEqual(publishedGrades(jobs.batchPath(item.executionId)), [second]);
+    assert.equal(jobs.job(item.jobId).state, 'running');
+  } finally {
+    await Promise.all(pair.map(id => writeFile(join(runRoot, 'release-' + id), '')));
+  }
   assert.equal((await settled(jobs, item.jobId)).state, 'completed');
   assert.equal(jobs.round(roundId).graded.B, 2);
   assert.deepEqual(savedPredictionIds(jobs.batchPath(item.executionId)), [first, second]);

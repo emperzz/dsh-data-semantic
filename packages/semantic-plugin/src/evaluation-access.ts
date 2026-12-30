@@ -16,6 +16,10 @@ const readers = new Set([
   'list_sqlite_databases', 'get_sqlite_schema', 'query_sqlite',
   'read', 'read_image', 'glob', 'grep', 'skill',
 ]);
+export function isReviewerTool(name: string) {
+  return readers.has(name);
+}
+
 const proposals = [
   'submit_asset_proposal',
   'submit_domain_proposal', 'submit_field_proposal', 'submit_metric_proposal', 'submit_proposal_batch',

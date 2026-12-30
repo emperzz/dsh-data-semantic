@@ -15,7 +15,7 @@ import { AssetBindingPicker } from './asset-binding-picker.tsx';
 
 type Values = Record<string, unknown>;
 type Update = (value: Values) => void;
-const statusOptions = { active: '有效', draft: '草稿', deprecated: '已废弃' };
+export const assetStatus: Record<string, string> = { active: '有效', draft: '草稿', deprecated: '已废弃' };
 const refreshOptions = {
   realtime: '实时', hourly: '每小时', daily: '每日', weekly: '每周',
   monthly: '每月', quarterly: '每季度', ad_hoc: '按需',
@@ -48,7 +48,7 @@ export function put(values: Values, key: string, value: unknown): Values {
   return next;
 }
 
-export function FieldLabel({ label, description, children }: FieldCopy & {
+function FieldLabel({ label, description, children }: FieldCopy & {
   children: (id: string, describedBy: string | undefined) => ReactNode;
 }) {
   const id = useId();
@@ -250,7 +250,7 @@ function AssetField({ field, fields, values, update, references, creating, candi
       return <ObjectField field={field} values={values} update={update}
         editableIdentity={creating}
         multiline={key === 'description' || key === 'quality_notes'} date={key === 'deprecated_at'}
-        options={key === 'status' ? statusOptions : key === 'refresh_frequency' ? refreshOptions : undefined} />;
+        options={key === 'status' ? assetStatus : key === 'refresh_frequency' ? refreshOptions : undefined} />;
   }
 }
 

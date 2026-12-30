@@ -19,7 +19,7 @@ export async function candidateDatabases(root: string, targets: string[], kind: 
   return { ...original, databases };
 }
 
-export async function stageSnapshot(original: Discovery, snapshot: string): Promise<Discovery> {
+async function stageSnapshot(original: Discovery, snapshot: string): Promise<Discovery> {
   mkdirSync(snapshot);
   if (process.platform !== 'win32') chmodSync(snapshot, 0o755);
   for (const { path } of original.databases) {

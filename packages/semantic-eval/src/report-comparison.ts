@@ -35,7 +35,7 @@ type Rows = Pick<Report, 'rows'>;
 // failure still has a selection result, even when it has no usable EX.
 type ScoreRow = { selectedTarget?: boolean; ex: number | null };
 
-export function formalAccuracy(rows: ScoreRow[]) {
+function formalAccuracy(rows: ScoreRow[]) {
   const published = rows.filter(row => row.selectedTarget !== undefined);
   const graded = published.filter(row => row.ex === 0 || row.ex === 1);
   const selected = graded.filter(row => row.selectedTarget);

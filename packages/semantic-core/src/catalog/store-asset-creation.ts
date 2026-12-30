@@ -13,7 +13,7 @@ import type { CatalogEntry, CatalogWrite } from "./scan.ts";
 import { bindProposal, type BindingCheck } from "./knowledge-references.ts";
 import { CatalogCore, type ApprovalEntry, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, requireText, knowledgeYaml, reviewYaml, storageError,
+  asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, requireProposalMetadata, knowledgeYaml, reviewYaml, storageError,
   type ProposalContext,
 } from "./store-shared.ts";
 
@@ -37,9 +37,7 @@ export class AssetCreationStore {
     const source = this.#core.directory("change");
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected an asset creation request");
     const { asset, proposer, rationale, evidence, dshSessionId } = this.#core.copy("change", input);
-    requireText(proposer, source, "/proposer");
-    requireText(rationale, source, "/rationale");
-    requireText(dshSessionId, source, "/dsh_session_id");
+    requireProposalMetadata({ proposer, rationale, dshSessionId }, source);
     const candidate = this.#core.validateDocument("asset", asset);
     const id = asString(candidate.id);
     const assetWrite = this.assetCreationWrite(candidate);

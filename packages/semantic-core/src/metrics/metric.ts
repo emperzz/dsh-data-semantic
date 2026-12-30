@@ -150,7 +150,7 @@ function visitFormulaLeaves(
   }
 }
 
-export function collectMetricParents(metric: MetricDefinition): MetricReference[] {
+function collectMetricParents(metric: MetricDefinition): MetricReference[] {
   if (metric.type === "derived") {
     return metric.parent_metric_ids.map((metricId, index) => ({ metricId, path: `/parent_metric_ids/${index}` }));
   }
@@ -175,7 +175,7 @@ export function conditionNeedsValue(operator: MetricFilterOperator): boolean {
   return operator !== "IS NULL" && operator !== "IS NOT NULL";
 }
 
-export function isNumericLiteral(value: string): boolean {
+function isNumericLiteral(value: string): boolean {
   return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) &&
     Number.isFinite(Number(value));
 }
@@ -185,7 +185,7 @@ export function normalizeMetricName(name: string): string {
   return name.trim().normalize("NFC").toLowerCase();
 }
 
-export function metricOperandCountError(
+function metricOperandCountError(
   definition: MetricFunction,
   operands: readonly unknown[],
 ): string | undefined {

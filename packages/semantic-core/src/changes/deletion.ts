@@ -49,7 +49,7 @@ export function hasValidDeletionSnapshot(
  * already tolerates `.yml` names and reports the naming issue, so a stray
  * non-canonical delete must not turn an unrelated deletion into CHECK_FAILED.
  */
-export function isDeletionSnapshotValid(
+function isDeletionSnapshotValid(
   record: ChangeRecord,
   bundle: SchemaBundle,
 ): boolean {

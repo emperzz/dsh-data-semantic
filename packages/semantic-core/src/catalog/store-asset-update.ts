@@ -20,7 +20,7 @@ import type { AssetCreationStore } from "./store-asset-creation.ts";
 import { noChange } from "./proposal-comparison.ts";
 import { CatalogCore, type ApprovalEntry, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, invalidMetadata, knowledgeYaml, openProposalConflict, requireText, requireUnoccupiedPath, storageError,
+  asChange, assistant, invalidMetadata, knowledgeYaml, openProposalConflict, requireProposalMetadata, requireText, requireUnoccupiedPath, storageError,
   KnowledgeStorageError, requireUpdateBefore, type ProposalContext,
 } from "./store-shared.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
@@ -81,9 +81,7 @@ export class AssetUpdateStore {
     const { assetId: requested, proposal: inline, before, proposer, rationale, evidence, dshSessionId, columnPatch: columns, requestId, replaces, replacementBase } =
       this.#core.copy("change", input);
     if (!reference || requested !== undefined) requireText(requested, source, "/asset_id", code);
-    requireText(proposer, source, "/proposer", code);
-    requireText(rationale, source, "/rationale", code);
-    requireText(dshSessionId, source, "/dsh_session_id", code);
+    requireProposalMetadata({ proposer, rationale, dshSessionId }, source, code);
     if (reference && (inline !== undefined || columns !== undefined || before !== undefined)) {
       throw invalidMetadata(source, "/candidate_ref", "candidate_ref 不能混入正文或补丁，请核对原预检。", "CANDIDATE_REFERENCE");
     }

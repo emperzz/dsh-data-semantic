@@ -15,7 +15,7 @@ export const beforeParameter = {
 
 const columnValue = { required: true, oneOf: [{ type: 'null' }, { type: 'boolean' }, { type: 'string' }] } as const;
 
-export const columnNameParameter = {
+const columnNameParameter = {
   type: 'string', required: true, description: 'Exact physical name, no SQL quoting.',
 } as const;
 

@@ -24,7 +24,6 @@
   --sw-muted: #5d6c7e;
   --sw-faint: #5f6e80;
   --sw-border: #dfe6ef;
-  --sw-border-strong: #c9d5e3;
   --sw-accent: #3d7a8c;
   --sw-accent-strong: #2f6373;
   --sw-accent-soft: #eaf2f8;
@@ -39,7 +38,6 @@
   --sw-hover: var(--sw-bg);
   --sw-module: var(--sw-surface);
   --sw-selected: var(--sw-accent-soft);
-  --sw-selection-marker: var(--sw-accent);
   --sw-risk: var(--sw-danger);
   --sw-diff-added-bg: var(--sw-success-soft);
   --sw-diff-deleted-bg: var(--sw-danger-soft);
@@ -95,7 +93,6 @@ body[data-ds-dark-theme] :is(
   --sw-muted: #98a6b8;
   --sw-faint: #7b8a9c;
   --sw-border: #28313c;
-  --sw-border-strong: #3a4552;
   --sw-accent: #5aa3b8;
   --sw-accent-strong: #7bbdd0;
   --sw-accent-soft: rgba(90, 163, 184, .14);

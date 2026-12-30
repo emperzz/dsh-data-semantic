@@ -718,8 +718,3 @@ export function isBatch(run: string): boolean {
   checkFrozenSource(runPlan(run));
   return true;
 }
-
-export function savedPredictionIds(run: string, files = batchFiles) {
-  return runPlan(run, files).questions.flatMap(({ question_id }) =>
-    readAnswer(itemDirectory(run, question_id), question_id, files) ? [question_id] : []);
-}

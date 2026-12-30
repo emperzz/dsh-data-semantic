@@ -1,3 +1,4 @@
+import { json } from './json-response.ts';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -197,7 +198,6 @@ export function registerManagedSkills(service: Pick<SkillRegistry, 'registerProv
 }
 
 export async function managedSkillsRequest(request: Request, store: ManagedSkills, invalidate: () => void): Promise<Response> {
-  const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
   try {
     if (request.method === 'GET') {
       const id = new URL(request.url).searchParams.get('id');

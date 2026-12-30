@@ -6,7 +6,7 @@ import {
   assetEditsPath, assetsPath, changesPath, isApplyingAssetEdit, type AssetEditorDetail, type AssetHistoryEntry, type AssetSummary, type ChangeSelection,
 } from '../../semantic-plugin/src/review-api.ts';
 import { WorkbenchEmpty } from '../../semantic-plugin/src/workbench-empty.tsx';
-import { AssetForm, initialAssetDraft, MutationError } from './asset-form.tsx';
+import { AssetForm, assetStatus, initialAssetDraft, MutationError } from './asset-form.tsx';
 import { AskAssistant } from './ask-assistant.tsx';
 import { assetEditStatus, AssetEditSnapshots, resumeAssetEdit } from './asset-edit-history.tsx';
 import { AssetImportStatus } from './asset-import-review.tsx';
@@ -16,7 +16,6 @@ import type { AssetEditRecord, MaintenanceRecord } from 'dsh-semantic-core';
 
 type Values = Record<string, unknown>;
 const kindLabel: Record<string, string> = { table: '表', view: '视图' };
-const assetStatus: Record<string, string> = { active: '有效', draft: '草稿', deprecated: '已废弃' };
 const historyLabels = {
   asset: '创建提案', 'asset-update': '更新提案', 'asset-edit': '人工编辑', 'asset-import': '资产依赖包', 'document-maintenance': '资产改名',
   'lineage-attachment': '血缘挂载',

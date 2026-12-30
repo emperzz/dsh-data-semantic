@@ -4,7 +4,7 @@ import { publishText } from 'dsh-semantic-core';
 import { batchSnapshotDirectory, datasetDigest, readItem } from '../../semantic-eval/src/batch.ts';
 import { readSharedSnapshot } from '../../semantic-eval/src/snapshot.ts';
 import { outcomeLabels } from '../../semantic-eval/src/report.ts';
-import { checkedExecution, expectedGrades, managedParentPlan, registeredFiles } from './evaluation-host.ts';
+import { checkedExecution, expectedGrades, managedParentPlan, registeredFiles } from './evaluation-records.ts';
 import { EvaluationError, type EvaluationControl, type JobRecord } from './evaluation-control.ts';
 import type { EvaluationRounds } from './evaluation-rounds.ts';
 import { requestReview } from './evaluation-answer-rpc.ts';

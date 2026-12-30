@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 // The answer image ships this file alone. Load workbench services only in host paths.
 export async function sqliteRequest(request: Request, sources: SQLiteSources, evaluationHome?: string): Promise<Response> {
-  const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
+  const { json } = await import('./json-response.ts');
   const candidates = async (home: string) => (await import('./evaluation-datasets.ts')).managedDataset(home);
   try {
     if (request.method === 'GET') {

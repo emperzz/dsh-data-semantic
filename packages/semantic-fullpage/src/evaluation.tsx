@@ -267,7 +267,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
   const { pair, drill, group, pairFilter, basis, criteria, expanded } = navigation;
   // Preserve only navigation, never report or evidence payloads, across a
   // round trip to controls. Re-read the matching scope under current access.
-  const returnView = useRef<{ id: string; batchId: string; generation: number; observed: number; sources: (string | undefined)[];
+  const returnView = useRef<{ batchId: string; generation: number; observed: number; sources: (string | undefined)[];
     back?: RoundReturn; navigation: ReportNavigation }>();
   const [revision, setRevision] = useState(0);
   const [reviewRevision, refreshReviews] = useState(0);
@@ -530,8 +530,8 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     }
     if (next === 'model') {
       if (scopeBatchId) selectRunBatch(scopeBatchId);
-      const id = batchId || roundId;
-      returnView.current = id ? { id, batchId, generation: access.state.generation, observed: access.observation.current.number,
+      // A selected summary has a scopeKey even while its catalog is being rechecked.
+      returnView.current = batchId || roundId || scopeKey ? { batchId, generation: access.state.generation, observed: access.observation.current.number,
         sources: [detailBatch, detailExecution?.executionId, otherExecution?.executionId], back, navigation } : undefined;
     }
     // The run screen has its own persisted selection. Only explicit navigation

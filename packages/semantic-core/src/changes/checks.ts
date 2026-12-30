@@ -31,7 +31,7 @@ interface ChangeCheckOptions {
   hasLaterDeletion?: (record: ChangeRecord) => boolean;
 }
 
-export function changeRequiresExistingTarget(record: ChangeRecord): boolean {
+function changeRequiresExistingTarget(record: ChangeRecord): boolean {
   if (isKnowledgeProposal(record) && (record.status === "pending" || record.status === "rejected")) return false;
   if (record.status === "rejected" && isMetricProposal(record)) return false;
   if (isAssetUpdateProposal(record) && ["rejected", "withdrawn", "superseded"].includes(record.status)) return false;

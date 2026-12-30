@@ -14,7 +14,7 @@ import { asString, isPlainObject } from "../document.ts";
 import { bindProposal, type BindingCheck } from "./knowledge-references.ts";
 import { CatalogCore, type ApprovalEntry, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
-  asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, publishedTarget, requireText, requireUpdateBefore,
+  asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, publishedTarget, requireProposalMetadata, requireText, requireUpdateBefore,
   requireUnoccupiedPath, knowledgeYaml, reviewYaml, storageError,
   type ProposalContext,
 } from "./store-shared.ts";
@@ -41,9 +41,7 @@ export class MetricProposalStore {
     if (!isPlainObject(input)) throw invalidMetadata(source, "/", "Expected a metric proposal", code);
     const draft = this.#core.copy("change", input);
     const { operation, proposer, rationale, evidence, dshSessionId } = draft;
-    requireText(proposer, source, "/proposer", code);
-    requireText(rationale, source, "/rationale", code);
-    requireText(dshSessionId, source, "/dsh_session_id", code);
+    requireProposalMetadata(draft, source, code);
     if (operation !== "create" && operation !== "update") {
       throw invalidMetadata(source, "/operation", "Expected create or update", code);
     }

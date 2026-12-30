@@ -9,7 +9,7 @@ import { needsMaterial, strategyIds, usesSemantic, type Strategy } from '../../s
 import type { PlanConfirmation, PlanPreview, PlanRow, PlanSelection } from './evaluation-api.ts';
 import type { EvaluationModel, managedEvaluationConfig } from './evaluation-config.ts';
 import { EvaluationError, executionPattern, managedBatchPattern, messages, uuidPattern, type EvaluationControl } from './evaluation-control.ts';
-import { checkedExecution, checkedPlan, checkedWorkDigest, expectedGrades, indexAssignments, registeredFiles, roundParent } from './evaluation-host.ts';
+import { checkedExecution, checkedPlan, checkedWorkDigest, expectedGrades, indexAssignments, registeredFiles, roundParent } from './evaluation-records.ts';
 import type { EvaluationRounds } from './evaluation-rounds.ts';
 
 type Plan = ReturnType<typeof readPlan>;

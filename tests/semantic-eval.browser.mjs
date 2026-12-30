@@ -2981,6 +2981,30 @@ test('locked DSH previews verified summaries during navigation and refreshes onl
       } finally { gate.resolve(); }
       await pending.waitFor({ state: 'detached' });
     }
+
+    // The model screen remembers a batch. Returning while the selected summary is
+    // still being verified must not replace that summary with the remembered batch.
+    const screen = name => view.getByRole('button', { name, exact: true }).click();
+    await select.selectOption(batchId);
+    await screen('运行模型');
+    assert.equal(await select.inputValue(), batchId);
+    await screen('查看结果');
+    await select.locator('option[value=""]').waitFor({ state: 'attached' });
+    const catalog = '**/' + api + '?view=results';
+    const release = Promise.withResolvers();
+    await page.route(catalog, async route => {
+      await release.promise;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await Promise.all([page.waitForRequest(catalog), select.selectOption('')]);
+      await screen('运行模型');
+    } finally { release.resolve(); }
+    await screen('查看结果');
+    await round.waitFor();
+    await pending.waitFor({ state: 'detached' });
+    assert.equal(await select.inputValue(), '');
+
     const requests = [];
     page.on('request', req => {
       const q = new URL(req.url()).searchParams;

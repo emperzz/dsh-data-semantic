@@ -1,3 +1,4 @@
+import { json as response } from './json-response.ts';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { publishText } from 'dsh-semantic-core';
@@ -24,10 +25,6 @@ function isDraft(value: unknown): value is Draft {
 
 class SettingsError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
-}
-
-function response(data: unknown, status = 200) {
-  return Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
 function expectRevision(actual: string, expected: string) {

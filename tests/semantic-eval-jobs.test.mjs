@@ -6,16 +6,17 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { readBatch, readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
+import { readBatch, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { identifyAnswerContainer, localAnswerImage, retireAnswerContainer } from '../packages/semantic-eval/src/container.ts';
 import { managedEvaluationConfig } from '../packages/semantic-plugin/src/evaluation-config.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
+import { registeredFiles } from '../packages/semantic-plugin/src/evaluation-records.ts';
 import { EvaluationReader } from '../packages/semantic-plugin/src/evaluation-host.ts';
 import { EvaluationControl } from '../packages/semantic-plugin/src/evaluation-control.ts';
 import { EvaluationRounds, roundScope } from '../packages/semantic-plugin/src/evaluation-rounds.ts';
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
 import { birdFixture, fixtureAnswer, publishFixture } from './support/evaluation-fixture.mjs';
-import { fixture, frozen, nativePreview, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi } from './support/evaluation-job-fixture.mjs';
+import { fixture, frozen, savedPredictionIds, nativePreview, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi } from './support/evaluation-job-fixture.mjs';
 
 test('a snapshot preflight timeout blocks the batch with a specific message and allows resume', async t => {
   const f = await fixture(t, true);
@@ -817,7 +818,6 @@ test('recovery cleans only the container matching the persisted daemon and owner
 });
 
 test('managed execution checks the live start, saved prediction and staging directory before publishing scores', async t => {
-  const { registeredFiles } = await import('../packages/semantic-plugin/src/evaluation-host.ts');
   const { scoreAnswer } = await import('../packages/semantic-eval/src/single.ts');
   for (const change of ['start', 'receipts', 'receipts-on-error', 'prediction', 'staging', 'removed', 'after-score']) {
     const f = await fixture(t, true);

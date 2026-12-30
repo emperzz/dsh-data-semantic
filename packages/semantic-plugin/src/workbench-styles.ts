@@ -3,7 +3,7 @@ import workbenchStyles from './workbench.css';
 import workbenchTokens from './workbench-tokens.css';
 
 /** Marks the workbench token stylesheet in the document. */
-export const workbenchTokenStyleAttribute = 'data-semantic-workbench-token-style';
+const workbenchTokenStyleAttribute = 'data-semantic-workbench-token-style';
 
 /**
  * Injects the shared workbench stylesheet used by every client entry.

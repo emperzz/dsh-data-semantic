@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { Config as piAiConfig } from '@deepseek-ai/dsh-llm-pi-ai';
-import { batchSnapshotDirectory, planDigest, readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
+import { batchSnapshotDirectory, planDigest, readPlan, runBatch } from '../packages/semantic-eval/src/batch.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
 import { DshEvaluationModels } from '../packages/semantic-plugin/src/evaluation-dsh-models.ts';
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
@@ -21,7 +21,7 @@ import { loadSemantic } from '../packages/semantic-eval/headless/semantic-materi
 import { loadDescriptions } from '../packages/semantic-eval/headless/descriptions.ts';
 import { kaggleDatabases } from '../packages/semantic-eval/src/dataset.ts';
 import { birdFixture, fixtureAnswer, publishFixture } from './support/evaluation-fixture.mjs';
-import { fixture, frozen, nativePreview, strategyPreview, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand } from './support/evaluation-job-fixture.mjs';
+import { fixture, frozen, savedPredictionIds, nativePreview, strategyPreview, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand } from './support/evaluation-job-fixture.mjs';
 
 test('sampled Flash continues after adding another model, but retains model overrides and route controls', async t => {
   const f = await fixture(t, true);

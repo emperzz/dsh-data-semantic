@@ -16,11 +16,11 @@ import { descriptionMount } from '../headless/descriptions.ts';
 import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, SnapshotCheckError } from './docker-snapshot.ts';
 import { usesSemantic, type Strategy } from './strategies.ts';
 
-export const dshAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-native-v5';
+const dshAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-native-v5';
 export const semanticAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-semantic-v7';
 export const answerImageTag = (strategy: Strategy) => usesSemantic(strategy) ? semanticAnswerImage : dshAnswerImage;
 
-const timeoutMs = 300_000;
+export const answerTimeoutMs = 600_000;
 const ownerLabel = 'dsh.semantic-eval.attempt';
 type DockerTarget = { args: ['--context' | '--host', string]; daemon: string };
 export type AnswerContainerIdentity = { name: string; token: string; image: string; target: DockerTarget };
@@ -178,7 +178,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     }
     return { status: 'host_error', code: 'snapshot_volume_unavailable', evidence: {} };
   }
-  const deadline = AbortSignal.timeout(timeoutMs);
+  const deadline = AbortSignal.timeout(answerTimeoutMs);
   const controller = new AbortController();
   const signal = AbortSignal.any([deadline, controller.signal, parentSignal]);
   // The recorded attempt owns cleanup after the attached client exits, including interrupted runs.

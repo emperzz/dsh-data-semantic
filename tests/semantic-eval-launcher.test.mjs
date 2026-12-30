@@ -129,6 +129,8 @@ test('owner enters one evaluation host concurrently, reconnects after formal shu
       assert.equal(reply.headers.get('cache-control'), 'no-store');
     }
     const [first, second] = await Promise.all(replies.map(reply => reply.json()));
+    // Reconnecting to the host already consumes part of the ticket's 30 s lifetime.
+    const expiresBy = performance.now() + 30_000;
     assert.equal(first.port, second.port);
     assert.ok(first.ticket !== second.ticket);
     const running = await status();
@@ -159,7 +161,8 @@ test('owner enters one evaluation host concurrently, reconnects after formal shu
     const stop = { id: 'bird-dev', action: 'stop', revision: running.revision };
     assert.equal((await next.request({ ...stop, revision: crypto.randomUUID() })).status, 409);
     assert.ok((await bird('assets')).ok);
-    await delay(30_100);
+    const remaining = expiresBy - performance.now();
+    if (remaining > 0) await delay(Math.ceil(remaining));
     assert.equal((await fetch(origin + '/semantic-evaluation?ticket=' + second.ticket, { redirect: 'manual' })).status, 403);
     await cli.stopEvaluation();
     assert.equal((await next.status()).state, 'stopped');

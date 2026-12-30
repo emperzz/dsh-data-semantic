@@ -127,7 +127,7 @@ function batchParameters(parameters: { properties: Record<string, JsonSchemaNode
   };
 }
 
-export function normalizeFieldCodes(document: JsonObject): JsonObject {
+function normalizeFieldCodes(document: JsonObject): JsonObject {
   const values = document.enum_values;
   if (!Array.isArray(values)) return document;
   return { ...document, enum_values: values.map(item =>

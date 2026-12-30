@@ -163,6 +163,15 @@ export function requireText(value: unknown, source: string, path: string, code?:
   throw invalidMetadata(source, path, "Expected non-blank text", code);
 }
 
+export function requireProposalMetadata(
+  { proposer, rationale, dshSessionId }: { proposer: unknown; rationale: unknown; dshSessionId: unknown },
+  source: string, code?: string,
+) {
+  requireText(proposer, source, "/proposer", code);
+  requireText(rationale, source, "/rationale", code);
+  requireText(dshSessionId, source, "/dsh_session_id", code);
+}
+
 export function invalidMetadata(source: string, path: string, message: string, code = "ASSET_CREATION_METADATA"): KnowledgeStorageError {
   return new KnowledgeStorageError([{
     kind: "change", source, path, code, message,

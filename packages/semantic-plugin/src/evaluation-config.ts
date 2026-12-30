@@ -9,7 +9,7 @@ import { dshModel, type DshModelDescriptor } from '../../semantic-eval/src/model
 export type Dataset = { id: string; label: string; datasetFile: string; dbRoot: string };
 export type EvaluationModel = { id: string; label: string; descriptor: DshModelDescriptor };
 const optionId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/u;
-export function evaluationLocalPath(value: unknown): string {
+function evaluationLocalPath(value: unknown): string {
   if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0') ||
       (process.platform === 'win32' && !/^[A-Za-z]:[\\/]$/u.test(parse(value).root))) throw new Error('Invalid local path');
   const path = normalize(value);
