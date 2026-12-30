@@ -52,7 +52,7 @@ const discoveredId = { type: 'string', required: true, description: 'Database ID
 
 type Session = NonNullable<ToolRunContext['agent']>['session'];
 type Target = { id: string; ref: string; snapshot: string };
-type Grant = { targets: Target[]; scope: { database_ids?: string[] } };
+type Grant = { role?: string; targets: Target[]; scope: { database_ids?: string[] } };
 
 export class SQLiteTargets {
   private readonly discoveries = new WeakMap<Session, { targets: Target[]; single: boolean }>();
@@ -83,7 +83,7 @@ export class SQLiteTargets {
 
   resolve(session: Session, key?: string) {
     const batch = this.batches.get(session.id);
-    if (batch) {
+    if (batch && batch.role !== 'semantic-reviewer') {
       const target = key === undefined ? batch.targets.length === 1 && batch.targets[0]
         : batch.targets.find(t => t.ref === key || t.id === key);
       if (target && batch.scope.database_ids?.includes(target.id)) return target;

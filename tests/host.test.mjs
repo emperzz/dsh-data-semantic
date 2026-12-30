@@ -1711,8 +1711,9 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   const agent = { session: { id: 'main', header: { cwd: home, id: 'main' } } };
   const controller = new AbortController();
   let tool, enabled = false;
-  const started = Promise.withResolvers(), pending = Promise.withResolvers();
+  const started = Promise.withResolvers(), hooks = {};
   const ctx = {
+    inject() {}, on: (name, hook) => { hooks[name] = hook; },
     semanticInstance, agentPresets: { composedPreset: () => 'semantic' },
     tools: { register: definition => { tool = definition; }, executable: (...args) => tools.executable(...args) },
     skills: { get: async name => enabled && { name, provider: 'semantic-workbench-managed-skills',
@@ -1721,7 +1722,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
       resolveMaxDepth: () => 2,
       startActivation: async request => {
         started.resolve(request);
-        return { childId: request.childId, result: pending.promise, async dispose() { pending.resolve({ stopReason: 'aborted' }); } };
+        return { childId: request.childId, name: 'orders' };
       },
     },
   };
@@ -1733,17 +1734,17 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   sources.configure({ kind: 'directory', path: folder });
   const [formal, other] = (await sources.list()).databases.map(db => db.id);
   const { databases: [{ id: short }, excluded] } = await tools.get('list_sqlite_databases').execute({}, { agent, signal: controller.signal });
-  const run = (extra = {}) => tool.execute({ scope: '订单', database_ids: [short, short], create: ['field'],
+  const run = (extra = {}) => tool.execute({ prompt: '订单', database_ids: [short, short], create: ['field'],
     asset_ids: ['sales.orders'], updates: ['field:allowed'], ...extra }, { agent, signal: controller.signal });
   await assert.rejects(run({ agentPreset: 'standard' }), /参数/u);
   await assert.rejects(run({ confirmed_facts: ['订单'] }), /参数/u);
   await assert.rejects(run({ files: ['../private.txt'] }), /文件/u);
-  await assert.rejects(run({ scope: '引用 r_' + '3'.repeat(12) }), /读取引用/u);
-  await assert.rejects(run({ scope: '引用 q_' + '3'.repeat(12) }), /查询引用/u);
-  await assert.rejects(run({ scope: '引用 c_' + 'a'.repeat(24) }), /候选引用/u);
+  await assert.rejects(run({ prompt: '引用 r_' + '3'.repeat(12) }), /读取引用/u);
+  await assert.rejects(run({ prompt: '引用 q_' + '3'.repeat(12) }), /查询引用/u);
+  await assert.rejects(run({ prompt: '引用 c_' + 'a'.repeat(24) }), /候选引用/u);
   await assert.rejects(run(), /未启用/u);
   enabled = true;
-  const running = run();
+  assert.equal((await run()).name, 'orders');
   const { childId, prompt } = await started.promise;
   assert.match(prompt[0].text, /当前实例的构建要求/u);
   await assert.rejects(run(), /正在/u);
@@ -1760,7 +1761,6 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   assert.equal(denied('get_sqlite_schema'), undefined);
   assert.ok(denied('get_sqlite_schema', { database_id: excluded.id }));
   assert.ok(denied('query_sqlite', { database_id: other }));
-  assert.ok(denied('structured_output', { coverage: '订单', dependencies: '', unresolved: '', reused: 'q_' + '3'.repeat(12) }));
   assert.match(denied('query_sqlite', { database_id: 'orders' }).reason, /database_id.*完整/u);
   assert.match(denied('submit_asset_proposal', { asset_id: order.id }).reason, /更新目标/u);
   assert.match(denied('submit_domain_proposal', { operation: 'create' }).reason, /未授权创建.*domain/u);
@@ -1778,7 +1778,7 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   }
   assert.match(denied('submit_field_proposal', { operation: 'update' }).reason, /\/field_id.*目标/u);
   assert.match(denied('submit_asset_proposal', { proposal: {} }).reason, /\/asset_id.*目标/u);
-  for (const name of ['create_goal', 'ask_user_question', 'maintain_semantic_batch', 'summarize_semantic_changes', 'review_semantic_build',
+  for (const name of ['create_goal', 'ask_user_question', 'subagent', 'summarize_semantic_changes', 'send_message',
     'withdraw_asset_update', 'spawn', 'bash', 'approve', 'list_sqlite_databases']) assert.ok(denied(name));
   // Run the actual plugin and scoped guards, narrowing the live handoff
   // between successful validation and submission.
@@ -1819,12 +1819,10 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     columns: [{ name: field.name, data_type: 'TEXT', field_id: '@item' }] }, fields: [{ ...field, id: '@item' }], kind: 'asset', operation: 'create' };
   const { candidate_ref } = await invoke('validate_knowledge_candidate', pack);
   assert.match(candidate_ref, /^c_/u);
-  assert.ok(denied('structured_output', { coverage: candidate_ref, dependencies: '', unresolved: '', reused: '' }));
   const { repair_ref } = await invoke('validate_knowledge_candidate', {
     ...pack, fields: [...pack.fields, { ...field, id: '@unused', name: 'extra_code' }],
   });
   assert.match(repair_ref, /^f_/u);
-  assert.ok(denied('structured_output', { coverage: repair_ref, dependencies: '', unresolved: '', reused: '' }));
   const fix = { repair_ref, remove: ['@unused'] };
   assert.ok((await invoke('validate_knowledge_candidate', fix)).candidate_ref);
   scopeGrant.create = ['field', 'metric', 'domain'];
@@ -1850,7 +1848,6 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   const named = { operation: 'update', field_id: discoveryField.name, proposal: { description: '订单号' }, before: { description: null } };
   assert.ok(denied('submit_field_proposal', { ...named, field_id: '订单编号' }));
   const { read_ref } = await invoke('get_knowledge', { kind: 'field', id: discoveryField.name });
-  assert.ok(denied('structured_output', { coverage: read_ref, dependencies: '', unresolved: '', reused: '' }));
   const patch = { read_ref, proposal: named.proposal };
   const inspected = await invoke('validate_knowledge_candidate', patch);
   assert.ok(inspected.candidate_ref);
@@ -1924,9 +1921,14 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   child.session.header.parentSession = 'other';
   assert.ok(denied('submit_field_proposal', update));
   child.session.header.parentSession = 'main';
+  let cancelled;
+  ctx.agents = { get: id => id === childId && { cancel: cause => { cancelled = cause; } } };
+  await hooks['agent/pre-step']({ agent: { id: 'main' }, signal: controller.signal, step: 1 }, async () => ({ kind: 'enter', messages: [] }));
   controller.abort();
+  assert.equal(cancelled.kind, 'parent');
+  assert.match(denied('get_knowledge').reason, /批次授权已失效/u);
+  hooks['subagent/end']({ id: childId, parentSessionId: 'main', stopReason: 'aborted' });
   assert.ok(denied('submit_field_proposal', update));
-  await assert.rejects(running, { name: 'AbortError' });
   assert.equal(semanticInstance.batches.size, 0);
   assert.match(denied('get_knowledge').reason, /批次授权已失效/u);
   assert.ok(denied('list_knowledge'));

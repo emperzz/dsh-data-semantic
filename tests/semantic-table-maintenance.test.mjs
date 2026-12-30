@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { KnowledgeStore, validateCandidate, validateCatalog } from 'dsh-semantic-core';
-import { BatchReceipt } from '../packages/semantic-fullpage/semantic-batch.mjs';
 import { referencedReceipt } from '../packages/semantic-plugin/src/candidate-reference.ts';
 import { maintenanceSummaryTool } from '../packages/semantic-plugin/src/maintenance-summary.ts';
 import { sqliteTools } from '../packages/semantic-plugin/src/sqlite-host.ts';
@@ -415,8 +414,8 @@ test('oversized summary rows keep association conflicts separate from publicatio
   assert.equal(submitted.unverified, 1);
 });
 
-test('summary flags lost and truncated Builder receipts without attributing unlinked sessions', async t => {
-  const { store, view, summarize, record, call, context } = await queryFixture(t);
+test('summary flags missing Builder receipts without attributing unlinked sessions', async t => {
+  const { store, view, summarize, record, call, context, host } = await queryFixture(t);
   context.agent.session.header = { origin: 'subagent' };
   await assert.rejects(summarize(), /仅限 Semantic 主会话/u);
   context.agent.session.header = { origin: 'user' };
@@ -424,16 +423,24 @@ test('summary flags lost and truncated Builder receipts without attributing unli
   const change = store.submitKnowledgeProposal({ kind: 'field', operation: 'create', document: entries[1].field,
     rationale, proposer: 'dsh-assistant', dshSessionId: child });
   store.reviewKnowledgeProposal('field', change.id, { by: 'owner' }, 'approved');
-  const name = 'maintain_semantic_batch';
-  call(name, { scope: child }); // interrupted without a result
+  const name = 'subagent';
+  call(name, { prompt: child }); // interrupted without a result
   const missed = await summarize();
   assert.equal(missed.total, 0);
   assert.equal(missed.receipt_issues.incomplete_batches, 1);
-  const receipt = { session_id: child, changes: [], checks: [], notes: { coverage: 'PRIVATE' },
-    stop: 'completed', needs_recheck: true, truncated: true };
-  await record({ name, execute: () => receipt, output: { presentationMeta: () => child,
-    render: () => [{ type: 'text', text: JSON.stringify(receipt) }] } }, { scope: 'field' });
+  await record({ name, execute: () => ({}), output: { presentationMeta: () => ({ id: child, role: 'semantic-builder' }),
+    render: () => [{ type: 'text', text: 'PRIVATE' }] } }, { prompt: 'field' });
   const result = view.events.at(-1);
+  const original = host.sessions();
+  host.sessions = () => ({ observeSession: id => id !== child ? original.observeSession(id) : {
+    header: { id, parentSession: view.header.id, origin: 'subagent', agentPreset: 'semantic-builder' },
+    inheritedEventCount: 0, events: [
+      { type: 'turn/end', data: { reason: { kind: 'aborted' } } },
+      { type: 'turn/start' },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'PRIVATE' }] } } },
+      { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    ], [Symbol.dispose]() {},
+  } });
   const recovered = await summarize();
   assert.equal(recovered.items[0].id, change.id);
   assert.equal(recovered.items[0].source, 'builder');
@@ -442,11 +449,10 @@ test('summary flags lost and truncated Builder receipts without attributing unli
   assert.equal(recovered.submitted.unverified, 1);
   assert.equal(recovered.submitted.published, 0);
   assert.equal(recovered.missing_receipts, 1);
-  assert.equal(recovered.receipt_issues.truncated_batches, 1);
-  assert.equal(recovered.receipt_issues.incomplete_batches, 1);
+  assert.equal(recovered.receipt_issues.incomplete_batches, 2);
   assert.ok(!JSON.stringify(recovered).includes('PRIVATE'));
   // A missing ID cannot be promoted to a verified handoff just because the snapshot matches.
-  result.data.message.content[0].text = JSON.stringify({ ...receipt, truncated: false, unknown: 1 });
+  result.data.message.content[0].text = 'verified';
   const missing = await summarize();
   assert.equal(missing.items[0].read, 'receipt_missing');
   assert.equal(missing.items[0].publication_verified, true);
@@ -1567,7 +1573,7 @@ test('summary can recheck a batch after a transient verification failure or unav
 });
 
 for (const repeated of [false, true]) test('batch verification detects switched or repeated change IDs, repeated=' + repeated, async t => {
-  const { store, root, track, summarize } = await queryFixture(t);
+  const { store, root, track, summarize, view } = await queryFixture(t);
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
   const name = 'submit_proposal_batch';
   const args = { batch_key: 'two-fields', entries: entries.map(entry => ({ ...entry, rationale })) };
@@ -1595,19 +1601,16 @@ for (const repeated of [false, true]) test('batch verification detects switched 
     assert.ok(summary.items.every(item => item.read === 'receipt_mismatch' && !item.verified && item.publication_verified));
   };
   check(await summarize());
-  const builder = new BatchReceipt();
-  for (const value of [result, replay]) builder.observe({ name, arguments: args }, { value });
-  builder.observe({ name: 'get_knowledge_change' }, { value: read });
-  const receipt = builder.finish('query-session', { stopReason: 'completed',
-    structured: { coverage: '字段', reused: '', dependencies: '', unresolved: '' } });
-  assert.equal(receipt.needs_recheck, true);
-  assert.ok(receipt.changes.every(item => item.read === 'receipt_mismatch' && !item.verified));
   const parent = await queryFixture(t);
   parent.context.agent.session.id = parent.view.header.id = 'parent';
-  await parent.record({ name: 'maintain_semantic_batch', execute: () => receipt, output: {
-    presentationMeta: () => receipt.session_id, render: () => [{ type: 'text', text: JSON.stringify(receipt) }],
-  } }, { scope: 'field' });
-  const summary = maintenanceSummaryTool(store, () => parent.host.sessions());
+  await parent.record({ name: 'subagent', execute: () => ({}), output: {
+    presentationMeta: () => ({ id: view.header.id, role: 'semantic-builder' }), render: () => [{ type: 'text', text: 'started' }],
+  } }, { prompt: 'field' });
+  const summary = maintenanceSummaryTool(store, () => ({
+    observeSession: id => id === 'parent' ? parent.host.sessions().observeSession(id) : {
+      ...view, header: { id, parentSession: 'parent', origin: 'subagent', agentPreset: 'semantic-builder' }, [Symbol.dispose]() {},
+    },
+  }));
   check(await summary.execute({}, parent.call(summary.name, {})));
 });
 

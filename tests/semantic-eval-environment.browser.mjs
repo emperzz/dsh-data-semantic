@@ -39,7 +39,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     const model = await proposalModel(t, (blocks, body) => {
       const call = (key, tool, args) => ({ key, tool, args });
       const last = blocks.find(block => block.type === 'tool_result');
-      if (body.tools?.some(tool => tool.name === 'structured_output')) {
+      if (JSON.stringify(body.system).includes('你是受限的语义建设助手')) {
         builders.push(body);
         switch (builders.length) {
           case 1: return call('child-doc', 'read', { file_path: 'manual.md' });
@@ -59,8 +59,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
           case 6: return call('child-inventory', 'list_knowledge', { kind: 'field' });
           case 7: return call('child-index', 'read', { file_path: qa + 'index.md' });
           case 8: return call('child-qa', 'read', { file_path: batchFile });
-          default: return call('child-note', 'structured_output', {
-            coverage: 'sample', reused: '', dependencies: '', unresolved: '待审' });
+          default: return { answer: 'SAMPLE_PENDING' };
         }
       }
       if (JSON.stringify(body.system).includes('独立的语义知识复核员')) {
@@ -73,6 +72,8 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
           return call('review-qa-' + children.length, 'read', { file_path: batchFile });
         return { answer: 'CHECKED_BY_REVIEWER' };
       }
+      if (['semantic-batch', 'semantic-review', 'semantic-review-again'].includes(last?.tool_use_id) &&
+          !/SAMPLE_PENDING|CHECKED_BY_REVIEWER/u.test(JSON.stringify(blocks))) return call('wait-' + step, 'wait_agent', {});
       switch (++step) {
         case 1: return call('private', 'read', { file_path: f.dataset });
         case 2: return call('report', 'read', { file_path: secret });
@@ -82,9 +83,9 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
           return call('build', 'skill', { name: 'semantic-build' });
         case 5: return call('dbs', 'list_sqlite_databases', {});
         case 6: return call('doc', 'read', { file_path: 'manual.md' });
-        case 7: return call('batch', 'maintain_semantic_batch', { scope: '登记 sample 字段',
+        case 7: return call('batch', 'subagent', { name: 'sample', prompt: '登记 sample 字段',
           files: ['manual.md', batchFile], database_ids: [database_id], create: ['field'] });
-        case 8: return call('review', 'review_semantic_build', { scope: '复核字段', sources: database_id + ', manual.md' });
+        case 8: return call('review', 'subagent', { name: 'checker', agent_preset: 'semantic-reviewer', prompt: '复核字段', sources: database_id + ', manual.md' });
         case 9: return call('index', 'read', { file_path: qa + 'index.md' });
         case 10: return call('qa', 'read', { file_path: batchFile });
         case 11: return call('other', 'read', { file_path: qa + 'db1/batch-1.jsonl' });
@@ -93,10 +94,11 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
         case 14: return call('verify', 'get_knowledge_change', { id: change.id });
         case 15: return call('published-inventory', 'list_knowledge', { kind: 'field' });
         case 16: return call('changes', 'summarize_semantic_changes', {});
-        case 17: return call('review-again', 'review_semantic_build', { scope: '再次复核已发布字段', sources: batchFile });
+        case 17: return call('review-again', 'send_message', { agent: 'checker', message: '再次复核已发布字段 ' + batchFile });
         case 18: return { answer: 'PUBLICATION_CHECKED' };
         case 19: return call('revoked', 'read', { file_path: batchFile });
         case 20: return call('revoked-query', 'query_sqlite', { database_id, sql: 'SELECT value FROM sample' });
+        case 21: return call('revoked-resume', 'send_message', { agent: 'sample', message: '核实来源' });
         default: return { answer: 'REVOKED_CHECKED' };
       }
     }, undefined, undefined, body => requests.push(body));
@@ -136,23 +138,18 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     assert.equal(builders.length, 9);
     assert.match(result('index'), /db0\/batch-1.jsonl/u);
     assert.match(result('child-index'), /建设批次/u);
-    assert.ok(builders.every(body => body.tools.every(tool => !/withdraw|goal|review_semantic|maintain_semantic|ask_user/u.test(tool.name))));
-    assert.match(result('review'), /CHECKED_BY_REVIEWER/u);
+    assert.ok(builders.every(body => body.tools.every(tool => !/withdraw|goal|subagent|send_message|ask_user/u.test(tool.name))));
+    assert.match(result('review'), /started subagent checker/u);
     assert.equal(children.length, 6);
-    assert.ok(children.every(body => body.tools.every(tool => !/submit|withdraw|goal|review_semantic/u.test(tool.name))));
+    assert.ok(children.every(body => body.tools.every(tool => !/submit|withdraw|goal|subagent|send_message/u.test(tool.name))));
     assert.ok(requests.every(body => body.tools.every(tool => !/bash|terminal|web_|office_|session|spawn|run_code/u.test(tool.name))));
     assert.equal(store.getAutoReviewPolicy().enabled, false);
     [change] = store.listWorkbenchChanges();
     assert.equal(change.status, 'pending');
-    const batch = JSON.parse(model.results.find(block => block.tool_use_id === 'semantic-batch').content[0].text);
-    assert.equal(batch.failed, 1);
-    assert.equal(batch.changes.length, 1);
-    assert.equal(change.dsh_session_id, batch.session_id);
+    assert.ok(change.dsh_session_id && change.dsh_session_id !== parent);
     assert.deepEqual(store.get('change', change.id).evidence, [
       { source: 'documentation', locator: 'manual.md:2', detail: 'sample.value 是样本标识' },
     ]);
-    assert.equal(batch.changes[0].id, change.id);
-    assert.equal(batch.changes[0].status, 'pending');
     const response = await page.request.post(new URL('/api/semantic-workbench.field-proposals', url).href,
       { data: { id: change.id, decision: 'approve' } });
     assert.equal(response.status(), 200);
@@ -169,6 +166,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     const summary = JSON.parse(model.results.find(block => block.tool_use_id === 'semantic-changes').content[0].text);
     assert.equal(summary.submitted.published, 1);
     assert.equal(summary.total, 1);
+    assert.equal(summary.receipt_issues.failed, 1);
     assert.equal(summary.issues, 0);
     assert.deepEqual(summary.items, []);
     assert.equal(summary.checks, 0);
@@ -184,7 +182,7 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     await input.fill('检查原授权是否已撤销');
     await input.press('Enter');
     await page.getByText('REVOKED_CHECKED', { exact: true }).waitFor();
-    for (const key of ['other', 'revoked', 'revoked-query']) {
+    for (const key of ['other', 'revoked', 'revoked-query', 'revoked-resume']) {
       assert.equal(model.results.find(block => block.tool_use_id === 'semantic-' + key)?.is_error, true, result(key));
     }
     assert.ok([...children, ...builders].every(b => !b.tools.some(tool => tool.name === 'summarize_semantic_changes')));

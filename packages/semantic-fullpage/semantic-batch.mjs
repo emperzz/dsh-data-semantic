@@ -1,42 +1,39 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { renderSkillContent } from '@deepseek-ai/dsh-skill';
 import { hideDeveloperContext } from './semantic-context.mjs';
 
 export const name = 'semantic-batch';
-export const inject = ['tools', 'skills', 'subagents', 'agentPresets', 'systemPrompt', 'semanticInstance', 'workingDirectory'];
+export const inject = ['tools', 'skills', 'agents', 'subagents', 'agentPresets', 'systemPrompt', 'semanticInstance', 'workingDirectory'];
 
 const list = description => ({ type: 'array', items: { type: 'string' }, description });
 const parameters = {
-  type: 'object', required: ['scope'], additionalProperties: false,
+  type: 'object', required: ['prompt'], additionalProperties: false,
   properties: {
-    scope: { type: 'string', description: 'One authorized database or topic, goals, stage and dependencies. No transcripts, read, query or candidate references.' },
+    prompt: { type: 'string', description: '简述目标、依赖和交付阶段。用户确认只填 confirmed_facts。不传历史、步骤或预判。' },
+    name: { type: 'string', description: 'Optional short agent name.' },
+    agent_preset: { type: 'string', enum: ['semantic-builder', 'semantic-reviewer'] },
+    sources: { type: 'string', description: 'Reviewer only. Authorized sources.' },
     database_ids: list('Listed ids. Each grants read-only access to that database.'),
     files: list('Exact workspace-relative document paths, no directories, attachments or external paths.'),
     asset_ids: list('Exact asset IDs permitted for creation.'),
     asset_databases: list('Only for whole-database creation: logical database names for new assets.'),
     create: { ...list('New definitions, including joint members. Omit to deny.'), items: { type: 'string', enum: ['field', 'metric', 'domain'] } },
     updates: list('Only existing targets permitted for update, as kind:id.'),
-    confirmed_facts: { type: 'string', description: 'Only explicitly user-confirmed business facts.' },
+    confirmed_facts: { type: 'string', description: '用户已确认的业务事实和适用范围原文。涉及用户依据必须填，未确认则省略。' },
   },
-};
-const noteFields = ['coverage', 'reused', 'dependencies', 'unresolved'];
-const outputSchema = {
-  type: 'object', additionalProperties: false, required: noteFields,
-  description: 'All four notes together under 2 KiB. Summarize findings and gaps. Omit change IDs and statuses (attached automatically), session, read, query and candidate references.',
-  properties: Object.fromEntries(noteFields.map(key => [key, { type: 'string' }])),
 };
 const denied = '当前操作不在建设批次的有效授权范围内。将缺口交回主会话。';
 const sessionReference = /dsh-session:|[qr]_[0-9]{12}|[cf]_[0-9a-f]{24}/iu;
 
 function validate(args) {
   const text = JSON.stringify(args);
-  if (!args || typeof args.scope !== 'string' || !args.scope.trim() || Buffer.byteLength(text) > 8192 ||
+  if (!args || typeof args.prompt !== 'string' || !args.prompt.trim() || Buffer.byteLength(text) > 8192 ||
       sessionReference.test(text)) throw new Error('批次参数需要明确范围，交接上限 8 KiB，不接受会话、读取引用、查询引用或候选引用。');
   for (const [key, value] of Object.entries(args)) {
     const spec = parameters.properties[key];
-    if (!Object.hasOwn(parameters.properties, key) || (spec.type === 'string' ? typeof value !== 'string'
+    if (!Object.hasOwn(parameters.properties, key) || (spec.type === 'string' ? typeof value !== 'string' || (spec.enum && !spec.enum.includes(value))
       : !Array.isArray(value) || value.some(item => typeof item !== 'string' || !item.trim() ||
         (spec.items.enum && !spec.items.enum.includes(item))))) throw new Error('建设批次参数无效。');
   }
@@ -96,184 +93,160 @@ function allowsProposal(scope, name, args, invalid, resolveKnowledgeId) {
   return !!kind && entry(args, kind);
 }
 
-function validNotes(notes) {
-  return !!notes && noteFields.every(key => typeof notes[key] === 'string' && !sessionReference.test(notes[key])) && !!notes.coverage.trim() &&
-    Object.keys(notes).length === noteFields.length && Buffer.byteLength(JSON.stringify(notes)) <= 2048;
-}
-
-// The host supplies frozen results. Only observed submissions count as this
-// child's writes. A later failed read must invalidate any earlier verification.
-export class BatchReceipt {
-  changes = new Map();
-  checks = new Map();
-  batchItems = new Map();
-  attempts = { failed: 0, unsubmitted: 0, failed_calls: 0, unknown: 0 };
-  truncated = false;
-
-  observe({ name, arguments: args }, { isError, value }) {
-    const write = name.startsWith('submit_');
-    if (!write && name !== 'get_knowledge_change') return;
-    const rows = isError ? [] : value.items ?? [write ? value : value.change];
-    if (!write) {
-      // Preserve the requested ID even on a first failed lookup. A partial read
-      // must also invalidate any earlier verification of the missing rows.
-      const returned = new Set(rows.map(row => row?.id));
-      for (const id of Array.isArray(args?.ids) ? args.ids : [args?.id]) {
-        if (typeof id === 'string' && /^[0-9A-HJKMNP-TV-Z]{26}$/u.test(id) && !returned.has(id)) {
-          this.record({ id, read: 'error', verified: false });
-        }
-      }
-    }
-    if (isError) { this.attempts.failed_calls++; return; }
-    const expected = (write ? args?.entries : args?.ids)?.length ?? 1;
-    if (rows.length < expected) this.attempts.unknown += expected - rows.length;
-    for (const row of rows) {
-      const id = row?.changeId ?? row?.id;
-      if (!id || ['failed', 'unsubmitted'].includes(row.status)) {
-        if (row?.status === 'failed' || row?.status === 'unsubmitted') this.attempts[row.status]++;
-        else this.attempts.unknown++;
-        continue;
-      }
-      const check = write ? row.verification : row;
-      const status = row.status === 'automatic-applied' ? 'applied' : row.status;
-      const verified = status === 'applied' && check?.id === id && check.status === status && check.verified === true;
-      const document = row.document ?? (row.asset_id ? { type: 'asset', id: row.asset_id }
-        : row.metric_id ? { type: 'metric', id: row.metric_id }
-        : row.document_id ? { type: name === 'submit_field_proposal' ? 'field' : 'domain', id: row.document_id } : undefined);
-      const operation = row.operation ?? args?.operation ?? (name === 'submit_asset_proposal' ? (args?.asset_id ? 'update' : 'create') : undefined);
-      const item = { id, verified, ...(status && { status }), ...(operation && { operation }), ...(document && { document }) };
-      if (check?.read && check.read !== 'ok') item.read = check.read;
-      if (row.status === 'automatic-applied' || row.review?.automatic) item.automatic = true;
-      if (verified && check.approved?.length > 1) {
-        item.members = check.approved.slice(1).map(({ type, id }) => ({ type, id }));
-      }
-      if (write && value.id && row.key) {
-        // Keep key bindings private to this builder. Only the conflict travels to its parent.
-        const key = JSON.stringify([value.id, row.key]);
-        const previous = this.batchItems.get(key);
-        if (previous && previous !== id) {
-          this.record({ id: previous, read: 'receipt_mismatch', verified: false });
-          item.read = 'receipt_mismatch';
-          item.verified = false;
-        } else if (this.batchItems.size < 50) this.batchItems.set(key, id);
-      }
-      this.record(item, write);
-    }
-  }
-
-  record(item, write = false) {
-    const original = this.changes.get(item.id);
-    const target = write || original ? this.changes : this.checks;
-    if (write) this.checks.delete(item.id);
-    if (original) {
-      // Later reads can invalidate verification, but must not retarget the submission.
-      const { document, operation } = original;
-      if ((document && item.document && (document.type !== item.document.type || document.id !== item.document.id)) ||
-          (operation && item.operation && operation !== item.operation) || original.read === 'receipt_mismatch') {
-        item = { id: item.id, read: 'receipt_mismatch', verified: false };
-      }
-      if (document) item.document = document;
-      if (operation) item.operation = operation;
-    }
-    if (target.size >= 50 && !target.has(item.id)) this.truncated = true;
-    else target.set(item.id, item);
-  }
-
-  finish(id, { stopReason, structured }) {
-    const notes = stopReason === 'completed' && validNotes(structured) ? structured : undefined;
-    const report = { session_id: id, stop: stopReason, coverage: 'not_assessed', changes: [], checks: [],
-      ...this.attempts, ...(notes && { notes }), truncated: this.truncated, details_omitted: false, needs_recheck: false };
-    // Reserve space for accepted IDs first. A large joint import or long asset
-    // name must not displace later decisions from the same 50-item batch.
-    let remaining = 8192 - Buffer.byteLength(JSON.stringify(report));
-    const details = [];
-    for (const key of ['changes', 'checks']) {
-      for (const { document, members, ...row } of this[key].values()) {
-        if (report.changes.length + report.checks.length >= 50) { report.truncated = true; break; }
-        const bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
-        if (bytes > remaining) { report.truncated = true; break; }
-        remaining -= bytes;
-        report[key].push(row);
-        if (document) details.push({ row, document, members });
-      }
-    }
-    for (const key of ['document', 'members']) {
-      for (const detail of details) {
-        if (!detail[key]) continue;
-        const bytes = Buffer.byteLength(JSON.stringify({ [key]: detail[key] })) - 1;
-        if (bytes > remaining) { report.details_omitted = true; continue; }
-        detail.row[key] = detail[key];
-        remaining -= bytes;
-      }
-    }
-    report.needs_recheck = report.truncated || !notes || Object.values(this.attempts).some(Boolean) ||
-      [...report.changes, ...report.checks].some(item => !item.verified);
-    return report;
-  }
-}
-
 function managed(skill) {
   return skill?.provider === 'semantic-workbench-managed-skills' && skill.invocation.modelInvocable && skill.content.trim();
 }
 
-async function maintain(ctx, args, { agent, signal, toolSet }) {
-  validate(args);
+const builderRole = 'semantic-builder';
+const reviewerRole = 'semantic-reviewer';
+
+function parent(ctx, agent) {
   if (!agent || ctx.agentPresets.composedPreset(agent.ctx) !== 'semantic' || agent.session.header.origin === 'subagent') {
     throw new Error('仅限 Semantic 主会话委派。');
   }
+  return agent.session.header;
+}
+
+async function instructions(ctx, role, { agent, signal }) {
+  const name = role === builderRole ? 'semantic-build' : 'semantic-review';
+  const skill = await ctx.skills.get(name, { cwd: agent.session.header.cwd, scope: agent, signal });
+  if (!managed(skill) || sessionReference.test(skill.content)) throw new Error(name + ' 未启用或不可用。');
+  // Custom instructions belong to the instance. Only the bundled build guide
+  // separates the parent's scheduling rules from the execution method.
+  const content = role === builderRole ? ctx.semanticInstance.executionGuide(skill.content) : skill.content;
+  return renderSkillContent({ ...skill, content });
+}
+
+function activate(ctx, exec, grant) {
+  const { agent, toolSet, signal } = exec;
+  const { id: owner, cwd } = parent(ctx, agent);
   const { batches } = ctx.semanticInstance;
-  const { cwd, id: parent } = agent.session.header;
-  if ([...batches.values()].some(batch => batch.parent === parent)) throw new Error('正在执行另一建设批次，请等待回执。');
+  const { id, role, scope } = grant;
   signal.throwIfAborted();
-  const id = randomUUID();
-  const targets = [];
-  for (const key of args.database_ids ?? []) {
-    const target = ctx.semanticInstance.targets.resolve(agent.session, key);
-    if (!targets.some(item => item.id === target.id)) targets.push(target);
+  if (role === builderRole && [...batches.values()].some(b => b.parent === owner && b.role === builderRole)) {
+    throw new Error('正在执行另一建设任务，请等待完成或向原助手补充指令。');
   }
+  // The calling step releases its toolSet as soon as spawn returns.
+  const allowed = new Set([...ctx.semanticInstance.builderTools].filter(name => ctx.tools.executable(name, agent, toolSet)));
   const batch = {
-    id, parent, cwd, signal, targets, scope: { ...args, database_ids: targets.map(t => t.id) }, receipt: new BatchReceipt(),
-    permitted: name => !!ctx.tools.executable(name, agent, toolSet) && !!ctx.tools.executable(name, agent),
-    canCiteUser: () => {
-      const facts = batch.scope.confirmed_facts;
-      return batches.get(id) === batch && !signal.aborted && typeof facts === 'string' && !!facts.trim();
-    },
+    ...grant, parent: owner, cwd,
+    permitted: name => allowed.has(name) && !!ctx.tools.executable(name, agent),
+    canCiteUser: () => batches.get(id) === batch && !batch.cancelled && !!scope.confirmed_facts?.trim(),
   };
   batches.set(id, batch);
+  return batch;
+}
+
+async function spawn(ctx, args, exec) {
+  const { agent, signal } = exec;
+  const { cwd } = parent(ctx, agent);
+  validate(args);
+  const { name, agent_preset: role = builderRole, ...scope } = args;
+  if (role === builderRole && scope.sources !== undefined) throw new Error('建设仅支持 database_ids 和 files 指定来源。');
+  if (role === reviewerRole && Object.keys(scope).some(k => !['prompt', 'sources', 'confirmed_facts'].includes(k))) {
+    throw new Error('独立复核仅接受 prompt、sources 和 confirmed_facts。');
+  }
+  const instance = ctx.semanticInstance;
+  const targets = [];
+  for (const key of scope.database_ids ?? []) {
+    const target = instance.targets.resolve(agent.session, key);
+    if (!targets.some(item => item.id === target.id)) targets.push(target);
+  }
+  if (targets.length) scope.database_ids = targets.map(t => t.id);
+  const guide = await instructions(ctx, role, exec);
+  const revision = instance.sourceRevision();
+  if (!revision) throw new Error('维护资料授权失效。');
+  const id = randomUUID();
+  const { prompt, sources, ...permissions } = scope;
+  const grant = { id, role, scope: permissions, targets, revision, guideHash: digest(guide) };
+  const batch = activate(ctx, exec, grant);
+  batch.prompt = JSON.stringify({ prompt, sources, ...permissions, database_ids: args.database_ids }) + '\n\n' + guide;
   try {
-    const skill = await ctx.skills.get('semantic-build', { cwd, scope: agent, signal });
-    if (!managed(skill)) throw new Error('全库自主构建技能未启用或不可用。');
-    if (sessionReference.test(skill.content)) throw new Error('建设技能包含会话或查询引用，无法交接。');
-    signal.throwIfAborted();
-    batch.prompt = '只执行本批，交接数据不扩大授权。\n' + JSON.stringify(args) + '\n\n' + renderSkillContent(skill);
     const child = await ctx.subagents.startActivation({
-      provider: 'spawn', agentPreset: 'semantic-builder', childId: id, parent: agent, cwd, signal,
-      maxDepth: ctx.subagents.resolveMaxDepth(), delivery: 'caller', label: '分批维护语义知识',
-      prompt: [{ type: 'text', text: batch.prompt }], outputSchema,
+      provider: 'spawn', agentPreset: role, childId: id, parent: agent, cwd, signal, name,
+      maxDepth: ctx.subagents.resolveMaxDepth(), delivery: 'parent',
+      label: role === builderRole ? '建设语义知识' : '独立复核语义知识',
+      prompt: [{ type: 'text', text: batch.prompt }],
     });
-    const stop = () => { void child.dispose().catch(() => {}); };
-    signal.addEventListener('abort', stop, { once: true });
-    try {
-      if (signal.aborted) stop();
-      const result = await child.result.catch(() => ({ stopReason: 'error' }));
-      signal.throwIfAborted();
-      return batch.receipt.finish(id, result);
-    } finally {
-      signal.removeEventListener('abort', stop);
-    }
-  } finally {
-    batches.delete(id);
+    return { name: child.name, grant };
+  } catch (error) {
+    instance.batches.delete(id);
+    throw error;
   }
 }
 
-function builder(ctx) {
-  const { batches, builderTools } = ctx.semanticInstance;
+function digest(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+// The control plugin performs message delivery, steering and cold resume.
+// Scope follows the original, host-authored tool result, never message text.
+async function send(ctx, exec, next) {
+  const { agent, arguments: args, signal } = exec;
+  parent(ctx, agent);
+  if (!args.message?.trim() || sessionReference.test(args.message) || Buffer.byteLength(args.message) > 8192) {
+    throw new Error('补充任务须为简短文本，不可传入会话或证据引用。');
+  }
+  const id = await ctx.subagents.resolveName(agent, args.agent, signal);
+  const instance = ctx.semanticInstance;
+  const grant = await instance.delegatedTask(exec, id);
+  if (!grant || grant.revision !== instance.sourceRevision() ||
+      grant.targets.some(t => instance.currentSnapshot(t.id) !== t.snapshot) ||
+      grant.guideHash !== digest(await instructions(ctx, grant.role, exec))) {
+    throw new Error('原委派、技能或来源已失效，请核实授权后新建助手。');
+  }
+  const active = instance.batches.get(id);
+  const batch = active ?? activate(ctx, exec, grant);
+  let delivered = false;
+  try {
+    const result = await next();
+    delivered = !result.isError;
+    return result;
+  } finally {
+    if (!delivered && !active && instance.batches.get(id) === batch) instance.batches.delete(id);
+  }
+}
+
+export function guardHandoff(ctx, role) {
   function active(agent) {
     const header = agent?.session.header;
-    const batch = batches.get(header?.id);
-    if (batch?.prompt && !batch.signal.aborted && header.origin === 'subagent' && !header.isSeeded &&
+    const batch = ctx.root.get('semanticInstance')?.batches.get(header?.id);
+    if (batch?.role === role && !batch.cancelled && header.origin === 'subagent' && !header.isSeeded &&
         header.parentSession === batch.parent && header.cwd === batch.cwd) return batch;
   }
+  const standalone = agent => role === reviewerRole && agent.session.header.origin !== 'subagent';
+  ctx.on('agent/created', async ({ agent }) => {
+    if (!standalone(agent) && !active(agent)) throw new Error('子助手仅限正在执行的受控委派。');
+  });
+  ctx.on('agent/pre-step', async ({ agent, messages, signal, step }, next) => {
+    if (standalone(agent)) return next();
+    // Native interrupts park queued steering. A cancelled grant must leave
+    // no unconsumed instructions that could run on the next authorization.
+    if (step === 1) {
+      signal.addEventListener('abort', () => agent.cancel({ kind: 'parent' }), { once: true });
+    }
+    const batch = active(agent);
+    if (!batch) return { kind: 'reject' };
+    const handoff = ({ source, content }) => source.kind === 'agent-message'
+      ? source.senderSessionId === batch.parent
+      : source.kind === 'user' && !source.rpcId && !!batch.prompt && content[0]?.text === batch.prompt &&
+        content.length === 2 && content[1].type === 'text';
+    if (!messages.every(handoff)) return { kind: 'reject' };
+    const decision = await next();
+    if (decision.kind === 'enter') {
+      if (decision.messages.some(m => !handoff(m) && !['skill-catalog', 'runtime-context'].includes(m.source.kind))) {
+        return { kind: 'reject' };
+      }
+      delete batch.prompt;
+    }
+    return decision;
+  }, { prepend: true });
+  return active;
+}
+
+function builder(ctx) {
+  const { builderTools } = ctx.semanticInstance;
+  const active = guardHandoff(ctx, builderRole);
   hideDeveloperContext(ctx);
   const hidden = new Set();
   function restrict() {
@@ -284,21 +257,6 @@ function builder(ctx) {
   }
   restrict();
   ctx.on('tools/change', restrict);
-  ctx.on('agent/created', async ({ agent }) => {
-    if (!active(agent)) throw new Error('建设预设仅限正在执行的受控委派。');
-  });
-  ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
-    const batch = active(agent);
-    const handoff = message => message.source.kind === 'user' && message.content.length === 1 &&
-      message.content[0].type === 'text' && message.content[0].text === batch.prompt;
-    if (!batch || !messages.every(handoff)) return { kind: 'reject' };
-    const decision = await next();
-    // DSH treats a spawn prompt as user input. Do not let slash gestures or
-    // references add another instruction or import a previous session.
-    if (decision.kind === 'enter' && decision.messages.some(message => !handoff(message) &&
-      !['skill-catalog', 'runtime-context'].includes(message.source.kind))) return { kind: 'reject' };
-    return decision;
-  }, { prepend: true });
   ctx.on('tools/pre-execute', async (exec, next) => {
     if (exec.name === 'skill') {
       const batch = active(exec.agent);
@@ -312,7 +270,6 @@ function builder(ctx) {
     const batch = active(agent);
     if (!batch) return '建设批次授权已失效，请停止操作。';
     if (signal.aborted || !builderTools.has(name)) return denied;
-    if (name === 'structured_output') return validNotes(args) ? undefined : '请填写覆盖范围，四项合计限 2 KiB。精简到约 300 字，省略程序已附的变更 ID、状态，以及会话、读取、查询和候选引用。';
     if (!batch.permitted(name)) return denied;
     const { scope } = batch;
     if (name === 'read' || name === 'read_image') {
@@ -321,8 +278,9 @@ function builder(ctx) {
       catch { return denied; }
     }
     if (['get_sqlite_schema', 'query_sqlite'].includes(name)) {
+      if (!batch.targets.length) return '未获数据库授权。请停止查库，交回主会话核实。';
       try { ctx.semanticInstance.targets.resolve(agent.session, args.database_id); }
-      catch { return 'database_id 不在本批授权范围，请使用交接中的完整数据库标识。'; }
+      catch { return 'database_id 不在本批授权范围。仅可使用首次交接的完整数据库标识，新增来源请交回主会话。'; }
     }
     if (name.startsWith('submit_') || name === 'validate_knowledge_candidate') {
       // Scope checks precede tool validation. Keep the whole request denied for incomplete targets.
@@ -334,29 +292,51 @@ function builder(ctx) {
       if (!allowsProposal(scope, name, args, invalid, ctx.semanticInstance.resolveKnowledgeId)) return reason;
     }
   });
-  ctx.on('tools/execute', (exec, next) => {
-    const original = exec.signal;
-    exec.signal = AbortSignal.any([original, active(exec.agent)?.signal ?? AbortSignal.abort()]);
-    return next().finally(() => { exec.signal = original; });
-  });
-  ctx.on('tools/result', (exec, result) => {
-    const batch = active(exec.agent);
-    batch?.receipt.observe(exec, result);
-  });
 }
 
 export function apply(ctx, config = {}) {
   if (config.builder) return builder(ctx);
+  const { batches } = ctx.semanticInstance;
+  // The optional DeepSeek extension uploads raw inbox events from before
+  // pre-step filtering. Keep the Semantic parent's native log local.
+  ctx.inject(['sessionLogDeepSeek'], scope => {
+    scope.sessionLogDeepSeek.registerExclusion(({ sessionId }) => {
+      const agent = ctx.agents.get(sessionId);
+      return !!agent && ctx.agentPresets.composedPreset(agent.ctx) === 'semantic';
+    });
+  });
+  ctx.on('agent/pre-step', async ({ agent, signal, step }, next) => {
+    if (step === 1) {
+      signal.addEventListener('abort', () => {
+        for (const batch of batches.values()) if (batch.parent === agent.id) {
+          batch.cancelled = true;
+          ctx.agents.get(batch.id)?.cancel({ kind: 'parent' });
+        }
+      }, { once: true });
+    }
+    const decision = await next();
+    if (decision.kind !== 'enter') return decision;
+    return { ...decision, messages: decision.messages.map(message => {
+      const { source, content } = message;
+      if (source.kind !== 'subagent-settled') return message;
+      const text = content.map(b => b.text).join('\n');
+      if (source.stopReason === 'completed' && !sessionReference.test(text) && Buffer.byteLength(text) <= 8192) return message;
+      return { ...message, content: [{ type: 'text', text: source.summary + ' 未采信异常、超限或含引用的报告，请核实变更和缺口。' }] };
+    }) };
+  });
+  ctx.on('subagent/end', ({ id, parentSessionId }) => {
+    if (batches.get(id)?.parent === parentSessionId) batches.delete(id);
+  });
+  ctx.on('tools/execute', (exec, next) => exec.name === 'send_message' ? send(ctx, exec, next) : next());
   ctx.tools.register(ctx.semanticInstance.changeSummary);
   ctx.tools.register({
-    name: 'maintain_semantic_batch', parameters,
-    description: 'Use semantic-build for large independent batches. Delegate one at a time. Shared catalog readable, only listed sources and writes allowed. Check gaps by ID. details_omitted skips optional fields. Neither notes nor needs_recheck=false proves coverage.',
-    presentCall: () => ({ card: 'generic', kind: 'edit', title: '分批维护语义知识' }),
+    name: 'subagent', parameters,
+    description: 'Start an independent semantic-builder (default, one at a time) or read-only semantic-reviewer. Returns its name. Wait for automatic completion. Use send_message to steer or resume within unchanged grants.',
     output: {
       schema: { type: 'object', additionalProperties: true },
-      presentationMeta: (_args, value) => value.session_id,
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+      presentationMeta: (_args, value) => value.grant,
+      render: (_args, value) => [{ type: 'text', text: 'started subagent ' + value.name }],
     },
-    execute: (args, exec) => maintain(ctx, args, exec),
+    execute: (args, exec) => spawn(ctx, args, exec),
   });
 }

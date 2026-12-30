@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from '@deepseek-ai/cordis';
@@ -25,7 +25,7 @@ import { isDatasetId, type DatasetId, environmentPath, evaluationPath, evaluatio
 import { checkEvaluationHome, checkFormalPaths } from './evaluation-environment.ts';
 import { registerEvaluationControl, registerEnvironmentList } from './evaluation-launcher.ts';
 import { evaluationSourceScope, builderTools, restrictEvaluationAgents } from './evaluation-access.ts';
-import { restoreDocuments } from './maintenance-documents.ts';
+import { documentRevision, restoreDocuments } from './maintenance-documents.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
 import type { AnswerSession } from '../../semantic-eval/src/container.ts';
 import { matchesReview, reviewSession } from './evaluation-review-session.ts';
@@ -36,7 +36,7 @@ import { configureEvaluationSQLiteWorker } from '../../semantic-eval/src/run.ts'
 import { instanceSummary } from './instance-summary.ts';
 import { sqlitePath } from './sqlite-api.ts';
 import { sqliteRequest, sqliteTools, SQLiteTargets } from './sqlite-host.ts';
-import { maintenanceSummaryTool } from './maintenance-summary.ts';
+import { maintenanceSummaryTool, delegatedTask } from './maintenance-summary.ts';
 import type { QueryEvidenceHost } from './query-evidence.ts';
 import {
   assetCreationsPath, assetImportsPath, lineageAttachmentsPath, assetEditsPath, assetUpdatesPath, metricProposalsPath,
@@ -666,8 +666,17 @@ export function apply(ctx: Context, config: Config): void {
   });
   const batches = new Map();
   const targets = new SQLiteTargets(sqlite, batches);
+  const defaults = new Map(defaultSkillIds
+    .map((id) => [id, readFileSync(new URL('./skills/' + id + '.md', import.meta.url), 'utf8')]));
+  const build = defaults.get('build')!.split(/---\r?\n/u).slice(2).join('---\n').trim();
   ctx.provide('semanticInstance', {
+    executionGuide: (content: string) => content.trim() === build
+      ? build.slice(build.indexOf('## 执行方核实本批'), build.indexOf('## 主会话续做与收尾')).trim() : content,
     resolveKnowledgeId: store.resolveKnowledgeId.bind(store),
+    delegatedTask: (exec: Parameters<typeof delegatedTask>[0], id: string) => delegatedTask(exec, id, ctx.get('sessionQuery')),
+    sourceRevision: () => isEvaluation ? documentRevision(home)
+      : String(statSync(join(home, 'semantic-sqlite-source.json'), { throwIfNoEntry: false })?.mtimeMs ?? 'unconfigured'),
+    currentSnapshot: (id: string) => sqlite.currentSnapshotId(id),
     changeSummary: maintenanceSummaryTool(store, () => ctx.get('sessionQuery')),
     isEvaluation, summary: instanceSummary(store.catalogRoot, store, sqlite), builderTools, batches, targets,
   });
@@ -683,8 +692,6 @@ export function apply(ctx: Context, config: Config): void {
   };
 
   ctx.inject(['skills'], (scope) => {
-    const defaults = new Map(defaultSkillIds
-      .map((id) => [id, readFileSync(new URL('./skills/' + id + '.md', import.meta.url), 'utf8')]));
     const skills = new ManagedSkills(join(resolveDshHome(), 'semantic-skills'), defaults);
     const invalidate = registerManagedSkills(scope.skills, skills);
     scope.on('session/event', (_session, event) => {

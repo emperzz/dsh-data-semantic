@@ -16,6 +16,13 @@ export function priorTools(view: SessionObservation, exec: ToolRunContext) {
       submit.seq < inheritedEventCount || submit.seq > view.cursor ||
       !isDeepStrictEqual(JSON.parse(submit.data.arguments), exec.arguments)) return;
 
+  return completedTools(view, submit.seq, calls);
+}
+
+// For a verified direct child there is no current parent call in the child's log.
+export function completedTools(view: SessionObservation, before = Infinity,
+  calls = Map.groupBy(view.events.filter(event => event.type === 'tool/call'), e => e.data.callId)) {
+  const { events, inheritedEventCount } = view;
   const results = events.filter(event => event.type === 'tool/result');
   const byCall = Map.groupBy(results, e => e.data.message.toolCallId);
   const bySource = new Map<number, number>();
@@ -23,14 +30,14 @@ export function priorTools(view: SessionObservation, exec: ToolRunContext) {
     bySource.set(seq, (bySource.get(seq) ?? 0) + 1);
   }
 
-  function outcome(call: typeof submit) {
+  function outcome(call: Extract<(typeof events)[number], { type: 'tool/call' }>) {
     const { callId, turn, step } = call.data;
     if (!callId || calls.get(callId)?.length !== 1 || ![call.seq, turn, step].every(validPosition)) return;
     const pairs = byCall.get(callId);
     if (pairs?.length !== 1 || bySource.get(call.seq) !== 1) return;
     const result = pairs[0];
     const message = result.data.message;
-    if (!validPosition(result.seq) || result.seq <= call.seq || result.seq >= submit.seq || result.sourceEventSeqs?.length !== 1 ||
+    if (!validPosition(result.seq) || result.seq <= call.seq || result.seq >= before || result.sourceEventSeqs?.length !== 1 ||
         result.sourceEventSeqs[0] !== call.seq || result.data.turn !== turn || result.data.step !== step ||
         message.role !== 'tool' || message.source.kind !== 'tool' || message.source.callId !== callId ||
         message.toolCallId !== callId) return;
@@ -41,7 +48,7 @@ export function priorTools(view: SessionObservation, exec: ToolRunContext) {
   }
   return {
     calls: events.filter(e => e.type === 'tool/call').filter(call =>
-      call.seq >= inheritedEventCount && call.seq < submit.seq),
+      call.seq >= inheritedEventCount && call.seq < before),
     outcome,
   };
 }

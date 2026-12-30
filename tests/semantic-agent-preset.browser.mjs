@@ -42,18 +42,21 @@ test('Build receives an independent review from a fresh read-only DSH session', 
     }
     if (receipt?.tool_use_id === 'semantic-goal') {
       goal = JSON.parse(receipt.content[0].text).goal;
-      return { key: 'delegate', tool: 'review_semantic_build',
-        args: { scope: '已发布订单字段 ' + id, sources: database_id + ' 和 orders.md' } };
+      return { key: 'delegate', tool: 'subagent',
+        args: { agent_preset: 'semantic-reviewer', prompt: '已发布订单字段 ' + id, sources: database_id + ' 和 orders.md' } };
     }
-    if (receipt?.tool_use_id === 'semantic-delegate' && !receipt.is_error) {
-      report = JSON.parse(receipt.content[0].text);
+    if (receipt?.tool_use_id === 'semantic-delegate' && !JSON.stringify(blocks).includes('ORDER_REVIEW_RESULT')) {
+      return { key: 'wait', tool: 'wait_agent', args: {} };
+    }
+    if (JSON.stringify(blocks).includes('ORDER_REVIEW_RESULT')) {
+      report = blocks;
       return { key: 'verify', tool: 'query_sqlite', args: query };
     }
     if (receipt?.tool_use_id === 'semantic-verify') {
       return { key: 'finish', tool: 'update_goal', args: { goal_id: goal.id, revision: goal.revision, action: 'complete' } };
     }
     if (blocks.some(block => block.text === '停用后复核')) {
-      return { key: 'disabled', tool: 'review_semantic_build', args: { scope: '订单库' } };
+      return { key: 'disabled', tool: 'subagent', args: { agent_preset: 'semantic-reviewer', prompt: '订单库' } };
     }
     return { answer: '主会话收到工具结果' };
   });
@@ -83,7 +86,7 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   assert.ok(children.length, JSON.stringify(model.results).slice(-1000));
   assert.doesNotMatch(JSON.stringify(children), /BUILD_PRIVATE_REASONING|建设阶段结束|先确定交付范围|OUTSIDE_CONTENT|你是 Semantic|当前语义实例/u);
   const first = children[0];
-  assert.match(JSON.stringify(first.system), /原有正确用法是否受损.*关联的未改定义/u);
+  assert.match(JSON.stringify(first.system), /始终只读.*关联影响/u);
   const handoff = JSON.stringify(first.messages);
   assert.match(handoff, /已发布订单字段.*什么证据能推翻这条结论.*对照原问题与原有正确用法/u);
   assert.equal(handoff.match(/## 核对剩余范围和结果/gu)?.length, 1);
@@ -96,8 +99,7 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   assert.match(JSON.stringify(children[1].messages.at(-1)), /保留前导零/u);
   assert.match(JSON.stringify(children[2].messages.at(-1)), /SEMANTIC_SOURCE_DENIED/u);
   assert.match(JSON.stringify(children[3].messages.at(-1)), /ORDER_RULE/u);
-  assert.equal(report.report, '独立报告 ORDER_REVIEW_RESULT');
-  assert.ok(report.session_id && report.session_id !== parent);
+  assert.match(JSON.stringify(report), /独立报告 ORDER_REVIEW_RESULT/u);
   const value = key => JSON.parse(model.results.find(block => block.tool_use_id === 'semantic-' + key).content[0].text);
   assert.deepEqual(value('lines').rows, [[2]]);
   assert.ok(value('verify').query_ref && value('lines').query_ref !== value('verify').query_ref);
@@ -175,7 +177,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(identity, /一次未命中.*search_knowledge/u);
   assert.match(identity, /list_knowledge.*database.*expand=bindings.*expand=dependencies.*不绕查知识文件/u);
   assert.match(identity, /not_found.*缺失.*error.*读取失败.*无新线索.*替代定义/u);
-  assert.match(identity, /少量多库更新.*直接办.*串行调用 maintain_semantic_batch/u);
+  assert.match(identity, /少量多库更新.*直接办.*串行建设.*subagent.*send_message/u);
   assert.match(identity, /分开核实数据现状和业务规则.*反例必须满足同一前提/u);
   assert.match(identity, /规则缺证.*正反两种结论都保留未知/u);
   assert.match(identity, /只读对象不算回查变更/u);
@@ -183,7 +185,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(identity, /普通更新默认直接提交补丁.*read_ref.*创建和联合建档先预检.*更新按需预检.*candidate_ref/u);
   for (const term of ['你是 Semantic', 'exact', '待结算', '文本键数', '普通问答和只读任务不写入',
     'create_goal', '简单单项维护不主动建目标', '自动续轮不继承', '全库', '按需加载',
-    '从启用目录加载「语义知识复核」', '整体新建或整体纠错交付前按构建技能调用一次 review_semantic_build',
+    '从启用目录加载「语义知识复核」', '整体新建或整体纠错交付前新建一次 semantic-reviewer',
     '范围外不预检、不提交', '维护先核实获准库表的真实结构', '不例行探查分布或委派逐列查数', '复用同范围仍有效的证据',
     '值匹配不能证明实体同一或加工血缘', '业务口径查适用文档、规则或用户确认', '不能单凭查询确立业务规则']) {
     assert.ok(identity.includes(term), term);
@@ -199,11 +201,11 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(description('validate_knowledge_candidate'), /business meaning.*unverified claims in either direction/u);
   assert.deepEqual(names(first), [
     'ask_user_question', 'create_goal', 'get_goal', 'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema',
-    'glob', 'grep', 'list_knowledge', 'list_knowledge_changes', 'list_sqlite_databases', 'maintain_semantic_batch', 'match_metric', 'query_sqlite', 'read',
-    'read_image', 'review_semantic_build', 'search_knowledge', 'skill', 'submit_asset_proposal',
+    'glob', 'grep', 'interrupt_agent', 'list_agents', 'list_knowledge', 'list_knowledge_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite', 'read',
+    'read_image', 'search_knowledge', 'send_message', 'skill', 'subagent', 'submit_asset_proposal',
     'submit_domain_proposal', 'submit_field_proposal',
     'submit_metric_proposal', 'submit_proposal_batch', 'summarize_semantic_changes', 'update_goal', 'validate_knowledge_candidate',
-    'working_directory',
+    'wait_agent', 'working_directory',
   ]);
   assert.match(JSON.stringify(model.results.at(-1)?.content), /order_key/u);
   await button('收起会话').click();
@@ -243,8 +245,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.ok(!standardContext.includes('你是 Semantic'));
   assert.ok(!standardContext.includes('查找材料限当前工作区'));
   assert.ok(!standardContext.includes('当前语义实例'));
-  assert.ok(!names(last).includes('review_semantic_build'));
-  assert.ok(!names(last).includes('maintain_semantic_batch'));
+  assert.ok(!last.tools.find(t => t.name === 'subagent')?.input_schema.properties.database_ids);
   assert.ok(!names(last).includes('summarize_semantic_changes'));
   assert.match(JSON.stringify(model.results.at(-1).content), /Standard.*沿用.*收尾/u);
   for (const term of [...developer, 'semantic-asset-maintenance']) assert.ok(standardContext.includes(term), term);
@@ -296,7 +297,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.deepEqual(model.errors, []);
 });
 
-test('Semantic builds in scoped sessions and returns only bounded receipts from real tools', { timeout: 180_000 }, async t => {
+test('Semantic resumes a scoped Builder and verifies native tool receipts', { timeout: 180_000 }, async t => {
   const { home, start } = await hostFixture(t);
   const { root, store, sources, order } = ordersFixture(home);
   const { databases: [{ id: database_id }] } = await sources.list();
@@ -305,7 +306,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   await writeFile(join(workspace, 'sales.md'), 'BATCH_DOCUMENT_TEXT');
   await writeFile(join(workspace, 'other.md'), 'UNRELATED_DOCUMENT');
   const query = { database_id, sql: 'SELECT COUNT(*) AS BATCH_RAW_SQL, COUNT(DISTINCT order_id) AS orders FROM orders' };
-  const args = { scope: '维护订单行号', database_ids: [database_id], files: ['sales.md'], create: ['field'] };
+  const args = { name: 'orders', prompt: '维护订单行号', database_ids: [database_id], files: ['sales.md'], create: ['field'] };
   const nextBatch = '下一批。我确认订单行号表示订单内的明细序号。';
   const confirmation = { source: 'user', detail: '行号为订单内的明细序号' };
   const parents = [], children = [], reports = [];
@@ -317,7 +318,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
     const last = blocks.find(b => b.type === 'tool_result');
     const value = () => JSON.parse(last.content[0].text.split('\n').at(-1));
     const call = (key, tool, args) => ({ key, tool, args });
-    if (body.tools?.some(tool => tool.name === 'structured_output')) {
+    if (JSON.stringify(body.system).includes('你是受限的语义建设助手')) {
       children.push(body);
       switch (++next) {
         case 1: return call('skills', 'skill', { name: 'semantic-proposal-tools' });
@@ -342,8 +343,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
         case 12:
           accepted = store.listWorkbenchChanges()[0]?.id;
           return call('verify', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
-        case 13: return call('summary', 'structured_output', { coverage: '行号', reused: order, dependencies: '订单',
-          unresolved: 'MODEL_CLAIMS_PUBLISHED' });
+        case 13: return { answer: 'MODEL_CLAIMS_PUBLISHED' };
         case 14: return call('prior', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
         case 15: return call('stale', 'submit_asset_proposal', { ...patch([]), rationale: '旧读数' });
         case 16: return call('reread', 'get_knowledge', { kind: 'asset', id: 'sales.orders' });
@@ -354,33 +354,34 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
           evidence: [{ source: 'query_log', query_ref: ownRef, detail: '跨会话' }] });
         case 19: return call('other-child', 'submit_field_proposal', {
           candidate_ref: candidateRef, rationale: '前一个子会话' });
-        case 20: return call('done', 'structured_output', { coverage: '复查依赖', reused: candidate.id,
-          dependencies: accepted, unresolved: '' });
-        case 21: return { answer: 'NO_STRUCTURED_OUTPUT' };
+        case 20: return { answer: 'BINDING_DONE' };
+        case 21: return call('still-scoped', 'read', { file_path: 'other.md' });
+        case 22: return call('resumed-check', 'get_knowledge_change', { id: accepted });
+        case 23: return call('resumed-db', 'get_sqlite_schema', { database_id: 'd_123456789123' });
+        case 24: return { answer: '禁止传回 ' + ownRef };
       }
     }
     parents.push(body);
     if (blocks.some(block => block.text === 'PARENT_PRIVATE')) return call('load', 'skill', { name: 'semantic-build' });
-    if (last?.tool_use_id === 'semantic-load') return call('first', 'maintain_semantic_batch', args);
-    if (last?.tool_use_id === 'semantic-first') {
+    if (last?.tool_use_id === 'semantic-load') return call('first', 'subagent', args);
+    if (last?.tool_use_id === 'semantic-first') return call('steer', 'send_message',
+      { agent: 'orders', message: '补充要求：同时说明待审状态' });
+    if (blocks.some(block => block.text === nextBatch)) return call('second', 'subagent',
+      { ...args, name: 'binding', prompt: '核实已批准共享字段并绑定 ' + accepted, updates: ['asset:sales.orders'],
+        confirmed_facts: '订单行号表示订单内的明细序号。' });
+    if (blocks.some(block => block.text === '续做')) return call('resume', 'send_message', { agent: 'orders', message: '补查首次登记结果，另核实 d_123456789123' });
+    if (JSON.stringify(blocks).includes('MODEL_CLAIMS_PUBLISHED')) return call('pending-total', 'summarize_semantic_changes', {});
+    if (last?.tool_use_id === 'semantic-pending-total') {
       reports.push(value());
       return { answer: '等待所有者' };
     }
-    if (blocks.some(block => block.text === nextBatch)) return call('second', 'maintain_semantic_batch',
-      { ...args, scope: '核实已批准共享字段并绑定 ' + accepted, updates: ['asset:sales.orders'],
-        confirmed_facts: '订单行号表示订单内的明细序号。' });
-    if (last?.tool_use_id === 'semantic-second') {
-      reports.push(value());
-      return { answer: '第二批已回查' };
-    }
-    if (blocks.some(block => block.text === '无回执')) return call('empty', 'maintain_semantic_batch', { scope: '仅盘点剩余范围' });
-    if (last?.tool_use_id === 'semantic-empty') {
-      reports.push(value());
-      return call('totals', 'summarize_semantic_changes', { view: 'all' });
-    }
+    if (JSON.stringify(blocks).includes('BINDING_DONE')) return { answer: '第二批已回查' };
+    if (JSON.stringify(blocks).includes('未采信异常')) return call('totals', 'summarize_semantic_changes', { view: 'all' });
+    if (['semantic-steer', 'semantic-second', 'semantic-resume'].includes(last?.tool_use_id))
+      return call('wait-' + last.tool_use_id, 'wait_agent', {});
     if (last?.tool_use_id === 'semantic-totals') {
       summary = value();
-      return { answer: '未完成交接' };
+      return { answer: '已补查' };
     }
     return { answer: '调用失败' };
   });
@@ -401,16 +402,16 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   }
   await send('PARENT_PRIVATE', '等待所有者');
   const result = key => model.results.find(b => b.tool_use_id === 'semantic-' + key);
+  assert.equal(result('steer').is_error, false);
+  assert.match(JSON.stringify(children[12].messages), /同时说明待审状态/u);
   const first = reports[0];
-  assert.equal(first.changes[0]?.id, accepted ?? 'missing', JSON.stringify([first, model.errors, model.turns]));
-  assert.equal(first.changes[0].status, 'pending');
-  assert.equal(first.changes[0].verified, false);
-  assert.equal(first.notes.reused, order);
+  assert.equal(first.items[0]?.id, accepted, JSON.stringify(first));
+  assert.equal(first.submitted.pending, 1, JSON.stringify(first));
+  assert.equal(first.submitted.published, 0);
   assert.match(candidateRef, /^c_[a-f0-9]{24}$/u);
   assert.ok(!JSON.stringify(parents).includes(candidateRef));
-  assert.notEqual(first.session_id, parent);
   const change = store.get('change', accepted);
-  assert.equal(change.dsh_session_id, first.session_id);
+  assert.notEqual(change.dsh_session_id, parent);
   assert.equal(change.evidence[0].query_ref, ownRef);
   assert.deepEqual(JSON.parse(result('count').content[0].text).pairs, [['BATCH_RAW_SQL', 3], ['orders', 2]]);
   assert.equal(change.evidence[0].query.sql, query.sql);
@@ -420,12 +421,11 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.match(JSON.stringify(result('outside')), /未授权创建.*domain/u);
   assert.match(JSON.stringify(result('local')), /BATCH_DOCUMENT_TEXT/u);
   assert.match(JSON.stringify(result('skills')), /verification/u);
-  assert.match(JSON.stringify(children[0].system), /普通更新默认直接提交补丁.*read_ref.*创建和联合建档先预检.*candidate_ref/u);
-  assert.match(JSON.stringify(children[0].system), /同一事实.*完整定义一次.*不能单凭查询确立规则/u);
-  assert.match(JSON.stringify(children[0].system), /user 消息.*交接.*source=user.*confirmed_facts.*scope.*保留未知/u);
+  assert.match(JSON.stringify(children[0].system), /source=user.*confirmed_facts.*勿换成 other/u);
   const handoff = children[0].messages.flatMap(m => m.content).find(b => b.text?.includes('维护订单行号')).text;
   assert.equal(handoff.match(/<skill_content name="semantic-build">/gu)?.length, 1);
-  assert.match(handoff, /维护订单行号[\s\S]*<skill_content[\s\S]*details_omitted[\s\S]*view=all/u);
+  assert.match(handoff, /维护订单行号[\s\S]*<skill_content[\s\S]*semantic-metric-modeling/u);
+  assert.doesNotMatch(handoff, /主会话决定是否委派|主会话续做与收尾/u);
   assert.match(handoff, /业务原词.*缩写.*限定/u);
   assert.match(JSON.stringify(result('schema')), /line_no/u);
   assert.match(JSON.stringify(result('existing')), /前导零/u);
@@ -433,32 +433,28 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.deepEqual(open.changes, []);
   assert.equal(open.total, 0);
   assert.equal(open.truncated, false);
-  assert.ok(children.every(b => b.tools.every(t => !/goal|withdraw|review_semantic|maintain_semantic|ask_user|office|spawn|shell|write|bash|session/u.test(t.name))));
+  assert.ok(children.every(b => b.tools.every(t => !/goal|withdraw|subagent|send_message|ask_user|office|spawn|shell|write|bash|session/u.test(t.name))));
   assert.doesNotMatch(JSON.stringify(children), /PARENT_PRIVATE|UNRELATED_DOCUMENT/u);
   assert.equal((await page.request.post(new URL('/api/semantic-workbench.field-proposals', url).href,
     { data: { id: accepted, decision: 'approve' } })).status(), 200);
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
   await send(nextBatch, '第二批已回查');
-  assert.notEqual(first.session_id, reports[1].session_id);
   assert.doesNotMatch(JSON.stringify(children[13].messages), /BATCH_RAW_SQL|BATCH_DOCUMENT_TEXT|MODEL_CLAIMS_PUBLISHED/u);
-  assert.equal(reports[1].checks[0].id, accepted);
-  assert.equal(reports[1].checks[0].verified, true);
-  assert.equal(reports[1].checks[0].status, 'applied');
   assert.match(JSON.stringify(result('stale')), /UPDATE_BEFORE_CONFLICT/u);
   assert.match(JSON.stringify(result('other-child')), /CANDIDATE_REFERENCE/u);
   assert.equal(result('cross').is_error, true);
   assert.match(JSON.stringify(result('cross')), /QUERY_REFERENCE/u);
   assert.equal(store.listWorkbenchChanges().length, 2);
-  const [binding] = reports[1].changes;
-  assert.equal(binding.automatic, true);
-  assert.equal(binding.verified, true);
-  assert.equal(store.get('change', binding.id).dsh_session_id, reports[1].session_id);
+  const binding = store.listWorkbenchChanges().find(row => row.id !== accepted);
+  assert.notEqual(store.get('change', binding.id).dsh_session_id, change.dsh_session_id);
   assert.deepEqual(store.get('change', binding.id).evidence[1], confirmation);
   assert.equal(store.get('asset', 'sales.orders').columns.at(-1).field_id, candidate.id);
-  await send('无回执', '未完成交接');
-  assert.equal(reports[2].needs_recheck, true);
-  assert.ok(!reports[2].notes && reports[2].stop !== 'completed');
-  assert.doesNotMatch(JSON.stringify(parents), /BATCH_RAW_SQL|BATCH_DOCUMENT_TEXT|BATCH_CANDIDATE|NO_STRUCTURED_OUTPUT/u);
+  await send('续做', '已补查');
+  assert.match(JSON.stringify(children[20].messages), /BATCH_DOCUMENT_TEXT.*补查首次登记结果/u);
+  assert.match(JSON.stringify(result('resumed-db')), /首次交接.*新增来源.*主会话/u);
+  assert.equal(result('still-scoped').is_error, true);
+  assert.ok(!result('resumed-check').is_error);
+  assert.doesNotMatch(JSON.stringify(parents), /BATCH_RAW_SQL|BATCH_DOCUMENT_TEXT|BATCH_CANDIDATE/u);
   assert.ok(!JSON.stringify(parents).includes(ownRef));
   assert.match(ownRef, /^q_[0-9]{12}$/u);
   assert.ok(children.every(b => !b.tools.some(tool => tool.name === 'summarize_semantic_changes')));
@@ -467,7 +463,7 @@ test('Semantic builds in scoped sessions and returns only bounded receipts from 
   assert.equal(summary.submitted.create, 1);
   assert.equal(summary.submitted.update, 1);
   assert.equal(summary.checks, 0);
-  assert.equal(summary.receipt_issues.incomplete_batches, 1);
+  assert.equal(summary.receipt_issues.incomplete_batches, 0);
   assert.ok(summary.receipt_issues.failed_calls >= 2);
   assert.deepEqual(summary.items.map(row => row.id), [accepted, binding.id]);
   assert.ok(summary.items.every(row => row.source === 'builder' && row.verified));

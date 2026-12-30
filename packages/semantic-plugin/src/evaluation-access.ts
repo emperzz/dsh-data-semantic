@@ -21,11 +21,11 @@ const proposals = [
   'submit_domain_proposal', 'submit_field_proposal', 'submit_metric_proposal', 'submit_proposal_batch',
   'validate_knowledge_candidate',
 ];
-export const builderTools = new Set([...readers, ...proposals, 'structured_output']
+export const builderTools = new Set([...readers, ...proposals]
   .filter(name => !['list_sqlite_databases', 'glob', 'grep'].includes(name)));
 const maintainers = new Set([...readers, ...proposals,
-  'working_directory', 'ask_user_question', 'create_goal', 'get_goal', 'update_goal', 'review_semantic_build',
-  'maintain_semantic_batch', 'summarize_semantic_changes',
+  'working_directory', 'ask_user_question', 'create_goal', 'get_goal', 'update_goal',
+  'subagent', 'send_message', 'list_agents', 'wait_agent', 'interrupt_agent', 'summarize_semantic_changes',
 ]);
 
 export function restrictEvaluationAgents(ctx: Context, home: string) {
