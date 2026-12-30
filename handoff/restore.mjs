@@ -16,7 +16,7 @@ import { evaluationSchema, hasCurrentEvaluationSchema } from '../packages/semant
 import { configureDocuments, documentsAuthorized } from '../packages/semantic-plugin/src/maintenance-documents.ts';
 
 // This importer accepts only the reviewed snapshot in this commit.
-const sha256 = '6cd685fca032133ce6cbc6b65a989877ff49d1071fbac9082a175a47be7dda4b';
+const sha256 = 'a3d788955cfa2b4d920d97c8102a2df0bc45738fb4f249e2275e50d55d04017e';
 const dataset = process.argv[2] ?? 'kaggledbqa';
 assert(process.argv.length <= 3 && ['kaggledbqa', 'bird-dev'].includes(dataset), '用法 node handoff/restore.mjs [kaggledbqa|bird-dev]');
 const root = join(realpathSync.native(dirname(import.meta.dirname)), '.semantic-evaluations');
@@ -132,7 +132,7 @@ function restoreBatches({ files, control }, source, snapshot) {
   restoreControl(control);
 }
 
-async function restoreKaggle(data, source) {
+async function restoreEvaluation(data, source) {
   const { maintenance, registry, control } = data;
   const options = { dataset: source.dataset, dbRoot: source.dbRoot };
   const databases = await candidateDatabases(source.dbRoot, [], dataset);
@@ -152,7 +152,8 @@ async function restoreKaggle(data, source) {
   assert(documentsAuthorized(home));
   await verifyBatchSnapshot(join(run, 'batches', control.execution_links[0].execution_id));
   await verifySourceInventory(options, source);
-  console.log('维护集', current.exposed.length, '留出集', control.sample_questions.length - current.exposed.length,
+  console.log('维护集', current.exposed.length, '留出集', first.dataset_total - current.exposed.length,
+    '已分配', control.sample_questions.length,
     '评分', control.sample_grades.length, '归档会话', data.workspace.global.archivedSessionIds.length);
 }
 
@@ -161,24 +162,20 @@ async function main() {
   if (lstatSync(home, { throwIfNoEntry: false })) throw new Error('已有实例，拒绝覆盖。请使用新的检出目录。');
   const bytes = readFileSync(join(import.meta.dirname, 'evaluation.json.zst'));
   assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256, '交接包校验失败，请重新拉取同一提交。');
-  const data = JSON.parse(zstdDecompressSync(bytes));
-  let source;
-  if (dataset === 'kaggledbqa') {
-    const local = managedDataset(home);
-    assert(local, '请先在正式工作台下载 KaggleDBQA，显示已就绪后再恢复。');
-    ({ source } = await inspectRoundSource({ dataset: local.datasetFile, dbRoot: local.dbRoot }));
-    const first = data.files['batches/' + data.control.sample_batches[0].batch_id + '/batch.json'];
-    assert.equal(source.digest, first.source.digest, '受管题集与交接包不一致。');
-    assert.equal(source.snapshotId, first.snapshot_id, '受管数据库与交接包不一致。');
-  }
+  const local = managedDataset(home);
+  assert(local, '请先在正式工作台下载 ' + dataset + '，显示已就绪后再恢复。');
+  const data = JSON.parse(zstdDecompressSync(bytes))[dataset];
+  const { source } = await inspectRoundSource({ dataset: local.datasetFile, dbRoot: local.dbRoot });
+  const first = data.files['batches/' + data.control.sample_batches[0].batch_id + '/batch.json'];
+  assert.equal(source.digest, first.source.digest, '受管题集与交接包不一致。');
+  assert.equal(source.snapshotId, first.snapshot_id, '受管数据库与交接包不一致。');
 
   // Paths are part of the IDs. Reserve the final path exclusively and publish its marker last.
   mkdirSync(root, { recursive: true, mode: 0o700 });
   mkdirSync(home, { mode: 0o700 });
   mkdirSync(join(home, workspace), { recursive: true });
   mkdirSync(join(home, 'tmp'), { mode: 0o700 });
-  if (source) await restoreKaggle(data, source);
-  else save(join(home, 'semantic-maintenance.json'), data.bird);
+  await restoreEvaluation(data, source);
   save(join(home, marker), { dataset, home });
   console.log('已恢复', home);
 }
