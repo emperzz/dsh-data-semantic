@@ -8,7 +8,7 @@ import { proposalBatchLabels } from './review-api.ts';
 export function assetProposalTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
   return withProposalSchema(defineTool({
     name: 'submit_asset_proposal',
-    description: 'Choose {read_ref,proposal}, {read_ref,column_patch} or {candidate_ref} plus rationale and evidence. Joint imports stay whole. Retry keys only for updates.',
+    description: 'Asset: read_ref + proposal or column_patch, or candidate_ref. Add rationale and evidence. Keep joint imports whole. Retry keys only for updates.',
     parameters: {
       operation: { type: 'string', enum: ['create', 'update'] },
       asset: assetParameter, fields: importFields, metrics: importMetrics,

@@ -806,14 +806,7 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
   const params = name => tools.get(name).parameters.properties;
   const preflight = params('validate_knowledge_candidate');
   const single = params('submit_field_proposal');
-  const submissions = params('submit_proposal_batch').entries;
-  const batch = submissions.items.oneOf.at(-1).properties;
-  const items = preflight.entries.items.oneOf.at(-1).properties;
   const metric = params('submit_metric_proposal');
-  for (const input of [preflight.metric, items.metric, batch.metric, metric.metric, preflight.metrics.items,
-    params('submit_asset_proposal').metrics.items, preflight.proposal, items.proposal, metric.proposal, batch.proposal]) {
-    assert.ok(input.properties.formula && input.properties.calculation);
-  }
   for (const name of ['validate_knowledge_candidate', 'submit_metric_proposal', 'submit_asset_proposal', 'submit_proposal_batch']) {
     const description = tools.get(name).description;
     assert.match(description, /two distinct.*Row.*\{"kind":"number","value":"\+100"\}.*Aggregate and window.*fields only/u);
@@ -822,42 +815,55 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
   assert.ok(ajv.compile(metric.proposal)({ formula: null, calculation: null }));
   assert.equal(single.proposal.properties.formula, undefined);
   assert.equal(single.proposal.properties.calculation, undefined);
-  assert.ok(preflight.entries.items.oneOf.every(branch => branch.required.includes('key')));
   const patch = { read_ref: 'r_123456789012', proposal: { aliases: ['付款'] } };
-  assert.ok(ajv.compile(preflight.entries)([{ key: 'status', ...patch }]));
-  assert.ok(ajv.compile(params('submit_proposal_batch').entries)([
-    { ...patch, rationale: '别名' }, { candidate_ref: 'c_' + '1'.repeat(24), rationale: '创建' },
-  ]));
   for (const type of ['field', 'domain', 'metric', 'asset']) {
     const validate = ajv.compile(tools.get('submit_' + type + '_proposal').parameters);
     assert.ok(validate({ ...patch, rationale: '补充' }));
     assert.ok(validate({ candidate_ref: 'c_' + '1'.repeat(24), rationale: '创建' }));
   }
-  for (const item of [items, batch]) {
-    assert.deepEqual(item.operation.enum, ['create', 'update']);
-    assert.ok(item.kind.enum.includes('metric'));
+  // Compile exactly the standalone declaration the adapter receives. A fragment
+  // cannot resolve references to shared definitions in its enclosing tool.
+  for (const submit of [false, true]) {
+    const schema = tools.get(submit ? 'submit_proposal_batch' : 'validate_knowledge_candidate').parameters;
+    const validate = ajv.compile(schema);
+    const valid = entry => validate(submit ? { batch_key: 'b', entries: [entry] } : { entries: [entry] });
+    const keys = submit ? { rationale: '原因' } : { key: 'status' };
+    const explicit = { ...keys, key: 'f', kind: 'field', operation: 'update', field_id: 'status' };
+    const column = { name: 'a', property: 'notes', after: null };
+    const read = { ...keys, read_ref: patch.read_ref };
+    assert.ok(valid({ ...keys, ...patch }));
+    assert.ok(valid({ ...read, column_patch: [column] }));
+    assert.equal(valid({ ...keys, candidate_ref: 'c_1' }), submit);
+    for (const invalid of [
+      patch, { ...read, kind: 'field', proposal: {} }, { ...read, before: {}, proposal: {} }, read,
+      { ...read, column_patch: [column], proposal: {} }, { ...read, column_patch: [{ ...column, before: null }] },
+      { ...read, column_patch: [{ ...column, after: 1 }] }, { ...read, column_patch: [{ name: 'a', property: 'notes' }] },
+      { ...keys, candidate_ref: 'c_1', operation: 'create' }, { ...read, candidate_ref: 'c_1' },
+      { ...explicit, key: undefined }, { ...explicit, operation: undefined }, { ...explicit, kind: 'unknown' },
+      { ...explicit, field_id: 42 }, { ...explicit, before: { aliases: 'ETA' } },
+    ]) assert.equal(valid(invalid), false, JSON.stringify(invalid));
+    for (const target of [read, explicit]) {
+      assert.ok(valid({ ...target, proposal: { aliases: null, enum_values: null, calculation: null, formula: null } }));
+      assert.ok(valid({ ...target, proposal: { aliases: ['ETA'], enum_values: [{ value: '01' }] } }));
+      for (const proposal of [{ aliases: { item: ['ETA'] } }, { enum_values: [{ value: 1 }] },
+        { enum_values: [{}] }, { calculation: 1 }, { formula: 'sum' }]) {
+        assert.equal(valid({ ...target, proposal }), false, JSON.stringify(proposal));
+      }
+    }
+    const create = { ...keys, key: 'f', operation: 'create', kind: 'field' };
+    assert.ok(valid({ ...create, field: { enum_values: [{ value: '01' }] } }));
+    assert.equal(valid({ ...create, field: { enum_values: [{ value: 1 }] } }), false);
+    assert.equal(valid({ ...create, kind: 'metric', metric: { calculation: 1 } }), false);
+    assert.equal(valid({ ...create, kind: 'metric', metric: { formula: [] } }), false);
   }
-  for (const mixed of [{ ...patch, kind: 'field' }, { candidate_ref: 'c_1', operation: 'create' },
-    { read_ref: patch.read_ref, column_patch: [{ name: 'a', property: 'notes', before: null, after: 'A' }] }]) {
-    assert.ok(!ajv.compile(submissions)([{ ...mixed, rationale: '修改' }]));
-  }
-  assert.deepEqual(batch.column_patch, params('submit_asset_proposal').column_patch);
-  for (const kind of batch.kind.enum) assert.equal(batch[kind + '_id'].type, 'string');
-  for (const input of [single.field, preflight.field, items.field, batch.field,
-    preflight.fields.items, params('submit_asset_proposal').fields.items]) {
+  for (const input of [single.field, preflight.field, preflight.fields.items, params('submit_asset_proposal').fields.items]) {
     const check = ajv.compile(input);
     const field = { ...discoveryField, semantic_type: 'enum', enum_values: [{ value: '01' }] };
     assert.ok(check(field));
     assert.equal(check({ ...field, enum_values: [{ value: 1 }] }), false);
     assert.equal(check({ ...field, enum_values: null }), false);
   }
-  for (const input of [single.proposal, preflight.proposal, items.proposal, batch.proposal]) {
-    const check = ajv.compile(input);
-    assert.ok(check({ enum_values: null }));
-    assert.ok(check({ enum_values: [{ value: '0' }] }));
-    assert.equal(check({ enum_values: [{ value: 0 }] }), false);
-  }
-  for (const tool of [single, params('submit_metric_proposal'), params('submit_domain_proposal'), preflight, items, batch]) {
+  for (const tool of [single, metric, params('submit_domain_proposal'), preflight]) {
     for (const input of [tool.proposal, tool.before]) {
       const check = ajv.compile(input);
       assert.ok(check({ aliases: ['预计到达时间', 'ETA'] }));

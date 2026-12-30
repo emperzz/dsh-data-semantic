@@ -141,8 +141,9 @@ test('locked DSH follows one maintenance request through a published orders impo
         const [checked, missing] = toolJson(result).items;
         assert.equal(checked.id, changeId);
         assert.equal(checked.verified, true);
-        assert.equal(checked.evidence[1].query_ref, evidence[1].query_ref);
-        assert.deepEqual(checked.approved.map(item => item.id), [assetId, ...fields.map(field => field.id)]);
+        assert.equal(checked.evidence, undefined);
+        assert.equal(checked.comparison, 'match');
+        assert.equal(checked.compared, 1 + fields.length);
         assert.equal(missing.read, 'not_found');
       }],
       ['read-change', 'get_knowledge_change', () => ({ id: changeId }), (result) => {
@@ -150,6 +151,9 @@ test('locked DSH follows one maintenance request through a published orders impo
         assert.equal(change.id, changeId);
         assert.equal(change.status, 'applied');
         assert.equal(change.review.automatic, true);
+        assert.equal(change.evidence[1].query_ref, evidence[1].query_ref);
+        assert.equal(change.evidence[1].query.sql, 'SELECT order_id, line_no, status, note FROM orders ORDER BY order_id, line_no LIMIT 10');
+        assert.deepEqual(change.evidence[1].query.rows, sample.rows);
         assert.deepEqual(change.apply.after, asset);
         assert.deepEqual(change.apply.fields_after, fields);
         assert.deepEqual(candidate, asset);

@@ -21,7 +21,7 @@ export const columnNameParameter = {
 
 export const assetParameter = {
   type: 'object', additionalProperties: true,
-  description: 'id=[database.]table_name, kind, table_name, source_system, columns. Bind every column by field_id or metric_id. Preserve physical names or report limitations.',
+  description: 'id=[database.]table_name, kind, table_name, source_system, columns. Preserve physical names. Bind each by field_id or metric_id.',
 } as const;
 
 export const columnPatchParameter = {

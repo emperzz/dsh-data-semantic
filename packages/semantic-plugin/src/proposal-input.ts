@@ -6,7 +6,7 @@ import { isPlainObject, type JsonObject } from '../../semantic-core/src/document
 import { beforeParameter, columnPatchParameter } from './proposal-tool-parameters.ts';
 import { mapReferences } from '../../semantic-core/src/catalog/knowledge-references.ts';
 
-const referenceHelp = ' Fields/metrics: official name or ID, never alias. Disambiguate with id: or name:.';
+const referenceHelp = ' Fields/metrics: official name or ID, not alias. Resolve with id: or name:.';
 
 export const readParameter = {
   type: 'string', description: 'get_knowledge. No kind, operation, target or before.',
@@ -28,8 +28,8 @@ export function definitionPayload(kind: 'field' | 'domain' | 'metric', operation
 const aliasList = { type: 'array', items: { type: 'string' } } as const;
 const aliasPatch: JsonSchemaNode = { oneOf: [aliasList, { type: 'null' }] };
 export const metricConstantExample = '{"kind":"number","value":"+100"}';
-const metricHelp = ' Composite formula needs two distinct metrics. Row and formula constants use quoted decimals, e.g. ' +
-  metricConstantExample + '. Aggregate and window inputs: fields only.';
+const metricHelp = ' Composite: two distinct metrics. Row/formula decimal strings: ' +
+  metricConstantExample + '. Aggregate and window: fields only.';
 const metricInputs = { calculation: { type: 'object' }, formula: { type: 'object' } } as const;
 const nullableObject: JsonSchemaNode = { oneOf: [{ type: 'object' }, { type: 'null' }] };
 const metricPatch = { calculation: nullableObject, formula: nullableObject };
@@ -43,6 +43,8 @@ const enumValues: JsonSchemaNode = {
   },
 };
 
+const enumPatch: JsonSchemaNode = { oneOf: [enumValues, { type: 'null' }] };
+
 // Advertise the canonical spelling without making defineTool reject a whole batch
 // before an entry can diagnose a bad reference or normalize integer codes.
 export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
@@ -53,56 +55,23 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
   for (const member of [field, properties.domain, metric, fields?.items, metrics?.items]) {
     if (member?.properties?.aliases) member.properties.aliases = aliasList;
   }
-  const patch: JsonSchemaNode = { oneOf: [enumValues, { type: 'null' }] };
   if (proposal && (field || properties.domain || metric)) {
     (proposal.properties ??= {}).aliases = aliasPatch;
     (properties.before.properties ??= {}).aliases = aliasPatch;
   }
   if (field) (field.properties ??= {}).enum_values = enumValues;
-  if (field && proposal) (proposal.properties ??= {}).enum_values = patch;
+  if (field && proposal) (proposal.properties ??= {}).enum_values = enumPatch;
   if (fields?.items) (fields.items.properties ??= {}).enum_values = enumValues;
   if (metric) {
     Object.assign(metric.properties ??= {}, metricInputs);
     Object.assign(proposal.properties ??= {}, metricPatch);
   }
   if (metrics?.items) Object.assign(metrics.items.properties ??= {}, metricInputs);
-  if (entries?.items?.properties) {
-    const item = entries.items.properties;
-    item.kind = { type: 'string', enum: [...CHANGE_DOCUMENT_TYPES] };
-    item.operation = { type: 'string', enum: ['create', 'update'] };
-    item.before = { ...beforeParameter, properties: { aliases: aliasPatch } };
-    const read_ref = { type: 'string' } as const;
-    if (tool.name === 'submit_proposal_batch') {
-      item.rationale = { type: 'string' };
-      item.evidence = { type: 'array' };
-    }
-    item.asset = { type: 'object' };
-    item.domain = { type: 'object' };
-    item.column_patch = valueSchemaSpecToJsonSchema(columnPatchParameter);
-    for (const kind of CHANGE_DOCUMENT_TYPES) item[kind + '_id'] = { type: 'string' };
-    item.metric = { type: 'object', properties: metricInputs };
-    item.field = { type: 'object', additionalProperties: true, properties: { enum_values: enumValues } };
-    item.proposal = { type: 'object', additionalProperties: true, properties: { enum_values: patch, aliases: aliasPatch, ...metricPatch } };
-    const common: Record<string, JsonSchemaNode> = { key: { type: 'string' } };
-    if (item.rationale) Object.assign(common, { rationale: item.rationale, evidence: item.evidence });
-    const branch = (properties: Record<string, JsonSchemaNode>, ...required: string[]): JsonSchemaNode => ({
-      type: 'object', additionalProperties: false, properties: { ...common, ...properties },
-      required: [item.rationale ? 'rationale' : 'key', ...required],
-    });
-    const column = structuredClone(item.column_patch);
-    delete column.description;
-    delete column.items!.properties!.before;
-    entries.items = { oneOf: [
-      ...(item.rationale ? [branch({ candidate_ref: { type: 'string' } }, 'candidate_ref')] : []),
-      branch({ read_ref, proposal: item.proposal }, 'read_ref', 'proposal'),
-      branch({ read_ref, column_patch: column }, 'read_ref', 'column_patch'),
-      branch(item, 'kind', 'operation', ...(item.rationale ? ['key'] : [])),
-    ] };
-  }
+  const parameters = { ...tool.parameters, properties };
   return {
     ...tool, description: tool.description + (tool.name === 'submit_domain_proposal' ? '' : referenceHelp) +
       (metric || metrics || entries ? metricHelp : ''),
-    parameters: { ...tool.parameters, properties },
+    parameters: entries ? batchParameters(parameters, tool.name === 'submit_proposal_batch') : parameters,
     async execute(args, exec) {
       try {
         return await tool.execute(args, exec);
@@ -118,6 +87,44 @@ export function withProposalSchema(tool: ToolDefinition): ToolDefinition {
   };
 }
 
+// Native ToolSchema parameters are JSON Schema. Keep references local to
+// this declaration, outside defineTool's narrower execution schema.
+function batchParameters(parameters: { properties: Record<string, JsonSchemaNode> }, submit: boolean) {
+  const { properties } = parameters;
+  const text = { type: 'string' };
+  const common = { key: text, ...(submit && { rationale: text, evidence: { type: 'array' } }) };
+  const branch = (shape: object, ...required: string[]) => ({
+    type: 'object', additionalProperties: false, properties: { ...common, ...shape },
+    required: [submit ? 'rationale' : 'key', ...required],
+  });
+  const proposal = { $ref: submit ? '#/$defs/proposal' : '#/properties/proposal' };
+  const column = valueSchemaSpecToJsonSchema(columnPatchParameter);
+  const readColumn = structuredClone(column);
+  delete readColumn.description;
+  delete readColumn.items!.properties!.before;
+  const explicit = {
+    kind: { type: 'string', enum: CHANGE_DOCUMENT_TYPES }, operation: { type: 'string', enum: ['create', 'update'] },
+    asset: { type: 'object' }, domain: { type: 'object' }, metric: { type: 'object', properties: metricInputs },
+    ...Object.fromEntries(CHANGE_DOCUMENT_TYPES.map(kind => [kind + '_id', text])),
+    // Keep the string type next to codes on creation. Numeric inputs lose leading zeros.
+    field: { type: 'object', properties: { enum_values: enumValues } },
+    before: submit ? { ...beforeParameter, properties: { aliases: aliasPatch } } : { $ref: '#/properties/before' },
+    column_patch: submit ? column : { $ref: '#/properties/column_patch' }, proposal,
+  };
+  const items = { oneOf: [
+    ...(submit ? [branch({ candidate_ref: text }, 'candidate_ref')] : []),
+    branch({ read_ref: text, proposal }, 'read_ref', 'proposal'),
+    branch({ read_ref: text, column_patch: readColumn }, 'read_ref', 'column_patch'),
+    branch(explicit, 'kind', 'operation', ...(submit ? ['key'] : [])),
+  ] };
+  return {
+    ...parameters, properties: { ...properties, entries: { ...properties.entries, items } },
+    ...(submit && { $defs: {
+      proposal: { type: 'object', properties: { enum_values: enumPatch, aliases: aliasPatch, ...metricPatch } },
+    } }),
+  };
+}
+
 export function normalizeFieldCodes(document: JsonObject): JsonObject {
   const values = document.enum_values;
   if (!Array.isArray(values)) return document;
@@ -126,7 +133,7 @@ export function normalizeFieldCodes(document: JsonObject): JsonObject {
 }
 
 const aliases = {
-  description: 'Use an array of strings, even for one alias.',
+  description: 'String array.',
   oneOf: [
     aliasList,
     { type: 'object', additionalProperties: false, properties: { item: { type: 'string', required: true } } },

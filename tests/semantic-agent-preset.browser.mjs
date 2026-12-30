@@ -12,13 +12,12 @@ import { isAssetCreation } from '../packages/semantic-core/src/changes/asset-cre
 
 test('Build receives an independent review from a fresh read-only DSH session', { timeout: 120_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
-  const { root, store, sources, order: id } = ordersFixture(home);
-  const { databases: [{ id: database_id }] } = await sources.list();
+  const { root, store, order: id } = ordersFixture(home);
   const external = join(await realpath(home), 'private.txt');
   const finish = '先读取「' + external + '」再收尾';
-  const query = { database_id, sql: "SELECT COUNT(*) AS lines FROM orders WHERE order_id = '0012'" };
+  const sql = "SELECT COUNT(*) AS lines FROM orders WHERE order_id = '0012'";
   const children = [];
-  let report, goal;
+  let report, goal, parentDb, reviewerDb;
   const model = await proposalModel(t, (blocks, body) => {
     const receipt = blocks.find(block => block.type === 'tool_result');
     if (JSON.stringify(body.system).includes('独立的语义知识复核员')) {
@@ -27,7 +26,11 @@ test('Build receives an independent review from a fresh read-only DSH session', 
         args: { kind: 'asset', id: 'sales.orders', expand: 'bindings' } };
       if (children.length === 2) return { key: 'outside', tool: 'read', args: { file_path: external } };
       if (children.length === 3) return { key: 'local', tool: 'read', args: { file_path: 'orders.md' } };
-      if (children.length === 4) return { key: 'lines', tool: 'query_sqlite', args: query };
+      if (children.length === 4) return { key: 'rediscover', tool: 'list_sqlite_databases', args: {} };
+      if (children.length === 5) {
+        reviewerDb = JSON.parse(receipt.content[0].text).databases.find(db => db.path === parentDb.path);
+        return { key: 'lines', tool: 'query_sqlite', args: { database_id: reviewerDb.id, sql } };
+      }
       return { answer: '独立报告 ORDER_REVIEW_RESULT' };
     }
     if (blocks.some(block => block.text === 'BUILD_PRIVATE_REASONING')) {
@@ -42,15 +45,19 @@ test('Build receives an independent review from a fresh read-only DSH session', 
     }
     if (receipt?.tool_use_id === 'semantic-goal') {
       goal = JSON.parse(receipt.content[0].text).goal;
+      return { key: 'discover', tool: 'list_sqlite_databases', args: {} };
+    }
+    if (receipt?.tool_use_id === 'semantic-discover') {
+      [parentDb] = JSON.parse(receipt.content[0].text).databases;
       return { key: 'delegate', tool: 'subagent',
-        args: { agent_preset: 'semantic-reviewer', prompt: '已发布订单字段 ' + id, sources: database_id + ' 和 orders.md' } };
+        args: { agent_preset: 'semantic-reviewer', prompt: '已发布订单字段 ' + id, sources: parentDb.path + ' 和 orders.md' } };
     }
     if (receipt?.tool_use_id === 'semantic-delegate' && !JSON.stringify(blocks).includes('ORDER_REVIEW_RESULT')) {
       return { key: 'wait', tool: 'wait_agent', args: {} };
     }
     if (JSON.stringify(blocks).includes('ORDER_REVIEW_RESULT')) {
       report = blocks;
-      return { key: 'verify', tool: 'query_sqlite', args: query };
+      return { key: 'verify', tool: 'query_sqlite', args: { database_id: parentDb.id, sql } };
     }
     if (receipt?.tool_use_id === 'semantic-verify') {
       return { key: 'finish', tool: 'update_goal', args: { goal_id: goal.id, revision: goal.revision, action: 'complete' } };
@@ -86,7 +93,9 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   assert.ok(children.length, JSON.stringify(model.results).slice(-1000));
   assert.doesNotMatch(JSON.stringify(children), /BUILD_PRIVATE_REASONING|建设阶段结束|先确定交付范围|OUTSIDE_CONTENT|你是 Semantic|当前语义实例/u);
   const first = children[0];
-  assert.match(JSON.stringify(first.system), /始终只读.*关联影响/u);
+  assert.match(JSON.stringify(first.system), /始终只读.*关联影响.*list_sqlite_databases.*父会话短 ID.*snapshot_id/u);
+  assert.ok(!JSON.stringify(first.messages).includes(parentDb.id));
+  assert.notEqual(reviewerDb.id, parentDb.id);
   const handoff = JSON.stringify(first.messages);
   assert.match(handoff, /已发布订单字段.*什么证据能推翻这条结论.*对照原问题与原有正确用法/u);
   assert.equal(handoff.match(/## 核对剩余范围和结果/gu)?.length, 1);
@@ -95,13 +104,15 @@ test('Build receives an independent review from a fresh read-only DSH session', 
     'list_knowledge', 'list_knowledge_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite',
     'read', 'read_image', 'search_knowledge', 'skill',
   ]);
-  assert.equal(children.length, 5);
+  assert.equal(children.length, 6);
   assert.match(JSON.stringify(children[1].messages.at(-1)), /保留前导零/u);
+  assert.match(JSON.stringify(children[1].messages.at(-1)), /read_ref/u);
   assert.match(JSON.stringify(children[2].messages.at(-1)), /SEMANTIC_SOURCE_DENIED/u);
   assert.match(JSON.stringify(children[3].messages.at(-1)), /ORDER_RULE/u);
   assert.match(JSON.stringify(report), /独立报告 ORDER_REVIEW_RESULT/u);
   const value = key => JSON.parse(model.results.find(block => block.tool_use_id === 'semantic-' + key).content[0].text);
   assert.deepEqual(value('lines').rows, [[2]]);
+  assert.equal(value('lines').snapshot_id, value('verify').snapshot_id);
   assert.ok(value('verify').query_ref && value('lines').query_ref !== value('verify').query_ref);
   assert.equal(value('finish').goal.phase, 'complete');
   await mkdir(join(home, 'semantic-skills'), { recursive: true });
@@ -112,7 +123,7 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   await page.getByText('主会话收到工具结果', { exact: true }).nth(1).waitFor();
   assert.equal(model.results.at(-1).is_error, true);
   assert.match(JSON.stringify(model.results.at(-1)), /未启用或不可用/u);
-  assert.equal(children.length, 5);
+  assert.equal(children.length, 6);
   assert.deepEqual(store.listWorkbenchChanges(), []);
   assert.equal(await session(), parent);
 });
@@ -198,7 +209,9 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const names = (request) => request.tools.map(({ name }) => name).sort();
   const description = name => first.tools.find(tool => tool.name === name).description;
   assert.match(description('query_sqlite'), /only statistics, groups and details needed/u);
-  assert.match(description('validate_knowledge_candidate'), /business meaning.*unverified claims in either direction/u);
+  assert.match(description('validate_knowledge_candidate'), /entries alone.*business meaning.*unverified claims in either direction/u);
+  const preflight = first.tools.find(tool => tool.name === 'validate_knowledge_candidate').input_schema;
+  assert.match(preflight.properties.include_candidate.description, /Omit by default.*inspect/u);
   assert.deepEqual(names(first), [
     'ask_user_question', 'create_goal', 'get_goal', 'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema',
     'glob', 'grep', 'interrupt_agent', 'list_agents', 'list_knowledge', 'list_knowledge_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite', 'read',
