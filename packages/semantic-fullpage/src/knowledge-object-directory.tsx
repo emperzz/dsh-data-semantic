@@ -364,9 +364,9 @@ function ObjectInspector({ kind, detail, updatedAt, titleRef, names, fields, inc
       <h4 ref={history} tabIndex={-1}>{label}历史</h4>
       {!detail.history.length && <p>暂无变更记录。</p>}
       {detail.history.toSorted((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)).map((record) => {
-        const edited = record.kind === 'knowledge-edit' || record.kind === 'document-maintenance';
+        const edited = record.kind === 'knowledge-edit' || (record.kind === 'document-maintenance' && record.origin !== 'agent');
         return <article key={record.id} className="sw-history-entry">
-          <strong>{record.kind === 'asset-import' ? '资产依赖包' : record.operation === 'delete' ? '人工删除'
+          <strong>{record.kind === 'asset-import' ? '资产依赖包' : record.operation === 'delete' ? edited ? '人工删除' : '删除提案'
             : record.operation === 'create' ? '新建' : '修改'} · <span className="sw-status" data-status={record.status}>
             {edited ? assetEditStatus(record.status) : reviewStatus[record.status]}
           </span></strong>

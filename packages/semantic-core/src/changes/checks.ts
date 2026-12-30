@@ -4,7 +4,7 @@ import { isAssetImport, matchesAssetImportApproval, matchesImportDependencies } 
 import { assetUpdateCandidate, changedAssetIdentity, isAssetEdit, isAssetUpdateProposal, sameAssetColumnOrder } from "./asset-update.ts";
 import { columnInputIssue, projectAssetColumns, validColumnPatch } from "./column-patch.ts";
 import { hasValidDeletionSnapshot } from "./deletion.ts";
-import { isMaintenanceRecord, maintenanceSnapshotMatches, maintenanceTargetFile } from "./document-maintenance.ts";
+import { isDeletionProposal, isMaintenanceRecord, maintenanceSnapshotMatches, maintenanceTargetFile } from "./document-maintenance.ts";
 import { isLineageAttachment, lineageMemberMatches } from "./lineage-attachment.ts";
 import {
   isKnowledgeEdit, isKnowledgeProposal, knowledgeProposalCandidate, matchesKnowledgeEditSnapshots,
@@ -199,6 +199,10 @@ export function checkChange(
     errors.push({ code: "KNOWLEDGE_EDIT_SNAPSHOT_MISMATCH", path: "/apply", message: "人工编辑快照与目标或编辑记录不符。" });
   }
 
+  if (isDeletionProposal(record) && !record.apply && (record.proposal_base.id !== documentId ||
+      options.validateSnapshot(type, record.proposal_base).length)) {
+    errors.push({ code: "MAINTENANCE_SNAPSHOT_MISMATCH", path: "/proposal_base", message: "删除基线无效或与目标不符。" });
+  }
   if (isMaintenanceRecord(record) && (!maintenanceSnapshotMatches(record) ||
       options.validateSnapshot(type, record.apply.before).length)) {
     errors.push({ code: "MAINTENANCE_SNAPSHOT_MISMATCH", path: "/apply", message: "操作快照与目标或原始意图不符。" });

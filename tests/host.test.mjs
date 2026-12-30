@@ -1808,7 +1808,7 @@ test('asset update and manual edit bind the DSH session and owner separately', a
 });
 
 test('batch guard binds writes to a live child, checks every member and revokes on cancellation', async t => {
-  const { root, mount, tools, home } = await setup(t);
+  const { root, mount, tools, home, shared, connection } = await setup(t);
   await mount().await();
   const { apply } = await import('../packages/semantic-fullpage/semantic-batch.mjs');
   const semanticInstance = root.get('semanticInstance');
@@ -1984,6 +1984,25 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   const retried = ownerStore.retryProposalBatchItem(blocked.id, 'pending').items[0];
   assert.equal(retried.diagnostics[0].code, 'CANDIDATE_SESSION_UNAVAILABLE');
   assert.equal(retried.changeId, undefined);
+  const remove = { operation: 'delete', read_ref, rationale: '清理失效字段',
+    evidence: [{ source: 'documentation', locator: 'orders.md', detail: '字段已撤销' }] };
+  const proposeDelete = (batch_key, entry = remove) => invoke('submit_proposal_batch', { batch_key, entries: [entry] });
+  assert.equal((await proposeDelete('outside')).items[0].diagnostics[0].code, 'CANDIDATE_SCOPE');
+  scopeGrant.updates = ['field:' + discoveryField.id];
+  assert.equal((await proposeDelete('unconfirmed', { ...remove, evidence: [{ source: 'user', detail: '作废' }] }))
+    .items[0].diagnostics[0].code, 'USER_EVIDENCE_SCOPE');
+  const allowedDeletion = (await proposeDelete('permitted')).items[0];
+  assert.equal(allowedDeletion.status, 'pending', JSON.stringify(allowedDeletion));
+  const reviewDeletion = (body, peer = connection.browserPeer) => shared.fetch(
+    new Request('http://127.0.0.1/api/semantic-workbench.document-maintenance', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: allowedDeletion.changeId, ...body }),
+    }), peer);
+  const guest = connection.createPeer({ principal: { kind: 'guest' } });
+  assert.equal((await reviewDeletion({ decision: 'approve' }, guest)).status, 403);
+  assert.equal((await reviewDeletion({ decision: 'approve', automatic: true })).status, 400);
+  assert.equal((await reviewDeletion({})).status, 404);
+  assert.equal((await reviewDeletion({ decision: 'reject' })).status, 200);
+  assert.equal((await reviewDeletion({ decision: 'approve' })).status, 409);
   await t.test('a handoff cannot supply user evidence even alongside documentation under automatic review', async () => {
     ownerStore.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
     scopeGrant.create = ['field', 'metric', 'domain'];

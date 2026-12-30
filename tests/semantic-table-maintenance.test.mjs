@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSy
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { parse, stringify } from 'yaml';
+import { CatalogCore } from '../packages/semantic-core/src/catalog/store-core.ts';
 import { KnowledgeStore, validateCandidate, validateCatalog } from 'dsh-semantic-core';
 import { referencedReceipt } from '../packages/semantic-plugin/src/candidate-reference.ts';
 import { maintenanceSummaryTool } from '../packages/semantic-plugin/src/maintenance-summary.ts';
@@ -385,7 +387,7 @@ test('session summary separates reads, retries, failures and writes, verifies cu
   store.reviewKnowledgeProposal('field', created, { by: 'owner' }, 'approved');
   await assert.rejects(summarize({ cursor: pending.next_cursor }), /stale cursor/u);
   let report = await summarize();
-  assert.deepEqual(report.submitted, { total: 2, create: 1, update: 1, published: 2, pending: 0, applying: 0, closed: 0, unverified: 0 });
+  assert.deepEqual(report.submitted, { total: 2, create: 1, update: 1, delete: 0, deleted: 0, published: 2, pending: 0, applying: 0, closed: 0, unverified: 0 });
   assert.equal(report.objects.published, 2);
   assert.equal(report.missing_receipts, 0);
   assert.equal(report.issues, 1);
@@ -2088,6 +2090,237 @@ test('complete batch and expanded reads support mixed keyless submissions and re
   assert.equal(store.list('change').length, 3);
 });
 
+const deletion = read_ref => ({ operation: 'delete', read_ref, rationale: '清理已确认作废的定义',
+  evidence: [{ source: 'user', detail: '所有者已确认此定义录入错误并作废' }] });
+
+test('batch deletion uses full reads for all four kinds and keeps one decision per key', async t => {
+  const { root, store, track, run, summarize, host } = await queryFixture(t);
+  const domain = { id: id(20), title: '旧账期', summary: '按月', body: '旧账期说明', status: 'active' };
+  seedDocument(root, 'metric', atomic);
+  seedDocument(root, 'domain', domain);
+  seedDocument(root, 'field', netAmount);
+  const targets = [['asset', store.get('asset', asset_id)], ['field', netAmount], ['domain', domain], ['metric', atomic]];
+  const remove = [];
+  for (const [kind, doc] of targets) remove.push(deletion((await track('get_knowledge', { kind, id: doc.id })).read_ref));
+  const manual = { batch_key: 'manual', entries: remove.slice(0, 2) };
+  const { items: [asset, field] } = await track('submit_proposal_batch', manual);
+  assert.equal(asset.status, 'pending', JSON.stringify(asset));
+  assert.equal(field.status, 'pending', JSON.stringify(field));
+  const pending = store.getMaintenance(asset.changeId);
+  assert.deepEqual(pending.proposal_base, targets[0][1]);
+  assert.equal(pending.apply, undefined);
+  assert.equal(pending.dsh_session_id, 'query-session');
+  assert.equal(store.get('asset', asset_id).columns.length, 2);
+  for (const invalid of [{ evidence: [] }, { proposal: {} }, { workflow: 'knowledge-proposal' },
+    { status: 'applied' }, { review: { by: 'fake', at: pending.created_at, outcome: 'approved' } }]) {
+    assert.equal(validateCandidate('change', { ...pending, ...invalid }).ok, false);
+  }
+  const policy = store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  assert.equal((await track('submit_proposal_batch', manual)).items[0].status, 'pending');
+  const applied = store.reviewDeletion(asset.changeId, { by: 'owner' }, 'approved');
+  assert.deepEqual(applied.apply.before, pending.proposal_base);
+  assert.deepEqual(store.reviewDeletion(asset.changeId, { by: 'different', note: '重试' }, 'approved'), applied);
+  assert.equal(applied.review.by, 'owner');
+  assert.equal(store.get('asset', asset_id), undefined);
+  assert.deepEqual(store.listDocumentHistory('asset', asset_id), [applied]);
+  const rejected = store.reviewDeletion(field.changeId, { by: 'owner', note: '暂留' }, 'rejected');
+  assert.equal(rejected.review.outcome, 'rejected');
+  assert.deepEqual(store.reviewDeletion(field.changeId, { by: 'different' }, 'rejected'), rejected);
+  assert.deepEqual(store.get('field', netAmount.id), netAmount);
+  assert.throws(() => store.reviewDeletion(field.changeId, { by: 'owner' }, 'approved'));
+  const update = await track('get_knowledge', { kind: 'field', id: 'order_id' });
+  const batch = { batch_key: 'automatic', entries: [...remove.slice(2), { ...entries[0], rationale },
+    { read_ref: update.read_ref, proposal: { aliases: ['订单号'] }, rationale: '补充正式别名' },
+    { key: 'bad', ...deletion('r_123456789012') }] };
+  const receipt = await track('submit_proposal_batch', batch);
+  assert.deepEqual(receipt.items.map(x => x.status), [...Array(4).fill('automatic-applied'), 'failed'],
+    JSON.stringify(receipt.items));
+  for (const [i, item] of receipt.items.slice(0, 2).entries()) {
+    const record = store.getKnowledgeChange(item.changeId).change;
+    assert.equal(record.review.policy.version, policy.version);
+    assert.deepEqual(record.apply.before, targets[i + 2][1]);
+    assert.deepEqual(record.evidence, remove[i + 2].evidence);
+    assert.equal(store.get(record.document.type, record.document.id), undefined);
+    assert.equal(item.verification.verified, true, JSON.stringify(item));
+    assert.equal(item.verification.approved[0].comparison, 'deleted');
+  }
+  assert.equal(validateCatalog(root).ok, true);
+  const check = ids => track('get_knowledge_change', { view: 'verify', ids });
+  assert.deepEqual((await check([asset.changeId, field.changeId])).items.map(row => row.comparison), ['deleted', 'not_applied']);
+  const metricId = receipt.items[1].changeId;
+  seedDocument(root, 'metric', atomic);
+  assert.equal((await check([metricId])).items[0].verified, false);
+  const recheck = await track('submit_proposal_batch', batch);
+  assert.equal(recheck.items[1].verification.verified, false);
+  const { submitted, objects } = await summarize();
+  assert.deepEqual(submitted, { total: 6, create: 1, update: 1, delete: 4, deleted: 2, published: 2,
+    pending: 0, applying: 0, closed: 1, unverified: 1 });
+  assert.equal(objects.published, 2);
+  host.sessions = () => undefined;
+  assert.deepEqual((await run('submit_proposal_batch', manual)).items.map(x => x.status), ['applied', 'rejected']);
+  await assert.rejects(run('submit_proposal_batch', { ...manual, entries: [{ ...remove[0], rationale }, remove[1]] }),
+    /BATCH_REQUEST_CONFLICT/u);
+  assert.equal(store.list('change').length, 6);
+  assert.deepEqual(store.get('metric', atomic.id), atomic);
+});
+
+test('deletion proposals reject incomplete, conflicting and out-of-scope inputs independently', async t => {
+  const { root, store, track, query, run, validate, view } = await queryFixture(t);
+  seedDocument(root, 'field', netAmount);
+  seedDocument(root, 'metric', atomic);
+  const { read_ref } = await track('get_knowledge', { kind: 'field', id: netAmount.id });
+  const item = deletion(read_ref);
+  await assert.rejects(run('submit_field_proposal', item), /read_ref|operation/u);
+  await assert.rejects(validate({ read_ref, operation: 'delete' }), /operation/u);
+  const pseudo = { ...item, field_id: netAmount.id, kind: 'field', before: netAmount };
+  delete pseudo.read_ref;
+  const fromAnother = await queryFixture(t);
+  fromAnother.context.agent.session.id = fromAnother.view.header.id = 'other';
+  seedDocument(fromAnother.root, 'field', netAmount);
+  const foreign = await fromAnother.track('get_knowledge', { kind: 'field', id: netAmount.id });
+  const { read_ref: other } = await track('get_knowledge', { kind: 'metric', id: atomic.id });
+  const file = join(root, 'fields', netAmount.id + '.yaml');
+  renameSync(file, file + '.old');
+  seedDocument(root, 'field', netAmount);
+  const owner = { by: 'owner', owner: true };
+  store.saveAutoReviewPolicy({ enabled: true }, null, owner);
+  const bad = [pseudo, { ...item, before: netAmount }, { ...deletion(other), '': 1, proposal: {} }, { ...item, review: { automatic: true } },
+    deletion(foreign.read_ref), item, { ...deletion(other), evidence: [] }, { ...deletion(other), rationale: ' ' },
+    { ...deletion(other), evidence: [queryLog('q_000000000000')] }];
+  const sql = 'SELECT COUNT(*) FROM orders';
+  const good = { ...deletion(other), evidence: [queryLog(await query(sql)), ...item.evidence] };
+  const batch = { batch_key: 'strict', entries: [...bad.map((input, i) => ({ key: String(i), ...input })), good] };
+  const { items } = await track('submit_proposal_batch', batch);
+  assert.ok(items.slice(0, -1).every(row => row.status === 'failed' && !row.changeId), JSON.stringify(items));
+  assert.equal(items[5].diagnostics[0].code, 'MAINTENANCE_STALE');
+  assert.equal(items[8].diagnostics[0].path, '/evidence/0/query_ref');
+  assert.equal(items.at(-1).verification.verified, true);
+  const [record] = store.list('change');
+  assert.equal(record.evidence[0].query.sql, sql);
+  assert.deepEqual(store.get('field', netAmount.id), netAmount);
+  const path = join(root, 'changes', record.id + '.yaml');
+  record.evidence[1].detail = '非本次请求';
+  writeFileSync(path, stringify(record, { aliasDuplicateObjects: false }));
+  assert.equal((await run('submit_proposal_batch', batch)).items.at(-1).verification.read, 'receipt_mismatch');
+  view.inheritedEventCount = view.cursor + 1;
+  const inherited = await run('submit_proposal_batch', { batch_key: 'inherited', entries: [item] });
+  assert.equal(inherited.items[0].diagnostics[0].code, 'READ_REFERENCE');
+});
+
+test('deletion approval rechecks references, open changes and full baselines without blocking rejection', async t => {
+  const { root, store, track, run, order } = await queryFixture(t);
+  const read = async (kind, id) => deletion((await track('get_knowledge', { kind, id })).read_ref);
+  const asset = await read('asset', asset_id);
+  const field = await read('field', order);
+  const submit = (batch_key, ...entries) => run('submit_proposal_batch', { batch_key, entries });
+  const blocked = await submit('blocked', field);
+  assert.equal(blocked.items[0].diagnostics[0].path, '/columns/0/field_id');
+  const { changeId } = (await submit('pending', asset)).items[0];
+  assert.equal((await submit('again', asset)).items[0].diagnostics[0].relatedId, changeId);
+  assert.equal(store.previewMaintenance({ kind: 'asset', documentId: asset_id }).blockers[0].id, changeId);
+  const review = outcome => store.reviewDeletion(changeId, { by: 'owner' }, outcome);
+  const change = await run('submit_asset_proposal', { read_ref: asset.read_ref, proposal: { description: '销售订单按实际明细行登记' }, rationale });
+  assert.throws(() => review('approved'), e => e.diagnostics[0].relatedId === change.id);
+  store.rejectAssetUpdate(change.id, { by: 'owner' });
+  review('rejected');
+  const target = { kind: 'asset', documentId: asset_id, target: { database: 'sales', tableName: 'purchase' } };
+  const preview = store.previewMaintenance(target);
+  store.applyMaintenance({ ...target, id: preview.id, revision: preview.revision, by: 'owner' });
+  assert.ok(store.listDocumentHistory('asset', 'sales.purchase').some(x => x.id === changeId));
+  assert.equal((await submit('moved', asset)).items[0].diagnostics[0].code, 'KNOWLEDGE_IDENTITY_CHANGED');
+  seedDocument(root, 'field', netAmount);
+  const amount = await read('field', netAmount.id);
+  const { changeId: pending } = (await submit('amount', amount)).items[0];
+  const using = { ...store.get('asset', 'sales.purchase'), id: 'sales.totals', table_name: 'totals',
+    columns: [{ name: 'total', data_type: 'INT', field_id: netAmount.id }] };
+  seedDocument(root, 'asset', using);
+  const where = e => e.diagnostics.some(d => d.relatedId === using.id && d.path === '/columns/0/field_id');
+  assert.ok(where(store.getKnowledgeChange(pending)));
+  assert.throws(() => store.reviewDeletion(pending, { by: 'owner' }, 'approved'), where);
+  assert.equal(store.getMaintenance(pending).review, undefined);
+  store.reviewDeletion(pending, { by: 'owner' }, 'rejected');
+  assert.equal(store.retryProposalBatchItem(blocked.id, field.read_ref).items[0].diagnostics[0].code, 'CANDIDATE_SESSION_UNAVAILABLE');
+  assert.equal(validateCatalog(root).ok, true);
+});
+
+test('batch deletion after verified column and metric migration preserves the retained field', async t => {
+  const { root, store, track, order, wrongBinding } = await queryFixture(t);
+  const duplicate = { ...store.get('field', order), id: id(52), name: 'old_order_id' };
+  seedDocument(root, 'field', duplicate);
+  seedDocument(root, 'asset', { ...wrongBinding, columns: [{ name: 'order_id', data_type: 'TEXT', field_id: duplicate.id }] });
+  const metric = derived(44, '旧编号成交量', [atomic], group(condition(duplicate, '12')));
+  for (const doc of [atomic, metric]) seedDocument(root, 'metric', doc);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { owner: true, by: 'owner' });
+  const uses = view => track('get_knowledge', { kind: 'field', id: duplicate.id, expand: 'referenced_by', ...(view && { view }) });
+  const summary = await uses();
+  assert.equal(summary.items.length, 3);
+  assert.ok(summary.items.every(item => !item.read_ref));
+  const { items } = await uses('full');
+  const read = kind => items.find(x => x.kind === kind).read_ref;
+  const retained = await track('get_knowledge', { kind: 'field', id: order });
+  const audit = { rationale: '合并重复订单编号', evidence: [{ source: 'user', detail: '用户确认原编号和订单编号含义相同' }] };
+  const edits = await track('submit_proposal_batch', { batch_key: 'migrate', entries: [
+    { ...audit, read_ref: read('asset'), column_patch: [{ name: 'order_id', property: 'field_id', after: retained.document.name }] },
+    { ...audit, read_ref: read('metric'), proposal: { where: group(condition(retained.document, '12')) } },
+  ] });
+  assert.ok(edits.items.every(row => row.verification?.verified), JSON.stringify(edits.items));
+  assert.equal((await uses()).items.length, 1);
+  const { items: [removed] } = await track('submit_proposal_batch', { batch_key: 'clean',
+    entries: [{ ...deletion(read('field')), ...audit }] });
+  assert.equal(removed.verification.verified, true);
+  assert.equal(store.get('asset', wrongBinding.id).columns[0].field_id, order);
+  assert.equal(store.get('metric', metric.id).where.conditions[0].field_id, order);
+  assert.equal(validateCatalog(root).ok, true);
+  const recreated = await track('submit_proposal_batch', { batch_key: 'restore', entries: [
+    { key: 'new', operation: 'create', kind: 'field', field: duplicate, rationale: '独立重建' },
+  ] });
+  assert.equal(recreated.items[0].status, 'automatic-applied');
+  unlinkSync(join(root, 'fields', duplicate.id + '.yaml'));
+  const result = store.verifyKnowledgeChanges([removed.changeId]).items[0];
+  assert.equal(result.verified, false);
+  assert.deepEqual(result.approved[0].later, [recreated.items[0].changeId]);
+});
+
+test('deletion intents survive interruption, missing batch receipts and divergent staged snapshots', async t => {
+  const { root, store, track, run, host } = await queryFixture(t);
+  seedDocument(root, 'metric', atomic);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const item = deletion((await track('get_knowledge', { kind: 'metric', id: atomic.id })).read_ref);
+  const submit = () => run('submit_proposal_batch', { batch_key: 'crash', entries: [item] });
+  const publish = CatalogCore.prototype.publish;
+  const stop = t.mock.method(CatalogCore.prototype, 'publish', function (write, operation) {
+    if (write.kind === 'change' && parse(write.text).status === 'applied') throw new Error('interrupted after removal');
+    return publish.call(this, write, operation);
+  });
+  const { items: [receipt], id: batchId } = await submit();
+  stop.mock.restore();
+  assert.equal(receipt.status, 'applying', JSON.stringify(receipt));
+  const changeId = receipt.changeId;
+  const first = store.getMaintenance(changeId);
+  const restarted = new KnowledgeStore(root);
+  assert.equal(restarted.get('metric', atomic.id), undefined);
+  assert.equal(restarted.verifyKnowledgeChanges([changeId]).items[0].verified, false);
+  const file = join(root, 'changes', changeId + '.yaml');
+  const original = readFileSync(file);
+  const wrong = structuredClone(first);
+  wrong.apply.before.name = wrong.proposal_base.name = '其他口径';
+  writeFileSync(file, stringify(wrong, { aliasDuplicateObjects: false }));
+  assert.throws(() => restarted.resumeMaintenance(changeId), e => e.diagnostics[0].code === 'MAINTENANCE_RECOVERY_CONFLICT');
+  writeFileSync(file, original);
+  const batchPath = join(root, '.proposal-batches', batchId + '.json');
+  const lost = JSON.parse(readFileSync(batchPath));
+  delete lost.entries[0].accepted;
+  writeFileSync(batchPath, JSON.stringify(lost));
+  host.sessions = () => undefined;
+  restarted.saveAutoReviewPolicy({ enabled: false }, first.review.policy.version, { by: 'another', owner: true });
+  assert.equal((await submit()).items[0].status, 'applying');
+  assert.deepEqual(restarted.reviewDeletion(changeId, { by: 'another' }, 'approved'), { ...first, status: 'applied' });
+  assert.equal(restarted.resumeMaintenance(changeId).review.by, first.review.by);
+  assert.equal(restarted.list('change').length, 1);
+  assert.equal((await submit()).items[0].status, 'automatic-applied');
+  assert.equal(validateCatalog(root).ok, true);
+});
+
 test('read baselines cannot cross deletion and recreation of an identical metric', async t => {
   const { root, store, track, run } = await queryFixture(t);
   seedDocument(root, 'metric', atomic);
@@ -2097,6 +2330,8 @@ test('read baselines cannot cross deletion and recreation of an identical metric
   store.applyMaintenance({ ...target, id: id(92), revision, by: 'owner', reason: '重建' });
   seedDocument(root, 'metric', atomic);
   await assert.rejects(run('submit_metric_proposal', { read_ref, proposal: { description: '过期' }, rationale }), /KNOWLEDGE_IDENTITY_CHANGED/u);
+  const replay = await run('submit_proposal_batch', { batch_key: 'obsolete', entries: [deletion(read_ref)] });
+  assert.equal(replay.items[0].diagnostics[0].code, 'KNOWLEDGE_IDENTITY_CHANGED');
   assert.deepEqual(store.get('metric', atomic.id), atomic);
 });
 

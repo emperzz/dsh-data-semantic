@@ -301,8 +301,9 @@ function HistoryItem({ entry, editId, busy, canResume, resume, onOpenReview }: {
   onOpenReview: (selection: ChangeSelection) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const label = entry.kind === 'asset-edit' && entry.operation === 'create' ? '人工创建' : historyLabels[entry.kind];
-  const status = entry.kind === 'asset-edit' || entry.kind === 'document-maintenance'
+  const label = entry.operation === 'delete' ? entry.origin === 'agent' ? '删除提案' : '人工删除'
+    : entry.kind === 'asset-edit' && entry.operation === 'create' ? '人工创建' : historyLabels[entry.kind];
+  const status = entry.kind === 'asset-edit' || (entry.kind === 'document-maintenance' && entry.origin !== 'agent')
     ? assetEditStatus(entry.status) : reviewStatus[entry.status];
   return <details className="sw-history-entry" onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary><strong>{label} · {entry.kind === 'asset-import' ? <AssetImportStatus status={entry.status} outcome={entry.review?.outcome} />

@@ -6,7 +6,7 @@ import { asChange, invalidMetadata, type ProposalContext } from "./store-shared.
 
 export type NamedKind = "field" | "metric";
 export type KnowledgeBinding = { type: NamedKind; id: string; name: string; deletion?: string };
-export type ReadIdentity = { type: ChangeDocumentType; id: string; generation?: string };
+export type ReadIdentity = { type: ChangeDocumentType; id: string; generation?: string; revision?: string };
 export type BoundProposal = { input: JsonObject; bindings?: KnowledgeBinding[]; read?: ReadIdentity[] };
 export type AuthorizeTarget = (kind: NamedKind, id: string, key?: string) => void;
 export type BindingCheck = { pinned?: KnowledgeBinding[]; read?: ReadIdentity[]; authorize?: AuthorizeTarget };
@@ -69,7 +69,7 @@ export function knowledgeGenerations(changes: readonly CatalogEntry[]) {
 
 export type ReadSnapshot = {
   changes: readonly CatalogEntry[];
-  originals: WeakMap<object, JsonObject>;
+  originals: WeakMap<object, CatalogEntry>;
 };
 
 // Each instance belongs to one catalog scan or proposal baseline. Search aliases
@@ -174,7 +174,7 @@ export class KnowledgeNames {
     return { input, bindings: [...bindings.values()] };
   }
 
-  display<T extends object>(value: T, snapshot?: ReadSnapshot) {
+  display<T extends object>(value: T) {
     const document = structuredClone(value);
     const diagnostics: { kind: NamedKind; source: string; code: string; path: string; relatedId: string; message: string }[] = [];
     mapReferences(document, (kind, id, path) => {
@@ -187,7 +187,6 @@ export class KnowledgeNames {
         message: `无法唯一显示 ${kind} ${id} 的名称，保留原 ID。请用 id:${id} 核实。` });
       return id;
     });
-    snapshot?.originals.set(document, value as JsonObject);
     return { document, ...(diagnostics.length && { diagnostics }) };
   }
 }

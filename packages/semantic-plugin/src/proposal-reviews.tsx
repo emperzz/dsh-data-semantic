@@ -128,7 +128,6 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
   renderContext?: (record: ProposalDetail) => ReactNode;
   renderEditor?: (props: ReviewEditorProps) => ReactNode;
 }) {
-  const [missingSession, setMissingSession] = useState(false);
   const [decisionError, setDecisionError] = useState<{ status: ProposalDetail['status']; error: Error }>();
   const [editing, setEditing] = useState(false);
   const [location, setLocation] = useState<{ path: string }>();
@@ -142,7 +141,6 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
   const error = detail.error && <p className="sw-error sw-review-text" role="alert">无法读取提案详情。{detail.error}</p>;
   if (!detail.data) return error || <p role="status">正在读取提案详情…</p>;
   const record = detail.data;
-  const sourceSession = record.dsh_session_id;
   const type = record.document.type;
   const subject = proposalSubjects[type];
   const candidateLabel = record.operation === 'create' ? `新增${subject}候选` : `更新后${subject}候选`;
@@ -173,26 +171,6 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
     {(!record.apply || record.operation === 'create' || assetUpdate) &&
       <ProposalDocument title={assetUpdate ? '原提案候选' : candidateLabel} value={candidate} />}
   </details>;
-  const source = <section className="sw-review-source" aria-label="提案来源">
-    <div>
-      <h4>提案理由</h4>
-      <p className="sw-review-text">{record.rationale}</p>
-    </div>
-    <div>
-      <h4>证据</h4>
-      {record.evidence?.length ? (
-        <ProposalEvidence evidence={record.evidence} />
-      ) : <p className="sw-review-text sw-review-subdued">未提供证据。</p>}
-    </div>
-    <div>
-      <h4>来源会话</h4>
-      <p className="sw-review-text"><code>{sourceSession}</code></p>
-      <button className="sw-change-link" type="button" onClick={() => setMissingSession(!onOpenSourceSession(sourceSession))}>
-        打开来源会话
-      </button>
-      {missingSession && <p role="status">当前 DSH 无法打开这条来源会话。</p>}
-    </div>
-  </section>;
   return (
     <>
       {error}
@@ -234,7 +212,7 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
             blocked={Boolean(detail.refreshing || detail.error)} {...controls} />
         )}
       </section>
-      {source}
+      <ProposalSource record={record} onOpenSourceSession={onOpenSourceSession} />
       {checking && <div className="sw-review-actions sw-candidate-actions">
         {renderEditor && <Button variant="outline" disabled={controls.saving} onClick={() => setEditing(!editing)}>
           {editing ? '收起候选编辑' : '编辑候选'}
@@ -263,6 +241,33 @@ export function ProposalDetails({ path, id, revision, refresh, onOpenSourceSessi
       {renderContext?.(record)}
     </>
   );
+}
+
+export function ProposalSource({ record, onOpenSourceSession }: {
+  record: ChangeRecord; onOpenSourceSession: (id: string) => boolean;
+}) {
+  const [missingSession, setMissingSession] = useState(false);
+  const sourceSession = record.dsh_session_id!;
+  return <section className="sw-review-source" aria-label="提案来源">
+    <div>
+      <h4>提案理由</h4>
+      <p className="sw-review-text">{record.rationale}</p>
+    </div>
+    <div>
+      <h4>证据</h4>
+      {record.evidence?.length ? (
+        <ProposalEvidence evidence={record.evidence} />
+      ) : <p className="sw-review-text sw-review-subdued">未提供证据。</p>}
+    </div>
+    <div>
+      <h4>来源会话</h4>
+      <p className="sw-review-text"><code>{sourceSession}</code></p>
+      <button className="sw-change-link" type="button" onClick={() => setMissingSession(!onOpenSourceSession(sourceSession))}>
+        打开来源会话
+      </button>
+      {missingSession && <p role="status">当前 DSH 无法打开这条来源会话。</p>}
+    </div>
+  </section>;
 }
 
 export function ProposalEvidence({ evidence }: { evidence: NonNullable<ChangeRecord['evidence']> }) {
@@ -299,8 +304,9 @@ export function ProposalDocument({ title, value }: { title: string; value: Recor
   );
 }
 
-function ReviewActions({ path, record, onSettled, onError, saving, setSaving, blocked, assetReview }: ReviewControls & {
-  path: string; record: ProposalDetail; onSettled: () => void; onError: (error: Error | undefined) => void; blocked: boolean;
+export function ReviewActions({ path, record, onSettled, onError, saving, setSaving, blocked, assetReview, deletionBlocked }: ReviewControls & {
+  path: string; record: ChangeRecord; onSettled: () => void; onError: (error: Error | undefined) => void; blocked: boolean;
+  deletionBlocked?: boolean;
   assetReview?: { basis?: string; candidate?: Candidate; draftBase?: Candidate; edited: boolean; replaceBase?: Candidate;
     replacement?: { before: Candidate; requestId: string }; onReplace: (base: Candidate) => void; cancelReplace: () => void };
 }) {
@@ -311,7 +317,7 @@ function ReviewActions({ path, record, onSettled, onError, saving, setSaving, bl
   const draft = assetReview?.candidate;
   const isReplacement = decision === 'replace';
   const unavailable = saving || blocked;
-  const approvalBlocked = Boolean(assetReview && !applying && !assetReview.basis);
+  const approvalBlocked = deletionBlocked || Boolean(assetReview && !applying && !assetReview.basis);
 
   async function submit() {
     if (!decision || unavailable || (decision === 'approve' && approvalBlocked)) return;
@@ -344,7 +350,8 @@ function ReviewActions({ path, record, onSettled, onError, saving, setSaving, bl
     return (
       <div className="sw-review-actions">
         <Button variant="primary" disabled={unavailable || approvalBlocked} onClick={() => setDecision('approve')}>
-          {applying ? '继续批准' : assetReview?.edited ? '编辑后批准' : record.operation === 'update' ? '批准更新' : '批准创建'}
+          {applying ? '继续批准' : assetReview?.edited ? '编辑后批准' : record.operation === 'delete' ? '批准删除'
+            : record.operation === 'update' ? '批准更新' : '批准创建'}
         </Button>
         {!applying && <Button variant="outline" disabled={unavailable} onClick={() => setDecision('reject')}>拒绝提案</Button>}
         {assetReview && !applying && <>
@@ -370,7 +377,7 @@ function ReviewActions({ path, record, onSettled, onError, saving, setSaving, bl
         <Button variant="primary" disabled={unavailable || (decision === 'approve' && approvalBlocked) ||
           (isReplacement && (!note.trim() || sameValue(base, draft)))} onClick={() => void submit()}>
           {saving ? '正在保存…' : {
-            approve: '确认批准', reject: '确认拒绝', withdraw: '确认撤回', replace: '提交替代提案',
+            approve: record.operation === 'delete' ? '确认删除' : '确认批准', reject: '确认拒绝', withdraw: '确认撤回', replace: '提交替代提案',
           }[decision]}
         </Button>
         <Button variant="outline" disabled={saving} onClick={() => {

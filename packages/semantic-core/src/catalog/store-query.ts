@@ -8,7 +8,7 @@ import {
 import { validHistoryDeletions, validHistoryEdges } from "../changes/catalog-validation.ts";
 import { checkChange } from "../changes/checks.ts";
 import { documentSnapshotErrors } from "../changes/deletion.ts";
-import { isMaintenanceRecord } from "../changes/document-maintenance.ts";
+import { isDeletionProposal, isMaintenanceRecord } from "../changes/document-maintenance.ts";
 import {
   isKnowledgeEdit, isKnowledgeProposal, type KnowledgeObjectKind,
 } from "../changes/knowledge-object.ts";
@@ -37,6 +37,7 @@ import type { AssetImportStore } from "./store-asset-import.ts";
 import type { AssetUpdateStore } from "./store-asset-update.ts";
 import { CatalogCore } from "./store-core.ts";
 import type { LineageAttachmentStore } from "./store-lineage.ts";
+import type { MaintenanceStore } from "./store-maintenance.ts";
 import {
   asChange, knowledgeYaml, storageError, KnowledgeStorageError,
 } from "./store-shared.ts";
@@ -64,7 +65,10 @@ function requireView(view: KnowledgeView) {
 
 function presentDefinition(kind: ChangeDocumentType, entry: CatalogEntry, names: KnowledgeNames,
   view: KnowledgeView, snapshot?: ReadSnapshot) {
-  return view === "summary" ? knowledgeSummary(kind, entry) : names.display(entry.document, snapshot);
+  if (view === "summary") return knowledgeSummary(kind, entry);
+  const shown = names.display(entry.document);
+  snapshot?.originals.set(shown.document, entry);
+  return shown;
 }
 
 function requireIds(ids: readonly string[]) {
@@ -103,11 +107,12 @@ interface DiscoveryIndex {
 
 function isWorkbenchChange(record: ChangeRecord) {
   return isAssetCreation(record) || isAssetUpdateProposal(record) || isMetricProposal(record) || isAssetEdit(record) ||
-    isKnowledgeProposal(record) || isKnowledgeEdit(record) || isAssetImport(record) || isMaintenanceRecord(record) ||
+    isKnowledgeProposal(record) || isKnowledgeEdit(record) || isAssetImport(record) || record.workflow === "document-maintenance" ||
     isLineageAttachment(record);
 }
 
 export interface QueryDependencies {
+  maintenance: MaintenanceStore;
   creations: AssetCreationStore;
   updates: AssetUpdateStore;
   imports: AssetImportStore;
@@ -459,6 +464,8 @@ export class KnowledgeQueryStore {
         const plan = this.#deps.updates.assetUpdatePlan(entry, change, undefined, undefined, baseline);
         candidate = plan.candidate ?? candidate;
         diagnostics = plan.diagnostics;
+      } else if (isDeletionProposal(change) && change.status === "pending") {
+        this.#deps.maintenance.checkDeletion(change, baseline);
       } else if (isAssetImport(change)) {
         diagnostics = this.#deps.imports.assetImportDetail(entry, change).diagnostics;
       } else if (isLineageAttachment(change)) {
@@ -532,7 +539,7 @@ export class KnowledgeQueryStore {
     const entry = this.#core.read("change").byId.get(id)?.[0];
     if (!entry) return undefined;
     const record = asChange(entry);
-    return isMaintenanceRecord(record) || isAssetEdit(record) || isKnowledgeEdit(record) ||
+    return record.workflow === "document-maintenance" || isAssetEdit(record) || isKnowledgeEdit(record) ||
       (isAssetImport(record) && record.status === "applied" && record.apply?.metrics_after?.length) ? record : undefined;
   }
 
@@ -555,7 +562,7 @@ export class KnowledgeQueryStore {
           return deleted ? deleted.document.id === id : recordBelongsToDocument(edges, participant, id);
         });
       }
-      if (record.operation === "delete") return record.document.id === id;
+      if (record.operation === "delete" && record.status !== "rejected") return record.document.id === id;
       if (isMaintenanceRecord(record) && record.status === "applying") {
         return record.document.id === id || record.apply.before.id === id;
       }

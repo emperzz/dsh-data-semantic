@@ -112,7 +112,9 @@ function batchParameters(parameters: { properties: Record<string, JsonSchemaNode
     column_patch: submit ? column : { $ref: '#/properties/column_patch' }, proposal,
   };
   const items = { oneOf: [
-    ...(submit ? [branch({ candidate_ref: text }, 'candidate_ref')] : []),
+    ...(submit ? [branch({ candidate_ref: text }, 'candidate_ref'),
+      branch({ read_ref: text, operation: { const: 'delete' }, evidence: { type: 'array', minItems: 1 } },
+        'read_ref', 'operation', 'evidence')] : []),
     branch({ read_ref: text, proposal }, 'read_ref', 'proposal'),
     branch({ read_ref: text, column_patch: readColumn }, 'read_ref', 'column_patch'),
     branch(explicit, 'kind', 'operation', ...(submit ? ['key'] : [])),

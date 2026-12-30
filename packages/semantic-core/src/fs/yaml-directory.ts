@@ -27,12 +27,13 @@ export interface YamlDirectoryScan {
 
 /** Apply an in-memory write to a directory already read for this operation. */
 export function projectYamlDirectory(directory: string, kind: KnowledgeKind, baseline: YamlDirectoryScan,
-  writes: readonly YamlWrite[]): YamlDirectoryScan {
-  if (!writes.length) return baseline;
+  writes: readonly YamlWrite[], removed?: string): YamlDirectoryScan {
+  if (!writes.length && !removed) return baseline;
   const projected = new Map(writes.map(({ fileName, text }) => [fileName, text]));
   const sources = new Set([...projected.keys()].map((name) => join(directory, name)));
+  if (removed) sources.add(join(directory, removed));
   const diagnostics = baseline.diagnostics.filter(({ source }) => !sources.has(source));
-  const files = baseline.files.filter(({ fileName }) => !projected.has(fileName));
+  const files = baseline.files.filter(({ source }) => !sources.has(source));
   const replaced = new Set([
     ...baseline.files.filter(({ source }) => sources.has(source)).map(({ source }) => source),
     ...baseline.diagnostics.filter(({ source }) => sources.has(source)).map(({ source }) => source),

@@ -37,7 +37,7 @@ export type ChangeSource = keyof typeof proposalPaths | keyof typeof knowledgePr
   | 'document-maintenance' | 'lineage-attachment';
 export type ChangeSelection = `${ChangeSource}:${string}`;
 
-export interface WorkbenchChangeSummary extends Pick<AssetHistoryEntry, 'id' | 'status' | 'created_at' | 'proposer' | 'rationale'> {
+export interface WorkbenchChangeSummary extends Pick<AssetHistoryEntry, 'id' | 'status' | 'created_at' | 'proposer' | 'rationale' | 'origin'> {
   kind: ChangeSource;
   document: { type: 'asset' | KnowledgeObjectKind; id: string };
   operation: 'create' | 'update' | 'delete';
@@ -112,6 +112,7 @@ export interface AssetBindings {
 
 export interface AssetHistoryEntry {
   id: string;
+  origin?: 'agent' | 'human';
   kind: 'asset' | 'asset-update' | 'asset-edit' | 'asset-import' | 'document-maintenance' | 'lineage-attachment';
   operation?: 'create' | 'update' | 'delete';
   status: AssetUpdateRecord['status'];

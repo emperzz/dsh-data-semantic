@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { ChangeDocumentRef, ChangeDocumentType } from '../../semantic-core/src/changes/types.ts';
 import { isPlainObject, type JsonObject } from '../../semantic-core/src/document.ts';
-import { invalidMetadata } from '../../semantic-core/src/catalog/store-shared.ts';
+import { fileVersion, invalidMetadata } from '../../semantic-core/src/catalog/store-shared.ts';
 import { knowledgeGenerations, mapReferences, namedKind, type ReadIdentity, type ReadSnapshot } from '../../semantic-core/src/catalog/knowledge-references.ts';
 
 type Read = { seq: number; document: JsonObject; identities: ReadIdentity[]; names: Map<string, ReadIdentity> };
@@ -32,7 +32,7 @@ export function readPresentation(body: JsonObject) {
   return Array.isArray(body.items) ? { ...body, items: body.items.map(compact) } : compact(body);
 }
 
-// Store only stable identities alongside the event. The old values must come
+// Store identities and target revision alongside the event. Old values come
 // from the actual rendered result, including absence, nested values and arrays.
 export function readReceipt<T extends JsonObject>(exec: ToolRunContext, args: JsonObject, body: T, snapshot: ReadSnapshot) {
   const generations = knowledgeGenerations(snapshot.changes);
@@ -47,9 +47,13 @@ export function readReceipt<T extends JsonObject>(exec: ToolRunContext, args: Js
       const generation = generations.get(type + ':' + id);
       return { type, id, ...(generation && { generation }) };
     };
-    const target = identity((row.kind ?? body.kind) as ChangeDocumentType, row.id as string);
-    const ids = [target];
-    mapReferences(structuredClone(original), (type, id) => {
+    // Only emitted full definitions need file identity. A same-content replacement
+    // outside managed history must not inherit permission to delete the old file.
+    const revision = fileVersion(original.source)?.revision;
+    if (!revision) continue;
+    const target = { ...identity((row.kind ?? body.kind) as ChangeDocumentType, row.id as string), revision };
+    const ids: ReadIdentity[] = [target];
+    mapReferences(structuredClone(original.document), (type, id) => {
       ids.push(identity(type, id));
       return id;
     });
@@ -99,16 +103,21 @@ export function collectReads(session: string, call: string, args: JsonObject, re
   }
 }
 
-export function readPatch(args: JsonObject, reads: Reads | undefined, beforeSeq = Infinity) {
+export function readPatch(args: JsonObject, reads: Reads | undefined, beforeSeq = Infinity, batchSubmit = false) {
   const { read_ref, proposal, column_patch, key, ...extra } = args;
   const fail = (message: string, path = '/read_ref'): never => {
     throw invalidMetadata('get_knowledge', path, message, 'READ_REFERENCE');
   };
-  if (Object.keys(extra).length) {
+  const deleting = batchSubmit && extra.operation === 'delete';
+  if (deleting) {
+    delete extra.operation;
+    const invalid = Object.keys(extra)[0] ?? (proposal !== undefined ? 'proposal' : column_patch !== undefined ? 'column_patch' : undefined);
+    if (invalid !== undefined) return fail('删除只传 operation=delete、read_ref、理由和证据，可附 key。', '/' + invalid);
+  } else if (Object.keys(extra).length) {
     return fail('请移除 ' + Object.keys(extra).map(k => '/' + k).join('、') +
       '。read_ref 只附新 proposal 或 column_patch，目标不符请重新读取。');
   }
-  if ((proposal !== undefined) === (column_patch !== undefined)) {
+  if (!deleting && (proposal !== undefined) === (column_patch !== undefined)) {
     return fail('read_ref 只附一份新 proposal 或 column_patch，不另传目标、操作或原值。');
   }
   if (typeof read_ref !== 'string' || !/^r_[0-9]{12}$/u.test(read_ref)) return fail('请从完整读取回执复制 read_ref。');
@@ -119,6 +128,7 @@ export function readPatch(args: JsonObject, reads: Reads | undefined, beforeSeq 
   const { type: kind, id } = identities[0];
   const input: JsonObject = { ...(key !== undefined && { key }), kind, operation: 'update',
     [kind + '_id']: namedKind(kind) ? 'id:' + id : id };
+  if (deleting) return { input: { ...input, operation: 'delete', before: document }, read: identities };
   if (proposal !== undefined) {
     if (!isPlainObject(proposal)) return fail('请传对象补丁。', '/proposal');
     input.proposal = structuredClone(proposal);

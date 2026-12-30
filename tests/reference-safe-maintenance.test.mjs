@@ -6,6 +6,9 @@ import { basename, join } from "node:path";
 import { test } from "node:test";
 import { generateUlid, KnowledgeStore, validateCandidate, validateCatalog } from "dsh-semantic-core";
 import { seedDocument } from "./support/seed-document.mjs";
+import { CatalogCore } from "../packages/semantic-core/src/catalog/store-core.ts";
+import { inspectCatalog } from "../packages/semantic-core/src/catalog/validate-catalog.ts";
+import { getSchemaBundle } from "../packages/semantic-core/src/validation/load-schema.ts";
 
 const field = { id: "01K00000000000000000000001", name: "order_id", semantic_type: "identifier" };
 const asset = { id: "analytics.orders", table_name: "orders", database: "analytics",
@@ -30,6 +33,18 @@ test("delete rechecks live bindings and reports the exact referring column", (t)
     error.diagnostics?.some(({ relatedId, path }) => relatedId === asset.id && path === "/columns/0/field_id"));
   assert.deepEqual(store.get("field", field.id), field);
   assert.deepEqual(store.list("change"), []);
+});
+
+test("approval baseline projects the same missing field as removing it in a fresh catalog scan", t => {
+  const { root } = catalog(t);
+  seedDocument(root, "field", field);
+  seedDocument(root, "asset", asset);
+  const core = new CatalogCore(root, getSchemaBundle());
+  const removal = { kind: "field", fileName: field.id + ".yaml" };
+  const projected = inspectCatalog(root, core.bundle, { removal, baseline: core.proposalBaseline() });
+  assert.deepEqual(projected, inspectCatalog(root, core.bundle, { removal }));
+  assert.equal(projected.counts.field, 0);
+  assert.ok(projected.diagnostics.some(d => d.code === "CATALOG_MISSING_FIELD"));
 });
 
 test("manual delete keeps the first audit and full snapshot after a repeated request", (t) => {

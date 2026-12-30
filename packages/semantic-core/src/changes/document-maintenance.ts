@@ -38,17 +38,29 @@ export interface MaintenancePreview {
   blockers: MaintenanceBlocker[];
 }
 
+export type DeletionProposal = ChangeRecord & {
+  operation: "delete";
+  status: "pending" | "rejected" | "applying" | "applied";
+  workflow: "document-maintenance";
+  origin: "agent";
+  proposal_base: JsonObject;
+  maintenance: NonNullable<ChangeRecord["maintenance"]>;
+};
+
+export function isDeletionProposal(record: ChangeRecord): record is DeletionProposal {
+  return record.workflow === "document-maintenance" && record.origin === "agent" && record.operation === "delete";
+}
+
 export type MaintenanceRecord = ChangeRecord & {
   operation: "update" | "delete";
   status: "applying" | "applied";
   workflow: "document-maintenance";
-  origin: "human";
   maintenance: NonNullable<ChangeRecord["maintenance"]>;
   apply: ChangeApply & { before: JsonObject };
 };
 
 export function isMaintenanceRecord(record: ChangeRecord): record is MaintenanceRecord {
-  return record.workflow === "document-maintenance";
+  return record.workflow === "document-maintenance" && (record.status === "applying" || record.status === "applied");
 }
 
 export function renamedAsset(before: JsonObject, target: NonNullable<MaintenanceRequest["target"]>): JsonObject {
@@ -64,6 +76,10 @@ export function renamedAsset(before: JsonObject, target: NonNullable<Maintenance
 
 export function maintenanceSnapshotMatches(record: MaintenanceRecord): boolean {
   const { before, after, at } = record.apply;
+  if (isDeletionProposal(record)) {
+    return record.review?.outcome === "approved" && at === record.review.at && Date.parse(at) >= Date.parse(record.created_at) &&
+      before.id === record.document.id && isDeepStrictEqual(before, record.proposal_base);
+  }
   if (at !== record.created_at || !asString(before.id)) return false;
   if (record.operation === "delete") return before.id === record.document.id;
   return before.id !== after.id && after.id === record.document.id &&
@@ -99,6 +115,7 @@ export function openChangePaths(record: ChangeRecord, kind: ChangeDocumentType, 
     const member = record.lineage_attachment.members.findIndex((item) => item.id === id || item.id === targetId);
     if (member >= 0) return [`/lineage_attachment/members/${member}/id`];
   }
+  if (record.operation === "delete") return [];
   const base = record.proposal_base;
   const candidate = record.apply?.after ?? (base && record.proposal
     ? applyDimensionPatch(base, record.proposal)

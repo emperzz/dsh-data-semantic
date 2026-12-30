@@ -110,7 +110,7 @@ export function findHistoryDeletion(
   record: ChangeRecord,
 ): ChangeRecord | undefined {
   if (
-    record.operation === "delete" ||
+    (record.operation === "delete" && record.status !== "rejected") ||
     record.status === "pending" ||
     record.status === "applying"
   ) {
@@ -123,7 +123,7 @@ export function findHistoryDeletion(
   if (!Number.isFinite(historicalKey.time)) return undefined;
   return deletions.find((deletion) => {
     if (deletion.document.type !== record.document.type) return false;
-    const deletionKey = { time: Date.parse(deletion.created_at), recordId: deletion.id };
+    const deletionKey = { time: Date.parse(deletion.apply!.at), recordId: deletion.id };
     if (!(compareKeys(historicalKey, deletionKey) < 0)) return false;
     const earlierEdges = edges.filter((edge) => compareKeys(keyOf(edge), deletionKey) < 0);
     return recordBelongsToDocument(earlierEdges, record, deletion.document.id);

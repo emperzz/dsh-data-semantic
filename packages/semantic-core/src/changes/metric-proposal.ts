@@ -29,7 +29,7 @@ export type MetricProposalRecord = MetricProposalFields & (
 
 /** Select a validated record belonging to the independent metric workflow. */
 export function isMetricProposal(record: ChangeRecord): record is MetricProposalRecord {
-  return record.document.type === "metric" && record.origin === "agent";
+  return record.document.type === "metric" && record.origin === "agent" && record.operation !== "delete";
 }
 
 export function metricProposalCandidate(record: MetricProposalRecord): ProposalMap {
