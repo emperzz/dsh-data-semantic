@@ -13,7 +13,7 @@ import { generateUlid } from "../changes/ulid.ts";
 import { isPlainObject, type JsonObject } from "../document.ts";
 import type { CatalogBaseline, CatalogEntry, CatalogWrite } from "./scan.ts";
 import { bindProposal, type BindingCheck } from "./knowledge-references.ts";
-import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
+import { CatalogCore, type ApprovalEntry, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, knowledgeYaml, openProposalConflict, publishedTarget, requireUpdateBefore,
   requireText, requireUnoccupiedPath, storageError,
@@ -122,7 +122,7 @@ export class KnowledgeObjectStore {
     });
   }
 
-  applyKnowledgeProposal(entry: CatalogEntry, record: KnowledgeProposalRecord, review: ChangeReview): KnowledgeProposalRecord {
+  applyKnowledgeProposal(entry: ApprovalEntry, record: KnowledgeProposalRecord, review: ChangeReview): KnowledgeProposalRecord {
     const candidate = knowledgeProposalCandidate(record);
     const apply = { at: review.at, after: candidate,
       ...(record.operation === "update" ? { before: record.proposal_base } : {}) };
@@ -192,12 +192,12 @@ export class KnowledgeObjectStore {
   }
 
   #publishKnowledgeChange<T extends KnowledgeProposalRecord | KnowledgeEditRecord>(
-    applying: T, entry: CatalogEntry | undefined, snapshots: NonNullable<ChangeRecord["apply"]>,
+    applying: T, entry: ApprovalEntry | undefined, snapshots: NonNullable<ChangeRecord["apply"]>,
   ): T {
     const { type: kind, id } = applying.document;
     const candidate = this.#core.validateDocument(kind, snapshots.after);
     const write = this.#knowledgeDocumentWrite(kind, id, applying.operation, snapshots.before, candidate,
-      entry?.document.status === "applying");
+      entry?.document.status === "applying", entry?.approval?.baseline);
     return this.#core.settleDocumentChange(applying, entry, write, applying.operation === "create" ? "create" : "replace",
       write ? undefined : this.#core.read(kind).byId.get(id)?.[0]?.source);
   }

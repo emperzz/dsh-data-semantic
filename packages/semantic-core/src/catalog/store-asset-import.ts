@@ -14,7 +14,7 @@ import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { formatCatalogYaml } from "../fs/yaml-format.ts";
 import type { MetricDocument } from "../metrics/metric.ts";
 import type { CatalogBaseline, CatalogEntry, CatalogWrite, scanDocuments } from "./scan.ts";
-import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
+import { CatalogCore, type ApprovalEntry, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, invalidMetadata, knowledgeYaml, openProposalConflict, publishedTarget, requireText, storageError,
   KnowledgeStorageError, type ProposalContext,
@@ -253,11 +253,12 @@ export class AssetImportStore {
     });
   }
 
-  approveAssetImport(entry: CatalogEntry, record: AssetImportRecord, review: ChangeReview,
+  approveAssetImport(entry: ApprovalEntry, record: AssetImportRecord, review: ChangeReview,
     confirmation?: string, candidate?: AssetImportCandidate): AssetImportRecord {
-    const dependencies = this.#inspectImportDependencies(record, candidate);
+    const baseline = entry.approval?.baseline;
+    const dependencies = this.#inspectImportDependencies(record, candidate, baseline);
     const { plan } = dependencies;
-    const targets = this.#inspectImportMembers(record, plan);
+    const targets = this.#inspectImportMembers(record, plan, baseline);
     this.#requireImportDiagnostics([...targets.diagnostics, ...dependencies.diagnostics]);
     if (this.#importConfirmation(record, dependencies, targets.targets, candidate) !== confirmation) {
       const changed = dependencies.differences.flatMap(({ before, current }, index): CatalogDiagnostic[] =>
@@ -382,7 +383,7 @@ export class AssetImportStore {
     return { current, diagnostics, definitions, references, plan: { asset, fields: reachable.fields, metrics: reachable.metrics } };
   }
 
-  #inspectImportDependencies(record: AssetImportRecord, candidate?: AssetImportCandidate) {
+  #inspectImportDependencies(record: AssetImportRecord, candidate?: AssetImportCandidate, baseline?: CatalogBaseline) {
     const original = record.import_dependencies;
     const settled = record.apply?.import_dependencies ?? original;
     const closed = record.status === "applied" || record.status === "rejected";
@@ -390,7 +391,7 @@ export class AssetImportStore {
     const { current, diagnostics, definitions, plan, references } = closed
       ? { current: settled, diagnostics: [] as CatalogDiagnostic[], definitions: undefined, plan: snapshot, references: new Map() }
       : this.#readImportDependencies(snapshot.asset, snapshot.fields, snapshot.metrics,
-        record.status === "applying" ? "recover" : candidate ? "edit" : "create");
+        record.status === "applying" ? "recover" : candidate ? "edit" : "create", baseline);
     const compare = (prior: ImportDependency[]) => {
       const priorByKey = new Map(prior.map((item) => [item.type + ":" + item.id, item]));
       const currentByKey = new Map(current.map((item) => [item.type + ":" + item.id, item]));

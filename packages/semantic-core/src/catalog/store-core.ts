@@ -30,6 +30,9 @@ export type AutomaticReviewSubmit = <T extends ChangeRecord>(
   submit: (context: ProposalContext) => T,
 ) => { record: T; diagnostics: ProposalDiagnostic[]; warnings?: ProposalWarning[]; bindings?: KnowledgeBinding[] };
 
+// Only a fresh automatic review binds the pending entry to its own catalog read.
+export type ApprovalEntry = CatalogEntry & { approval?: Pick<ProposalContext, "baseline" | "comparison"> };
+
 /**
  * Shared catalog primitives: directory layout, scanning, projection, validation,
  * publication and the write lock. Workflow clusters depend on this class only.
@@ -189,8 +192,8 @@ export class CatalogCore {
     return persisted;
   }
 
-  validateApproval(intent: ChangeRecord, writes: CatalogWrite[]) {
-    const { baseline, comparison } = this.proposalContext();
+  validateApproval(intent: ChangeRecord, writes: CatalogWrite[], approval: ApprovalEntry["approval"] = this.proposalContext()) {
+    const { baseline, comparison } = approval;
     const issues = comparison.check(intent, join(this.directory("change"), intent.id + ".yaml"));
     this.validateProjection(writes, undefined, undefined, undefined, baseline, issues);
   }
@@ -240,7 +243,7 @@ export class CatalogCore {
   }
 
   settleDocumentChange<T extends ChangeRecord>(
-    applying: T, entry: CatalogEntry | undefined, write: CatalogWrite | CatalogWrite[] | undefined, operation: "create" | "replace",
+    applying: T, entry: ApprovalEntry | undefined, write: CatalogWrite | CatalogWrite[] | undefined, operation: "create" | "replace",
     candidateSource?: string, guard?: {
       ignoreDiagnostic: (item: CatalogDiagnostic) => boolean;
       check: (next: CatalogWrite | undefined, settled: CatalogWrite) => void;
@@ -251,7 +254,7 @@ export class CatalogCore {
     const settledWrite = this.projection("change", fileName, applied, knowledgeYaml);
     const writes = Array.isArray(write) ? write : write ? [write] : [];
     const projection = [...writes, settledWrite];
-    if (entry?.document.status === "pending") this.validateApproval(applying, projection);
+    if (entry?.document.status === "pending") this.validateApproval(applying, projection, entry.approval);
     else this.validateProjection(projection, candidateSource, undefined, guard?.ignoreDiagnostic);
     if (entry?.document.status !== "applying") {
       this.publish(this.projection("change", fileName, applying, knowledgeYaml), entry ? "replace" : "create");

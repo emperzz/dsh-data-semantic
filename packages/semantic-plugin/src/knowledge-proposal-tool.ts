@@ -60,8 +60,8 @@ export function knowledgeProposalTool(store: KnowledgeStore, kind: KnowledgeProp
       exec.signal.throwIfAborted();
       const draft = { kind, rationale, evidence, proposer: 'dsh-assistant', dshSessionId, ...definitionPayload(kind, operation, args) };
       try {
-        const { record, diagnostics, warnings, bindings } = store.submitAssistantKnowledgeProposal(draft, evidenceChecks, check);
-        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings, bindings), document_id: record.document.id };
+        const result = store.submitAssistantKnowledgeProposal(draft, evidenceChecks, check);
+        return { ...proposalReceipt(store, dshSessionId, rationale, result), document_id: result.record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

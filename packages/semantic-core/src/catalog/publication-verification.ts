@@ -10,9 +10,16 @@ import { asChange, assistant, knowledgeKinds, KnowledgeStorageError, proposalDia
 import type { CatalogDiagnostic } from "./types.ts";
 import { inspectCatalog } from "./validate-catalog.ts";
 
+export interface SubmissionExpectation {
+  document?: ChangeDocumentRef;
+  operation?: string;
+  rationale: unknown;
+  record?: ChangeRecord;
+}
+
 export interface SubmissionCheck {
   sessionId: string;
-  expected: ReadonlyMap<string, { document?: ChangeDocumentRef; operation?: string; record?: ChangeRecord }>;
+  expected: ReadonlyMap<string, SubmissionExpectation>;
 }
 
 interface Index {
@@ -126,10 +133,12 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
       ...(sessions && { targets: changeTargets(record), submitted: submitted(record) }),
       ...(dsh_session_id && { dsh_session_id }), ...(superseded_by && { superseded_by }),
       ...(review && { review }), ...(rationale && { rationale }), ...(evidence && { evidence }) };
+    const mismatch = () => ({ ...summary, read: "receipt_mismatch",
+      diagnostics: [{ code: "RECEIPT_MISMATCH", message: "持久化变更与提交回执不符。" }] });
     if (isMaintenanceRecord(record) || isLineageAttachment(record) || operation === "delete") {
-      return { ...summary, detail_required: true };
+      return { ...(submission ? mismatch() : summary), detail_required: true };
     }
-    if (status !== "applied" && status !== "applying") return summary;
+    if (status !== "applied" && status !== "applying") return submission ? mismatch() : summary;
     if (!apply || apply.after.id !== document.id || (record.origin === "agent" &&
         (!review || review.at !== apply.at || review.outcome === "rejected" || (review.automatic && !review.policy)))) {
       return { ...summary, detail_required: true, diagnostics: [{ code: "INVALID_DECISION", message: "无法确认批准决定与快照。" }] };
@@ -142,10 +151,9 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
     if (submission) {
       const expected = submission.expected.get(id);
       if (dsh_session_id !== submission.sessionId || !expected || !isDeepStrictEqual(document, expected.document) ||
-          operation !== expected.operation || status !== "applied" || !review?.automatic ||
+          operation !== expected.operation || rationale !== expected.rationale || status !== "applied" || !review?.automatic ||
           (expected.record && !isDeepStrictEqual(record, expected.record))) {
-        return { ...summary, read: "receipt_mismatch", approved,
-          diagnostics: [{ code: "RECEIPT_MISMATCH", message: "持久化变更与提交回执不符。" }] };
+        return { ...mismatch(), approved };
       }
       // No repeated rationale, evidence or policy metadata on the normal submission path.
       return { id, read: "ok", status, automatic: true, approved,

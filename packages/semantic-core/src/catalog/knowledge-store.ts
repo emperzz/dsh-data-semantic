@@ -29,7 +29,7 @@ import {
 import type {
   LineageCandidates, LineageDetail, LineagePreview, LineageRecord,
 } from "../changes/lineage-attachment.ts";
-import type { AutoReviewPolicy, ProposalBatchResult, ProposalDiagnostic } from "../changes/proposal-batch.ts";
+import type { AutoReviewPolicy, ProposalBatchResult } from "../changes/proposal-batch.ts";
 import type {
   MaintenanceInput, MaintenancePreview, MaintenanceRecord, MaintenanceRequest,
 } from "../changes/document-maintenance.ts";
@@ -40,7 +40,7 @@ import type { ContractQuery } from "../validation/knowledge-contract.ts";
 import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import type { FieldQuery } from "./knowledge-discovery.ts";
-import type { AuthorizeTarget, BindingCheck, ReadSnapshot } from "./knowledge-references.ts";
+import type { BindingCheck, ReadSnapshot } from "./knowledge-references.ts";
 import type { Expansion, KnowledgePageQuery } from "./knowledge-page.ts";
 import type { OpenChangeQuery } from "./open-changes.ts";
 import { CatalogCore } from "./store-core.ts";
@@ -49,7 +49,7 @@ import { MetricProposalStore } from "./store-metric-proposal.ts";
 import { KnowledgeObjectStore } from "./store-knowledge-object.ts";
 import { AssetImportStore } from "./store-asset-import.ts";
 import { AssetUpdateStore, type AssetUpdateReference } from "./store-asset-update.ts";
-import { ProposalBatchStore } from "./store-batch.ts";
+import { ProposalBatchStore, type BatchSubmission } from "./store-batch.ts";
 import { LineageAttachmentStore } from "./store-lineage.ts";
 import { MaintenanceStore } from "./store-maintenance.ts";
 import { KnowledgeQueryStore } from "./store-query.ts";
@@ -107,7 +107,7 @@ export class KnowledgeStore {
     this.#updates = new AssetUpdateStore(this.#core, this.#creations, (submit) => this.#submitForAutomaticReview(submit));
     this.#batches = new ProposalBatchStore(this.#core, {
       creations: this.#creations, metrics: this.#metrics, knowledge: this.#knowledge, updates: this.#updates,
-      tryAutomaticReview: (record) => this.#tryAutomaticReview(record),
+      reviewAutomatically: (record) => this.#reviewAutomatically(record),
     });
     this.#lineage = new LineageAttachmentStore(this.#core);
     this.#maintenance = new MaintenanceStore(this.#core);
@@ -266,7 +266,7 @@ export class KnowledgeStore {
   }
 
   submitProposalBatch(sessionId: string, requestId: string, entries: unknown[], evidenceChecks?: ProposalContext["evidenceChecks"],
-    resolveCandidate?: CandidateResolver, scope?: { authorize?: AuthorizeTarget; restricted?: boolean }): ProposalBatchResult {
+    resolveCandidate?: CandidateResolver, scope?: BatchSubmission): ProposalBatchResult {
     return this.#batches.submitProposalBatch(sessionId, requestId, entries, evidenceChecks, resolveCandidate, scope);
   }
 
@@ -436,46 +436,43 @@ export class KnowledgeStore {
       const previous = context.changes.byId.get(record.id)?.[0];
       const bindings = context.bindings.length ? { bindings: context.bindings } : {};
       if (previous) return { record: asChange(previous) as T, diagnostics: [], ...bindings };
-      const diagnostics = this.#tryAutomaticReview(record);
       const warnings = context.warnings.length ? { warnings: context.warnings } : {};
-      if (diagnostics === undefined) return { record, diagnostics: [], ...warnings, ...bindings };
-      const entry = this.#core.read("change").byId.get(record.id)?.[0];
-      if (!entry) throw storageError("change", this.#core.directory("change"), "STORAGE_NOT_FOUND", "无法读取已提交的提案。");
-      return { record: asChange(entry) as T, diagnostics, ...warnings, ...bindings };
+      try {
+        // The tool compares this exact decision with a fresh post-commit catalog.
+        return { record: this.#reviewAutomatically(record) as T, diagnostics: [], ...warnings, ...bindings };
+      } catch (error) {
+        // An interrupted review may already have written the intent or settled it.
+        const entry = this.#core.read("change").byId.get(record.id)?.[0];
+        if (!entry) throw storageError("change", this.#core.directory("change"), "STORAGE_NOT_FOUND", "无法读取已提交的提案。");
+        return { record: asChange(entry) as T, diagnostics: proposalDiagnostics(error), ...warnings, ...bindings };
+      }
     });
   }
 
-  // Only a skipped review can return the submitted snapshot without a fresh read.
-  #tryAutomaticReview(record: ChangeRecord): ProposalDiagnostic[] | undefined {
-    if (record.origin !== "agent" || record.status !== "pending") return;
-    try {
-      const policy = this.#batches.getAutoReviewPolicy();
-      if (!policy.enabled || !policy.version || !policy.configuredBy || !policy.configuredAt) return;
-      const changes = this.#core.read("change");
-      const entry = changes.byId.get(record.id)?.[0];
-      if (!entry || !isDeepStrictEqual(entry.document, record)) {
-        throw storageError("change", this.#core.directory("change"), "AUTO_REVIEW_CONFLICT", "已提交的提案发生变化，无法自动审批。");
-      }
-      const review: ChangeReview = {
-        ...this.#core.reviewDecision({ by: automaticReviewer }, entry.source, "approved", undefined, changes.entries),
-        automatic: true,
-        policy: { version: policy.version, configured_by: policy.configuredBy, configured_at: policy.configuredAt },
-      };
-      if (isAssetUpdateProposal(record)) {
-        this.#updates.requirePendingAssetUpdate(entry, record);
-        this.#updates.applyAssetUpdatePlan(entry, record, this.#updates.assetUpdatePlan(entry, record), review);
-      } else if (isAssetCreation(record)) {
-        this.#creations.applyAssetCreation(entry, record, review);
-      } else if (isAssetImport(record)) {
-        this.#imports.approveAssetImport(entry, record, review);
-      } else if (isMetricProposal(record)) {
-        this.#metrics.applyMetricProposal(entry, record, review);
-      } else if (isKnowledgeProposal(record)) {
-        this.#knowledge.applyKnowledgeProposal(entry, record, review);
-      }
-      return [];
-    } catch (error) {
-      return proposalDiagnostics(error);
+  #reviewAutomatically(record: ChangeRecord): ChangeRecord {
+    if (record.origin !== "agent" || record.status !== "pending") return record;
+    const policy = this.#batches.getAutoReviewPolicy();
+    if (!policy.enabled || !policy.version || !policy.configuredBy || !policy.configuredAt) return record;
+    // The acceptance baseline predates the pending write and cannot authorize approval.
+    const approval = this.#core.proposalContext();
+    const pending = approval.changes.byId.get(record.id)?.[0];
+    if (!pending || !isDeepStrictEqual(pending.document, record)) {
+      throw storageError("change", this.#core.directory("change"), "AUTO_REVIEW_CONFLICT", "已提交的提案发生变化，无法自动审批。");
     }
+    const entry = { ...pending, approval };
+    const review: ChangeReview = {
+      ...this.#core.reviewDecision({ by: automaticReviewer }, entry.source, "approved", undefined, approval.changes.entries),
+      automatic: true,
+      policy: { version: policy.version, configured_by: policy.configuredBy, configured_at: policy.configuredAt },
+    };
+    if (isAssetUpdateProposal(record)) {
+      this.#updates.requirePendingAssetUpdate(entry, record);
+      return this.#updates.applyAssetUpdatePlan(entry, record, this.#updates.assetUpdatePlan(entry, record), review);
+    }
+    if (isAssetCreation(record)) return this.#creations.applyAssetCreation(entry, record, review);
+    if (isAssetImport(record)) return this.#imports.approveAssetImport(entry, record, review);
+    if (isMetricProposal(record)) return this.#metrics.applyMetricProposal(entry, record, review);
+    if (isKnowledgeProposal(record)) return this.#knowledge.applyKnowledgeProposal(entry, record, review);
+    return record;
   }
 }
