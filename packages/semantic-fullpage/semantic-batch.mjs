@@ -1,11 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { renderSkillContent } from '@deepseek-ai/dsh-skill';
 import { hideDeveloperContext } from './semantic-context.mjs';
 
 export const name = 'semantic-batch';
-export const inject = ['tools', 'skills', 'agents', 'subagents', 'agentPresets', 'systemPrompt', 'semanticInstance', 'workingDirectory'];
+export const inject = ['tools', 'agents', 'subagents', 'agentPresets', 'systemPrompt', 'semanticInstance', 'workingDirectory'];
 
 const list = description => ({ type: 'array', items: { type: 'string' }, description });
 const parameters = {
@@ -93,10 +92,6 @@ function allowsProposal(scope, name, args, invalid, resolveKnowledgeId) {
   return !!kind && entry(args, kind);
 }
 
-function managed(skill) {
-  return skill?.provider === 'semantic-workbench-managed-skills' && skill.invocation.modelInvocable && skill.content.trim();
-}
-
 const builderRole = 'semantic-builder';
 const reviewerRole = 'semantic-reviewer';
 
@@ -105,16 +100,6 @@ function parent(ctx, agent) {
     throw new Error('仅限 Semantic 主会话委派。');
   }
   return agent.session.header;
-}
-
-async function instructions(ctx, role, { agent, signal }) {
-  const name = role === builderRole ? 'semantic-build' : 'semantic-review';
-  const skill = await ctx.skills.get(name, { cwd: agent.session.header.cwd, scope: agent, signal });
-  if (!managed(skill) || sessionReference.test(skill.content)) throw new Error(name + ' 未启用或不可用。');
-  // Custom instructions belong to the instance. Only the bundled build guide
-  // separates the parent's scheduling rules from the execution method.
-  const content = role === builderRole ? ctx.semanticInstance.executionGuide(skill.content) : skill.content;
-  return renderSkillContent({ ...skill, content });
 }
 
 function activate(ctx, exec, grant) {
@@ -141,26 +126,25 @@ async function spawn(ctx, args, exec) {
   const { agent, signal } = exec;
   const { cwd } = parent(ctx, agent);
   validate(args);
-  const { name, agent_preset: role = builderRole, ...scope } = args;
-  if (role === builderRole && scope.sources !== undefined) throw new Error('建设仅支持 database_ids 和 files 指定来源。');
-  if (role === reviewerRole && Object.keys(scope).some(k => !['prompt', 'sources', 'confirmed_facts'].includes(k))) {
+  const { name, agent_preset: role = builderRole, ...task } = args;
+  if (role === builderRole && task.sources !== undefined) throw new Error('建设仅支持 database_ids 和 files 指定来源。');
+  if (role === reviewerRole && Object.keys(task).some(k => !['prompt', 'sources', 'confirmed_facts'].includes(k))) {
     throw new Error('独立复核仅接受 prompt、sources 和 confirmed_facts。');
   }
   const instance = ctx.semanticInstance;
+  const { prompt, sources, ...scope } = task;
   const targets = [];
   for (const key of scope.database_ids ?? []) {
     const target = instance.targets.resolve(agent.session, key);
     if (!targets.some(item => item.id === target.id)) targets.push(target);
   }
   if (targets.length) scope.database_ids = targets.map(t => t.id);
-  const guide = await instructions(ctx, role, exec);
   const revision = instance.sourceRevision();
   if (!revision) throw new Error('维护资料授权失效。');
   const id = randomUUID();
-  const { prompt, sources, ...permissions } = scope;
-  const grant = { id, role, scope: permissions, targets, revision, guideHash: digest(guide) };
+  const grant = { id, role, scope, targets, revision };
   const batch = activate(ctx, exec, grant);
-  batch.prompt = JSON.stringify({ prompt, sources, ...permissions, database_ids: args.database_ids }) + '\n\n' + guide;
+  batch.prompt = JSON.stringify(task);
   try {
     const child = await ctx.subagents.startActivation({
       provider: 'spawn', agentPreset: role, childId: id, parent: agent, cwd, signal, name,
@@ -175,10 +159,6 @@ async function spawn(ctx, args, exec) {
   }
 }
 
-function digest(text) {
-  return createHash('sha256').update(text).digest('hex');
-}
-
 // The control plugin performs message delivery, steering and cold resume.
 // Scope follows the original, host-authored tool result, never message text.
 async function send(ctx, exec, next) {
@@ -191,9 +171,8 @@ async function send(ctx, exec, next) {
   const instance = ctx.semanticInstance;
   const grant = await instance.delegatedTask(exec, id);
   if (!grant || grant.revision !== instance.sourceRevision() ||
-      grant.targets.some(t => instance.currentSnapshot(t.id) !== t.snapshot) ||
-      grant.guideHash !== digest(await instructions(ctx, grant.role, exec))) {
-    throw new Error('原委派、技能或来源已失效，请核实授权后新建助手。');
+      grant.targets.some(t => instance.currentSnapshot(t.id) !== t.snapshot)) {
+    throw new Error('原委派或来源已失效，请核实授权后新建助手。');
   }
   const active = instance.batches.get(id);
   const batch = active ?? activate(ctx, exec, grant);
@@ -217,6 +196,15 @@ export function guardHandoff(ctx, role) {
   const standalone = agent => role === reviewerRole && agent.session.header.origin !== 'subagent';
   ctx.on('agent/created', async ({ agent }) => {
     if (!standalone(agent) && !active(agent)) throw new Error('子助手仅限正在执行的受控委派。');
+  });
+  // DSH checks invocation and loads once. Check the actual provider before
+  // the result reaches the child, even if two providers use the same name.
+  ctx.on('tools/post-execute', async ({ agent, name }, result, next) => {
+    if (name === 'skill' && !result.isError && !standalone(agent) &&
+        result.value?.provider !== ctx.root.get('semanticInstance').managedSkillProvider) {
+      return { kind: 'block', feedback: [{ type: 'text', text: '委派助手仅可使用当前工作台的受管技能。' }] };
+    }
+    return next();
   });
   ctx.on('agent/pre-step', async ({ agent, messages, signal, step }, next) => {
     if (standalone(agent)) return next();
@@ -257,15 +245,6 @@ function builder(ctx) {
   }
   restrict();
   ctx.on('tools/change', restrict);
-  ctx.on('tools/pre-execute', async (exec, next) => {
-    if (exec.name === 'skill') {
-      const batch = active(exec.agent);
-      if (!batch || !managed(await ctx.skills.get(exec.arguments.name, {
-        cwd: batch.cwd, scope: exec.agent, signal: exec.signal,
-      }))) return { kind: 'deny', reason: denied };
-    }
-    return next();
-  });
   ctx.tools.guard(({ agent, name, arguments: args, signal }) => {
     const batch = active(agent);
     if (!batch) return '建设批次授权已失效，请停止操作。';
@@ -320,8 +299,11 @@ export function apply(ctx, config = {}) {
       const { source, content } = message;
       if (source.kind !== 'subagent-settled') return message;
       const text = content.map(b => b.text).join('\n');
-      if (source.stopReason === 'completed' && !sessionReference.test(text) && Buffer.byteLength(text) <= 8192) return message;
-      return { ...message, content: [{ type: 'text', text: source.summary + ' 未采信异常、超限或含引用的报告，请核实变更和缺口。' }] };
+      const reason = source.stopReason !== 'completed' ? '任务未正常结束'
+        : sessionReference.test(text) ? '含会话引用' : Buffer.byteLength(text) > 8192 ? '超过 8 KiB' : '';
+      if (!reason) return message;
+      return { ...message, content: [{ type: 'text', text: source.summary +
+        ' 宿主已拦截报告（' + reason + '）。请核实变更和缺口，补查时只索取不含会话引用的简短结论。' }] };
     }) };
   });
   ctx.on('subagent/end', ({ id, parentSessionId }) => {

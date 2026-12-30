@@ -19,7 +19,7 @@ import { metricProposalTool } from './metric-proposal-tool.ts';
 import { knowledgeProposalTool } from './knowledge-proposal-tool.ts';
 import { knowledgeDiscoveryTools, metricMatchReceipt } from './knowledge-discovery-tools.ts';
 import { proposalBatchTool } from './proposal-batch-tool.ts';
-import { defaultSkillIds, ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
+import { defaultSkillIds, managedSkillProvider, ManagedSkills, managedSkillsRequest, registerManagedSkills } from './managed-skills.ts';
 import { managedSkillsPath } from './skill-api.ts';
 import { isDatasetId, type DatasetId, environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
 import { checkEvaluationHome, checkFormalPaths } from './evaluation-environment.ts';
@@ -668,10 +668,8 @@ export function apply(ctx: Context, config: Config): void {
   const targets = new SQLiteTargets(sqlite, batches);
   const defaults = new Map(defaultSkillIds
     .map((id) => [id, readFileSync(new URL('./skills/' + id + '.md', import.meta.url), 'utf8')]));
-  const build = defaults.get('build')!.split(/---\r?\n/u).slice(2).join('---\n').trim();
   ctx.provide('semanticInstance', {
-    executionGuide: (content: string) => content.trim() === build
-      ? build.slice(build.indexOf('## 执行方核实本批'), build.indexOf('## 主会话续做与收尾')).trim() : content,
+    managedSkillProvider,
     resolveKnowledgeId: store.resolveKnowledgeId.bind(store),
     delegatedTask: (exec: Parameters<typeof delegatedTask>[0], id: string) => delegatedTask(exec, id, ctx.get('sessionQuery')),
     sourceRevision: () => isEvaluation ? documentRevision(home)

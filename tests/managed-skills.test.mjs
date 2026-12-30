@@ -76,12 +76,10 @@ test('bundled skills use stable native names and respect disabled instance overr
   const buildGuide = (await provider.get(build)).content;
   assert.match(buildGuide, /整体维护.*资产、字段、指标和领域卡.*证据/u);
   assert.match(buildGuide, /规划和委派前.*关注.*不列为建设目标.*零指标[\s\S]*send_message/u);
-  assert.match(buildGuide, /执行方核实本批[\s\S]*semantic-metric-modeling.*必要依赖/u);
-  const execution = buildGuide.split('## 执行方核实本批')[1].split('\n## ')[0];
-  assert.match(execution, /快照计数.*证据或答复/u);
-  assert.match(execution, /逻辑含义归字段.*表内使用限制归资产.*计算归指标/u);
-  assert.match(execution, /每个统计项.*再合并.*跳过查数/u);
-  assert.match(execution, /反例.*粒度.*汇总/u);
+  assert.match(build.description, /主会话.*交付验收/u);
+  assert.match(buildGuide, /执行方按任务自选技能.*不传技能正文/u);
+  assert.match(buildGuide, /逻辑含义归字段.*表内差异归资产.*计算归指标/u);
+  assert.match(buildGuide, /semantic-metric-modeling.*必要依赖.*改变判断.*反例.*汇总粒度.*快照计数.*证据或答复/u);
   assert.match(buildGuide, /create.*field.*metric.*domain.*专项/u);
   assert.match(buildGuide, /完成 Goal 前[^。]*semantic-reviewer/u);
   assert.match(buildGuide, /sources.*库名.*snapshot_id.*不要传父会话短 ID/u);

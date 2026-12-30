@@ -22,6 +22,10 @@ test('Build receives an independent review from a fresh read-only DSH session', 
     const receipt = blocks.find(block => block.type === 'tool_result');
     if (JSON.stringify(body.system).includes('独立的语义知识复核员')) {
       children.push(body);
+      if (blocks.some(b => b.text?.includes('复核停用后的订单库'))) {
+        return { key: 'disabled-skill', tool: 'skill', args: { name: 'semantic-review' } };
+      }
+      if (receipt?.tool_use_id === 'semantic-disabled-skill') return { answer: '复核技能不可用' };
       if (children.length === 1) return { key: 'check', tool: 'get_knowledge',
         args: { kind: 'asset', id: 'sales.orders', expand: 'bindings' } };
       if (children.length === 2) return { key: 'outside', tool: 'read', args: { file_path: external } };
@@ -31,6 +35,8 @@ test('Build receives an independent review from a fresh read-only DSH session', 
         reviewerDb = JSON.parse(receipt.content[0].text).databases.find(db => db.path === parentDb.path);
         return { key: 'lines', tool: 'query_sqlite', args: { database_id: reviewerDb.id, sql } };
       }
+      if (children.length === 6) return { key: 'review-guide', tool: 'skill', args: { name: 'semantic-review' } };
+      if (children.length === 7) return { key: 'unmanaged', tool: 'skill', args: { name: 'office-xlsx' } };
       return { answer: '独立报告 ORDER_REVIEW_RESULT' };
     }
     if (blocks.some(block => block.text === 'BUILD_PRIVATE_REASONING')) {
@@ -63,7 +69,10 @@ test('Build receives an independent review from a fresh read-only DSH session', 
       return { key: 'finish', tool: 'update_goal', args: { goal_id: goal.id, revision: goal.revision, action: 'complete' } };
     }
     if (blocks.some(block => block.text === '停用后复核')) {
-      return { key: 'disabled', tool: 'subagent', args: { agent_preset: 'semantic-reviewer', prompt: '订单库' } };
+      return { key: 'disabled', tool: 'subagent', args: { agent_preset: 'semantic-reviewer', prompt: '复核停用后的订单库，请用语义知识复核' } };
+    }
+    if (receipt?.tool_use_id === 'semantic-disabled' && !JSON.stringify(blocks).includes('复核技能不可用')) {
+      return { key: 'wait-disabled', tool: 'wait_agent', args: {} };
     }
     return { answer: '主会话收到工具结果' };
   });
@@ -71,6 +80,9 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   const workspace = join(home, 'deepseek-harness', 'default-workspace');
   await mkdir(workspace, { recursive: true });
   await writeFile(join(workspace, 'orders.md'), 'ORDER_RULE');
+  const review = join(home, 'semantic-skills', 'review.md');
+  await mkdir(join(home, 'semantic-skills'), { recursive: true });
+  await writeFile(review, '---\nname: 语义知识复核\ndescription: 订单核实\n---\nINSTANCE_REVIEW');
   const host = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL,
     DEEPSEEK_API_KEY: 'semantic-browser-test-key' });
   const url = await host.ready;
@@ -97,33 +109,37 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   assert.ok(!JSON.stringify(first.messages).includes(parentDb.id));
   assert.notEqual(reviewerDb.id, parentDb.id);
   const handoff = JSON.stringify(first.messages);
-  assert.match(handoff, /已发布订单字段.*什么证据能推翻这条结论.*对照原问题与原有正确用法/u);
-  assert.equal(handoff.match(/## 核对剩余范围和结果/gu)?.length, 1);
+  assert.match(handoff, /已发布订单字段.*<available_skills>.*semantic-review.*订单核实/u);
+  assert.doesNotMatch(handoff, /<skill_content name=|INSTANCE_REVIEW|什么证据能推翻这条结论/u);
   assert.deepEqual(first.tools.map(tool => tool.name).sort(), [
     'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema', 'glob', 'grep',
     'list_knowledge', 'list_knowledge_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite',
     'read', 'read_image', 'search_knowledge', 'skill',
   ]);
-  assert.equal(children.length, 6);
+  assert.equal(children.length, 8);
+  const result = key => model.results.find(block => block.tool_use_id === 'semantic-' + key);
+  assert.match(result('review-guide').content[0].text,
+    /<skill_content name="semantic-review">.*<skill_resources>.*<skill_instructions>.*INSTANCE_REVIEW.*<\/skill_content>/su);
+  assert.equal(result('unmanaged').is_error, true);
+  assert.match(result('unmanaged').content[0].text, /仅可使用当前工作台的受管技能/u);
   assert.match(JSON.stringify(children[1].messages.at(-1)), /保留前导零/u);
   assert.match(JSON.stringify(children[1].messages.at(-1)), /read_ref/u);
   assert.match(JSON.stringify(children[2].messages.at(-1)), /SEMANTIC_SOURCE_DENIED/u);
   assert.match(JSON.stringify(children[3].messages.at(-1)), /ORDER_RULE/u);
   assert.match(JSON.stringify(report), /独立报告 ORDER_REVIEW_RESULT/u);
-  const value = key => JSON.parse(model.results.find(block => block.tool_use_id === 'semantic-' + key).content[0].text);
+  const value = key => JSON.parse(result(key).content[0].text);
   assert.deepEqual(value('lines').rows, [[2]]);
   assert.equal(value('lines').snapshot_id, value('verify').snapshot_id);
   assert.ok(value('verify').query_ref && value('lines').query_ref !== value('verify').query_ref);
   assert.equal(value('finish').goal.phase, 'complete');
-  await mkdir(join(home, 'semantic-skills'), { recursive: true });
-  await writeFile(join(home, 'semantic-skills', 'review.md'),
-    '---\nname: 语义知识复核\ndescription: 已停用\nenabled: false\n---\nDISABLED_REVIEW');
+  await writeFile(review, '---\nname: 语义知识复核\ndescription: 已停用\nenabled: false\n---\nDISABLED_REVIEW');
   await composer.fill('停用后复核');
   await composer.press('Enter');
   await page.getByText('主会话收到工具结果', { exact: true }).nth(1).waitFor();
-  assert.equal(model.results.at(-1).is_error, true);
-  assert.match(JSON.stringify(model.results.at(-1)), /未启用或不可用/u);
-  assert.equal(children.length, 6);
+  assert.equal(result('disabled').is_error, false);
+  assert.equal(result('disabled-skill').is_error, true);
+  assert.doesNotMatch(JSON.stringify(children.at(-2).messages), /`semantic-review`|INSTANCE_REVIEW|DISABLED_REVIEW|<skill_content name=/u);
+  assert.doesNotMatch(result('disabled-skill').content[0].text, /<skill_content|INSTANCE_REVIEW|DISABLED_REVIEW/u);
   assert.deepEqual(store.listWorkbenchChanges(), []);
   assert.equal(await session(), parent);
 });
@@ -389,7 +405,7 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
       return { answer: '等待所有者' };
     }
     if (JSON.stringify(blocks).includes('BINDING_DONE')) return { answer: '第二批已回查' };
-    if (JSON.stringify(blocks).includes('未采信异常')) return call('totals', 'summarize_semantic_changes', { view: 'all' });
+    if (JSON.stringify(blocks).includes('宿主已拦截报告（含会话引用）')) return call('totals', 'summarize_semantic_changes', { view: 'all' });
     if (['semantic-steer', 'semantic-second', 'semantic-resume'].includes(last?.tool_use_id))
       return call('wait-' + last.tool_use_id, 'wait_agent', {});
     if (last?.tool_use_id === 'semantic-totals') {
@@ -433,13 +449,11 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
   assert.match(JSON.stringify(result('wrong-file')), /批次的有效授权范围/u);
   assert.match(JSON.stringify(result('outside')), /未授权创建.*domain/u);
   assert.match(JSON.stringify(result('local')), /BATCH_DOCUMENT_TEXT/u);
-  assert.match(JSON.stringify(result('skills')), /verification/u);
+  assert.match(result('skills').content[0].text, /<skill_content name="semantic-proposal-tools">.*verification/su);
   assert.match(JSON.stringify(children[0].system), /source=user.*confirmed_facts.*勿换成 other/u);
-  const handoff = children[0].messages.flatMap(m => m.content).find(b => b.text?.includes('维护订单行号')).text;
-  assert.equal(handoff.match(/<skill_content name="semantic-build">/gu)?.length, 1);
-  assert.match(handoff, /维护订单行号[\s\S]*<skill_content[\s\S]*semantic-metric-modeling/u);
-  assert.doesNotMatch(handoff, /主会话决定是否委派|主会话续做与收尾/u);
-  assert.match(handoff, /业务原词.*缩写.*限定/u);
+  const handoff = JSON.stringify(children[0].messages);
+  assert.match(handoff, /维护订单行号.*<available_skills>.*semantic-build.*semantic-proposal-tools/u);
+  assert.doesNotMatch(handoff, /<skill_content name=|主会话决定是否委派|核对本批交付/u);
   assert.match(JSON.stringify(result('schema')), /line_no/u);
   assert.match(JSON.stringify(result('existing')), /前导零/u);
   const open = JSON.parse(result('pending').content[0].text.split('\n').at(-1));
@@ -451,8 +465,11 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
   assert.equal((await page.request.post(new URL('/api/semantic-workbench.field-proposals', url).href,
     { data: { id: accepted, decision: 'approve' } })).status(), 200);
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const skills = new URL('/api/semantic-workbench.skills', url);
+  const { version } = await (await page.request.get(skills.href + '?id=build')).json();
+  assert.ok((await page.request.post(skills.href, { data: { operation: 'delete', id: 'build', version } })).ok());
   await send(nextBatch, '第二批已回查');
-  assert.doesNotMatch(JSON.stringify(children[13].messages), /BATCH_RAW_SQL|BATCH_DOCUMENT_TEXT|MODEL_CLAIMS_PUBLISHED/u);
+  assert.doesNotMatch(JSON.stringify(children[13].messages), /`semantic-build`|<skill_content name=|BATCH_RAW_SQL|BATCH_DOCUMENT_TEXT|MODEL_CLAIMS_PUBLISHED/u);
   assert.match(JSON.stringify(result('stale')), /UPDATE_BEFORE_CONFLICT/u);
   assert.match(JSON.stringify(result('other-child')), /CANDIDATE_REFERENCE/u);
   assert.equal(result('cross').is_error, true);
@@ -464,6 +481,7 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
   assert.equal(store.get('asset', 'sales.orders').columns.at(-1).field_id, candidate.id);
   await send('续做', '已补查');
   assert.match(JSON.stringify(children[20].messages), /BATCH_DOCUMENT_TEXT.*补查首次登记结果/u);
+  assert.equal(JSON.stringify(children[20].messages).match(/<skill_content name=/gu)?.length, 1);
   assert.match(JSON.stringify(result('resumed-db')), /首次交接.*新增来源.*主会话/u);
   assert.equal(result('still-scoped').is_error, true);
   assert.ok(!result('resumed-check').is_error);

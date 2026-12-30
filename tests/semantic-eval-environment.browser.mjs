@@ -171,6 +171,8 @@ test('BIRD Dev runs a scoped Semantic goal, independent review and owner settlem
     assert.deepEqual(summary.items, []);
     assert.equal(summary.checks, 0);
     assert.equal(children.length, 8);
+    // Neither child requested a skill, including the resumed review.
+    assert.doesNotMatch(JSON.stringify([...builders, ...children]), /<skill_content name=/u);
     for (const key of ['qa', 'child-qa', 'review-qa-5', 'review-qa-7']) {
       for (const prefix of ['QUESTION_', 'GOLD_', 'HINT_']) assert.ok(result(key).includes(prefix + open), key);
     }

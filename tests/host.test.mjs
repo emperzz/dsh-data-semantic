@@ -1716,14 +1716,12 @@ test('batch guard binds writes to a live child, checks every member and revokes 
     apply: ctx => apply(ctx, { builder: true }) }).await();
   const agent = { session: { id: 'main', header: { cwd: home, id: 'main' } } };
   const controller = new AbortController();
-  let tool, enabled = false;
+  let tool;
   const started = Promise.withResolvers(), hooks = {};
   const ctx = {
     inject() {}, on: (name, hook) => { hooks[name] = hook; },
     semanticInstance, agentPresets: { composedPreset: () => 'semantic' },
     tools: { register: definition => { tool = definition; }, executable: (...args) => tools.executable(...args) },
-    skills: { get: async name => enabled && { name, provider: 'semantic-workbench-managed-skills',
-      invocation: { modelInvocable: true }, content: '当前实例的构建要求' } },
     subagents: {
       resolveMaxDepth: () => 2,
       startActivation: async request => {
@@ -1748,11 +1746,10 @@ test('batch guard binds writes to a live child, checks every member and revokes 
   await assert.rejects(run({ prompt: '引用 r_' + '3'.repeat(12) }), /读取引用/u);
   await assert.rejects(run({ prompt: '引用 q_' + '3'.repeat(12) }), /查询引用/u);
   await assert.rejects(run({ prompt: '引用 c_' + 'a'.repeat(24) }), /候选引用/u);
-  await assert.rejects(run(), /未启用/u);
-  enabled = true;
   assert.equal((await run()).name, 'orders');
   const { childId, prompt } = await started.promise;
-  assert.match(prompt[0].text, /当前实例的构建要求/u);
+  assert.deepEqual(JSON.parse(prompt[0].text), { prompt: '订单', database_ids: [short, short],
+    create: ['field'], asset_ids: ['sales.orders'], updates: ['field:allowed'] });
   await assert.rejects(run(), /正在/u);
   const child = { session: { id: childId, header: { id: childId, cwd: home, origin: 'subagent', parentSession: 'main' } } };
   bindScopeParent(child, preset);

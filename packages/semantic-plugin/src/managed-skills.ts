@@ -15,7 +15,7 @@ export const defaultSkillIds = [
   'source-profiling', 'field-modeling', 'maintenance', 'metric-modeling', 'build', 'review',
 ];
 const encodedIdPrefix = 'id-';
-const provider = 'semantic-workbench-managed-skills';
+export const managedSkillProvider = 'semantic-workbench-managed-skills';
 
 type InvalidSkill = Extract<SkillSummary, { status: 'invalid' }>;
 type SkillRecord = SkillDetail | InvalidSkill;
@@ -171,7 +171,7 @@ export class ManagedSkills {
 function candidateFields(skill: Extract<SkillSummary, { status: 'valid' }>) {
   return {
     name: skill.invocationName, description: skill.name + ' — ' + skill.description,
-    invocation: { modelInvocable: true, userInvocable: true }, source: 'custom', provider,
+    invocation: { modelInvocable: true, userInvocable: true }, source: 'custom', provider: managedSkillProvider,
   };
 }
 
@@ -180,7 +180,7 @@ export function registerManagedSkills(service: Pick<SkillRegistry, 'registerProv
   service.registerProvider((control) => {
     invalidate = control.invalidate;
     return {
-      name: provider,
+      name: managedSkillProvider,
       async list() {
         return store.list().flatMap((skill) => skill.status === 'valid' && skill.enabled
           ? [{ ...candidateFields(skill), rank: 300, locator: skill.id }] : []);
