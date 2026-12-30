@@ -81,6 +81,8 @@
 
 ## 复现与历史依据
 
+- 工作台的起点见阶段 0 的[架构与迁移路线](../openspec/changes/archive/2026-12-01-bootstrap-semantic-workbench/design.md)和[验收记录](../openspec/changes/archive/2026-12-01-bootstrap-semantic-workbench/verification.md)。当前行为见[工作台规格](../openspec/specs/semantic-workbench/spec.md)。
+- 从 Myceloom 迁移知识框架时，参考其契约、领域实现与相邻测试。用临时空知识目录和合成样例验收。旧实例的资产、会话、变更记录及旧助手的读取和权限封装不在迁移范围内。
 - 需要空实例、模型调用或合成数据时，可复用[临时宿主](../tests/support/dev-host.mjs)、[合成提案模型](../tests/support/proposal-model.mjs)、[订单样例](../tests/support/orders-fixture.mjs)、[SQLite 样例](../tests/support/sqlite-fixture.mjs)、[BIRD Dev 样例](../tests/support/evaluation-fixture.mjs)和 [KaggleDBQA 样例](../tests/support/kaggle-fixture.mjs)。
 - 追溯跨阶段决定时，查[知识契约兼容审查](legacy-contract-compat-review.md)、[工作台迁移路线](workbench-visual-roadmap.md)或 [评测开发交接](evaluation-roadmap.md)。对应阶段的设计和验收证据保留在[归档](../openspec/changes/archive/)。
 - 评估 Semantic 自主维护时，查[第二阶段知识工具与数据理解](semantic-stage-two-acceptance.md)和[第三阶段全库自主构建](semantic-stage-three-acceptance.md)的同题对照、实际变更与未通过案例。
