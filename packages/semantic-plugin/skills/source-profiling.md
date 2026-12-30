@@ -8,7 +8,7 @@ description: 核对 SQLite 声明、粒度、空值、分布和关联，按需�
 
 用 list_sqlite_databases 按获准路径或唯一库名定位，核对 warning。短 ID 限本会话，single=true 可省略 database_id。独立复核自行发现，不沿用父会话短 ID，按查询的 snapshot_id 核对快照。受限建设用正式交接的 id，唯一授权库可省参，失效交回。定位不清先澄清。get_sqlite_schema 查单表传 table 原名，区分大小写，发现表名或整库盘点才省略。
 
-核对列名与声明类型，按 primaryKeyPosition 排完整主键，按 foreignKeys 逐组对齐列。普通表的空列表表示本表未声明外键，业务关联仍未知。视图解析失败时说明局限。业务含义以适用的已发布定义为先，不能用列名或样本替代。按需用 search_knowledge 定位表，get_knowledge 传 expand=bindings 核对资产列，复用已读完整定义。
+核对列名与声明类型，按 primaryKeyPosition 排完整主键，按 foreignKeys 逐组对齐列。普通表的空列表表示本表未声明外键，业务关联仍未知。视图解析失败时说明局限。业务含义以适用的已发布定义为先，不能用列名或样本替代。按需用 search_knowledge 定位表，get_knowledge 传 expand=references 按 via.column 核对绑定。核实列含义直接加 view=full，复用已读完整定义。
 
 ## 哪种结果会推翻结论？
 

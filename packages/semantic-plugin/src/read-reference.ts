@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
-import type { ChangeDocumentType } from '../../semantic-core/src/changes/types.ts';
+import type { ChangeDocumentRef, ChangeDocumentType } from '../../semantic-core/src/changes/types.ts';
 import { isPlainObject, type JsonObject } from '../../semantic-core/src/document.ts';
 import { invalidMetadata } from '../../semantic-core/src/catalog/store-shared.ts';
 import { knowledgeGenerations, mapReferences, namedKind, type ReadIdentity, type ReadSnapshot } from '../../semantic-core/src/catalog/knowledge-references.ts';
@@ -10,13 +10,24 @@ export type Reads = Map<string, Read | null>;
 const digest = (...values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 const rows = (body: JsonObject): JsonObject[] => Array.isArray(body.items) ? body.items : [body];
 
+// Check the original read at issuance and replay. Settlement after the fact
+// cannot turn a pending definition into a valid update baseline.
+function baselineDocument(body: JsonObject, row: JsonObject) {
+  const { document } = row;
+  if (!isPlainObject(document) || row.diagnostics || (row !== body && row.status !== 'ok')) return;
+  if (Array.isArray(body.applying_changes) && body.applying_changes.some(change =>
+    change.matched_documents.some((ref: ChangeDocumentRef) =>
+      ref.type === (row.kind ?? body.kind) && ref.id === document.id))) return;
+  return document;
+}
+
 // Keep document.id as the single visible ID of each complete object.
 // Missing or damaged entries still need their outer locator.
 export function readPresentation(body: JsonObject) {
   const compact = (row: JsonObject) => {
-    if (!row.read_ref || !isPlainObject(row.document) || row.document.id !== row.id) return row;
-    const { id, via, ...item } = row;
-    return Array.isArray(via) && via.length ? { ...item, via } : item;
+    if (!isPlainObject(row.document) || row.document.id !== row.id) return row;
+    const { id, ...item } = row;
+    return item;
   };
   return Array.isArray(body.items) ? { ...body, items: body.items.map(compact) } : compact(body);
 }
@@ -28,8 +39,9 @@ export function readReceipt<T extends JsonObject>(exec: ToolRunContext, args: Js
   const identities: Record<string, ReadIdentity[]> = {};
   const session = exec.agent!.session.id;
   for (const row of rows(body)) {
-    if (!isPlainObject(row.document) || (row !== body && row.status !== 'ok')) continue;
-    const original = snapshot.originals.get(row.document);
+    const document = baselineDocument(body, row);
+    if (!document) continue;
+    const original = snapshot.originals.get(document);
     if (!original || original.id !== row.id) continue;
     const identity = (type: ChangeDocumentType, id: string) => {
       const generation = generations.get(type + ':' + id);
@@ -66,13 +78,15 @@ export function collectReads(session: string, call: string, args: JsonObject, re
     if (typeof ref !== 'string') continue;
     const duplicate = reads.has(ref);
     reads.set(ref, null);
-    if (duplicate || !valid || !isPlainObject(row.document) || (row !== body && row.status !== 'ok')) continue;
+    if (duplicate || !valid) continue;
+    const baseline = baselineDocument(body, row);
+    if (!baseline) continue;
     const identities = (meta.identities as Record<string, ReadIdentity[]>)[ref];
     const target = identities[0];
-    if (target.id !== row.document.id || target.type !== (row.kind ?? body.kind)) continue;
+    if (target.id !== baseline.id || target.type !== (row.kind ?? body.kind)) continue;
     // Force exact IDs through the normal name resolver, even if a name has
     // since been reused. Only the new patch may introduce new references.
-    const document = structuredClone(row.document);
+    const document = structuredClone(baseline);
     let index = 1;
     const names = new Map<string, ReadIdentity>();
     mapReferences(document, (type, displayed) => {

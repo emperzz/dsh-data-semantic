@@ -110,16 +110,46 @@ test('published references use exact field names and normalized metric names, ne
   const display = await read({ id: pinned.name });
   assert.equal(display.document.formula.left.metric_id, collision.id);
   assert.equal(display.diagnostics[0].relatedId, collision.id);
+  assert.equal(display.read_ref, undefined);
   assert.equal(display.document.formula.right.metric_id, count.name);
   seedDocument(root, 'metric', { ...atomic, id: id(16), name: 'café / 订单' });
   const batch = await read({ ids: [count.name, collision.id] });
   assert.equal(batch.items[0].diagnostics[0].code, 'AMBIGUOUS_KNOWLEDGE_REFERENCE');
   assert.equal(batch.items[1].status, 'ok');
-  const expanded = await read({ ids: [count.name, collision.id], expand: 'dependencies' });
+  const expanded = await read({ ids: [count.name, collision.id], expand: 'references', recursive: true, view: 'full' });
   assert.equal(expanded.unresolved, 1);
   assert.deepEqual(expanded.items.map(item => [item.id, item.status]), [[undefined, 'error'], [collision.id, 'ok']]);
   assert.equal(expanded.items[0].reference, count.name);
+  assert.ok(!expanded.items[0].read_ref && expanded.items[1].read_ref);
   assert.deepEqual(store.list('change'), []);
+});
+
+test('oversized definitions retain name diagnostics and invalidate reverse cursors when a name becomes ambiguous', async t => {
+  const { root, track, wrongBinding } = await queryFixture(t);
+  const metric = { ...atomic, id: id(11), name: atomic.id };
+  const asset = { ...wrongBinding, description: 'x'.repeat(33 * 1024),
+    columns: [{ name: 'total', data_type: 'INTEGER', metric_id: metric.id }] };
+  seedDocument(root, 'metric', metric);
+  seedDocument(root, 'asset', asset);
+  const read = args => track('get_knowledge', args);
+  const args = { kind: 'metric', id: metric.id, expand: 'referenced_by', view: 'full' };
+  const first = await read({ ...args, limit: 1 });
+  assert.ok(first.next_cursor);
+  // The referring YAML is unchanged. Only the display of its metric reference changes.
+  seedDocument(root, 'metric', atomic);
+  await assert.rejects(read({ ...args, cursor: first.next_cursor }), /cursor/u);
+  const full = await read({ kind: 'asset', id: asset.id });
+  assert.equal(full.diagnostics[0].code, 'UNRESOLVED_KNOWLEDGE_NAME');
+  const batch = await read({ kind: 'asset', ids: [asset.id] });
+  const uses = await read(args);
+  assert.equal(uses.unresolved, 1);
+  for (const item of [batch.items[0], uses.items[1]]) {
+    assert.equal(item.id, asset.id);
+    assert.equal(item.status, 'too_large');
+    assert.equal(item.document, undefined);
+    assert.equal(item.read_ref, undefined);
+    assert.deepEqual(item.diagnostics, full.diagnostics);
+  }
 });
 
 test('named preflight pins update and filter identities through renames and reuse, with ID-based history', async t => {
@@ -623,7 +653,7 @@ test('ordinary updates protect values read before another session publishes, inc
   assert.equal(mixed.items[0].diagnostics[0].path, '/before/aliases');
   assert.equal(mixed.items[0].retryable, false);
   assert.equal(mixed.items[1].verification.verified, true);
-  const { items } = await track('get_knowledge', { kind: 'asset', id: asset_id, expand: 'bindings' });
+  const { items } = await track('get_knowledge', { kind: 'asset', id: asset_id, expand: 'references', view: 'full' });
   const latest = items.find(item => item.id === payment).document;
   assert.deepEqual(latest.aliases, ['支付结果']);
   assert.equal(latest.description, '付款时状态');
@@ -863,9 +893,10 @@ test('SQLite physical names survive joint registration, binding lookup, queries 
   const { id } = await run('submit_asset_proposal', { candidate_ref: check.candidate_ref, rationale: '库存表及全部列' });
   const before = { ...asset, columns: columns.map(c => ({ ...c, field_id: check.local_ids[c.field_id] })) };
   assert.deepEqual(store.reviewAssetImport(id, 'approve', { by: 'owner' }).apply.after, before);
-  const { items: [saved, ...bindings] } = await track('get_knowledge', { kind: 'asset', id: asset.id, expand: 'bindings' });
+  const { items: [saved, ...bindings] } = await track('get_knowledge', { kind: 'asset', id: asset.id, expand: 'references', view: 'full' });
   assert.deepEqual(saved.document, { ...before, columns: columns.map((c, i) => ({ ...c, field_id: fields[i].name })) });
-  assert.deepEqual(bindings.map(b => b.via), names.map(column => [{ asset_id: asset.id, column }]));
+  assert.deepEqual(bindings.map(b => b.via), names.map((column, i) => [{ from: { kind: 'asset', id: asset.id },
+    path: '/columns/' + i + '/field_id', column }]));
   const { items: [lookup] } = await track('search_knowledge', { kind: 'field', queries: [{ key: 'counts', query: '#_Records' }] });
   assert.equal(lookup.status, 'candidates');
   assert.deepEqual(lookup.candidates.map(c => c.bindings[0].column).sort(), ['#_Records', '＃_Records ']);
@@ -1093,11 +1124,11 @@ test('row constant preflight diagnoses the exact value and a corrected reference
   store.approveMetricProposal(receipt.id, { by: 'owner' });
   const after = { ...corrected, id: document.id };
   assert.deepEqual(store.get('change', receipt.id).apply.after, after);
-  const { items } = await track('get_knowledge', { kind: 'metric', id: document.id, expand: 'dependencies' });
+  const { items } = await track('get_knowledge', { kind: 'metric', id: document.id, expand: 'references', recursive: true, view: 'full' });
   const displayed = structuredClone(after);
   displayed.calculation.expression.operands[0].operands[0].field_id = netAmount.name;
   assert.deepEqual(items.map(item => item.document), [displayed, netAmount]);
-  assert.deepEqual(items[1].via, [{ metric_id: document.id, path: '/calculation/expression/operands/0/operands/0/field_id' }]);
+  assert.deepEqual(items[1].via, [{ from: { kind: 'metric', id: document.id }, path: '/calculation/expression/operands/0/operands/0/field_id' }]);
   assert.deepEqual(validateCatalog(root).diagnostics, []);
 });
 
@@ -1629,7 +1660,7 @@ test('shared catalog failures count invalid records once and bound diagnostics a
   assert.equal(report.counts.change, 181);
   assert.equal(new Set(report.diagnostics.map(item => item.source)).size, 180);
   for (const [name, args] of [
-    ['list_knowledge', { kind: 'asset' }], ['get_knowledge', { kind: 'asset', id: asset_id, expand: 'bindings' }],
+    ['list_knowledge', { kind: 'asset' }], ['get_knowledge', { kind: 'asset', id: asset_id, expand: 'references', view: 'full' }],
     ['list_knowledge_changes', { status: 'open' }],
   ]) {
     await assert.rejects(track(name, args), error => {
@@ -2000,11 +2031,34 @@ test('read references pin the complete field, keep unrelated edits and reject st
   assert.equal((await summarize()).submitted.update, 1);
 });
 
+test('summaries cannot authorize updates and reverse full reads bind the referring asset in this session', async t => {
+  const { track, validate, payment, order, view } = await queryFixture(t);
+  const read = args => track('get_knowledge', { kind: 'field', ...args });
+  const single = await read({ id: payment, view: 'summary' });
+  assert.deepEqual(single, { kind: 'field', id: payment, name: 'payment_status', semantic_type: 'enum' });
+  const batch = await read({ ids: [payment, order], view: 'summary' });
+  assert.deepEqual(batch.items.map(item => item.name), ['payment_status', 'order_id']);
+  assert.ok(batch.items.every(item => !item.document && !item.read_ref));
+  const args = { id: payment, expand: 'referenced_by' };
+  const summary = await read(args);
+  assert.ok(summary.items.every(item => !item.document && !item.read_ref));
+  assert.equal(view.events.at(-1).data.meta, null);
+  const text = view.events.at(-1).data.message.content[0].text;
+  assert.doesNotMatch(text, /enum_values|read_ref|document|订单支付状态/u);
+  assert.equal(summary.items[1].via[0].column, 'status');
+  const patch = { column_patch: [{ name: 'status', property: 'notes', after: '支付状态' }] };
+  assert.equal((await validate({ read_ref: 'r_000000000000', ...patch })).ok, false);
+  const { items: [, asset] } = await read({ ...args, view: 'full' });
+  assert.equal(asset.document.id, asset_id);
+  assert.match(asset.read_ref, /^r_/u);
+  assert.ok((await validate({ read_ref: asset.read_ref, ...patch })).ok);
+});
+
 test('complete batch and expanded reads support mixed keyless submissions and replay without events', async t => {
   const { track, validate, run, host, store, payment, order } = await queryFixture(t);
   const { items: [a, missing] } = await track('get_knowledge', { kind: 'field', ids: [payment, id(77)] });
   assert.ok(a.read_ref && !missing.read_ref);
-  const { items: [asset, b] } = await track('get_knowledge', { kind: 'asset', id: asset_id, expand: 'bindings', limit: 2 });
+  const { items: [asset, b] } = await track('get_knowledge', { kind: 'asset', id: asset_id, expand: 'references', view: 'full', limit: 2 });
   assert.equal(b.id, order);
   assert.ok(asset.read_ref && b.read_ref);
   const { candidate_ref } = await validate({ read_ref: a.read_ref, proposal: { aliases: ['支付状态'] } });

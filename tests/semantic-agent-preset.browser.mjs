@@ -27,7 +27,7 @@ test('Build receives an independent review from a fresh read-only DSH session', 
       }
       if (receipt?.tool_use_id === 'semantic-disabled-skill') return { answer: '复核技能不可用' };
       if (children.length === 1) return { key: 'check', tool: 'get_knowledge',
-        args: { kind: 'asset', id: 'sales.orders', expand: 'bindings' } };
+        args: { kind: 'asset', id: 'sales.orders', expand: 'references', view: 'full' } };
       if (children.length === 2) return { key: 'outside', tool: 'read', args: { file_path: external } };
       if (children.length === 3) return { key: 'local', tool: 'read', args: { file_path: 'orders.md' } };
       if (children.length === 4) return { key: 'rediscover', tool: 'list_sqlite_databases', args: {} };
@@ -202,7 +202,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(identity, /业务问答.*适用的已发布定义.*粒度.*单位.*明细.*汇总/u);
   assert.match(identity, /仅对.*缺口.*推断.*冲突.*中立澄清/u);
   assert.match(identity, /一次未命中.*search_knowledge/u);
-  assert.match(identity, /list_knowledge.*database.*expand=bindings.*expand=dependencies.*不绕查知识文件/u);
+  assert.match(identity, /list_knowledge.*database.*expand=references.*expand=referenced_by.*view=full.*recursive=true.*不绕查知识文件/u);
   assert.match(identity, /not_found.*缺失.*error.*读取失败.*无新线索.*替代定义/u);
   assert.match(identity, /少量多库更新.*直接办.*串行建设.*subagent.*send_message/u);
   assert.match(identity, /分开核实数据现状和业务规则.*反例必须满足同一前提/u);
@@ -355,7 +355,7 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
         case 3: return call('local', 'read', { file_path: 'sales.md' });
         case 4: return call('wrong-db', 'query_sqlite', { ...query, database_id: 'other-db' });
         case 5: return call('schema', 'get_sqlite_schema', { database_id, table: 'orders' });
-        case 6: return call('existing', 'get_knowledge', { kind: 'asset', id: 'sales.orders', expand: 'bindings' });
+        case 6: return call('existing', 'get_knowledge', { kind: 'asset', id: 'sales.orders', expand: 'references', view: 'full' });
         case 7: return call('pending', 'list_knowledge_changes', { status: 'open' });
         case 8: return call('outside', 'submit_domain_proposal', { operation: 'create',
           domain: { name: 'outside' }, rationale: 'outside' });

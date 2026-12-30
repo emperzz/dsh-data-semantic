@@ -11,7 +11,7 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 
 ## 选择提交方式
 
-- **普通更新默认直接提交**。用 get_knowledge 完整定义的 read_ref，按类型调 submit_field_proposal、submit_metric_proposal、submit_domain_proposal 或 submit_asset_proposal。附顶层 proposal，数组整换，null 移除可选维度。定向列改用 column_patch，只写 name、property、after。省略 kind、operation、目标、before。缺引用先完整读取。
+- **普通更新默认直接提交**。用 get_knowledge 完整定义的 read_ref（展开时直接选 view=full，摘要无引用），按类型调 submit_field_proposal、submit_metric_proposal、submit_domain_proposal 或 submit_asset_proposal。附顶层 proposal，数组整换，null 移除可选维度。定向列改用 column_patch，只写 name、property、after。省略 kind、operation、目标、before。缺引用先完整读取。
 - **创建先预检**。validate_knowledge_candidate 单项传 kind、operation=create 和同名完整文档，非资产可省 id。独立批量顶层只传 entries，每项另带唯一 key。联合包按 semantic-asset-maintenance 单独预检。更新需先查投影时用 read_ref 和补丁。默认省略 include_candidate，只有需要逐项检查规范化全文时才设 true，核对绑定和分配的 ID 用摘要即可。
 - **已预检用引用**。核实警告、正式 ID、绑定和关键条件。单项或批量成功项可单提或批提，只传 candidate_ref、理由与可用证据，不重传正文。预检不预留 ID，内容有变重新预检。联合包只用 submit_asset_proposal 整包提交。引用限本执行会话，不交接、不作证据。
 - **独立批次**。多项优先 submit_proposal_batch，顶层只传 batch_key 和 entries（1–50 项）。可混合直接更新 read_ref 加补丁和已预检 candidate_ref，逐项附理由和证据。引用项可省略 key，默认以引用为键。禁止重复键、同批依赖或未核实创建。

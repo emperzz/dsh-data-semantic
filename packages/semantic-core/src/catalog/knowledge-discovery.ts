@@ -71,31 +71,42 @@ function nameOf(kind: ChangeDocumentType, { id, document }: CatalogEntry) {
   return asString(document[kind === "domain" ? "title" : "name"]) || id;
 }
 
-export function inventoryRows(kind: ChangeDocumentType, entries: readonly CatalogEntry[], diagnostics: CatalogDiagnostic[], database?: string) {
+export function knowledgeSummary(kind: ChangeDocumentType, entry: CatalogEntry) {
+  const { document } = entry;
+  const name = nameOf(kind, entry);
+  const named = kind === "field" || kind === "metric";
+  return {
+    name: named ? name : excerpt(name, 120),
+    ...(!named && name.length > 120 && { name_truncated: true }),
+    ...(kind === "asset" && { type: document.kind, column_count: (document.columns as unknown[]).length }),
+    ...(kind === "metric" && { type: document.type }),
+    ...(kind === "field" && document.semantic_type ? { semantic_type: document.semantic_type } : {}),
+  };
+}
+
+export function requireIdentifiableEntries(entries: readonly CatalogEntry[], diagnostics: CatalogDiagnostic[]) {
   // A broken reference still has an identifiable owner. A missing file,
-  // malformed document or ambiguous identity makes the inventory unreliable.
-  const issues = Map.groupBy(diagnostics, item => item.source);
-  if (issues.size) {
-    const readable = new Set(entries.filter(entry => entry.schemaValid).map(entry => entry.source));
-    if (diagnostics.some(item => item.path === "/id" || !readable.has(item.source))) {
-      throw new KnowledgeStorageError(readDiagnostics(diagnostics));
-    }
+  // malformed document or ambiguous identity can hide an entire referrer.
+  if (!diagnostics.length) return;
+  const readable = new Set(entries.filter(entry => entry.schemaValid).map(entry => entry.source));
+  if (diagnostics.some(item => item.path === "/id" || !readable.has(item.source))) {
+    throw new KnowledgeStorageError(readDiagnostics(diagnostics));
   }
+}
+
+export function inventoryRows(kind: ChangeDocumentType, entries: readonly CatalogEntry[], diagnostics: CatalogDiagnostic[], database?: string) {
+  requireIdentifiableEntries(entries, diagnostics);
+  const issues = Map.groupBy(diagnostics, item => item.source);
   return entries.filter(({ document }) => database === undefined || document.database === database)
     .sort((a, b) => compare(a.id, b.id)).map(entry => {
       const { id, document } = entry;
       const errors = issues.get(entry.source);
-      const name = nameOf(kind, entry);
       const summary = asString(document.summary) || asString(document.description);
       const item = {
-        kind, id, name: kind === "field" || kind === "metric" ? name : excerpt(name, 120),
-        ...(kind !== "field" && kind !== "metric" && name.length > 120 && { name_truncated: true }),
+        kind, id, ...knowledgeSummary(kind, entry),
         ...(summary && { summary: excerpt(summary, 120) }), ...(summary.length > 120 && { summary_truncated: true }),
         ...(document.status ? { status: document.status } : {}),
-        ...(kind === "asset" && { type: document.kind, database: document.database ?? null,
-          column_count: (document.columns as unknown[]).length }),
-        ...(kind === "metric" && { type: document.type }),
-        ...(kind === "field" && document.semantic_type ? { semantic_type: document.semantic_type } : {}),
+        ...(kind === "asset" && { database: document.database ?? null }),
         ...(errors && { diagnostics: errors }),
       };
       return { item, revision: document, unresolved: !!errors };

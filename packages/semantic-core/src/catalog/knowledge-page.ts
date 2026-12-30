@@ -1,7 +1,7 @@
 import type { ChangeDocumentRef, ChangeDocumentType } from "../changes/types.ts";
 import type { JsonObject } from "../document.ts";
-import { collectMetricFieldReferences, collectMetricReferences, type MetricDocument } from "../metrics/metric.ts";
-import { discoveryLimit } from "./knowledge-discovery.ts";
+import { directReferences, type DocumentReference, type KnowledgeTarget } from "./document-references.ts";
+import { discoveryLimit, type knowledgeSummary } from "./knowledge-discovery.ts";
 import { pageCursor } from "./open-changes.ts";
 import type { CatalogEntry } from "./scan.ts";
 import type { CatalogDiagnostic } from "./types.ts";
@@ -12,9 +12,11 @@ export interface KnowledgePageQuery {
   cursor?: string;
 }
 
-export type Expansion = "bindings" | "dependencies";
-type Target = { kind: ChangeDocumentType; id: string };
-type Location = { asset_id: string; column: string } | { metric_id: string; path: string };
+export type Expansion = "references" | "referenced_by";
+export type KnowledgeView = "summary" | "full";
+export type ExpansionQuery = KnowledgePageQuery & { recursive?: boolean; view?: KnowledgeView };
+type Location = Omit<DocumentReference, "target">;
+type Via = Location & ({ from: KnowledgeTarget } | { to: KnowledgeTarget });
 type Applying = { id: string; status: "applying"; matched_documents: ChangeDocumentRef[] };
 type Row<T> = { item: T; bytes?: number; revision?: JsonObject; unresolved?: boolean };
 
@@ -52,22 +54,51 @@ export function knowledgePage<T extends { kind: ChangeDocumentType; id?: string 
     const page = { scope, total, unresolved, truncated: end < total, next_cursor: end < total ? token(end) : null,
       items, ...(applying_changes.length && { applying_changes }) };
     if (Buffer.byteLength(JSON.stringify(page)) <= 64 * 1024) return page;
-    if (items.length <= 1) throw new RangeError("Knowledge receipt exceeds 64 KiB. Narrow the roots or read a single id without expand.");
+    if (items.length <= 1) throw new RangeError("Knowledge receipt exceeds 64 KiB. Coverage is incomplete. Narrow the scope.");
     items.length = Math.floor(items.length / 2);
   }
 }
 
-type Definition = { status: "ok"; document: JsonObject; diagnostics?: readonly CatalogDiagnostic[] } | { status: "not_found" } |
+type Definition = ({ status: "ok"; diagnostics?: readonly CatalogDiagnostic[] } &
+  ({ document: JsonObject } | ReturnType<typeof knowledgeSummary>)) | { status: "not_found" } |
   { status: "error"; diagnostics: readonly CatalogDiagnostic[] };
 
-export function expandedRows(kind: "asset" | "metric", ids: readonly string[], expand: Expansion,
-  lookup: (target: Target) => { result: Definition; entry?: CatalogEntry }) {
-  const targets = new Map<string, Target & { via: Location[] }>();
-  function add(kind: ChangeDocumentType, id: string, via?: Location) {
-    const k = key(kind, id);
+export function boundedDefinition(result: Definition, remaining: number) {
+  if (!("document" in result)) return { result, bytes: 0 };
+  const { document, ...metadata } = result;
+  const bytes = Buffer.byteLength(JSON.stringify(document));
+  if (bytes <= remaining) return { result, bytes };
+  // Only the body exceeds this budget. Diagnostics still belong to the receipt and cursor.
+  return { result: { ...metadata, status: "too_large" as const }, bytes: 0 };
+}
+
+export function incomingReferences(kind: ChangeDocumentType, load: (source: ChangeDocumentType) => readonly CatalogEntry[]) {
+  const incoming = new Map<string, (Location & { from: KnowledgeTarget })[]>();
+  const sources: ChangeDocumentType[] = kind === "domain" ? ["domain"] : kind === "asset" ? ["asset"] : ["asset", "metric"];
+  for (const source of sources) {
+    for (const { id, document } of load(source)) {
+      const from = { kind: source, id };
+      for (const { target, ...location } of directReferences(source, document)) {
+        const k = key(target.kind, target.id);
+        const list = incoming.get(k);
+        const edge = { from, ...location };
+        if (list) list.push(edge);
+        else incoming.set(k, [edge]);
+      }
+    }
+  }
+  return incoming;
+}
+
+export function expandedRows(kind: ChangeDocumentType, ids: readonly string[], recursive: boolean,
+  incoming: ReturnType<typeof incomingReferences> | undefined,
+  lookup: (target: KnowledgeTarget) => { result: Definition; entry?: CatalogEntry }) {
+  const targets = new Map<string, KnowledgeTarget & { via: Via[] }>();
+  function add(node: KnowledgeTarget, via?: Via) {
+    const k = key(node.kind, node.id);
     let target = targets.get(k);
     if (!target) {
-      target = { kind, id, via: [] };
+      target = { ...node, via: [] };
       targets.set(k, target);
     }
     if (via) target.via.push(via);
@@ -75,30 +106,28 @@ export function expandedRows(kind: "asset" | "metric", ids: readonly string[], e
 
   // Map iteration visits appended targets once. Later parents can still add
   // reference locations to a previously visited target, including a root.
-  for (const id of ids) add(kind, id);
+  for (const id of ids) add({ kind, id });
   const rows = [];
   for (const target of targets.values()) {
-    const { result, entry } = lookup(target);
-    const bytes = result.status === "ok" ? Buffer.byteLength(JSON.stringify(result.document)) : 0;
-    const tooLarge = bytes > discoveryLimit.documentBytes;
+    const { result: definition, entry } = lookup(target);
+    const { result, bytes } = boundedDefinition(definition, discoveryLimit.documentBytes);
     const document = entry?.schemaValid ? entry.document : undefined;
-    const columns = target.kind === "asset" && document
-      ? document.columns as { name: string; field_id?: string; metric_id?: string }[] : undefined;
-    const item = { ...target, ...(columns && { column_count: columns.length }),
-      ...(tooLarge ? { status: "too_large" as const } : result) };
-    rows.push({ item, bytes: tooLarge ? 0 : bytes, unresolved: item.status !== "ok" || !!item.diagnostics?.length,
+    const item = { ...target,
+      ...(target.kind === "asset" && document && { column_count: (document.columns as unknown[]).length }),
+      ...result };
+    rows.push({ item, bytes, unresolved: item.status !== "ok" || !!item.diagnostics?.length,
       revision: document });
-    if (!document) continue;
-    if (columns) {
-      for (const column of columns) {
-        const via = { asset_id: target.id, column: column.name };
-        if (column.field_id) add("field", column.field_id, via);
-        if (column.metric_id) add("metric", column.metric_id, via);
+    if (!recursive && rows.length > ids.length) continue;
+    const node = { kind: target.kind, id: target.id };
+    if (incoming) {
+      // A missing target can still have known references in published documents.
+      for (const { from, ...location } of incoming.get(key(node.kind, node.id)) ?? []) {
+        add(from, { to: node, ...location });
       }
-    } else if (target.kind === "metric" && expand === "dependencies") {
-      const metric = document as unknown as MetricDocument;
-      for (const { metricId, path } of collectMetricReferences(metric)) add("metric", metricId, { metric_id: target.id, path });
-      for (const { fieldId, path } of collectMetricFieldReferences(metric)) add("field", fieldId, { metric_id: target.id, path });
+    } else if (document) {
+      for (const { target: next, ...location } of directReferences(node.kind, document)) {
+        add(next, { from: node, ...location });
+      }
     }
   }
   return rows;

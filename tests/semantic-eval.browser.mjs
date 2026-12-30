@@ -76,8 +76,10 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
           'query_sqlite', 'search_knowledge', 'submit_answer']);
         assert.match(messages[0].content, /use applicable published definitions/iu);
         const read = tools.find(t => t.function.name === 'get_knowledge').function;
-        assert.match(read.description, /bindings.*dependencies/u);
-        assert.deepEqual(read.parameters.properties.expand.enum, ['bindings', 'dependencies']);
+        assert.match(read.description, /expand=references.*expand=referenced_by/u);
+        assert.deepEqual(read.parameters.properties.expand.enum, ['references', 'referenced_by']);
+        assert.deepEqual(read.parameters.properties.view.enum, ['summary', 'full']);
+        assert.equal(read.parameters.properties.recursive.type, 'boolean');
         assert.equal(messages[1].content, questions[0].question);
         assert.doesNotMatch(raw, /dev\.json|LIVE_EDIT|OPERATOR_ONLY|ONLY_IN_CSV/);
       } else assert.deepEqual(names, ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite',
@@ -126,16 +128,17 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
           const text = messages.at(-1).content;
           return JSON.parse(text.slice(text.indexOf('\n{') + 1));
         };
-        const queryStep = semantic ? 6 : scopes.length + (tryDocumentRef ? 2 : 1);
+        const queryStep = semantic ? 7 : scopes.length + (tryDocumentRef ? 2 : 1);
         if (semantic && step === 1) delta = tool('search_knowledge', { kind: 'asset', query: 'sample' });
         else if (semantic && step === 2) {
           const hit = knowledgeResult().matches[0];
           assert.equal(hit.id, 'db0.sample');
-          delta = tool('get_knowledge', { kind: hit.kind, ids: [hit.id], expand: 'bindings' });
+          delta = tool('get_knowledge', { kind: hit.kind, ids: [hit.id], expand: 'references', view: 'full' });
         } else if (semantic && step === 3) {
           const [asset, field] = knowledgeResult().items;
           assert.equal(asset.document.columns[0].notes, 'CURRENT_SEMANTIC_ONLY');
-          assert.deepEqual(field.via, [{ asset_id: asset.id, column: 'value' }]);
+          assert.deepEqual(field.via, [{ from: { kind: 'asset', id: asset.id }, column: 'value', path: '/columns/0/field_id' }]);
+          assert.ok(!field.read_ref && !asset.read_ref);
           assert.ok(field.document.aliases.includes('结算点数'));
           delta = tool('search_knowledge', { kind: 'field', queries: [{ key: 'v', query: 'NSP' }] });
         } else if (semantic && step === 4) {
@@ -146,15 +149,23 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
         } else if (semantic && step === 5) {
           const [hit] = knowledgeResult().identical;
           assert.equal(hit.id, branded.id);
-          delta = tool('get_knowledge', { kind: 'metric', id: hit.id, expand: 'dependencies' });
+          delta = tool('get_knowledge', { kind: 'metric', id: hit.id, expand: 'references', recursive: true, view: 'full' });
+        } else if (semantic && step === 6) {
+          const { items, unresolved } = knowledgeResult();
+          assert.equal(unresolved, 0);
+          assert.deepEqual(items.find(item => item.id === atomic.id).document.calculation, atomic.calculation);
+          const input = items.find(item => item.id === branded.where.conditions[0].field_id);
+          assert.equal(input.document.name, 'brand');
+          delta = tool('get_knowledge', { kind: 'field', id: input.id, expand: 'referenced_by' });
         } else if (step <= scopes.length) delta = tool('read', { file_path: scopes[step - 1] });
         else if (step < queryStep) delta = tool('submit_answer', { query_ref: 'synthetic-' + scopes.length });
         else if (step === queryStep) {
           if (semantic) {
-            const { items, unresolved } = knowledgeResult();
-            assert.equal(unresolved, 0);
-            assert.deepEqual(items.find(item => item.id === atomic.id).document.calculation, atomic.calculation);
-            assert.equal(items.find(item => item.id === branded.where.conditions[0].field_id).document.name, 'brand');
+            const { items, scope } = knowledgeResult();
+            assert.equal(scope.view, 'summary');
+            assert.equal(items[1].id, branded.id);
+            assert.deepEqual(items[1].via[0].to, { kind: 'field', id: items[0].id });
+            assert.ok(items.every(item => !item.document && !item.read_ref));
           }
           if (tryDocumentRef) assert.match(messages.at(-1).content, /successful query_ref/);
           delta = tool('query_sqlite', { database_id: id(db), sql });
@@ -566,7 +577,7 @@ test('locked DSH strategy C consults the isolated current Semantic catalog and s
     await button('查看 C 逐题结果').click();
     await view.getByRole('button', { name: /#37/ }).first().click();
     await view.getByText('题目 #37', { exact: true }).first().waitFor();
-    assert.equal(model.counts.get(37), 8);
+    assert.equal(model.counts.get(37), 9);
   } finally {
     await browser.close();
     await host.stop();

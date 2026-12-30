@@ -74,7 +74,8 @@ function readTool<const S extends ParameterSchemaSpec, R extends object>(
     presentCall: () => ({ card: 'generic', kind: search ? 'search' : 'read', title }),
     output: {
       schema: object,
-      ...(references && { presentationMeta: (_args: unknown, result: InferValue<typeof object>) => result.read_meta! }),
+      // Summary reads have no update baseline. DSH requires JSON even for absent metadata.
+      ...(references && { presentationMeta: (_args: unknown, result: InferValue<typeof object>) => result.read_meta ?? null }),
       render: (args, result) => {
         const { read_meta, ...visible } = result;
         const receipt = visible as R & { applying_changes?: { id: string }[] };
@@ -193,26 +194,29 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         ].join('\n') : '本次检索未找到匹配的已发布知识。可按已有表名、列绑定或来源术语核对，勿凭此断定无定义。';
       }, { search: true }),
     readTool('get_knowledge', '读取已登记定义',
-      'One id or 1–20 distinct ids. Complete definitions include document.id and same-session read_ref. Nested references may use names. Follow via by ID. not_found means missing, error unknown. Read too_large singly without expand.' + continuation + settlement,
+      'One id or 1–20 distinct ids. Use full definitions for meaning or same-session read_ref. Nested references may use names. via.from or via.to identifies the other end by ID. path belongs to the referrer. not_found means missing, error unknown. Read too_large singly without expand.' + continuation + settlement,
       { kind: requiredKind, id, ids: { type: 'array', items: { type: 'string' } },
-        expand: { type: 'string', enum: ['bindings', 'dependencies'],
-          description: 'bindings for asset only. dependencies for asset or metric. Omit for field/domain.' },
+        expand: { type: 'string', enum: ['references', 'referenced_by'],
+          description: 'references follows outgoing links, referenced_by finds uses. Includes roots.' },
+        recursive: { type: 'boolean', description: 'Only with expand. Follow all levels instead of one.' },
+        view: { type: 'string', enum: ['summary', 'full'],
+          description: 'Default full, summary with expand. For calculations use references + recursive=true + full.' },
         limit: { type: 'integer', description: 'Only with expand. Page size 1–50, default 50.' }, cursor },
       (args, exec) => {
-        const { kind, id, ids, expand, limit, cursor } = args;
+        const { kind, id, ids, expand, recursive, view = expand === undefined ? 'full' : 'summary', limit, cursor } = args;
         if ((id === undefined) === (ids === undefined)) throw new RangeError('Use exactly one of id or ids');
-        if (expand === undefined && (limit !== undefined || cursor !== undefined)) {
-          throw new RangeError('Use limit and cursor only with expand');
+        if (expand === undefined && (recursive !== undefined || limit !== undefined || cursor !== undefined)) {
+          throw new RangeError('Use recursive, limit and cursor only with expand');
         }
         // The headless evaluator has no proposal session or event resolver.
-        const snapshot = host && store.beginKnowledgeRead();
+        const snapshot = host && view === 'full' ? store.beginKnowledgeRead() : undefined;
         if (expand === undefined && id !== undefined) {
-          const result = store.getPublishedKnowledge(kind, id, snapshot);
+          const result = store.getPublishedKnowledge(kind, id, view, snapshot);
           return snapshot ? readReceipt(exec, args, result, snapshot) : result;
         }
         const targets = ids ?? [id!];
-        const batch = expand === undefined ? store.getPublishedKnowledgeBatch(kind, targets, snapshot)
-          : store.expandKnowledge(kind, targets, expand, { limit, cursor, sessionId: exec.agent!.session.id }, snapshot);
+        const batch = expand === undefined ? store.getPublishedKnowledgeBatch(kind, targets, view, snapshot)
+          : store.expandKnowledge(kind, targets, expand, { recursive, view, limit, cursor, sessionId: exec.agent!.session.id }, snapshot);
         const result = knowledgeReceipt(batch);
         return snapshot ? readReceipt(exec, args, result, snapshot) : result;
       }, result => {

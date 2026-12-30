@@ -21,7 +21,7 @@ description: 回答指标问题、解读业务 SQL 或维护计算口径时加�
 
 ## 核对现状与计算
 
-盘点指标用 list_knowledge 传 kind=metric。核对已有口径用 get_knowledge 在 id 或 ids 填指标正式名称或 ID，并传 expand=dependencies，按 via 中的来源和路径检查父指标、公式、原子输入、窗口和筛选，无需逐层抄 ID。truncated 为真时同条件传 next_cursor 给 cursor，失效从首页重查。核对 unresolved，too_large 改用 id 单读，缺失、错误或待结算时不能确认完整口径。
+盘点指标用 list_knowledge 传 kind=metric。核对已有口径用 get_knowledge 在 id 或 ids 填指标正式名称或 ID，直接传 expand=references、recursive=true 和 view=full，按 via.from 和 path 检查父指标、公式、原子输入、窗口和筛选。反查使用处选 expand=referenced_by。只看关联用默认摘要，默认一层。truncated 为真时同条件传 next_cursor 给 cursor，失效从首页重查。核对 unresolved，too_large 改用 id 单读，缺失、错误或待结算时不能确认完整口径。
 
 1. 维护先查 list_knowledge_changes（status=open，含联合包与依赖），用 get_knowledge_change 核实相关 ID，等价待审报原记录。复用已展开的定义，核对来源、绑定和公式直到原子。需要定位才用 search_knowledge 查业务名、别名、来源资产、字段或规则。缺失或错误无新线索不重查。
 2. 原始读数、金额是 Field。只有已证实的计算结果列才绑定 metric_id。逐个输入核对来源表、粒度、统计对象、去重键、单位、时间字段、窗口和筛选与聚合的顺序。合并前核对范围是否重叠，明确缺值对计算的影响，不默认补零或把相加当去重。有库时按需合查键重复、各输入非空数和实际筛选值。列名、少量样本或文本键不同都不能证明业务规则。

@@ -41,7 +41,7 @@ import { getSchemaBundle } from "../validation/load-schema.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import type { FieldQuery } from "./knowledge-discovery.ts";
 import type { BindingCheck, ReadSnapshot } from "./knowledge-references.ts";
-import type { Expansion, KnowledgePageQuery } from "./knowledge-page.ts";
+import type { Expansion, ExpansionQuery, KnowledgePageQuery, KnowledgeView } from "./knowledge-page.ts";
 import type { OpenChangeQuery } from "./open-changes.ts";
 import { CatalogCore } from "./store-core.ts";
 import { AssetCreationStore } from "./store-asset-creation.ts";
@@ -164,7 +164,7 @@ export class KnowledgeStore {
     return this.#queries.listKnowledge(kind, options);
   }
 
-  expandKnowledge(kind: ChangeDocumentType, ids: readonly string[], expand: Expansion, options: KnowledgePageQuery, snapshot?: ReadSnapshot) {
+  expandKnowledge(kind: ChangeDocumentType, ids: readonly string[], expand: Expansion, options: ExpansionQuery, snapshot?: ReadSnapshot) {
     return this.#queries.expandKnowledge(kind, ids, expand, options, snapshot);
   }
 
@@ -177,12 +177,12 @@ export class KnowledgeStore {
     return { changes: this.#core.read("change").entries, originals: new WeakMap() };
   }
 
-  getPublishedKnowledge(kind: ChangeDocumentType, id: string, snapshot?: ReadSnapshot) {
-    return this.#queries.getPublishedKnowledge(kind, id, snapshot);
+  getPublishedKnowledge(kind: ChangeDocumentType, id: string, view?: KnowledgeView, snapshot?: ReadSnapshot) {
+    return this.#queries.getPublishedKnowledge(kind, id, view, snapshot);
   }
 
-  getPublishedKnowledgeBatch(kind: ChangeDocumentType, ids: readonly string[], snapshot?: ReadSnapshot) {
-    return this.#queries.getPublishedKnowledgeBatch(kind, ids, snapshot);
+  getPublishedKnowledgeBatch(kind: ChangeDocumentType, ids: readonly string[], view?: KnowledgeView, snapshot?: ReadSnapshot) {
+    return this.#queries.getPublishedKnowledgeBatch(kind, ids, view, snapshot);
   }
 
   getKnowledgeSchema(kind: ChangeDocumentType, query?: ContractQuery) {

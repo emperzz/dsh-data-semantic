@@ -1,9 +1,8 @@
-import { collectAssetReferences } from "../catalog/checks.ts";
+import { directReferences } from "../catalog/document-references.ts";
 import { isDeepStrictEqual } from "node:util";
 import { extname } from "node:path";
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
 import { assetFileName } from "../fs/file-names.ts";
-import { collectMetricFieldReferences, collectMetricReferences, type MetricDefinition } from "../metrics/metric.ts";
 import { validateCandidate } from "../validation/candidate.ts";
 import type { SchemaBundle } from "../validation/types.ts";
 import { applyDimensionPatch } from "./proposal-keys.ts";
@@ -77,26 +76,10 @@ export function maintenanceTargetFile(after: JsonObject, sourceFile: string): st
 
 export function referencePaths(kind: ChangeDocumentType, document: JsonObject,
   targetKind: ChangeDocumentType, id: string): string[] {
-  if (kind === "asset") {
-    if (targetKind === "asset") return collectAssetReferences(document)
-      .filter(({ assetId }) => assetId === id).map(({ path }) => path);
-    const key = targetKind === "field" ? "field_id" : targetKind === "metric" ? "metric_id" : undefined;
-    if (key && Array.isArray(document.columns)) {
-      return document.columns.flatMap((column: unknown, index: number) =>
-        isPlainObject(column) && column[key] === id ? [`/columns/${index}/${key}`] : []);
-    }
-  }
-  if (kind === "domain" && targetKind === "domain" && Array.isArray(document.related_cards)) {
-    return document.related_cards.flatMap((card: unknown, index: number) => card === id ? [`/related_cards/${index}`] : []);
-  }
-  if (kind === "metric" && (document.type === "atomic" || document.type === "derived" || document.type === "composite")) {
-    const metric = document as unknown as MetricDefinition;
-    if (targetKind === "field") return collectMetricFieldReferences(metric)
-      .filter(({ fieldId }) => fieldId === id).map(({ path }) => path);
-    if (targetKind === "metric") return collectMetricReferences(metric)
-      .filter(({ metricId }) => metricId === id).map(({ path }) => path);
-  }
-  return [];
+  // Open metric candidates are only validated for targets they can reference.
+  if (kind === "metric" && targetKind !== "field" && targetKind !== "metric") return [];
+  return directReferences(kind, document)
+    .filter(({ target }) => target.kind === targetKind && target.id === id).map(({ path }) => path);
 }
 
 export function locatorPaths(document: JsonObject, targetId: string | undefined): string[] {

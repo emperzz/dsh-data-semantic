@@ -598,21 +598,24 @@ test('DSH expands actual bindings once across assets and follows each metric inp
   const a = { ...resultAsset, columns: [...resultAsset.columns, col, { ...col, name: 'alias' }] };
   const b = { ...discoveryAsset, columns: [col] };
   for (const asset of [a, b]) seedDocument(catalogRoot, 'asset', asset);
-  const args = { kind: 'asset', ids: [a.id, b.id], expand: 'bindings' };
+  const args = { kind: 'asset', ids: [a.id, b.id], expand: 'references', view: 'full' };
   const scans = countChangeScans(t, catalogRoot);
   const direct = await read(args);
   assert.deepEqual(direct.items.map(item => item.id), [a.id, b.id, composite.id, brand.id]);
   assert.deepEqual(direct.items[0].document.columns.map(c => c.metric_id ?? c.field_id), [composite.name, brand.name, brand.name]);
   assert.equal(direct.items[2].document.formula.left.right.metric_id, row.name);
-  assert.deepEqual(direct.items[3].via, [{ asset_id: a.id, column: 'brand' }, { asset_id: a.id, column: 'alias' },
-    { asset_id: b.id, column: 'brand' }]);
+  const binding = (asset, index) => ({ from: { kind: 'asset', id: asset.id },
+    path: '/columns/' + index + '/field_id', column: asset.columns[index].name });
+  assert.deepEqual(direct.items[3].via, [binding(a, 1), binding(a, 2), binding(b, 0)]);
   assert.deepEqual(['assets', 'fields', 'metrics', 'domain', 'changes'].map(scans), [1, 1, 1, 0, 1]);
-  const expanded = { ...args, expand: 'dependencies', limit: 3 };
+  const expanded = { ...args, recursive: true, limit: 3 };
   const first = await read(expanded);
   assert.equal(first.total, 10);
   assert.equal(first.unresolved, 0);
   const cursor = first.next_cursor;
   await assert.rejects(read({ ...args, cursor }), /cursor/u);
+  await assert.rejects(read({ ...expanded, cursor, view: 'summary' }), /cursor/u);
+  await assert.rejects(read({ ...expanded, cursor, expand: 'referenced_by' }), /cursor/u);
   await assert.rejects(read({ ...expanded, ids: [b.id, a.id], cursor }), /cursor/u);
   const last = await read({ ...expanded, cursor, limit: 50 });
   assert.equal(last.truncated, false);
@@ -623,16 +626,20 @@ test('DSH expands actual bindings once across assets and follows each metric inp
   assert.deepEqual(shown(combined.id).parent_metric_ids, [nested.name, urban.name]);
   assert.equal(new Set(items.map(item => item.kind + ':' + item.id)).size, 10);
   const paths = (document, from) => items.find(item => item.id === document.id &&
-    item.kind === (document.type ? 'metric' : 'field')).via.filter(v => v.metric_id === from.id).map(v => v.path);
+    item.kind === (document.type ? 'metric' : 'field')).via.filter(v => v.from.kind === 'metric' && v.from.id === from.id).map(v => v.path);
   assert.deepEqual(paths(row, composite), ['/formula/left/right/metric_id', '/formula/right/metric_id']);
   assert.deepEqual(paths(urban, combined), ['/parent_metric_ids/1']);
   assert.deepEqual(paths(brand, nested), ['/where/conditions/0/conditions/0/field_id']);
   assert.deepEqual(paths(brand, window), ['/calculation/expression/operands/0/field_id', '/calculation/window/partition_by/0']);
   assert.deepEqual(paths(city, window), ['/calculation/window/order_by/field_id']);
   assert.deepEqual(paths(city, row), ['/calculation/expression/operands/0/operands/0/field_id']);
-  const metric = { kind: 'metric', id: composite.id, expand: 'dependencies' };
+  const metric = { kind: 'metric', id: composite.id, expand: 'references', recursive: true, view: 'full' };
   assert.equal((await read(metric)).total, 8);
-  for (const invalid of [{ ...metric, expand: 'bindings' }, { ...metric, kind: 'field' }, { ...args, id: a.id },
+  const uses = await read({ kind: 'metric', id: row.id, expand: 'referenced_by' });
+  assert.deepEqual(uses.items.map(item => item.id), [row.id, composite.id], 'same-ID field bindings are unrelated');
+  assert.deepEqual(uses.items[1].via.map(v => v.path), paths(row, composite));
+  for (const invalid of [{ ...metric, expand: 'bindings' }, { ...metric, expand: 'dependencies' },
+    { ...args, view: 'example' }, { ...args, recursive: 'true' }, { kind: 'field', id: brand.id, recursive: false }, { ...args, id: a.id },
     { ...args, ids: [] }, { ...args, ids: [a.id, a.id] }, { ...args, limit: 0 }, { kind: 'asset', id: a.id, cursor }]) {
     await assert.rejects(read(invalid));
   }
@@ -643,7 +650,81 @@ test('DSH expands actual bindings once across assets and follows each metric inp
   const mixed = await read({ ...args, ids: [conflict.id, b.id] });
   assert.equal(mixed.items[0].diagnostics[0].code, 'CATALOG_ID_MISMATCH');
   assert.equal(mixed.items[0].column_count, undefined);
-  assert.deepEqual(mixed.items[2].via, [{ asset_id: b.id, column: col.name }]);
+  assert.deepEqual(mixed.items[2].via, [binding(b, 0)]);
+});
+
+test('reverse reads page every use across roots and follow only incoming links with one scan per directory', async t => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const exec = { agent: { session: { id: 'impact' } }, signal: new AbortController().signal };
+  const read = args => tools.get('get_knowledge').execute(args, exec);
+  seedMetrics(catalogRoot, [atomic, branded, urban, combined, ratio]);
+  const assets = Array.from({ length: 12 }, (_, i) => ({ ...discoveryAsset, id: 'analytics.orders' + i,
+    table_name: 'orders' + i, columns: [
+      { name: 'brand', data_type: 'TEXT', field_id: brand.id }, { name: 'city', data_type: 'TEXT', field_id: city.id },
+    ] }));
+  for (const asset of [...assets, resultAsset]) seedDocument(catalogRoot, 'asset', asset);
+  const args = { kind: 'field', ids: [city.name, brand.id], expand: 'referenced_by' };
+  const scans = countChangeScans(t, catalogRoot);
+  const first = await read({ ...args, limit: 3 });
+  assert.deepEqual(['assets', 'metrics', 'fields', 'domain', 'changes'].map(scans), [1, 1, 1, 0, 1]);
+  assert.deepEqual(first.scope, { ...args, ids: [city.id, brand.id], recursive: false, view: 'summary' });
+  assert.equal(first.total, 16);
+  const rest = await read({ ...args, cursor: first.next_cursor, view: 'summary', recursive: false });
+  const direct = [...first.items, ...rest.items];
+  assert.deepEqual(direct.slice(0, 2).map(row => row.name), [city.name, brand.name]);
+  assert.ok(direct.every(row => row.status === 'ok' && !row.document && !row.read_ref));
+  assert.equal(direct.length, first.total);
+  for (const asset of assets) {
+    const hit = direct.find(item => item.id === asset.id);
+    assert.deepEqual(hit.via, [1, 0].map(i => ({ to: { kind: 'field', id: asset.columns[i].field_id },
+      column: asset.columns[i].name, path: '/columns/' + i + '/field_id' })));
+  }
+  const all = await read({ ...args, recursive: true, view: 'full' });
+  assert.equal(all.unresolved, 0);
+  assert.equal(all.total, first.total + 3);
+  assert.ok(all.items.every(item => item.document && item.read_ref && item.id !== atomic.id));
+  assert.deepEqual(all.items.find(item => item.id === combined.id).via.map(v => v.to.id).sort(), [branded.id, urban.id]);
+  assert.deepEqual(all.items.find(item => item.id === resultAsset.id).via,
+    [{ to: { kind: 'metric', id: ratio.id }, column: 'brand_share', path: '/columns/0/metric_id' }]);
+  const file = join(catalogRoot, 'assets', assetFileName('table', assets[0].id));
+  await writeFile(file, stringify({ ...assets[0], description: 'Invisible in summary' }));
+  await assert.rejects(read({ ...args, cursor: first.next_cursor }), /cursor/u);
+  await writeFile(file, 'bad: [');
+  await assert.rejects(read(args), /CATALOG_YAML/u);
+  const leaf = await read({ kind: 'field', id: brand.name, expand: 'references' });
+  assert.deepEqual(leaf.items, [{ kind: 'field', id: brand.id, name: brand.name, semantic_type: brand.semantic_type,
+    via: [], status: 'ok' }]);
+});
+
+test('asset lineage, replacements and cyclic domain links keep direction without inferring text or locator edges', async t => {
+  const { catalogRoot, tools, mount } = await setup(t);
+  await mount().await();
+  const exec = { agent: { session: { id: 'links' } }, signal: new AbortController().signal };
+  const read = args => tools.get('get_knowledge').execute(args, exec);
+  seedDocument(catalogRoot, 'field', discoveryField);
+  const source = { ...discoveryAsset, upstream: [{ locator: 'external.raw' }] };
+  const next = { ...discoveryAsset, table_name: 'current', id: 'analytics.current' };
+  const old = { ...discoveryAsset, table_name: 'old', id: 'analytics.old', status: 'deprecated',
+    replaced_by: next.id, upstream: [{ asset_id: source.id }] };
+  for (const asset of [source, next, old]) seedDocument(catalogRoot, 'asset', asset);
+  const refs = await read({ kind: 'asset', id: old.id, expand: 'references', recursive: true });
+  assert.equal(refs.unresolved, 0);
+  assert.equal(refs.total, 4);
+  assert.equal(refs.items.find(row => row.id === source.id).via[0].path, '/upstream/0/asset_id');
+  assert.equal(refs.items.find(row => row.id === next.id).via[0].path, '/replaced_by');
+  assert.equal(refs.items.find(row => row.kind === 'field').via.length, 3);
+  const back = await read({ kind: 'asset', ids: [source.id, next.id], expand: 'referenced_by' });
+  assert.deepEqual(back.items[2].via.map(v => v.path), ['/upstream/0/asset_id', '/replaced_by']);
+  const cards = [1, 2, 3].map((n, i) => ({ ...discoveryDomain, id: id(n), title: '同名卡',
+    body: '仅文本提及 ' + id(4), related_cards: [id((i + 1) % 3 + 1)] }));
+  for (const card of cards) seedDocument(catalogRoot, 'domain', card);
+  const args = { kind: 'domain', id: cards[0].id, recursive: true };
+  const forward = await read({ ...args, expand: 'references' });
+  const reverse = await read({ ...args, expand: 'referenced_by' });
+  assert.deepEqual(forward.items.map(r => r.id), [id(1), id(2), id(3)]);
+  assert.deepEqual(reverse.items.map(r => r.id), [id(1), id(3), id(2)]);
+  assert.deepEqual(reverse.items[0].via, [{ to: { kind: 'domain', id: id(2) }, path: '/related_cards/0' }]);
 });
 
 test('expanded reads stop cycles and distinguish missing, damaged and independently readable targets', async t => {
@@ -651,7 +732,7 @@ test('expanded reads stop cycles and distinguish missing, damaged and independen
   await mount().await();
   const exec = { agent: { session: { id: 'diagnostics' } }, signal: new AbortController().signal };
   const read = () => tools.get('get_knowledge').execute({
-    kind: 'metric', ids: [id(21), atomic.id, id(99)], expand: 'dependencies',
+    kind: 'metric', ids: [id(21), atomic.id, id(99)], expand: 'references', recursive: true, view: 'full',
   }, exec);
   const cycle = [derived(21, '第一层', [{ id: id(22) }], group(condition(brand, 'A'))),
     derived(22, '第二层', [{ id: id(21) }, { id: id(23) }], group(condition(city, 'B')))];
@@ -670,8 +751,15 @@ test('expanded reads stop cycles and distinguish missing, damaged and independen
   for (const member of cycle) {
     assert.equal(item(member.id).status, 'error');
     assert.ok(item(member.id).diagnostics.some(d => d.code === 'METRIC_DEPENDENCY_CYCLE'));
-    assert.equal(item(member.id).via[0].metric_id, member.parent_metric_ids[0]);
+    assert.equal(item(member.id).via[0].from.id, member.parent_metric_ids[0]);
   }
+  const missing = await tools.get('get_knowledge').execute({
+    kind: 'metric', id: id(23), expand: 'referenced_by', recursive: true, view: 'full',
+  }, exec);
+  assert.equal(missing.unresolved, 3);
+  assert.deepEqual(missing.items.map(row => [row.id, row.status]), [[id(23), 'not_found'], [id(22), 'error'], [id(21), 'error']]);
+  assert.ok(missing.items.every(row => !row.read_ref));
+  assert.deepEqual(missing.items[1].via.map(v => v.to.id), [id(23), id(21)]);
   await writeFile(join(catalogRoot, 'changes', id(90) + '.yaml'), 'bad: [');
   await assert.rejects(read(), /CATALOG_YAML/u);
   await assert.rejects(tools.get('list_knowledge').execute({ kind: 'domain' }, exec), /CATALOG_YAML/u);
@@ -682,7 +770,7 @@ test('expanded pages defer whole documents, keep oversized references, and count
   await mount().await();
   const store = new KnowledgeStore(catalogRoot);
   const exec = { agent: { session: { id: 'budget' } }, signal: new AbortController().signal };
-  const args = { kind: 'asset', id: discoveryAsset.id, expand: 'bindings' };
+  const args = { kind: 'asset', id: discoveryAsset.id, expand: 'references', view: 'full' };
   const read = cursor => tools.get('get_knowledge').execute({ ...args, ...(cursor && { cursor }) }, exec);
   const long = '字'.repeat(6000);
   const fields = [brand, city].map(field => ({ ...field, description: long }));
@@ -701,6 +789,8 @@ test('expanded pages defer whole documents, keep oversized references, and count
   const first = await read();
   assert.deepEqual(first.items.map(item => item.status), ['too_large', 'ok']);
   assert.equal(first.items[0].document, undefined);
+  assert.equal(first.items[0].read_ref, undefined);
+  assert.equal(first.items[1].read_ref, undefined);
   assert.deepEqual(first.items[1].document, change.apply.after);
   assert.equal(first.applying_changes[0].id, change.id);
   assert.equal(first.unresolved, 2);
@@ -709,6 +799,12 @@ test('expanded pages defer whole documents, keep oversized references, and count
   assert.equal(last.unresolved, 2);
   assert.equal(last.applying_changes, undefined);
   assert.deepEqual(last.items.map(item => item.document), [fields[1]]);
+  assert.match(last.items[0].read_ref, /^r_/u);
+  const summary = await tools.get('get_knowledge').execute({ ...args, view: 'summary' }, exec);
+  assert.deepEqual(summary.items.map(item => item.status), ['ok', 'ok', 'ok']);
+  assert.equal(summary.unresolved, 1);
+  assert.deepEqual(summary.applying_changes, first.applying_changes);
+  assert.ok(summary.items.every(item => !item.document && !item.read_ref));
   assert.deepEqual((await tools.get('get_knowledge').execute({ kind: 'asset', id: asset.id }, exec)).document,
     { ...asset, columns: asset.columns.map(c => ({ ...c, field_id: c.name })) });
   assert.equal(await readFile(audit, 'utf8'), interrupted);
@@ -734,7 +830,7 @@ test('expanded pages budget reference locations as well as definition bytes', as
   for (const field of fields) seedDocument(catalogRoot, 'field', field);
   const columns = fields.map(field => ({ name: field.name + '列'.repeat(11000), data_type: 'TEXT', field_id: field.id }));
   seedDocument(catalogRoot, 'asset', { ...discoveryAsset, columns });
-  const args = { kind: 'asset', id: discoveryAsset.id, expand: 'bindings' };
+  const args = { kind: 'asset', id: discoveryAsset.id, expand: 'references', view: 'full' };
   const items = [];
   do {
     const page = await tools.get('get_knowledge').execute(args, exec);
@@ -745,6 +841,13 @@ test('expanded pages budget reference locations as well as definition bytes', as
   } while (args.cursor);
   assert.deepEqual(items.map(item => item.status), ['too_large', 'ok', 'ok']);
   assert.deepEqual(items.slice(1).map(item => item.via[0].column), columns.map(col => col.name));
+  // Even a single summary row can exceed the receipt budget through its locations alone.
+  const file = join(catalogRoot, 'assets', assetFileName('table', discoveryAsset.id));
+  await writeFile(file, stringify({ ...discoveryAsset, columns: columns.map(col => ({ ...col, field_id: brand.id })) }));
+  const reverse = { kind: 'field', id: brand.id, expand: 'referenced_by' };
+  const page = await tools.get('get_knowledge').execute(reverse, exec);
+  assert.ok(page.truncated && page.next_cursor);
+  await assert.rejects(tools.get('get_knowledge').execute({ ...reverse, cursor: page.next_cursor }, exec), /64 KiB/u);
 });
 
 test('DSH contract views derive modeling rules, local constraints and examples from the full contract', async (t) => {

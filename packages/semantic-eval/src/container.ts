@@ -17,7 +17,7 @@ import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, Snap
 import { usesSemantic, type Strategy } from './strategies.ts';
 
 export const dshAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-native-v5';
-export const semanticAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-semantic-v6';
+export const semanticAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-semantic-v7';
 export const answerImageTag = (strategy: Strategy) => usesSemantic(strategy) ? semanticAnswerImage : dshAnswerImage;
 
 const timeoutMs = 300_000;
