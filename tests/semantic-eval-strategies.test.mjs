@@ -6,8 +6,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { Config as piAiConfig } from '@deepseek-ai/dsh-llm-pi-ai';
 import { batchSnapshotDirectory, planDigest, readPlan, runBatch, savedPredictionIds } from '../packages/semantic-eval/src/batch.ts';
 import { EvaluationJobs } from '../packages/semantic-plugin/src/evaluation-jobs.ts';
+import { DshEvaluationModels } from '../packages/semantic-plugin/src/evaluation-dsh-models.ts';
 import { batchStrategies, roundStrategies } from '../packages/semantic-fullpage/src/evaluation-strategies.ts';
 import { KnowledgeStore, SQLiteSources } from 'dsh-semantic-core';
 import { configureDocuments, maintenanceAssignment, maintenanceSummary } from '../packages/semantic-plugin/src/maintenance-documents.ts';
@@ -20,6 +22,58 @@ import { loadDescriptions } from '../packages/semantic-eval/headless/description
 import { kaggleDatabases } from '../packages/semantic-eval/src/dataset.ts';
 import { birdFixture, fixtureAnswer, publishFixture } from './support/evaluation-fixture.mjs';
 import { fixture, frozen, nativePreview, strategyPreview, prepareStrategy, prepared, runStrategy, waitForFile, settled, executionApi, planCommand } from './support/evaluation-job-fixture.mjs';
+
+test('sampled Flash continues after adding another model, but retains model overrides and route controls', async t => {
+  const f = await fixture(t, true);
+  const { jobs, model } = f;
+  const profile = { baseURL: 'https://example.invalid' };
+  const provider = model.provider, settingsNs = 'llm-pi-ai';
+  const models = new DshEvaluationModels(() => ({
+    listConfigurableProviders: () => [{ provider, settingsNs, settingsPath: ['providers', provider] }],
+    async prepareCall(config) { return { config }; },
+  }), () => ({ describe: () => [{ ns: settingsNs, value: {
+    providers: piAiConfig({ providers: { [provider]: profile } }).providers.get(),
+  } }] }));
+  f.dshModels.prepare = models.prepare.bind(models);
+  const pair = { datasetId: 'dev', modelId: 'fixture' };
+  const sample = await jobs.sampleConfirm((await jobs.samplePreview(pair)).previewId, randomUUID());
+  await settled(jobs, sample.jobId);
+  const roundId = jobs.roundId(sample.batchId);
+  const plan = async () => (await jobs.previewPlan({ roundId, strategies: ['A'] })).rows[0];
+  const flash = { id: model.name, name: 'Flash' };
+  profile.models = [flash, { id: 'M4', compat: { forceAdaptiveThinking: true } }];
+  profile.displayName = 'Renamed';
+  assert.equal((await jobs.sampling(pair)).current?.roundId, roundId);
+  const execution = await prepareStrategy(jobs, sample.batchId);
+  profile.models.reverse();
+  flash.compat = { forceAdaptiveThinking: true };
+  const blocked = await plan();
+  assert.equal(blocked.action, 'blocked');
+  assert.match(blocked.reason, /供应商|模型专属/);
+  assert.doesNotMatch(blocked.reason, /example.invalid/);
+  const start = jobs.change('start', execution.id, execution.revision, randomUUID());
+  assert.equal((await settled(jobs, start.jobId)).code, 'round_model_mismatch');
+  delete profile.models;
+  profile.modelOverrides = { M4: { compat: flash.compat } };
+  const recovered = await plan();
+  assert.equal(recovered.action, 'resume');
+  assert.doesNotMatch(recovered.reason, /不符/);
+  assert.doesNotMatch(jobs.job(start.jobId).message, /当前/);
+  profile.modelOverrides[model.name] = { compat: flash.compat };
+  assert.equal((await plan()).action, 'blocked');
+  delete profile.modelOverrides;
+  profile.baseURL += '/other';
+  assert.equal((await plan()).action, 'blocked');
+  await assert.rejects(jobs.previewExecution(sample.batchId, 'B'), {
+    code: 'round_model_mismatch', message: /供应商或模型专属设置/,
+  });
+  profile.baseURL = 'https://example.invalid';
+  profile.models = [flash];
+  delete flash.compat;
+  const resume = jobs.change('resume', execution.id, recovered.revision, randomUUID());
+  assert.equal((await settled(jobs, resume.jobId)).state, 'completed');
+  assert.equal(jobs.round(roundId).graded.A, 2);
+});
 
 test('P0 sampled strategies reject changed DSH settings before publication and answering, but fixed batches use the current route', async t => {
   let maxTokens = 512;
@@ -42,6 +96,7 @@ test('P0 sampled strategies reject changed DSH settings before publication and a
   const native = { action: 'add-execution', batchId, ...ticket };
   maxTokens = 4096;
   assert.equal((await jobs.sampling(pair)).current, undefined);
+  assert.match((await jobs.previewPlan({ roundId, strategies: ['A'] })).rows[0].reason, /输出上限/);
   assert.equal((await post(basic, 409)).code, 'round_model_mismatch');
   assert.equal((await post(native, 409)).code, 'round_model_mismatch');
   await assert.rejects(jobs.previewExecution(batchId, 'B'), { code: 'round_model_mismatch' });
@@ -1110,7 +1165,6 @@ test('fixed plan verifies drift at native DSH dispatch without preparing the fir
   const f = await fixture(t, true);
   const a = await prepared(f);
   await f.jobs.close();
-  const { DshEvaluationModels } = await import('../packages/semantic-plugin/src/evaluation-dsh-models.ts');
   let prepares = 0, answers = 0;
   const models = new DshEvaluationModels(() => ({
     listConfigurableProviders: () => [],

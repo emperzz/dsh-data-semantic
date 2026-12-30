@@ -68,7 +68,7 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
     if (!model || !matchesModelReference(model.descriptor, plan.model)) throw new EvaluationError('execution_model');
     if (!models.has(model.id)) models.set(model.id, resolveModel(model));
     const descriptor = canonicalModel(await models.get(model.id)!);
-    if ((plan.sampled || plan.execution) && !same(descriptor, plan.model)) throw new EvaluationError('round_model_mismatch');
+    if ((plan.sampled || plan.execution) && !same(descriptor, plan.model)) throw EvaluationError.modelMismatch(descriptor, plan.model);
     if (!images.has(tag)) images.set(tag, image(tag));
     const found = await images.get(tag)!.catch(() => {
       throw new EvaluationError(usesSemantic(strategy) ? 'semantic_image' : 'image_unavailable');
@@ -179,7 +179,8 @@ async function inspect(context: Context, selection: PlanSelection, targets?: Tar
             continue;
           }
           row.action = item.state === 'ready' ? 'start' : 'resume';
-          row.reason = item.state === 'ready' ? '启动已有执行' : (item.reason && messages[item.reason]) || '需明确继续';
+          row.reason = item.state === 'ready' ? '启动已有执行' :
+            (item.reason && item.reason !== 'round_model_mismatch' && messages[item.reason]) || '需明确继续';
         }
         if (executionIssue(plan)) throw new EvaluationError('runtime_mismatch');
         if (snapshotVersion(plan.snapshot) !== plan.snapshot_id) throw new EvaluationError('snapshot_mismatch');

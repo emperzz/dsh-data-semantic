@@ -9,6 +9,25 @@ import type { AnswerInput, AnswerOutcome } from '../../semantic-eval/src/single.
 import { dshModel, type DshModelDescriptor } from '../../semantic-eval/src/model-gateway.ts';
 import { judge, type JudgeInput, type JudgeResult } from './evaluation-judge.ts';
 
+// pi-ai resolves both catalog forms to one entry. An id-only entry inherits
+// the built-in defaults, represented by the schema's empty collections.
+function piAiSettings(profile: Record<string, unknown>, id: string) {
+  const { displayName, models, modelOverrides, ...shared } = profile;
+  const entry = Array.isArray(models) && models.length
+    ? models.find(item => isRecord(item) && item.id === id)
+    : isRecord(modelOverrides) && Object.hasOwn(modelOverrides, id) ? modelOverrides[id] : undefined;
+  const { id: _id, name, ...settings } = isRecord(entry) ? entry : {};
+  // DSH materializes absent collections. pi-ai treats empty input and
+  // empty compat dictionaries as inherited, but honors false and zero.
+  if (Array.isArray(settings.input) && !settings.input.length) delete settings.input;
+  if (isRecord(settings.compat)) {
+    const options = Object.entries(settings.compat).filter(([, v]) => !isRecord(v) || Object.keys(v).length);
+    if (options.length) settings.compat = Object.fromEntries(options);
+    else delete settings.compat;
+  }
+  return { ...shared, models: [], modelOverrides: Object.keys(settings).length ? { [id]: settings } : {} };
+}
+
 function binding(model: DshModelDescriptor, call: PreparedLlmCall, settingsFingerprint?: string): DshModelDescriptor {
   return { ...dshModel(model.provider, model.name),
     ...(call.context && { contextWindow: call.context.contextWindow }),
@@ -32,16 +51,16 @@ export class DshEvaluationModels {
     this.archiveSession = archiveSession;
   }
 
-  private fingerprint(llm: LlmRuntime, provider: string) {
+  private fingerprint(llm: LlmRuntime, { provider, name }: DshModelDescriptor) {
     const route = llm.listConfigurableProviders().find((entry) => entry.provider === provider);
     if (!route) return;
     let value: unknown = this.settings()?.describe({ redactSecrets: true }).find(({ ns }) => ns === route.settingsNs)?.value;
     for (const key of route.settingsPath) value = isRecord(value) ? value[key] : undefined;
-    if (value !== undefined) {
-      const encoded = JSON.stringify(value, (_key, item) => isRecord(item)
-        ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
-      return createHash('sha256').update(encoded).digest('hex');
-    }
+    if (value === undefined) return;
+    if (route.settingsNs === 'llm-pi-ai' && isRecord(value)) value = piAiSettings(value, name);
+    const encoded = JSON.stringify(value, (_key, item) => isRecord(item)
+      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+    return createHash('sha256').update(encoded).digest('hex');
   }
 
   async options() {
@@ -61,9 +80,9 @@ export class DshEvaluationModels {
   async prepare(model: DshModelDescriptor, signal?: AbortSignal) {
     const llm = this.runtime();
     if (!llm) throw new Error('DSH model service unavailable');
-    const before = this.fingerprint(llm, model.provider);
+    const before = this.fingerprint(llm, model);
     const call = await llm.prepareCall({ provider: model.provider, model: model.name }, signal);
-    const after = this.fingerprint(llm, model.provider);
+    const after = this.fingerprint(llm, model);
     if (before !== after) throw new Error('DSH model settings changed during preparation');
     return { call, model: binding(model, call, after) };
   }

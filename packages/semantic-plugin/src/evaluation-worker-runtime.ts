@@ -75,7 +75,7 @@ export function serveEvaluationWorker({
 
   async function resolveModel({ descriptor }: EvaluationModel, expected?: PreviewData['model']) {
     const model = await resolveDshModel(port, descriptor).catch(() => { throw new EvaluationError('model_unavailable'); });
-    if (expected && JSON.stringify(model) !== JSON.stringify(expected)) throw new EvaluationError('round_model_mismatch', 409);
+    if (expected && JSON.stringify(model) !== JSON.stringify(expected)) throw EvaluationError.modelMismatch(model, expected);
     return model;
   }
 
@@ -180,7 +180,7 @@ export function serveEvaluationWorker({
       port.postMessage({ kind: 'read', id, data });
     } catch (error) {
       const failure = error instanceof EvaluationError ? error : new EvaluationError('evaluation_unavailable', 503);
-      port.postMessage({ kind: 'read', id, code: failure.code, status: failure.status });
+      port.postMessage({ kind: 'read', id, code: failure.code, status: failure.status, changedFields: failure.changedFields });
     }
   }
 

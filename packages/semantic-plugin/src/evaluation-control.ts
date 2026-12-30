@@ -56,7 +56,7 @@ export const messages = {
   retired_image: '上次答题已中断，可继续原执行。已保存的答卷无需重答。',
   prepare_failed: '批次尚未完整发布。请检查配置和磁盘，重新预检并创建。',
   writer_busy: 'CLI 或另一进程正在写入此批次。等待写入结束后继续。',
-  round_model_mismatch: '当前 DSH 模型配置与已冻结的抽样配置不符。请恢复原模型设置后重试，或按新设置分配题目。',
+  round_model_mismatch: '校验时的 DSH 模型设置与冻结配置不符。恢复原设置后可重新预检或继续运行。',
   execution_unavailable: '执行已保留，暂时无法核实所属批次或执行记录。请恢复原目录后继续此执行。',
   runtime_mismatch: '当前模型、指令或评分版本与批次计划不符。请恢复原配置和版本后继续。',
   snapshot_mismatch: '批次 SQLite 快照缺失或与计划不符。请恢复原位快照。',
@@ -83,14 +83,27 @@ export const messages = {
   review_pausing: '正在等待已领取的复核题目结束。',
 } as const;
 export type EvaluationCode = keyof typeof messages;
+const modelFields = {
+  provider: '供应商', name: '模型', contextWindow: '上下文窗口', maxTokens: '输出上限',
+  reasoningEffort: '推理强度', retryPolicy: '重试策略', settingsFingerprint: '供应商或模型专属设置',
+};
+type ModelField = keyof typeof modelFields;
+
 export class EvaluationError extends Error {
   readonly code: EvaluationCode;
   readonly status: number;
+  readonly changedFields?: ModelField[];
 
-  constructor(code: EvaluationCode, status = 422) {
-    super(messages[code]);
+  constructor(code: EvaluationCode, status = 422, changedFields?: ModelField[]) {
+    super((changedFields?.length ? changedFields.map(key => modelFields[key]).join('、') + '已变化。' : '') + messages[code]);
     this.code = code;
     this.status = status;
+    this.changedFields = changedFields;
+  }
+
+  static modelMismatch(model: DshModelDescriptor, expected: DshModelDescriptor) {
+    return new EvaluationError('round_model_mismatch', 409, (Object.keys(modelFields) as ModelField[])
+      .filter(key => JSON.stringify(model[key]) !== JSON.stringify(expected[key])));
   }
 }
 

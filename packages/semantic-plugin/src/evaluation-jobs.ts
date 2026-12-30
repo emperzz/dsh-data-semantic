@@ -28,7 +28,8 @@ type Reads = {
 };
 export type EvaluationReadRequest = { [Kind in keyof Reads]: { kind: Kind; id: number; input: Reads[Kind]['input'] } }[keyof Reads];
 type ReadResult = Reads[keyof Reads]['output'];
-type Reply = EvaluationHostRequest | { kind: 'ready'; pendingGrades: boolean } | { kind: 'read'; id: number; data?: ReadResult; code?: keyof typeof messages; status?: number };
+type Reply = EvaluationHostRequest | { kind: 'ready'; pendingGrades: boolean } |
+  ({ kind: 'read'; id: number; data?: ReadResult } & Partial<Pick<EvaluationError, 'code' | 'status' | 'changedFields'>>);
 
 export class EvaluationJobs {
   private control?: EvaluationControl;
@@ -86,7 +87,7 @@ export class EvaluationJobs {
           if (reply.data) request?.resolve(reply.data);
           else {
             const code = reply.code ?? 'evaluation_unavailable';
-            request?.reject(new EvaluationError(code, reply.status ?? 503));
+            request?.reject(new EvaluationError(code, reply.status ?? 503, reply.changedFields));
           }
         }
         if (!this.pending.size && this.worker === worker) worker.unref();
