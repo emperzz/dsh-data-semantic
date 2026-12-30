@@ -84,7 +84,9 @@ test('native DSH relay binds the route and accepts only the evaluation prompt, q
   const c = answerContract(strategyPrompt('C').version);
   assert.equal(answerContract('bird-sqlite-v6-semantic-v1'), undefined);
   assert.equal(answerContract('bird-sqlite-v6-semantic-v2'), undefined);
+  assert.equal(answerContract('bird-sqlite-v6-semantic-v3'), undefined);
   assert.ok(c.prompt.startsWith(prompt + '\n'));
+  assert.match(c.prompt, /expand=references.*expand=referenced_by.*recursive=true.*view=full/u);
   assert.match(c.prompt, /use applicable published definitions.*grain.*units/iu);
   assert.match(c.prompt, /rules disagree.*submit_answer.*"abstain":true/u);
   assert.deepEqual(c.toolNames, [...tools, 'get_knowledge', 'search_knowledge', 'match_metric'].sort());

@@ -43,7 +43,8 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     'read-interrupted': ['get_knowledge', { kind: 'asset', id: candidate.id }],
     'read-batch': ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id] }],
     inventory: ['list_knowledge', { kind: 'asset', database: 'analytics' }],
-    expand: ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id], expand: 'bindings' }],
+    expand: ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id], expand: 'references', view: 'full' }],
+    impact: ['get_knowledge', { kind: 'field', id: field.name, expand: 'referenced_by', recursive: true }],
     'find-settled': ['list_knowledge_changes', { ...pending, status: 'open' }],
     'read-history': ['list_knowledge_changes', { ...pending, status: 'all' }],
     'read-settled': ['get_knowledge', { kind: 'asset', id: candidate.id }],
@@ -165,8 +166,17 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   assert.equal(inventory.unresolved, 1);
   const expanded = json(await send('expand', /待结算变更/u));
   assert.equal(expanded.unresolved, 1);
+  assert.equal(actual.read_ref, undefined);
+  assert.equal(expanded.items[0].read_ref, undefined);
+  assert.match(expanded.items[1].read_ref, /^r_/u);
   assert.deepEqual(expanded.applying_changes, actual.applying_changes);
   assert.deepEqual(expanded.items.map(item => item.document), [byName(candidate), byName(asset), field]);
+  const impact = json(await send('impact', /待结算变更/u));
+  assert.deepEqual(impact.applying_changes, actual.applying_changes);
+  assert.equal(impact.scope.view, 'summary');
+  assert.equal(impact.total, 3);
+  assert.ok(impact.items.every(item => !item.document && !item.read_ref));
+  assert.deepEqual(impact.items[1].via[0].to, { kind: 'field', id: field.id });
   assert.deepEqual(await readFile(auditPath), audit);
   assert.deepEqual(store.listWorkbenchChanges(), [detailReceipt.change]);
   // Only the fixture owner clears the interrupted child process's empty lock and resumes in the workbench.

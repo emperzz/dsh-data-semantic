@@ -18,9 +18,9 @@ description: 归纳同表和跨表的业务属性，判断哪些列能共用字�
 
 ## 与已有定义比对
 
-- 核对已有表的绑定时用 get_knowledge 传资产 id 或 ids 和 expand=bindings，按 via 对照各列，复用本轮已读的完整定义。盘点全部字段才用 list_knowledge 传 kind=field，含未绑定字段。truncated 时用 next_cursor 续查。
+- 用 get_knowledge 传资产 id 或 ids 和 expand=references，按 via.column 对照绑定。已知字段用 expand=referenced_by 查全部使用处，默认一层摘要。核实角色或更新直接选 view=full，复用已读完整定义。盘点全部字段才用 list_knowledge 传 kind=field，含未绑定字段。truncated 时用 next_cursor 续查。
 - 需要定位候选时用 search_knowledge（kind=field，传 queries）合查列名和有依据的业务名、别名，每批 1–20 项，queries 每项给唯一 key 和单个 query。无新证据就停止扩词。
-- 按 key 看 match.by 和 bindings。exact 只表示命中，binding 只证明已有绑定。候选或绑定截短按需缩小查询，notes 截短读对应资产。未读候选去重，get_knowledge 传 kind 和 ids 一次读 1–20 个。优先按正式名称读取或填写 field_id，也可用 ID。别名、近似词和列名不能代替正式名称。按返回的 id 比对完整定义，仅 too_large 改用单读。not_found 是缺失，error 保留未知，无新线索不重复查同一 ID。
+- 按 key 看 match.by 和 bindings。exact 只表示命中，binding 只证明已有绑定。候选截短可缩小查询，绑定截短按需反查，notes 截短读对应资产。未读候选去重，get_knowledge 传 kind 和 ids 一次读 1–20 个。优先按正式名称读取或填写 field_id，也可用 ID。别名、近似词和列名不能代替正式名称。按返回的 id 比对完整定义，仅 too_large 改用单读。not_found 是缺失，error 保留未知，无新线索不重复查同一 ID。
 - 分别核实每个代码的映射与完整合法值域。示例或快照覆盖所有已知映射，仍不证明封闭。新建时含义明确但无封闭依据，用 text，省略 enum_values，保留有据映射，不声称开放或排除其他值。已有枚举须追溯依据，改描述不能消除结构限制。缺证就指出风险，请求确认或暂停相关修订。
 - 有完整依据的封闭枚举用 enum。enum_values 每项的 value 按原文传字符串，如 `{"value":"01","label":"已受理"}`，整数列的 0/1 也写成 `"0"`、`"1"`。保留前导零，不猜位宽。按路径纠正传参后仍失败就停下该项并说明原因，不为通过校验改变语义类型。
 

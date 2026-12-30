@@ -17,7 +17,7 @@ description: 主会话组织整库、主题或材料的整体建设与纠错，�
 
 ## 核对本批交付
 
-- 覆盖范围。盘点用 list_knowledge，指定库筛 kind=asset 和 database，其余类型全局共享。查词用 search_knowledge，核对定义用 get_knowledge 同类合查，列选 expand=bindings，计算选 expand=dependencies。按 scope、total、unresolved 核对缺口，truncated 同条件传 next_cursor 续查，失效重查。用 list_knowledge_changes 查 status=open 和联合成员，待审或待结算按原 ID 核实，不引用、不重提。
+- 覆盖范围。盘点用 list_knowledge，指定库筛 kind=asset 和 database，其余类型全局共享。查词用 search_knowledge，用 get_knowledge 同类合查。expand=references 查列绑定等引用，expand=referenced_by 查影响，默认一层摘要。核实定义直接用 view=full，追计算同时传 recursive=true，复用完整定义。按 scope、total、unresolved 核对缺口，truncated 同条件传 next_cursor 续查，失效重查。用 list_knowledge_changes 查 status=open 和联合成员，待审或待结算按原 ID 核实，不引用、不重提。
 - 是否值得改。只补影响选列、筛选、关联、计算或解释的实质差异。完整字典或 DDL 可支持建档，缺结构不造资产。按 semantic-maintenance 核对表粒度和全部列，按 semantic-field-modeling 比较同表和跨表绑定。保留原词、缩写和限定，逻辑含义归字段，表内差异归资产，计算归指标，跨对象约定按 semantic-domain-knowledge 核实。
 - 依据是否充分。分查码义和完整值域，对照名称、描述、结构化约束和区间端点。按 semantic-metric-modeling 核实口径和必要依赖。只合并查询能改变判断的统计，按 semantic-source-profiling 核对反例、关联方向和汇总粒度。快照计数留在证据或答复。
 - 依赖是否就绪。共享定义只提一次，核实发布后再引用。按 semantic-asset-maintenance 将新表与专用字段整包办理，缺共享依赖先暂缓。按 semantic-proposal-tools 逐项提交和核实，普通更新直接提，创建先预检。

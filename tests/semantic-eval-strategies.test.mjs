@@ -538,7 +538,7 @@ test('C rejects private content and crossed targets, then answers with current k
   const run = jobs.batchPath(exec.id);
   const plan = readPlan(run);
   assert.ok(!('material_version' in plan.execution));
-  assert.equal(plan.prompt.version, 'bird-sqlite-v6-semantic-v3');
+  assert.equal(plan.prompt.version, 'bird-sqlite-v6-semantic-v4');
   await assert.rejects(access(join(runRoot, 'semantic')), { code: 'ENOENT' });
   await update('第三版');
   const reopened = await f.restart();

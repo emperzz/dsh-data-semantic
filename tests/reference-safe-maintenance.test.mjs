@@ -277,8 +277,17 @@ test("preview identifies lineage, domain-card links, metric dependencies and ref
   const pending = store.submitKnowledgeProposal({ kind: "domain", operation: "create", proposer: "assistant",
     rationale: "Document billing", dshSessionId: "session", document: { ...domain, id: "01K00000000000000000000005",
       title: "Billing", related_cards: [domain.id] } });
-  const locations = (kind, documentId) => store.previewMaintenance({ kind, documentId }).blockers
-    .map(({ id, path }) => [id, path]);
+  const locations = (kind, documentId) => {
+    const { blockers } = store.previewMaintenance({ kind, documentId });
+    const page = store.expandKnowledge(kind, [documentId], "referenced_by", { sessionId: "review" });
+    assert.equal(page.unresolved, 0);
+    assert.equal(page.truncated, false);
+    assert.deepEqual(page.items.flatMap(item => item.via.map(({ path, to }) => {
+      assert.deepEqual(to, { kind, id: documentId });
+      return [item.kind, item.id, path];
+    })).sort(), blockers.filter(b => b.code === "MAINTENANCE_REFERENCE").map(b => [b.kind, b.id, b.path]).sort());
+    return blockers.map(({ id, path }) => [id, path]);
+  };
   assert.deepEqual(locations("asset", asset.id), [[downstream.id, "/upstream/0/asset_id"]]);
   assert.deepEqual(locations("metric", metric.id), [[derived.id, "/parent_metric_ids/0"]]);
   assert.ok(locations("field", field.id).some(([id, path]) => id === derived.id && path === "/where/conditions/0/field_id"));
