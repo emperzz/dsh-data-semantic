@@ -16,7 +16,7 @@ import { evaluationSchema, hasCurrentEvaluationSchema } from '../packages/semant
 import { configureDocuments, documentsAuthorized } from '../packages/semantic-plugin/src/maintenance-documents.ts';
 
 // This importer accepts only the reviewed snapshot in this commit.
-const sha256 = 'a3d788955cfa2b4d920d97c8102a2df0bc45738fb4f249e2275e50d55d04017e';
+const sha256 = '9611b292e3e1146d84ab3c114d20baf4afcf6593d0a9715c628ed87c8c2a4094';
 const dataset = process.argv[2] ?? 'kaggledbqa';
 assert(process.argv.length <= 3 && ['kaggledbqa', 'bird-dev'].includes(dataset), '用法 node handoff/restore.mjs [kaggledbqa|bird-dev]');
 const root = join(realpathSync.native(dirname(import.meta.dirname)), '.semantic-evaluations');
