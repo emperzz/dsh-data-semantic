@@ -1,19 +1,24 @@
 import { linkSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { parse } from "yaml";
 import { validHistoryEdges } from "../changes/catalog-validation.ts";
-import { isMaintenanceRecord, locatorPaths, maintenanceTargetFile, openChangePaths, referencePaths, renamedAsset,
+import type { AssetCreationReviewInput } from "../changes/asset-creation.ts";
+import { isDeletionProposal, isMaintenanceRecord, locatorPaths, maintenanceTargetFile, openChangePaths, referencePaths, renamedAsset,
+  type DeletionProposal,
   type MaintenanceBlocker, type MaintenanceInput, type MaintenancePreview, type MaintenanceRecord, type MaintenanceRequest,
 } from "../changes/document-maintenance.ts";
 import { resolveDocumentId } from "../changes/rename-chain.ts";
-import { CHANGE_DOCUMENT_TYPES, type ChangeDocumentType } from "../changes/types.ts";
+import { CHANGE_DOCUMENT_TYPES, type ChangeDocumentType, type ChangeEvidence, type ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
-import { asString } from "../document.ts";
+import { asString, type JsonObject } from "../document.ts";
 import { publishYaml } from "../fs/atomic-write.ts";
-import type { CatalogEntry } from "./scan.ts";
-import { CatalogCore } from "./store-core.ts";
+import type { CatalogBaseline } from "./scan.ts";
+import type { ReadIdentity } from "./knowledge-references.ts";
+import { CatalogCore, type ApprovalEntry } from "./store-core.ts";
 import {
-  asChange, codeOf, fileVersion, invalidMetadata, knowledgeYaml, requireText, storageError, KnowledgeStorageError,
+  asChange, assistant, codeOf, fileVersion, invalidMetadata, knowledgeYaml, requireText, storageError, KnowledgeStorageError,
+  type ProposalContext,
 } from "./store-shared.ts";
 
 function fileRevision(path: string): string | undefined {
@@ -34,10 +39,67 @@ export class MaintenanceStore {
       ...(after ? { targetId: asString(after.id) } : {}) };
   }
 
-  getMaintenance(id: string): MaintenanceRecord | undefined {
+  getMaintenance(id: string): MaintenanceRecord | DeletionProposal | undefined {
     const entry = this.#core.read("change").byId.get(id)?.[0];
     const record = entry && asChange(entry);
-    return record && isMaintenanceRecord(record) ? record : undefined;
+    return record && (isMaintenanceRecord(record) || isDeletionProposal(record)) ? record : undefined;
+  }
+
+  submitDeletion(context: ProposalContext, sessionId: string, target: ReadIdentity, before: JsonObject,
+    rationale: string, evidence: ChangeEvidence[]): DeletionProposal {
+    const { type: kind, id } = target;
+    const { source, revision, blockers } = this.#prepareMaintenance({ kind, documentId: id }, context.baseline);
+    if (target.revision !== revision || !isDeepStrictEqual(source.document, before)) {
+      throw invalidMetadata(source.source, "/read_ref", `对象 ${id} 已变化，请重新读取并核实删除依据。`, "MAINTENANCE_STALE");
+    }
+    this.#requireUnblocked(blockers);
+    const record: DeletionProposal = {
+      id: context.reservedId!, workflow: "document-maintenance", origin: "agent", proposer: assistant,
+      document: { type: kind, id }, operation: "delete", status: "pending", dsh_session_id: sessionId,
+      created_at: new Date(this.#core.nextChangeTime(context.changes.entries)).toISOString(),
+      proposal_base: before, rationale, evidence,
+      maintenance: { source_file: source.fileName, source_revision: revision },
+    };
+    return this.#core.acceptProposal(context, record, []);
+  }
+
+  checkDeletion(record: DeletionProposal, baseline: CatalogBaseline) {
+    const { type: kind, id: documentId } = record.document;
+    const { source, revision, blockers } = this.#prepareMaintenance({ kind, documentId }, baseline, record.id);
+    if (source.fileName !== record.maintenance.source_file || revision !== record.maintenance.source_revision ||
+        !isDeepStrictEqual(source.document, record.proposal_base)) {
+      throw storageError(kind, source.source, "MAINTENANCE_STALE", `对象 ${documentId} 已变化，请核实后重新提案。`);
+    }
+    this.#requireUnblocked(blockers);
+  }
+
+  reviewDeletion(id: string, input: AssetCreationReviewInput, outcome: "approved" | "rejected") {
+    return this.#core.withCatalogWrite(() => {
+      const approval = this.#core.proposalContext();
+      const entry = approval.changes.byId.get(id)?.[0];
+      const record = entry && asChange(entry);
+      if (!entry || !record || !isDeletionProposal(record)) {
+        throw storageError("change", this.#core.directory("change"), "MAINTENANCE_NOT_FOUND", "找不到删除提案。");
+      }
+      if (record.status !== "pending") {
+        if (record.review?.outcome !== outcome) {
+          throw storageError("change", entry.source, "MAINTENANCE_REVIEW_CONFLICT", "不能更改已保存的删除决定。");
+        }
+        return isMaintenanceRecord(record) ? this.#settleMaintenance(record, { ...entry, approval }) : record;
+      }
+      const review = this.#core.reviewDecision(input, entry.source, outcome, undefined, approval.changes.entries);
+      if (outcome === "approved") return this.approveDeletion({ ...entry, approval }, record, review);
+      const rejected: DeletionProposal = { ...record, status: "rejected", review };
+      const write = this.#core.projection("change", entry.fileName, rejected, knowledgeYaml);
+      this.#core.validateProjection(write, entry.source, undefined, undefined, approval.baseline);
+      this.#core.publish(write, "replace");
+      return rejected;
+    });
+  }
+
+  approveDeletion(entry: ApprovalEntry, record: DeletionProposal, review: ChangeReview) {
+    return this.#settleMaintenance({ ...record, status: "applying", review,
+      apply: { before: record.proposal_base, after: {}, at: review.at } }, entry);
   }
 
   applyMaintenance(input: MaintenanceInput): MaintenanceRecord {
@@ -53,7 +115,7 @@ export class MaintenanceStore {
       const entry = changes.byId.get(id)?.[0];
       if (entry) {
         const record = asChange(entry);
-        if (isMaintenanceRecord(record) && record.document.type === kind && record.apply.before.id === documentId &&
+        if (isMaintenanceRecord(record) && record.origin === "human" && record.document.type === kind && record.apply.before.id === documentId &&
             record.proposer === by && record.maintenance.source_revision === revision && record.rationale === reason &&
             (target === undefined ? record.operation === "delete" : record.operation === "update" &&
               isDeepStrictEqual(renamedAsset(record.apply.before, target), record.apply.after))) {
@@ -92,11 +154,11 @@ export class MaintenanceStore {
     });
   }
 
-  #prepareMaintenance({ kind, documentId, target }: MaintenanceRequest) {
+  #prepareMaintenance({ kind, documentId, target }: MaintenanceRequest, baseline?: CatalogBaseline, except?: string) {
     if (!CHANGE_DOCUMENT_TYPES.includes(kind) || (target !== undefined && kind !== "asset")) {
       throw invalidMetadata(this.#core.directory("change"), "/document/type", "对象类型不支持此操作。", "MAINTENANCE_INPUT");
     }
-    const scan = this.#core.read(kind);
+    const scan = this.#core.read(kind, baseline);
     const source = scan.byId.get(documentId)?.[0];
     if (!source) throw storageError(kind, this.#core.directory(kind), "MAINTENANCE_NOT_FOUND", `找不到对象 ${documentId}。`);
     const revision = fileRevision(source.source);
@@ -104,7 +166,7 @@ export class MaintenanceStore {
     const after = target === undefined ? undefined : this.#core.validateDocument("asset", renamedAsset(source.document, target));
     const targetId = after && asString(after.id);
     const targetFile = after && maintenanceTargetFile(after, source.fileName);
-    const blockers = this.#maintenanceBlockers(kind, documentId, targetId || undefined);
+    const blockers = this.#maintenanceBlockers(kind, documentId, targetId || undefined, except, baseline);
     if (targetId && targetFile) {
       for (const path of locatorPaths(source.document, targetId)) {
         blockers.push({ kind, id: source.id, source: source.source, path, code: "MAINTENANCE_REFERENCE",
@@ -120,9 +182,9 @@ export class MaintenanceStore {
     return { source, revision, after, targetFile, blockers };
   }
 
-  #maintenanceBlockers(kind: ChangeDocumentType, id: string, targetId?: string, except?: string): MaintenanceBlocker[] {
+  #maintenanceBlockers(kind: ChangeDocumentType, id: string, targetId?: string, except?: string, baseline?: CatalogBaseline): MaintenanceBlocker[] {
     const blockers: MaintenanceBlocker[] = [];
-    const documents = new Map(CHANGE_DOCUMENT_TYPES.map((type) => [type, this.#core.read(type)]));
+    const documents = new Map(CHANGE_DOCUMENT_TYPES.map((type) => [type, this.#core.read(type, baseline)]));
     for (const from of CHANGE_DOCUMENT_TYPES) {
       // A rename can briefly have both versions on disk. They are the same subject of the operation.
       for (const entry of documents.get(from)!.entries) {
@@ -137,7 +199,7 @@ export class MaintenanceStore {
         }
       }
     }
-    const changes = this.#core.read("change").entries;
+    const changes = this.#core.read("change", baseline).entries;
     const edges = validHistoryEdges(changes);
     for (const entry of changes) {
       if (entry.id === except) continue;
@@ -155,8 +217,10 @@ export class MaintenanceStore {
     if (blockers.length) throw new KnowledgeStorageError(blockers.map(({ id, ...blocker }) => ({ ...blocker, relatedId: id })));
   }
 
-  #settleMaintenance(record: MaintenanceRecord, entry?: CatalogEntry): MaintenanceRecord {
+  #settleMaintenance(record: MaintenanceRecord, entry?: ApprovalEntry): MaintenanceRecord {
     if (record.status === "applied") return record;
+    const baseline = entry?.approval?.baseline;
+    const approving = entry?.document.status === "pending";
     const kind = record.document.type;
     const { source_file, target_file, source_revision } = record.maintenance;
     const beforeId = asString(record.apply.before.id);
@@ -171,7 +235,7 @@ export class MaintenanceStore {
       kind, source: path, path: "/id", relatedId: id, code: "MAINTENANCE_RECOVERY_CONFLICT",
       message: `对象 ${id} 的文件身份或内容与已保存的操作不符。`,
     }]);
-    const scan = this.#core.read(kind);
+    const scan = this.#core.read(kind, baseline);
     const liveSource = scan.byId.get(beforeId)?.[0];
     const liveTarget = targetId && scan.byId.get(targetId)?.[0];
     const revision = fileRevision(source);
@@ -180,7 +244,9 @@ export class MaintenanceStore {
           !isDeepStrictEqual(liveSource?.document, record.apply.before))) || (revision === undefined && liveSource)) {
       throw conflict(liveSource?.source ?? source, beforeId);
     }
-    const stageRevision = fileRevision(staged);
+    const stage = fileVersion(staged);
+    const stageRevision = stage?.revision;
+    if (approving && (revision === undefined || stageRevision !== undefined)) throw conflict(source, beforeId);
     if (target && targetId) {
       if ((liveTarget && liveTarget.fileName !== target_file) || (installed !== undefined &&
           (!installed || installed !== stageRevision || !isDeepStrictEqual(liveTarget && liveTarget.document, snapshot)))) {
@@ -188,15 +254,17 @@ export class MaintenanceStore {
       }
       if (revision === undefined && installed === undefined) throw conflict(source, beforeId);
     } else if ((stageRevision !== undefined && stageRevision !== source_revision) ||
-        (revision === undefined && stageRevision === undefined)) {
+        (revision === undefined && (!stage?.bytes || !isDeepStrictEqual(parse(stage.bytes.toString("utf8")), record.apply.before)))) {
       throw conflict(stageRevision === undefined ? source : staged, beforeId);
     }
-    this.#requireUnblocked(this.#maintenanceBlockers(kind, beforeId, targetId, record.id));
+    this.#requireUnblocked(this.#maintenanceBlockers(kind, beforeId, targetId, record.id, baseline));
     const fileName = entry?.fileName ?? record.id + ".yaml";
     const applied: MaintenanceRecord = { ...record, status: "applied" };
     const settled = this.#core.projection("change", fileName, applied, knowledgeYaml);
-    this.#core.validateProjection(stagedWrite ? [stagedWrite, settled] : settled, source, { kind, fileName: source_file });
-    if (!entry) this.#core.publish(this.#core.projection("change", fileName, record, knowledgeYaml), "create");
+    this.#core.validateProjection(stagedWrite ? [stagedWrite, settled] : settled, source, { kind, fileName: source_file }, undefined, baseline);
+    if (!entry || approving) {
+      this.#core.publish(this.#core.projection("change", fileName, record, knowledgeYaml), entry ? "replace" : "create");
+    }
     if (target && stagedWrite && installed === undefined) {
       if (stageRevision === undefined) publishYaml(staged, stagedWrite.text, "create");
       else if (!stageRevision || readFileSync(staged, "utf8") !== stagedWrite.text) throw conflict(staged, record.document.id);

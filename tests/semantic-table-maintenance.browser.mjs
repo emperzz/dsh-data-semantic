@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
+import { CatalogCore } from '../packages/semantic-core/src/catalog/store-core.ts';
 import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { proposalModel } from './support/proposal-model.mjs';
+import { seedDocument } from './support/seed-document.mjs';
 
 const question = '请帮我维护 orders 表的语义知识';
 const assetId = 'sales.orders';
@@ -23,6 +25,91 @@ function toolJson(result) {
   const text = toolText(result);
   return JSON.parse(text.slice(text.indexOf('{')));
 }
+
+test('locked DSH reviews batch deletion with evidence and blocks newly referenced targets', { timeout: 100_000 }, async t => {
+  const { home, start } = await hostFixture(t);
+  const { root, store, wrongBinding } = ordersFixture(home);
+  const fields = ['old_code', 'unused_code', 'retired_code'].map((name, i) =>
+    ({ name, id: '01K0000000000000000000001' + i, semantic_type: 'identifier' }));
+  for (const field of fields) seedDocument(root, 'field', field);
+  const question = '清理三份已确认停用的标识字段';
+  const model = await proposalModel(t, blocks => {
+    if (blocks.some(b => b.text === question)) return { key: 'read', tool: 'get_knowledge',
+      args: { kind: 'field', ids: fields.map(f => f.id) } };
+    const result = blocks.find(b => b.type === 'tool_result');
+    if (result?.tool_use_id === 'semantic-read') {
+      const { items } = toolJson(result);
+      return { key: 'delete', tool: 'submit_proposal_batch', args: {
+        batch_key: 'cleanup', entries: items.map(({ read_ref, document }) => ({
+          key: document.name, operation: 'delete', read_ref, rationale: question,
+          evidence: [{ source: 'user', detail: '用户已确认此字段停止使用' }],
+        })),
+      } };
+    }
+    if (result) assert.match(toolText(result), /删除.*待审/u);
+  });
+  const instance = start(0, { SEMANTIC_CATALOG_ROOT: root, DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'synthetic' });
+  const page = await openWorkbenchPage(t, await instance.ready, { timeout: 15_000 });
+  const button = name => page.getByRole('button', { name, exact: true }).last();
+  await button('新建 Semantic').click();
+  await button('Semantic').waitFor();
+  const input = page.locator('[data-composer-input][contenteditable="true"]').first();
+  await input.fill(question);
+  await input.press('Enter');
+  await page.getByText('Synthetic model turn finished.', { exact: true }).waitFor().catch(error => {
+    throw new Error(JSON.stringify({ turns: model.turns, errors: model.errors }), { cause: error });
+  });
+  const [batch] = store.listProposalBatches();
+  assert.deepEqual(batch.items.map(item => item.status), ['pending', 'pending', 'pending']);
+  seedDocument(root, 'asset', { ...wrongBinding, columns: [{ name: 'code', data_type: 'TEXT', field_id: fields[0].id }] });
+  await button('收起会话').click();
+  await page.getByRole('navigation', { name: '语义工作台导航' }).getByRole('button', { name: '变更', exact: true }).click();
+  const detail = page.getByRole('region', { name: '提案详情', exact: true });
+  const action = name => detail.getByRole('button', { name, exact: true });
+  await button('自动审批设置').click();
+  await page.getByText('此设置包括删除资产、字段、指标和领域卡。').waitFor();
+  await button('批量提案').click();
+  await button('查看变更 old_code').click();
+  await detail.getByRole('alert').filter({ hasText: '/columns/0/field_id' }).waitFor();
+  assert.equal(await action('批准删除').isDisabled(), true);
+  await action('拒绝提案').click();
+  await action('确认拒绝').click();
+  await detail.getByText('已拒绝', { exact: true }).waitFor();
+  assert.deepEqual(store.get('field', fields[0].id), fields[0]);
+  await action('返回批量提案').click();
+  await button('查看变更 unused_code').click();
+  await detail.getByText('用户已确认此字段停止使用').waitFor();
+  await detail.getByText(question, { exact: true }).waitFor();
+  await detail.getByText('完整删除前像').click();
+  await detail.getByRole('region', { name: '删除前' }).getByText(/unused_code/u).waitFor();
+  await action('批准删除').click();
+  await action('确认删除').click();
+  await detail.getByText('已删除', { exact: true }).waitFor();
+  const applied = store.getMaintenance(batch.items[1].changeId);
+  assert.equal(applied.review.by, 'dsh-owner');
+  assert.equal(store.get('field', fields[1].id), undefined);
+  // Stop a second owner process just after the decision, then resume through DSH.
+  const id = batch.items[2].changeId;
+  const publish = CatalogCore.prototype.publish;
+  const stop = t.mock.method(CatalogCore.prototype, 'publish', function (write, operation) {
+    publish.call(this, write, operation);
+    throw new Error('stopped after intent');
+  });
+  assert.throws(() => store.reviewDeletion(id, { by: 'first-owner' }, 'approved'), /stopped after intent/u);
+  stop.mock.restore();
+  const { review } = store.getMaintenance(id);
+  await action('返回批量提案').click();
+  await button('查看变更 retired_code').click();
+  await detail.getByText(/first-owner/u).waitFor();
+  await action('继续结算').click();
+  await detail.getByText('已删除', { exact: true }).waitFor();
+  assert.deepEqual(store.getMaintenance(id).review, review);
+  assert.equal(store.get('field', fields[2].id), undefined);
+  await action('打开来源会话').click();
+  await button('收起会话').waitFor();
+  assert.equal(store.list('change').length, 3);
+  assert.equal(validateCatalog(root).ok, true);
+});
 
 test('locked DSH follows one maintenance request through a published orders import in the native session',
   { timeout: 150_000 }, async (t) => {

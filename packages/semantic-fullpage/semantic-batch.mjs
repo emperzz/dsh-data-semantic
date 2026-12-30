@@ -19,7 +19,7 @@ const parameters = {
     asset_ids: list('Exact asset IDs permitted for creation.'),
     asset_databases: list('Only for whole-database creation: logical database names for new assets.'),
     create: { ...list('New definitions, including joint members. Omit to deny.'), items: { type: 'string', enum: ['field', 'metric', 'domain'] } },
-    updates: list('Only existing targets permitted for update, as kind:id.'),
+    updates: list('Only existing targets permitted for update or deletion proposals, as kind:id.'),
     confirmed_facts: { type: 'string', description: '用户已确认的业务事实和适用范围原文。涉及用户依据必须填，未确认则省略。' },
   },
 };
@@ -51,7 +51,7 @@ function allowsProposal(scope, name, args, invalid, resolveKnowledgeId) {
   const entry = (item, kind = item?.kind, operation = item?.operation) => {
     if (!item) return false;
     if (operation === undefined) return invalid(item, '/operation 缺少操作，请按授权指定 create 或 update。');
-    if (operation === 'update') {
+    if (operation === 'update' || (name === 'submit_proposal_batch' && operation === 'delete')) {
       if (!['asset', 'field', 'metric', 'domain'].includes(kind)) return false;
       const id = item[kind + '_id'];
       if (typeof id !== 'string' || !id.trim()) return invalid(item, `/${kind}_id 缺少更新目标，请填写已获授权的目标 ID。`);

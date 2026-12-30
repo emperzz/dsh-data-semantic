@@ -309,6 +309,7 @@ function assetHistory(store: KnowledgeStore, id: string): AssetHistoryEntry[] {
         : record.workflow === 'asset-edit' ? 'asset-edit' : record.operation === 'create' ? 'asset' : 'asset-update',
     ...(record.workflow === 'asset-edit' && record.operation === 'create' ? { operation: 'create' } as const : {}),
     ...(record.workflow === 'document-maintenance' ? { operation: record.operation } : {}),
+    ...(record.operation === 'delete' && { origin: record.origin }),
     status: record.status, created_at: record.created_at, proposer: record.proposer,
     rationale: record.rationale, review: record.review,
   }));
@@ -358,6 +359,7 @@ function changeSummary(record: ChangeRecord): WorkbenchChangeSummary {
     ...((record.apply?.metrics_after ?? record.import_metrics)?.length ? ['metric' as const] : []),
   ] : undefined;
   return { id, kind, document, operation, status, created_at, proposer, rationale, memberTypes,
+    ...(operation === 'delete' && { origin: record.origin }),
     ...(kind === 'asset-import' && record.review && { outcome: record.review.outcome }) };
 }
 
@@ -366,6 +368,10 @@ function changesRequest(request: Request, store: KnowledgeStore): Response {
     const id = new URL(request.url).searchParams.get('id');
     if (id !== null) {
       const record = store.getWorkbenchChangeDetail(id);
+      if (record?.operation === 'delete' && record.status === 'pending') {
+        const { change, diagnostics } = store.getKnowledgeChange(id);
+        return json({ ...change, diagnostics: workbenchDiagnostics(diagnostics) });
+      }
       return record ? json(record) : json({ message: '找不到变更记录。' }, 404);
     }
     return json(store.listWorkbenchChanges().map(changeSummary));
@@ -396,6 +402,10 @@ async function maintenanceRequest(request: Request, store: KnowledgeStore): Prom
     const body = await request.json().catch(() => undefined) as Record<string, unknown> | undefined;
     if (!body || typeof body !== 'object' || typeof body.id !== 'string' || !changeId.test(body.id)) return invalid();
     if (Object.keys(body).length === 1) return json(store.resumeMaintenance(body.id));
+    if (isReviewRequest(body)) {
+      return json(store.reviewDeletion(body.id, { by: owner, note: body.note },
+        body.decision === 'approve' ? 'approved' : 'rejected'));
+    }
     const { id, kind, documentId, revision, reason, target } = body;
     if (!Object.keys(body).every((key) => ['id', 'kind', 'documentId', 'revision', 'reason', 'target'].includes(key)) ||
         !(kind === 'asset' || isKnowledgeKind(kind)) || typeof documentId !== 'string' || !documentId.trim() ||

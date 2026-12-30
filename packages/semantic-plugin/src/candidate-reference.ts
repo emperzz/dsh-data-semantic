@@ -98,7 +98,7 @@ export function candidateResolver(exec: ToolRunContext, found: Candidates | unde
       if (!batch && !preview && source.key !== undefined) {
         throw invalidMetadata(exec.name, '/read_ref', '单项提交请移除 /key。', 'READ_REFERENCE');
       }
-      const { input, read } = readPatch(source, reads);
+      const { input, read } = readPatch(source, reads, Infinity, batch);
       const { request_id, replaces } = args;
       const prepared = prepareEntry(input, newDefinition);
       if (preview) {

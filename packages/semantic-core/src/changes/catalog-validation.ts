@@ -30,7 +30,7 @@ export function validHistoryDeletions(entries: CatalogEntry[], bundle: SchemaBun
       isValidDeletionRecord(record, fileName, bundle) &&
       (!isMaintenanceRecord(record) || maintenanceSnapshotMatches(record)) ? [record] : [];
   }).sort((left, right) =>
-    Date.parse(left.created_at) - Date.parse(right.created_at) || left.id.localeCompare(right.id));
+    Date.parse(left.apply!.at) - Date.parse(right.apply!.at) || left.id.localeCompare(right.id));
 }
 
 export function checkChangeCatalog(

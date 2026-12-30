@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AssetUpdateActor } from "../changes/asset-update.ts";
 import { importFingerprint } from "../changes/asset-import.ts";
-import { bindProposal, namedKind, proposalName, restoreReferences, type AuthorizeTarget } from "./knowledge-references.ts";
+import { bindProposal, namedKind, proposalName, restoreReferences, type AuthorizeTarget, type ReadIdentity } from "./knowledge-references.ts";
 import type {
   AutoReviewPolicy, AutoReviewPolicyInput, ProposalBatchItem, ProposalBatchResult, ProposalDiagnostic, StoredProposalBatch,
 } from "../changes/proposal-batch.ts";
@@ -18,6 +18,7 @@ import type { AssetUpdateStore } from "./store-asset-update.ts";
 import { CatalogCore } from "./store-core.ts";
 import type { KnowledgeObjectStore } from "./store-knowledge-object.ts";
 import type { MetricProposalStore } from "./store-metric-proposal.ts";
+import type { MaintenanceStore } from "./store-maintenance.ts";
 import {
   asChange, assistant, invalidMetadata, proposalDiagnostics, requireDirectory, requireText, storageError,
   KnowledgeStorageError, type CandidateResolver, type ProposalContext,
@@ -40,7 +41,7 @@ function storedJson<T>(path: string): T | undefined {
 function retryableProposal(diagnostics: ProposalDiagnostic[]) {
   return diagnostics.some(({ code }) => code?.startsWith("STORAGE_") || code?.endsWith("_PENDING") ||
     code?.endsWith("_TARGET_MISSING") || code?.endsWith("_TARGET_EXISTS") || code?.endsWith("_BASE_CONFLICT") ||
-    ["CANDIDATE_SESSION_UNAVAILABLE", "QUERY_SESSION_UNAVAILABLE", "QUERY_SOURCE_UNAVAILABLE", "QUERY_TOOL_UNAVAILABLE",
+    ["MAINTENANCE_REFERENCE", "MAINTENANCE_OPEN_CHANGE", "CANDIDATE_SESSION_UNAVAILABLE", "QUERY_SESSION_UNAVAILABLE", "QUERY_SOURCE_UNAVAILABLE", "QUERY_TOOL_UNAVAILABLE",
       "DUPLICATE_KNOWLEDGE", "CATALOG_BUSY", "CATALOG_MISSING_REFERENCE", "CATALOG_MISSING_FIELD", "CATALOG_MISSING_METRIC", "CHANGE_NOT_SETTLED",
       "CATALOG_LINEAGE_CYCLE", "DOMAIN_UNKNOWN_RELATED_CARD", "FIELD_DUPLICATE_NAME", "KNOWLEDGE_TARGET_CONFLICT", "METRIC_UNKNOWN_FIELD",
       "METRIC_UNKNOWN_METRIC", "METRIC_DEPENDENCY_INVALID", "METRIC_DEPENDENCY_CYCLE", "METRIC_DUPLICATE_NAME",
@@ -73,7 +74,7 @@ function unmarkedUserEvidence(entry: StoredProposalBatch["entries"][number]) {
 export function batchTarget(input: JsonObject): Pick<ProposalBatchItem, "document" | "operation"> {
   const { kind, operation } = input;
   if (kind !== "asset" && kind !== "field" && kind !== "domain" && kind !== "metric") return {};
-  if (operation !== "create" && operation !== "update") return {};
+  if (operation !== "create" && operation !== "update" && operation !== "delete") return {};
   const doc = input[kind];
   const id = operation === "create" ? isPlainObject(doc) && doc.id : input[kind + "_id"];
   return typeof id === "string" && id.trim() ? { document: { type: kind, id }, operation } : {};
@@ -115,6 +116,7 @@ export interface BatchSubmission {
 }
 
 export interface BatchDependencies {
+  maintenance: MaintenanceStore;
   creations: AssetCreationStore;
   metrics: MetricProposalStore;
   knowledge: KnowledgeObjectStore;
@@ -239,6 +241,9 @@ export class ProposalBatchStore {
     return normalized.map((entry, index) => {
       if (!isPlainObject(entry) || typeof entry.key !== "string" || !entry.key.trim() ||
           entry.key.length > 128 || keys.has(entry.key)) {
+        if (isPlainObject(entry) && entry.operation === "delete" && entry.read_ref === undefined && entry.key === undefined) {
+          throw invalid("/entries/" + index + "/read_ref", "删除须提供完整读取的 read_ref，可用它作为默认 key。");
+        }
         throw invalid("/entries/" + index + "/key", "每项须有批内唯一的非空 key，最多 128 个字符。");
       }
       keys.add(entry.key);
@@ -340,7 +345,8 @@ export class ProposalBatchStore {
       const stored = records?.get(entry.changeId)?.[0];
       const record = approvals?.get(entry.changeId) ?? (stored && asChange(stored));
       const warnings = entry.warnings?.length ? { warnings: entry.warnings } : {};
-      if (record?.dsh_session_id === batch.sessionId && record.proposer === assistant && record.operation !== "delete") {
+      if (record?.dsh_session_id === batch.sessionId && record.proposer === assistant &&
+          (record.operation === "delete") === (entry.input.operation === "delete")) {
         const automatic = record.status === "applied" && record.review?.automatic;
         const diagnostics = entry.reviewDiagnostics ?? [];
         return { key: entry.key, status: automatic ? "automatic-applied" : record.status,
@@ -392,11 +398,13 @@ export class ProposalBatchStore {
             "请回到原执行会话核实授权和证据后重试。", "CANDIDATE_SESSION_UNAVAILABLE");
         }
         let pinned = entry.bindings;
+        let deletion: ReadIdentity | undefined;
         if (Object.hasOwn(input, "candidate_ref") || Object.hasOwn(input, "read_ref")) {
           if (!resolveCandidate) throw invalidMetadata(this.#core.directory("change"), input.read_ref ? "/read_ref" : "/candidate_ref",
             "请回到原会话核实引用后重试。", "CANDIDATE_SESSION_UNAVAILABLE");
           const resolved = resolveCandidate(input);
           context.names.checkRead(resolved.read);
+          if (input.operation === "delete" && input.read_ref) deletion = resolved.read?.[0];
           if (input.read_ref && pinned) {
             input = restoreReferences(resolved.input, pinned);
           } else {
@@ -417,7 +425,7 @@ export class ProposalBatchStore {
             saveWarnings();
             this.#writeBatch(batch, "replace");
           },
-        });
+        }, deletion);
         if (entry.input.read_ref) entry.bindings = context.bindings;
         entry.accepted = true;
         delete entry.failure;
@@ -444,7 +452,7 @@ export class ProposalBatchStore {
     return this.#batchResult(batch, records, settled);
   }
 
-  #submitBatchEntry(sessionId: string, input: JsonObject, context: ProposalContext): ChangeRecord {
+  #submitBatchEntry(sessionId: string, input: JsonObject, context: ProposalContext, deletion?: ReadIdentity): ChangeRecord {
     const { preview } = context;
     const { key, kind, operation, rationale, evidence, ...payload } = input;
     const source = this.#core.directory("change");
@@ -453,6 +461,16 @@ export class ProposalBatchStore {
       throw invalid(rationale !== undefined ? "/rationale" : "/evidence", "预检请移除 rationale 和 evidence，仅在正式提交时附上。");
     }
     const reason = preview ? "Candidate preflight" : rationale;
+    if (operation === "delete") {
+      const { before } = payload;
+      if (preview || !deletion || deletion.type !== kind || !isPlainObject(before) || deletion.id !== before.id ||
+          payload[deletion.type + "_id"] !== deletion.id) {
+        throw invalid("/read_ref", "删除仅限正式批次，请用本会话的完整读取引用指定目标。");
+      }
+      requireText(reason, source, "/rationale", "BATCH_ITEM_INVALID");
+      if (!Array.isArray(evidence) || !evidence.length) throw invalid("/evidence", "删除需要提供核实失效的证据。");
+      return this.#deps.maintenance.submitDeletion(context, sessionId, deletion, before, reason, evidence);
+    }
     if (kind !== "asset" && kind !== "field" && kind !== "domain" && kind !== "metric") {
       throw invalid("/kind", "请用 kind 指明 asset、field、domain 或 metric。");
     }

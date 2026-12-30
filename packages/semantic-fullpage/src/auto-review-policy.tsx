@@ -52,7 +52,9 @@ function PolicyForm({ initial, onRefresh }: { initial: AutoReviewPolicy; onRefre
     <fieldset className="sw-auto-review-fields" disabled={saving}>
       <label className="sw-batch-row"><input type="checkbox" checked={enabled}
         onChange={(event) => { setEnabled(event.target.checked); setSaved(false); }} />启用自动审批</label>
-      <p className="sw-review-subdued">保存后，助手新提交的创建、更新及联合建档提案通过审批检查即自动应用。</p>
+      <p className="sw-review-subdued">启用后，助手新提交的创建、更新、删除及联合建档提案通过审批检查即自动应用。</p>
+      <p><strong>此设置包括删除资产、字段、指标和领域卡。</strong> 已启用时，删除通过检查后立即生效，无需再次确认。</p>
+      <p className="sw-review-subdued">系统检查读取版本、引用和开放变更。助手可能误判知识是否失效。需要逐条核对删除依据时，请关闭自动审批。</p>
     </fieldset>
     <div className="sw-batch-row">
       <Button type="submit" variant="primary" disabled={saving}>

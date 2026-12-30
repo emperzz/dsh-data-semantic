@@ -15,6 +15,8 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 - **创建先预检**。validate_knowledge_candidate 单项传 kind、operation=create 和同名完整文档，非资产可省 id。独立批量顶层只传 entries，每项另带唯一 key。联合包按 semantic-asset-maintenance 单独预检。更新需先查投影时用 read_ref 和补丁。默认省略 include_candidate，只有需要逐项检查规范化全文时才设 true，核对绑定和分配的 ID 用摘要即可。
 - **已预检用引用**。核实警告、正式 ID、绑定和关键条件。单项或批量成功项可单提或批提，只传 candidate_ref、理由与可用证据，不重传正文。预检不预留 ID，内容有变重新预检。联合包只用 submit_asset_proposal 整包提交。引用限本执行会话，不交接、不作证据。
 - **独立批次**。多项优先 submit_proposal_batch，顶层只传 batch_key 和 entries（1–50 项）。可混合直接更新 read_ref 加补丁和已预检 candidate_ref，逐项附理由和证据。引用项可省略 key，默认以引用为键。禁止重复键、同批依赖或未核实创建。
+- **删除失效知识**。仅在获准清理且有确证时使用。先指出哪条原始证据明确证明失效。用户的疑问、猜测和条件式授权不能写成 user 确认。未被引用、名称近似、当前授权或样本看不到均不足以证明失效。只缺有效性证据时，保留原定义并说明需要谁确认什么，停止提交。get_knowledge 传 expand=referenced_by 查直接引用，默认摘要只定位，补读 view=full 核对正文与 read_ref。重复定义先核实并按需完善保留对象，迁移资产列、指标等引用，核实已发布后再另批删除。无替代也可清理确证失效的对象。
+- 删除 asset、field、metric、domain 仅用 submit_proposal_batch，即使只有一项。每项传 operation=delete、同会话完整读取回执中原样复制的 read_ref 字符串（r_ 和 12 位数字）、rationale、非空 evidence，可附 key。勿传目标、补丁或 candidate_ref。遇阻断按位置或变更 ID 核实，不能级联。全局自动审批也会直接执行删除。
 
 ## 逐条关联证据
 
@@ -27,7 +29,7 @@ description: 核对开放变更，直接提交普通更新，预检创建，处�
 
 ## 按受理 ID 查漏
 
-1. 自动应用且同项 verification.verified=true 才可复用已核实候选和 approved 成员，无需重复读。核实落盘不证明语义正确，纠错仍要验证原问题和正确用法。
+1. 创建、更新自动应用且同项 verification.verified=true 才可复用已核实候选和 approved 成员，无需重复读。核实落盘不证明语义正确，纠错仍要验证原问题和正确用法。删除须核对原批准、前像和当前状态，verified=true 且 comparison=deleted 才能确认，不能再引用。查不到对象不能证明删除成功。
 2. 跨批按需用 summarize_semantic_changes。缺口用 get_knowledge_change 传 view=verify 和 ids（1–50 个不同变更 ID）。核对目标、会话、状态与 comparison。match 为当前匹配，revised 为有连续修订的旧记录，按 exceptions 的成员与 later 核对后继，旧项不计匹配。unverified 或差异无后继保留未知。仅在需要原证据、编辑批准、detail_required 或恢复时按 id 单查详情。omitted 缩小批次或按对象查历史。
 3. pending 待审，applying 待结算。遇 applying_changes 也按原 ID 核对。用 get_knowledge 对照批准快照 apply.after、fields_after、metrics_after，按实际成员报告已写、缺失、冲突和未知。未结算整包均不可引用，即使文件已齐。请所有者从「语义工作台 → 变更」继续原决定，勿重提、撤销、审批或自行恢复。
 4. 对照受理清单报告自动或人工应用、拒绝、撤回、替代、未查、缺失和读取失败。只读对象、抽查或截断回执不能算逐项核实。receipt_mismatch 保留关联冲突，publication_verified 仅说明落盘一致。目录异常交所有者，不绕查或改文件。

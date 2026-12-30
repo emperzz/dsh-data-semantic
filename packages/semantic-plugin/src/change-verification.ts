@@ -8,9 +8,9 @@ function project(item: Check) {
   const { id, read, verified } = item;
   const status = 'status' in item ? item.status : undefined;
   const approved = 'approved' in item ? item.approved : undefined;
-  const exceptions = approved?.filter(member => member.comparison !== 'match' || member.applying) ?? [];
+  const exceptions = approved?.filter(member => !['match', 'deleted'].includes(member.comparison) || member.applying) ?? [];
   let comparison = 'unverified';
-  if (verified) comparison = 'match';
+  if (verified) comparison = approved?.[0]?.comparison === 'deleted' ? 'deleted' : 'match';
   else if (status === 'applying' || exceptions.some(member => member.applying)) comparison = 'unsettled';
   else if (status && status !== 'applied') comparison = 'not_applied';
   else if (read === 'ok' && status === 'applied' && exceptions.length &&
@@ -62,7 +62,7 @@ export function verificationSummary({ items }: ReturnType<typeof verificationRec
   const count = (result: string) => items.filter(item => item.comparison === result).length;
   const applied = items.filter(item => item.status === 'applied').length;
   const omitted = items.filter(item => 'omitted' in item).length;
-  return `共 ${items.length} 条，状态已应用 ${applied} 条。现状匹配 ${count('match')}，后续修订 ${count('revised')}，` +
+  return `共 ${items.length} 条，状态已应用 ${applied} 条。现状匹配 ${count('match')}，已核实删除 ${count('deleted')}，后续修订 ${count('revised')}，` +
     `无法核实 ${count('unverified')}，涉及待结算 ${count('unsettled')}，未应用 ${count('not_applied')}。` +
     (omitted ? `${omitted} 条省略明细，缩小批次或按对象查历史。` : '') +
     '仅 verified=true 确认批准内容与现状匹配。详情和证据用 id 单查，勿重提。';

@@ -1,6 +1,6 @@
 import type { JsonObject } from "../document.ts";
 import type { KnowledgeBinding } from "../catalog/knowledge-references.ts";
-import type { ChangeDocumentRef, ChangeStatus } from "./types.ts";
+import type { ChangeDocumentRef, ChangeStatus, RecordedChangeOperation } from "./types.ts";
 
 export type ProposalBatchStatus = ChangeStatus | "failed" | "unsubmitted" | "automatic-applied";
 
@@ -29,7 +29,7 @@ export interface ProposalBatchItem {
   document?: ChangeDocumentRef;
   name?: string;
   bindings?: KnowledgeBinding[];
-  operation?: "create" | "update";
+  operation?: RecordedChangeOperation;
   diagnostics: ProposalDiagnostic[];
   warnings?: ProposalWarning[];
   retryable: boolean;

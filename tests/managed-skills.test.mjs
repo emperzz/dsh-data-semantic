@@ -68,6 +68,8 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(proposal.content, /不能单独证明.*核心缺证.*自动审批[\s\S]*粒度、条件和可见结果/u);
   assert.match(proposal.content, /普通更新默认直接提交[\s\S]*创建先预检[\s\S]*已预检用引用/u);
   assert.match(proposal.content, /可混合直接更新.*read_ref.*candidate_ref.*可省略 key/u);
+  assert.match(proposal.content, /删除失效知识.*条件式授权.*保留原定义.*referenced_by.*迁移资产列、指标.*核实已发布/u);
+  assert.match(proposal.content, /删除 asset.*仅用 submit_proposal_batch.*operation=delete.*read_ref.*非空 evidence/u);
   assert.match(proposal.content, /明确未受理.*路径[\s\S]*回执不明.*先查/u);
   assert.match(proposal.content, /预检或直接提交前.*联合.*semantic-metric-modeling.*必要依赖/u);
   assert.match(proposal.content, /默认省略 include_candidate.*规范化全文/u);
@@ -87,6 +89,7 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(review.description, /语义知识复核.*纠错/u);
   const reviewGuide = (await provider.get(review)).content;
   assert.match(reviewGuide, /缺证就只报告.*不另补结构属性或备注/u);
+  assert.match(reviewGuide, /只读复核不提交删除.*按变更 ID 核实批准、前像及现状/u);
   assert.match(reviewGuide, /等价修正[^。]*不重复预检或提交/u);
   assert.match(reviewGuide, /指标.*必要依赖.*冗余.*缺证/u);
   assert.match(reviewGuide, /先核必要性、依据和归属[\s\S]*未检验、缺业务依据和已有反例/u);

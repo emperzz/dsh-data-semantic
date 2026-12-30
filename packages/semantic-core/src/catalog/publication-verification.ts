@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { isMaintenanceRecord } from "../changes/document-maintenance.ts";
+import { isDeletionProposal, isMaintenanceRecord, maintenanceSnapshotMatches } from "../changes/document-maintenance.ts";
 import { isLineageAttachment } from "../changes/lineage-attachment.ts";
 import type { ChangeDocumentRef, ChangeDocumentType, ChangeRecord } from "../changes/types.ts";
 import type { KnowledgeKind } from "../validation/candidate.ts";
@@ -14,6 +14,8 @@ export interface SubmissionExpectation {
   document?: ChangeDocumentRef;
   operation?: string;
   rationale: unknown;
+  before?: unknown;
+  evidence?: unknown;
   record?: ChangeRecord;
 }
 
@@ -30,6 +32,11 @@ interface Index {
 function failure(error: unknown) {
   const diagnostics = proposalDiagnostics(error);
   return { read: diagnostics[0]?.code === "KNOWLEDGE_NOT_FOUND" ? "not_found" : "error", diagnostics };
+}
+
+function laterThan(change: ChangeRecord, at: string, changeId: string) {
+  const elapsed = Date.parse(change.apply?.at ?? change.created_at) - Date.parse(at);
+  return elapsed > 0 || (elapsed === 0 && change.id > changeId);
 }
 
 function historyLink(updates: ChangeRecord[], at: string, approved: object, current: object) {
@@ -79,6 +86,7 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
   const key = ({ type, id }: ChangeDocumentRef) => type + ":" + id;
   const applying = new Map<string, string[]>();
   const boundaries = new Map<string, ChangeRecord[]>();
+  const latest = new Map<string, ChangeRecord>();
   const updates = new Map<string, ChangeRecord[]>();
   const invalid = new Set(changes.diagnostics.flatMap(d =>
     "code" in d && d.code === "CHANGE_NOT_SETTLED" ? [] : [d.source]));
@@ -92,6 +100,13 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
       }
     }
     if (entries.length !== 1 || !entry.schemaValid || invalid.has(entry.source) || record.status !== "applied") continue;
+    // A later creation (including an import member or rename destination) may
+    // itself have gone missing. Its absence cannot confirm the old deletion.
+    for (const target of changeTargets(record)) {
+      const identity = key(target);
+      const previous = latest.get(identity);
+      if (!previous || laterThan(record, previous.apply?.at ?? previous.created_at, previous.id)) latest.set(identity, record);
+    }
     if (record.operation === "delete" || isMaintenanceRecord(record)) {
       const from = key({ type: record.document.type, id: String(record.apply?.before?.id ?? record.document.id) });
       boundaries.set(from, [...(boundaries.get(from) ?? []), record]);
@@ -104,24 +119,27 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
   }
   for (const list of updates.values()) list.sort((a, b) => Date.parse(a.apply!.at) - Date.parse(b.apply!.at));
 
-  function compare(type: ChangeDocumentType, approved: { id?: unknown }, at: string, changeId: string) {
+  function compare(type: ChangeDocumentType, approved: { id?: unknown }, at: string, changeId: string, deletion = false) {
     const id = String(approved.id);
     const target = key({ type, id });
     const unsettled = applying.get(target);
     const member = { type, id, ...(unsettled && { applying: unsettled }) };
-    const moved = boundaries.get(target)?.filter(change => {
-      const elapsed = Date.parse(change.apply?.at ?? change.created_at) - Date.parse(at);
-      return elapsed > 0 || (elapsed === 0 && change.id > changeId);
-    });
+    const last = latest.get(target);
+    if (deletion && last && laterThan(last, at, changeId)) {
+      return { ...member, comparison: "identity_changed", detail_required: true, later: [last.id] };
+    }
+    const moved = boundaries.get(target)?.filter(change => laterThan(change, at, changeId));
     if (moved?.length) return { ...member, comparison: "identity_changed", detail_required: true,
       later: moved.map(change => change.id) };
     try {
       const { document } = lookup(type, id, indexes.get(type)!);
+      if (deletion) return { ...member, comparison: "identity_changed", detail_required: true };
       if (isDeepStrictEqual(document, approved)) return { ...member, comparison: "match" };
       const later = historyLink(updates.get(target) ?? [], at, approved, document);
       return { ...member, comparison: "different", ...(later && { later }) };
     } catch (error) {
       const { read, diagnostics } = failure(error);
+      if (deletion && read === "not_found") return { ...member, comparison: "deleted" };
       return { ...member, comparison: read, diagnostics };
     }
   }
@@ -135,32 +153,36 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
       ...(review && { review }), ...(rationale && { rationale }), ...(evidence && { evidence }) };
     const mismatch = () => ({ ...summary, read: "receipt_mismatch",
       diagnostics: [{ code: "RECEIPT_MISMATCH", message: "持久化变更与提交回执不符。" }] });
-    if (isMaintenanceRecord(record) || isLineageAttachment(record) || operation === "delete") {
+    const deletion = isDeletionProposal(record);
+    if (!deletion && (isMaintenanceRecord(record) || isLineageAttachment(record) || operation === "delete")) {
       return { ...(submission ? mismatch() : summary), detail_required: true };
     }
     if (status !== "applied" && status !== "applying") return submission ? mismatch() : summary;
-    if (!apply || apply.after.id !== document.id || (record.origin === "agent" &&
+    if (!apply || (deletion ? !isMaintenanceRecord(record) || !maintenanceSnapshotMatches(record) : apply.after.id !== document.id) ||
+        (record.origin === "agent" &&
         (!review || review.at !== apply.at || review.outcome === "rejected" || (review.automatic && !review.policy)))) {
       return { ...summary, detail_required: true, diagnostics: [{ code: "INVALID_DECISION", message: "无法确认批准决定与快照。" }] };
     }
-    const approved = [
+    const approved = deletion ? [compare(document.type, apply.before!, apply.at, id, true)] : [
       compare(document.type, apply.after, apply.at, id),
       ...(apply.fields_after ?? []).map(field => compare("field", field, apply.at, id)),
       ...(apply.metrics_after ?? []).map(metric => compare("metric", metric, apply.at, id)),
     ];
+    const verified = status === "applied" && approved.every(item =>
+      item.comparison === (deletion ? "deleted" : "match") && !item.applying);
     if (submission) {
       const expected = submission.expected.get(id);
       if (dsh_session_id !== submission.sessionId || !expected || !isDeepStrictEqual(document, expected.document) ||
           operation !== expected.operation || rationale !== expected.rationale || status !== "applied" || !review?.automatic ||
+          (deletion && (!isDeepStrictEqual(apply.before, expected.before) ||
+            !isDeepStrictEqual(evidence?.map(({ query, ...input }) => input), expected.evidence))) ||
           (expected.record && !isDeepStrictEqual(record, expected.record))) {
         return { ...mismatch(), approved };
       }
       // No repeated rationale, evidence or policy metadata on the normal submission path.
-      return { id, read: "ok", status, automatic: true, approved,
-        verified: approved.every(item => item.comparison === "match" && !item.applying) };
+      return { id, read: "ok", status, automatic: true, approved, verified };
     }
-    return { ...summary, approved, verified: status === "applied" &&
-      approved.every(item => item.comparison === "match" && !item.applying) };
+    return { ...summary, approved, verified };
   }
 
   const items = (selected ? [...selected] : ids).map(id => {

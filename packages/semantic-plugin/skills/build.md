@@ -13,7 +13,7 @@ description: 主会话组织整库、主题或材料的整体建设与纠错，�
 - 单表、小任务、少量多库更新、依赖紧密、只授权部分表或需一次性材料时直接办。授权无法精确表达时也直接办。只读不委派建设，Standard 直接办。
 - 大型独立主题串行用 subagent 新建 semantic-builder。原授权下相关补查或续做用 send_message。独立主题、授权变化或旧上下文干扰时新建。按需 list_agents 看名称。投递只表示接收，仅等结果用 wait_agent，收到完成通知再核实，必要时 interrupt_agent。
 - 委派前只定位来源、共享依赖和缺口。执行方按任务自选技能，负责详细盘点、查重和查证。prompt 写范围、阶段、问题和共享依赖 ID，confirmed_facts 只放最终用户确认的事实和适用范围。不传技能正文、历史、附件、临时授权或会话引用。
-- 建设用 database_ids 正式授权整库只读，复用本会话 list_sqlite_databases 的 id。files 给工作区确切相对路径。未列写权限一律禁止。新资产列 asset_ids，仅整库新建用 asset_databases。整体维护可在 create 显式列 field、metric、domain，含联合成员。专项只列所需类型。updates 列获准的 kind:id，未知先定位。
+- 建设用 database_ids 正式授权整库只读，复用本会话 list_sqlite_databases 的 id。files 给工作区确切相对路径。未列写权限一律禁止。新资产列 asset_ids，仅整库新建用 asset_databases。整体维护可在 create 显式列 field、metric、domain，含联合成员。专项只列所需类型。updates 列获准维护的 kind:id，涵盖更新和删除提案，未知先定位。清理须有授权和失效依据，按 semantic-proposal-tools 办理。
 
 ## 核对本批交付
 
@@ -25,7 +25,7 @@ description: 主会话组织整库、主题或材料的整体建设与纠错，�
 ## 主会话续做与收尾
 
 - 续轮或恢复对照最新要求、get_goal 和小结。核对原 ID、已发布知识与开放变更，只补查变动或缺口。用户改变目标用 update_goal 同步，不自行解除暂停。可复用仍适用的事实，附件、Office 产物、搜索结果文件和临时外部授权不延续。
-- 已有逐项核实就复用。跨批或中断按需用 summarize_semantic_changes。submitted 按变更 ID 去重，objects 含联合成员，统计覆盖全会话，不按页累加，不跨目标照搬。默认看异常，需核对归属或交付明细才选 view=all。truncated 同一 view 传 next_cursor 续查，失效重查。first_receipt_turn 可能晚于受理。
+- 已有逐项核实就复用。跨批或中断按需用 summarize_semantic_changes。submitted 按变更 ID 去重，delete 是删除提案数，deleted 是已核实删除数，均不计为当前发布。objects 含联合成员，统计覆盖全会话，不按页累加，不跨目标照搬。默认看异常，需核对归属或交付明细才选 view=all。truncated 同一 view 传 next_cursor 续查，失效重查。first_receipt_turn 可能晚于受理。
 - 核对 receipt_issues、unknown、目录缺口与未完批次。失败含重放回显，不能当剩余量。按 semantic-proposal-tools 查漏，区分受理、应用、现状匹配、后续修订和未核实。截断、明细省略或部分有据不得报逐项查清。简报只供定位，跨会话不沿用批键与引用。
 - 对照目标报告已查、复用、变更 ID 与状态、未核实及下一步。交提案核实受理，交发布核实发布。可零写入完成。仍能推进就保留 Goal active，以小结结束本轮。无新证据说明缺口，有冲突并列出处请求裁定，持续受阻按宿主规则报告 blocked，不空转等审批。
 

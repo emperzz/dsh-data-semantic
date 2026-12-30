@@ -41,7 +41,7 @@ export function scanDocuments(
   baseline?: DirectoryBaseline,
 ) {
   const directory = join(root, catalogDirectories[kind]);
-  const scan = baseline ? projectYamlDirectory(directory, kind, baseline, writes ?? []) :
+  const scan = baseline ? projectYamlDirectory(directory, kind, baseline, writes ?? [], removed) :
     readYamlDirectory(directory, kind, writes, removed);
   const diagnostics: CatalogDiagnostic[] = [...scan.diagnostics];
   const entries: CatalogEntry[] = [];

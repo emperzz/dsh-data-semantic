@@ -16,7 +16,7 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
       batch_key: { type: 'string', required: true, description: 'Stable batch key scoped to this session.' },
       entries: {
         type: 'array', required: true,
-        description: '1–50 items, no joint imports. Use candidate_ref or read_ref + one patch. No kind, target, operation or before with refs. Evidence per item. Same-session query_log: query_ref and detail only. SQL alone cannot prove policy.',
+        description: '1–50 independent items. Use candidate_ref, read_ref + one patch, or operation=delete + full read_ref + evidence for confirmed invalid knowledge. Copy read_ref verbatim. Stop if validity is unknown. No usage, missing samples and user guesses do not prove invalidity. No other operation, kind, target or before with refs. Same-session query_log: query_ref and detail only. SQL alone cannot prove policy.',
         items: {
           type: 'object', additionalProperties: true,
           properties: { key: { type: 'string', description: 'Unique key. Defaults to the reference.' } },
@@ -72,13 +72,14 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
           `批量提案 ${batch.requestId} · ${Object.entries(batch.counts).map(([status, count]) =>
             `${proposalBatchLabels[status as keyof typeof proposalBatchLabels]} ${count} 条`).join(' / ')}`,
           ...batch.items.map((item) => [
-            `• ${item.key}`, item.document?.id, proposalBatchLabels[item.status as keyof typeof proposalBatchLabels], item.changeId,
+            `• ${item.key}`, item.operation === 'delete' ? '删除' : undefined, item.document?.id,
+            proposalBatchLabels[item.status as keyof typeof proposalBatchLabels], item.changeId,
             ...item.diagnostics.map(({ code, path, message }) => [code, path, message].filter(Boolean).join(' ')),
             ...bindingLines(item), ...warningLines(item.warnings), ...verificationLines(item.verification),
             item.retryable ? '可重试' : undefined,
           ].filter(Boolean).join(' · ')),
           ...(batch.counts.failed ? ['先核实受理情况。明确未受理的参数错误按路径修正，用新批次键只提交剩余项。可重试故障原样重放用原键和全部原条目。'] : []),
-          `在「语义工作台 → 变更 → 批量提案」查看批次 ${batch.id}。verified=true 可复用，其他已受理项按变更 ID 核实。`,
+          `在「语义工作台 → 变更 → 批量提案」查看批次 ${batch.id}。verified=true 确认现状，删除项不可复用。其他已受理项按变更 ID 核实。`,
         ].join('\n'),
       }],
     },
@@ -98,9 +99,11 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
         });
         const inputs = new Map(keyed.map(entry => [entry.key, entry]));
         const targets = new Map<string, ReturnType<typeof batchTarget>>();
+        const before = new Map<string, unknown>();
         const expand = (entry: Record<string, unknown>) => {
           const resolved = candidate(entry);
           const target = batchTarget(resolved.input);
+          if (target.operation === 'delete') before.set(entry.key as string, restoreReferences(resolved.input, []).before);
           if (resolved.read && target.document) target.document.id = resolved.read[0].id;
           targets.set(entry.key as string, target);
           return resolved;
@@ -124,7 +127,8 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
               target.document.id !== document.id || target.operation !== operation))) mismatched.add(changeId);
           seen.add(changeId);
           if (status === 'automatic-applied' && target.document) {
-            expected.set(changeId, { ...target, rationale: input.rationale, record: approvals.get(changeId) });
+            expected.set(changeId, { ...target, rationale: input.rationale, before: before.get(key),
+              evidence: input.evidence, record: approvals.get(changeId) });
           }
         }
         for (const id of mismatched) expected.delete(id);

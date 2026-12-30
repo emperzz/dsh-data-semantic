@@ -133,7 +133,7 @@ async function scope(view: SessionObservation, exec: ToolRunContext, query: Quer
 function summarize(store: KnowledgeStore, selection: Awaited<ReturnType<typeof scope>>, view: 'issues' | 'all', limit: number, cursor?: string) {
   const { parent, sessions, ids, writes, conflicts, receipt_issues } = selection;
   const { items, incomplete } = store.verifySessionChanges(sessions, [...ids]);
-  const submitted = { total: 0, create: 0, update: 0, published: 0, pending: 0, applying: 0, closed: 0, unverified: 0 };
+  const submitted = { total: 0, create: 0, update: 0, delete: 0, deleted: 0, published: 0, pending: 0, applying: 0, closed: 0, unverified: 0 };
   const objects = new Set<string>(), published = new Set<string>(), members = new Set<string>();
   let checks = 0, unknown = 0, missing_receipts = 0;
   const rows = items.map(item => {
@@ -151,7 +151,7 @@ function summarize(store: KnowledgeStore, selection: Awaited<ReturnType<typeof s
       unknown++;
       return { id, read: 'receipt_mismatch', source: 'unknown', verified: false, publication_verified: item.verified };
     }
-    if (!item.submitted || operation === 'delete') {
+    if (!item.submitted) {
       checks++;
       return { id, source: 'check', status, verified: item.verified, document, operation };
     }
@@ -164,13 +164,13 @@ function summarize(store: KnowledgeStore, selection: Awaited<ReturnType<typeof s
     submitted.total++;
     submitted[operation]++;
     if (status === 'pending' || status === 'applying') submitted[status]++;
-    else if (status === 'applied') submitted[verified ? 'published' : 'unverified']++;
+    else if (status === 'applied') submitted[!verified ? 'unverified' : operation === 'delete' ? 'deleted' : 'published']++;
     else submitted.closed++;
     const joint = [];
     for (const ref of item.targets) {
       const key = ref.type + ':' + ref.id;
       objects.add(key);
-      if (verified) published.add(key);
+      if (verified && operation !== 'delete') published.add(key);
       if (key !== target) {
         joint.push(ref);
         members.add(key);
@@ -202,7 +202,7 @@ const schema = { type: 'object', additionalProperties: true } as const;
 export function maintenanceSummaryTool(store: KnowledgeStore, sessions: QueryEvidenceHost['sessions']) {
   return defineTool({
     name: 'summarize_semantic_changes',
-    description: 'Recheck this session and its Builders across turns. Counts cover all pages. Assess task coverage separately. Checks exclude writes. Failures include replay. publication_verified checks only the approved snapshot. Page within the same view, restart if stale.',
+    description: 'Recheck this session and its Builders across turns. Counts cover all pages. Assess task coverage separately. Checks exclude writes. Failures include replay. submitted.delete counts proposals, deleted counts verified removals, excluded from published. publication_verified checks only the approved snapshot. Page within the same view, restart if stale.',
     parameters: {
       view: { type: 'string', enum: ['issues', 'all'], description: 'Default issues: unverified or missing receipts. Use all for full itemization.' },
       limit: { type: 'integer', description: '1–50, default 50.' }, cursor: { type: 'string' },

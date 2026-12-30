@@ -26,6 +26,7 @@ type Reference = {
 };
 
 export function changeCandidate(change: ChangeRecord) {
+  if (change.operation === "delete") return;
   return change.apply?.after ?? (isAssetUpdateProposal(change) ? assetUpdateCandidate(change) :
     isMetricProposal(change) ? metricProposalCandidate(change) : isKnowledgeProposal(change) ? knowledgeProposalCandidate(change) :
     change.proposal);

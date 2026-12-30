@@ -12,6 +12,7 @@ function resultSummary(counts: ProposalBatchResult['counts']) {
 
 function selectionFor(item: ProposalBatchItem): ChangeSelection | undefined {
   if (!item.changeId || !item.document) return undefined;
+  if (item.operation === 'delete') return `document-maintenance:${item.changeId}`;
   const kind = item.document.type === 'asset' && item.operation === 'update' ? 'asset-update' : item.document.type;
   return `${kind}:${item.changeId}`;
 }
@@ -56,6 +57,7 @@ export function ProposalBatches({ revision, onRefresh, onOpenChange }: {
           return <li key={item.key}>
             <div className="sw-batch-row">
               <strong>{item.key}</strong>
+              {item.operation === 'delete' && <span>删除提案</span>}
               {item.document && <code>{item.document.id}</code>}
               <span className="sw-status" data-status={item.status === 'automatic-applied' ? 'applied' :
                 item.status === 'failed' ? 'rejected' : item.status}>{proposalBatchLabels[item.status]}</span>

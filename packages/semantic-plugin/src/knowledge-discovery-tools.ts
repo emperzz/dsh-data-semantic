@@ -242,7 +242,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
       ({ changes }) => changes.some(item => item.status === 'applying')
         ? '存在待结算变更，请用 get_knowledge_change 核对原记录。' : '', { search: true }),
     readTool('get_knowledge_change', '读取变更详情',
-      'Change IDs only. id for full audit. ids + view=verify compares approved members, listing exceptions and linked revisions (later). Only verified=true confirms a current match. Owner resumes applying.',
+      'Change IDs only. id for full audit. ids + view=verify compares approved members, listing exceptions and linked revisions (later). Only verified=true confirms a current match. deleted confirms removal, never reuse it. Owner resumes applying.',
       { id: { type: 'string', description: 'One change ID.' },
         ids: { type: 'array', items: { type: 'string' }, description: '1–50 distinct change IDs. Requires view=verify.' },
         view: { type: 'string', enum: ['verify'] } },

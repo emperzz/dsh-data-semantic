@@ -30,8 +30,8 @@ import type {
   LineageCandidates, LineageDetail, LineagePreview, LineageRecord,
 } from "../changes/lineage-attachment.ts";
 import type { AutoReviewPolicy, ProposalBatchResult } from "../changes/proposal-batch.ts";
-import type {
-  MaintenanceInput, MaintenancePreview, MaintenanceRecord, MaintenanceRequest,
+import {
+  isDeletionProposal, type MaintenanceInput, type MaintenancePreview, type MaintenanceRecord, type MaintenanceRequest,
 } from "../changes/document-maintenance.ts";
 import type { ChangeDocumentType, ChangeRecord, ChangeReview } from "../changes/types.ts";
 import type { JsonObject } from "../document.ts";
@@ -105,13 +105,15 @@ export class KnowledgeStore {
     this.#knowledge = new KnowledgeObjectStore(this.#core, (submit) => this.#submitForAutomaticReview(submit));
     this.#imports = new AssetImportStore(this.#core, (submit) => this.#submitForAutomaticReview(submit));
     this.#updates = new AssetUpdateStore(this.#core, this.#creations, (submit) => this.#submitForAutomaticReview(submit));
+    this.#maintenance = new MaintenanceStore(this.#core);
     this.#batches = new ProposalBatchStore(this.#core, {
+      maintenance: this.#maintenance,
       creations: this.#creations, metrics: this.#metrics, knowledge: this.#knowledge, updates: this.#updates,
       reviewAutomatically: (record) => this.#reviewAutomatically(record),
     });
     this.#lineage = new LineageAttachmentStore(this.#core);
-    this.#maintenance = new MaintenanceStore(this.#core);
     this.#queries = new KnowledgeQueryStore(this.#core, {
+      maintenance: this.#maintenance,
       creations: this.#creations, updates: this.#updates, imports: this.#imports, lineage: this.#lineage,
     });
   }
@@ -225,8 +227,12 @@ export class KnowledgeStore {
     return this.#maintenance.previewMaintenance(request);
   }
 
-  getMaintenance(id: string): MaintenanceRecord | undefined {
+  getMaintenance(id: string) {
     return this.#maintenance.getMaintenance(id);
+  }
+
+  reviewDeletion(id: string, review: AssetCreationReviewInput, outcome: "approved" | "rejected") {
+    return this.#maintenance.reviewDeletion(id, review, outcome);
   }
 
   applyMaintenance(input: MaintenanceInput): MaintenanceRecord {
@@ -469,6 +475,7 @@ export class KnowledgeStore {
       this.#updates.requirePendingAssetUpdate(entry, record);
       return this.#updates.applyAssetUpdatePlan(entry, record, this.#updates.assetUpdatePlan(entry, record), review);
     }
+    if (isDeletionProposal(record)) return this.#maintenance.approveDeletion(entry, record, review);
     if (isAssetCreation(record)) return this.#creations.applyAssetCreation(entry, record, review);
     if (isAssetImport(record)) return this.#imports.approveAssetImport(entry, record, review);
     if (isMetricProposal(record)) return this.#metrics.applyMetricProposal(entry, record, review);
