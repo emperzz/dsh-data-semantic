@@ -1,10 +1,11 @@
 import { submissionReferences, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
-import { type KnowledgeStore } from 'dsh-semantic-core';
+import type { ChangeRecord, KnowledgeStore } from 'dsh-semantic-core';
 import { batchTarget } from '../../semantic-core/src/catalog/store-batch.ts';
+import type { SubmissionExpectation } from '../../semantic-core/src/catalog/publication-verification.ts';
 import { restoreReferences } from '../../semantic-core/src/catalog/knowledge-references.ts';
 import { normalizeAliases, prepareEntry, withProposalSchema } from './proposal-input.ts';
-import { boundedChecks, bindingLines, changeMeta, compactBatchDiagnostics, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
+import { approvalConflict, boundedChecks, bindingLines, changeMeta, compactBatchDiagnostics, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
 export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
@@ -104,10 +105,11 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
           targets.set(entry.key as string, target);
           return resolved;
         };
+        const approvals = new Map<string, ChangeRecord>();
         const batch = store.submitProposalBatch(session, batch_key,
           keyed.map(entry => entry.candidate_ref === undefined && entry.read_ref === undefined ? prepareEntry(entry, normalizeAliases) : entry), evidenceChecks, expand,
-          { authorize, restricted: exec.agent?.session.header?.origin === 'subagent' });
-        const expected = new Map<string, ReturnType<typeof batchTarget>>();
+          { authorize, restricted: exec.agent?.session.header?.origin === 'subagent', approvals });
+        const expected = new Map<string, SubmissionExpectation>();
         const seen = new Set<string>();
         const mismatched = new Set<string>();
         for (const { status, changeId, key, document, operation, bindings } of batch.items) {
@@ -121,7 +123,9 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
           if (seen.has(changeId) || (target.document && (target.document.type !== document?.type ||
               target.document.id !== document.id || target.operation !== operation))) mismatched.add(changeId);
           seen.add(changeId);
-          if (status === 'automatic-applied' && target.document) expected.set(changeId, target);
+          if (status === 'automatic-applied' && target.document) {
+            expected.set(changeId, { ...target, rationale: input.rationale, record: approvals.get(changeId) });
+          }
         }
         for (const id of mismatched) expected.delete(id);
         const checks = expected.size ? boundedChecks(store.verifyKnowledgeChanges([...expected.keys()], { sessionId: session, expected })) : [];
@@ -131,7 +135,7 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
           if (!id) return item;
           if (mismatched.has(id)) return { ...item, verification: { id, verified: false, read: 'receipt_mismatch',
             diagnostics: [{ code: 'RECEIPT_MISMATCH', message: '批次条目与变更 ID 或目标错配，请核对原请求和变更详情。' }] } };
-          const verification = byId.get(id) ?? (item.status === 'automatic-applied' &&
+          const verification = item.status === 'automatic-applied' && (approvalConflict(id, item.diagnostics) ?? byId.get(id) ??
             { id, verified: false, read: 'receipt_unavailable', detail_required: true });
           return verification ? { ...item, verification } : item;
         }) };

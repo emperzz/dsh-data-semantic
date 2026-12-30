@@ -1,7 +1,8 @@
 import { CatalogCore } from '../packages/semantic-core/src/catalog/store-core.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +10,9 @@ import { KnowledgeStore, validateCatalog } from 'dsh-semantic-core';
 import { parse, stringify } from 'yaml';
 import { seedDocument } from './support/seed-document.mjs';
 import { isAssetUpdateProposal } from '../packages/semantic-core/src/changes/asset-update.ts';
+import { assetProposalTool } from '../packages/semantic-plugin/src/asset-proposal-tool.ts';
+import { knowledgeProposalTool } from '../packages/semantic-plugin/src/knowledge-proposal-tool.ts';
+import { proposalBatchTool } from '../packages/semantic-plugin/src/proposal-batch-tool.ts';
 
 const session = 'test-session';
 const asset = {
@@ -19,7 +23,12 @@ const field = { id: '01K00000000000000000000003', name: 'order_id', semantic_typ
 const update = { key: 'orders', kind: 'asset', operation: 'update', asset_id: asset.id,
   rationale: 'Confirmed by owner', before: { description: null }, proposal: { description: 'Order facts' } };
 const creation = { key: 'field', kind: 'field', operation: 'create', field, rationale: 'Document ID' };
+const lineField = { ...creation, field: { ...field, id: '01K00000000000000000000004', name: 'line_id' } };
 const enabled = { enabled: true };
+const exec = { agent: { session: { id: session } }, signal: new AbortController().signal };
+const lines = { asset: { ...asset, id: 'analytics.lines', table_name: 'lines',
+  columns: [...asset.columns, { name: 'order_id', data_type: 'bigint', field_id: field.id }] },
+  fields: [field], metrics: [], rationale: 'Order lines' };
 
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), 'semantic-batch-'));
@@ -28,6 +37,17 @@ function setup(t) {
   seedDocument(root, 'field', { ...field, id: asset.columns[0].field_id, name: 'id' });
   seedDocument(root, 'asset', asset);
   return { root, store };
+}
+
+// Alter the real file only after the corresponding atomic publication succeeds.
+function afterChange(t, status, alter) {
+  const publish = CatalogCore.prototype.publish;
+  t.mock.method(CatalogCore.prototype, 'publish', function (write, operation) {
+    publish.call(this, write, operation);
+    if (write.kind !== 'change') return;
+    const record = parse(write.text);
+    if (record.status === status) alter(record, join(this.directory('change'), write.fileName));
+  });
 }
 
 test('batch binds the session, stable keys and input across restarts and retries only failed items', (t) => {
@@ -95,6 +115,128 @@ test('owner policy is opt-in, approves creations and updates globally, and prese
   assert.equal(validateCatalog(root).ok, true);
 });
 
+test('automatic submissions read one catalog per acceptance and approval, then one per tool receipt', async t => {
+  const { store } = setup(t);
+  store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  const scans = t.mock.method(fs, 'readdirSync');
+  syncBuiltinESMExports();
+  t.after(() => { scans.mock.restore(); syncBuiltinESMExports(); });
+  const counts = () => ['changes', 'assets', 'fields', 'metrics', 'domain'].map(name =>
+    scans.mock.calls.filter(call => call.arguments[0] === join(store.catalogRoot, name)).length);
+  const pack = await assetProposalTool(store).execute(lines, exec);
+  assert.equal(pack.verification.verified, true);
+  const single = counts();
+  scans.mock.resetCalls();
+  const batch = await proposalBatchTool(store).execute({ batch_key: 'read-once', entries: [update, lineField] }, exec);
+  assert.deepEqual(batch.items.map(item => item.verification.verified), [true, true]);
+  assert.deepEqual({ single, batch: counts() }, { single: [3, 3, 3, 3, 3], batch: [5, 5, 5, 5, 5] });
+});
+
+test('automatic joint approval notices a changed dependency after pending publication', t => {
+  const { store, root } = setup(t);
+  store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  const dependency = store.get('field', asset.columns[0].field_id);
+  afterChange(t, 'pending', () => {
+    writeFileSync(join(root, 'fields', dependency.id + '.yaml'), stringify({ ...dependency, description: 'Modified' }));
+  });
+  const { record, diagnostics } = store.submitAssistantAssetImport({ ...lines, dshSessionId: session });
+  assert.equal(diagnostics[0].code, 'ASSET_IMPORT_DEPENDENCY_CHANGED');
+  assert.equal(record.status, 'pending');
+  assert.deepEqual(store.list('change'), [record]);
+  assert.equal(store.get('field', field.id), undefined);
+  assert.equal(store.get('asset', 'analytics.lines'), undefined);
+});
+
+test('an overwritten settlement cannot verify itself, even when all approved documents match', async t => {
+  const { store } = setup(t);
+  store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  afterChange(t, 'applied', (record, path) => {
+    if (record.document.type === 'asset') writeFileSync(path, stringify({ ...record, rationale: 'Edited after settlement' }));
+  });
+  const submit = () => assetProposalTool(store).execute({ request_id: 'first', asset_id: asset.id, rationale: update.rationale,
+    before: update.before, proposal: update.proposal }, exec);
+  const submitBatch = () => proposalBatchTool(store).execute({ batch_key: 'overwritten', entries: [creation,
+    { ...update, before: update.proposal, proposal: { description: 'New order facts' } }] }, exec);
+  const single = await submit();
+  const batch = await submitBatch();
+  assert.equal(batch.items[0].verification.verified, true);
+  for (const item of [single, batch.items[1]]) {
+    assert.equal(item.status, 'automatic-applied', JSON.stringify(item.diagnostics));
+    assert.equal(item.verification.verified, false);
+    assert.equal(item.verification.read, 'receipt_mismatch');
+    assert.equal(item.verification.approved[0].comparison, 'match');
+  }
+  assert.equal((await submit()).verification.read, 'receipt_mismatch');
+  assert.equal((await submitBatch()).items[1].verification.read, 'receipt_mismatch');
+  assert.equal(store.list('change').length, 3);
+});
+
+test('a reverted decision exposes the actual pending state and a receipt mismatch', async t => {
+  const { store } = setup(t);
+  store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  afterChange(t, 'applied', ({ review, apply, ...pending }, path) => {
+    writeFileSync(path, stringify({ ...pending, status: 'pending' }));
+  });
+  const receipt = await assetProposalTool(store).execute({ asset_id: asset.id, rationale: update.rationale,
+    before: update.before, proposal: update.proposal }, exec);
+  assert.equal(receipt.verification.status, 'pending');
+  assert.equal(receipt.verification.verified, false);
+  assert.equal(receipt.verification.read, 'receipt_mismatch');
+  assert.equal(store.getAssetUpdate(receipt.id).status, 'pending');
+});
+
+test('an external approval replacing the pending proposal cannot verify itself', async t => {
+  const { store, root } = setup(t);
+  const policy = store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  afterChange(t, 'pending', (pending, path) => {
+    const at = new Date(Date.parse(pending.created_at) + 1).toISOString();
+    const review = { at, by: 'semantic-auto-review', automatic: true, outcome: 'approved',
+      policy: { version: policy.version, configured_by: 'owner', configured_at: policy.configuredAt } };
+    seedDocument(root, 'field', pending.proposal);
+    writeFileSync(path, stringify({ ...pending, status: 'applied',
+      rationale: 'External decision', review, apply: { at, after: pending.proposal } }));
+  });
+  const single = await knowledgeProposalTool(store, 'field').execute({ operation: 'create', field, rationale: 'Order' }, exec);
+  const batch = await proposalBatchTool(store).execute({ batch_key: 'substitution', entries: [lineField] }, exec);
+  for (const item of [single, batch.items[0]]) {
+    assert.equal(item.status, 'automatic-applied');
+    assert.equal(item.verification.verified, false);
+    assert.equal(item.verification.read, 'receipt_mismatch');
+    assert.match(JSON.stringify(item.diagnostics), /AUTO_REVIEW_CONFLICT/);
+  }
+});
+
+test('a damaged settlement in a partial batch preserves both the accepted ID and validation failure', async t => {
+  const { store } = setup(t);
+  store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  afterChange(t, 'applied', (_, path) => writeFileSync(path, '['));
+  const { items: [failed, accepted] } = await proposalBatchTool(store).execute({
+    batch_key: 'partial', entries: [{ ...creation, key: 'bad', kind: 'unknown' }, creation],
+  }, exec);
+  assert.equal(failed.diagnostics[0].code, 'BATCH_ITEM_INVALID');
+  assert.equal(accepted.status, 'automatic-applied');
+  assert.equal(accepted.verification.id, accepted.changeId);
+  assert.equal(accepted.verification.verified, false);
+  assert.equal(accepted.verification.diagnostics[0].code, 'CATALOG_YAML');
+  assert.deepEqual(store.get('field', field.id), field);
+});
+
+test('a newly settled retry also retains its ID if publication verification fails', async t => {
+  const { store } = setup(t);
+  const open = store.submitAssetUpdate({ ...update, assetId: asset.id, dshSessionId: session, proposer: 'assistant' });
+  store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
+  const submit = () => proposalBatchTool(store).execute({ batch_key: 'retry', entries: [update] }, exec);
+  const first = await submit();
+  assert.equal(first.items[0].retryable, true);
+  store.rejectAssetUpdate(open.id, { by: 'owner' });
+  afterChange(t, 'applied', (_, path) => writeFileSync(path, '['));
+  const retry = await submit();
+  assert.equal(retry.id, first.id);
+  assert.equal(retry.items[0].status, 'automatic-applied');
+  assert.equal(retry.items[0].verification.id, retry.items[0].changeId);
+  assert.equal(retry.items[0].verification.diagnostics[0].code, 'CATALOG_YAML');
+});
+
 test('scoped settings cannot enable or overwrite the global policy', (t) => {
   const { root, store } = setup(t);
   const path = join(root, '.auto-review.json');
@@ -126,14 +268,10 @@ test('a new assistant replacement is reviewed without re-evaluating the replaced
 });
 
 test('automatic review stops if the published proposal changed after submission', (t) => {
-  const { store, root } = setup(t);
+  const { store } = setup(t);
   store.saveAutoReviewPolicy(enabled, null, { by: 'owner', owner: true });
-  const publish = CatalogCore.prototype.publish;
-  t.mock.method(CatalogCore.prototype, 'publish', function (write, operation) {
-    publish.call(this, write, operation);
-    if (write.kind === 'change' && operation === 'create') {
-      writeFileSync(join(root, 'changes', write.fileName), stringify({ ...parse(write.text), rationale: 'Edited externally' }));
-    }
+  afterChange(t, 'pending', (record, path) => {
+    writeFileSync(path, stringify({ ...record, rationale: 'Edited externally' }));
   });
   const result = store.submitAssistantAssetUpdate({ assetId: asset.id, dshSessionId: session,
     before: { description: null }, proposal: update.proposal, rationale: update.rationale });

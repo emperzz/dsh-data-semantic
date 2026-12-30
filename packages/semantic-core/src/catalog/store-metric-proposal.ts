@@ -11,9 +11,8 @@ import {
 import type { ChangeReview } from "../changes/types.ts";
 import { generateUlid } from "../changes/ulid.ts";
 import { asString, isPlainObject } from "../document.ts";
-import type { CatalogEntry } from "./scan.ts";
 import { bindProposal, type BindingCheck } from "./knowledge-references.ts";
-import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
+import { CatalogCore, type ApprovalEntry, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, fileNameFor, invalidMetadata, openProposalConflict, publishedTarget, requireText, requireUpdateBefore,
   requireUnoccupiedPath, knowledgeYaml, reviewYaml, storageError,
@@ -128,7 +127,7 @@ export class MetricProposalStore {
     });
   }
 
-  applyMetricProposal(entry: CatalogEntry, record: MetricProposalRecord, review: ChangeReview): MetricProposalRecord {
+  applyMetricProposal(entry: ApprovalEntry, record: MetricProposalRecord, review: ChangeReview): MetricProposalRecord {
     const candidate = metricProposalCandidate(record);
     return this.#publishMetricApproval(entry, {
       ...record, status: "applying", review,
@@ -139,7 +138,7 @@ export class MetricProposalStore {
     });
   }
 
-  #publishMetricApproval(entry: CatalogEntry, applying: MetricProposalRecord): MetricProposalRecord {
+  #publishMetricApproval(entry: ApprovalEntry, applying: MetricProposalRecord): MetricProposalRecord {
     const { document, apply, operation } = applying;
     const continuing = entry.document.status === "applying";
     const candidate = metricProposalCandidate(applying);
@@ -149,7 +148,7 @@ export class MetricProposalStore {
       throw storageError("change", entry.source, "METRIC_PROPOSAL_RECOVERY_CONFLICT",
         "The stored approval does not match the metric proposal");
     }
-    const existing = this.#core.read("metric").byId.get(document.id)?.[0];
+    const existing = this.#core.read("metric", entry.approval?.baseline).byId.get(document.id)?.[0];
     const fileName = existing?.fileName ?? fileNameFor("metric", document.id, candidate);
     const alreadyPublished = continuing && existing !== undefined &&
       (operation === "update" || fileName === fileNameFor("metric", document.id, candidate)) &&

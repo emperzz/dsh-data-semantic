@@ -66,8 +66,8 @@ export function metricProposalTool(store: KnowledgeStore, queries?: QueryEvidenc
         ? { ...metadata, operation: payload.operation, metric: payload.document }
         : { ...metadata, operation: payload.operation, metricId: payload.documentId, proposal: payload.proposal, before: payload.before };
       try {
-        const { record, diagnostics, warnings, bindings } = store.submitAssistantMetricProposal(draft, evidenceChecks, check);
-        return { ...proposalReceipt(store, dshSessionId, record, diagnostics, warnings, bindings), metric_id: record.document.id };
+        const result = store.submitAssistantMetricProposal(draft, evidenceChecks, check);
+        return { ...proposalReceipt(store, dshSessionId, rationale, result), metric_id: result.record.document.id };
       } catch (error) {
         throw proposalToolError(error);
       }

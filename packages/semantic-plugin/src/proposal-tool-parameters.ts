@@ -1,6 +1,7 @@
-import { KnowledgeStorageError, type KnowledgeStore, type ChangeRecord, type ProposalDiagnostic, type ProposalWarning } from 'dsh-semantic-core';
+import { KnowledgeStorageError, type KnowledgeStore, type ProposalDiagnostic } from 'dsh-semantic-core';
 import type { InferValue } from '@deepseek-ai/dsh-tools';
-import { proposalName, type KnowledgeBinding } from '../../semantic-core/src/catalog/knowledge-references.ts';
+import { proposalName } from '../../semantic-core/src/catalog/knowledge-references.ts';
+import type { AutomaticReviewSubmit } from '../../semantic-core/src/catalog/store-core.ts';
 import commonSchema from '../../semantic-core/schema/common.schema.json' with { type: 'json' };
 
 export const rationaleParameter = {
@@ -112,12 +113,20 @@ export const assetReceiptSchema = {
   },
 } as const;
 
-export function proposalReceipt(store: KnowledgeStore, sessionId: string, record: ChangeRecord,
-  diagnostics: ProposalDiagnostic[], warnings?: ProposalWarning[], bindings?: KnowledgeBinding[]) {
+// A different decision found after a pending-record conflict is not our approval.
+export function approvalConflict(id: string, diagnostics: ProposalDiagnostic[]) {
+  if (diagnostics.some(issue => issue.code === 'AUTO_REVIEW_CONFLICT')) {
+    return { id, verified: false, read: 'receipt_mismatch',
+      diagnostics: [{ code: 'RECEIPT_MISMATCH', message: '持久化变更与提交回执不符。' }] };
+  }
+}
+
+export function proposalReceipt(store: KnowledgeStore, sessionId: string, rationale: string,
+  { record, diagnostics, warnings, bindings }: ReturnType<AutomaticReviewSubmit>) {
   const automatic = record.status === 'applied' && record.review?.automatic;
-  const verification = automatic && boundedChecks(store.verifyKnowledgeChanges([record.id], {
-    sessionId, expected: new Map([[record.id, { document: record.document, operation: record.operation, record }]]),
-  }))[0];
+  const verification = automatic && (approvalConflict(record.id, diagnostics) ?? boundedChecks(store.verifyKnowledgeChanges([record.id], {
+    sessionId, expected: new Map([[record.id, { document: record.document, operation: record.operation, rationale, record }]]),
+  }))[0]);
   return {
     id: record.id, operation: record.operation,
     ...proposalName(record),

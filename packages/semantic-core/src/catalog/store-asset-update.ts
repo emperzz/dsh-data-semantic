@@ -18,7 +18,7 @@ import { validateCandidate, type KnowledgeKind } from "../validation/candidate.t
 import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
 import { noChange } from "./proposal-comparison.ts";
-import { CatalogCore, type AutomaticReviewSubmit } from "./store-core.ts";
+import { CatalogCore, type ApprovalEntry, type AutomaticReviewSubmit } from "./store-core.ts";
 import {
   asChange, assistant, invalidMetadata, knowledgeYaml, openProposalConflict, requireText, requireUnoccupiedPath, storageError,
   KnowledgeStorageError, requireUpdateBefore, type ProposalContext,
@@ -326,8 +326,8 @@ export class AssetUpdateStore {
     }
   }
 
-  assetUpdatePlan(entry: CatalogEntry, record: AssetUpdateRecord, draft?: unknown, draftBase?: unknown,
-    baseline?: CatalogBaseline): AssetUpdatePreflight {
+  assetUpdatePlan(entry: ApprovalEntry, record: AssetUpdateRecord, draft?: unknown, draftBase?: unknown,
+    baseline: CatalogBaseline | undefined = entry.approval?.baseline): AssetUpdatePreflight {
     const existing = this.#core.read("asset", baseline).byId.get(record.document.id)?.[0];
     const before = existing?.document;
     const source = existing?.source ?? this.#core.directory("asset");
@@ -417,7 +417,7 @@ export class AssetUpdateStore {
     });
   }
 
-  applyAssetUpdatePlan(entry: CatalogEntry, record: AssetUpdateRecord, plan: AssetUpdatePreflight, review: ChangeReview) {
+  applyAssetUpdatePlan(entry: ApprovalEntry, record: AssetUpdateRecord, plan: AssetUpdatePreflight, review: ChangeReview) {
     const { before, candidate: after } = plan;
     if (!plan.ok || !before || !after) {
       throw new KnowledgeStorageError(plan.diagnostics, undefined, plan.candidateSource);
@@ -430,14 +430,14 @@ export class AssetUpdateStore {
   }
 
   #publishAssetUpdate<T extends AssetEditRecord | AssetUpdateRecord>(
-    applying: T, entry: CatalogEntry | undefined, before: JsonObject, after: JsonObject,
+    applying: T, entry: ApprovalEntry | undefined, before: JsonObject, after: JsonObject,
   ): T {
     if (isAssetUpdateProposal(applying)) {
       validateOpenAssetProposal(applying.proposal, entry?.source ?? this.#core.directory("change"));
     }
     const id = applying.document.id;
     const continuing = entry?.document.status === "applying";
-    const existing = this.#core.read("asset").byId.get(id)?.[0];
+    const existing = this.#core.read("asset", entry?.approval?.baseline).byId.get(id)?.[0];
     const alreadyPublished = continuing && existing !== undefined && isDeepStrictEqual(existing.document, after);
     if (!existing || (!alreadyPublished && !isDeepStrictEqual(existing.document, before))) {
       throw storageError("asset", existing?.source ?? this.#core.directory("asset"),
