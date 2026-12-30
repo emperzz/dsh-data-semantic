@@ -27,6 +27,11 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
     const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
     context.setDefaultTimeout(30_000);
     const page = await context.newPage();
+    async function narrow(target) {
+      await target.setViewportSize({ width: 390, height: 844 });
+      // DSH updates the sidebar geometry after the viewport resize event.
+      await button(target, '导航').waitFor();
+    }
     const capture = async (target, name) => {
       const directory = process.env.SEMANTIC_LAUNCHER_EVIDENCE_DIR;
       if (directory) await target.screenshot({ path: join(directory, name + '.png'), animations: 'disabled' });
@@ -139,7 +144,7 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       await page.bringToFront();
       await list.getByText('运行中').waitFor();
       await capture(page, 'running');
-      await page.setViewportSize({ width: 390, height: 844 });
+      await narrow(page);
       await capture(page, 'narrow');
       assert.ok(await list.evaluate(node => node.scrollWidth <= node.clientWidth));
       await page.setViewportSize({ width: 1440, height: 900 });
@@ -197,7 +202,7 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       assert.equal(await preview.locator('tbody tr').count(), 8);
       assert.deepEqual(await preview.locator('tfoot td').allTextContents(), ['192', '80']);
       await capture(tab, 'kaggle-maintenance');
-      await tab.setViewportSize({ width: 390, height: 844 });
+      await narrow(tab);
       await capture(tab, 'kaggle-maintenance-narrow');
       assert.ok(await tab.getByRole('region', { name: 'SQLite 数据源' }).evaluate(el => el.scrollWidth <= el.clientWidth));
       await tab.setViewportSize({ width: 1440, height: 900 });
@@ -233,7 +238,7 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       await button(kaggle, '停止').click();
       await kaggle.getByText('已停止').waitFor();
       await bird.getByText('运行中').waitFor();
-      await page.setViewportSize({ width: 390, height: 844 });
+      await narrow(page);
       await button(kaggle, '初始化').click();
       await kaggle.getByLabel('初始化范围').selectOption('single');
       await kaggle.getByLabel('初始化策略').selectOption('A');
@@ -278,4 +283,181 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       for (const [index, tab] of context.pages().entries()) await capture(tab, 'error-' + index);
       throw error;
     } finally { await browser.close(); }
+  });
+
+for (const count of [6, 45]) test('maintenance keeps the original DSH goal and controls available for ' + count + ' items',
+  { timeout: 150_000 }, async t => {
+    const { root, home, cli, start } = await launcherFixture(t);
+    cli.createEvaluationHome();
+    const store = new KnowledgeStore(join(home, 'knowledge'));
+    store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+    const entries = Array.from({ length: count }, (_, i) => ({
+      key: 'field' + i, kind: 'field', operation: 'create', rationale: 'Offline fixture',
+      field: { id: '01K' + String(i).padStart(23, '0'), name: 'sample_value_' + i, semantic_type: 'identifier' },
+      evidence: [{ source: 'documentation', locator: 'manual.md', detail: 'Approved identifier ' + i }],
+    }));
+    let step = 0;
+    const model = await proposalModel(t, () => {
+      if (++step === 1) return { key: 'goal', tool: 'create_goal', args: { objective: 'Offline maintenance', max_goal_rounds: 2 } };
+      if (step === 2 || (step === 3 && count === 6)) {
+        return { key: 'batch-' + step, tool: 'submit_proposal_batch', args: { batch_key: 'offline', entries } };
+      }
+      if (step === 3) {
+        const { goal } = JSON.parse(model.results[0].content[0].text);
+        return { key: 'done', tool: 'update_goal', args: { goal_id: goal.id, revision: goal.revision, action: 'complete' } };
+      }
+      return { answer: 'Maintenance finished' };
+    });
+    // Only the disposable launcher's child gets the synthetic endpoint and preload.
+    const script = join(root, 'scripts/evaluation.mjs');
+    const preload = new URL('./support/maintenance-delay.mjs', import.meta.url).href;
+    await writeFile(script, (await readFile(script, 'utf8'))
+      .replace('spawn(process.execPath, [', `spawn(process.execPath, ['--import', ${JSON.stringify(preload)}, `)
+      .replace('env: evaluationEnvironment(home)', `env: { ...evaluationEnvironment(home),
+        DEEPSEEK_API_KEY: 'fixture', DEEPSEEK_BASE_URL: ${JSON.stringify(model.baseURL)} }`));
+    const formal = await start({ DEEPSEEK_BASE_URL: model.baseURL, DEEPSEEK_API_KEY: 'fixture' }).ready;
+    await using browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(formal.href);
+    await button(page, 'Continue').click();
+    await session(page);
+    await button(page.locator('.sw-native-sidebar'), '语义工作台').click();
+    await evaluation(page);
+    const bird = page.getByRole('article', { name: 'BIRD Dev' });
+    async function open(label) {
+      const next = context.waitForEvent('page');
+      await button(bird, label).click();
+      const tab = await next;
+      await tab.waitForURL(url => url.hostname === '127.0.0.1' && url.pathname === '/' && !url.search);
+      if (label === '进入') await button(tab, 'Continue').click();
+      await tab.getByRole('banner').getByText('BIRD Dev 评测', { exact: true }).waitFor();
+      return tab;
+    }
+    const first = await open('进入');
+    await button(first, '新建 Semantic').click();
+    await button(first, 'Semantic').waitFor();
+    const original = await session(first);
+    const { revision } = await cli.launcher.status('bird-dev');
+    const input = first.locator('[data-composer-input][contenteditable="true"]').first();
+    await input.fill('Run offline maintenance');
+    const startTime = Date.now();
+    await input.press('Enter');
+    let applied;
+    const phases = ['accepting', 'reviewing', 'verifying'];
+    try {
+      for (const phase of phases) {
+        await t.waitFor(() => assert.ok(existsSync(join(home, phase)), phase), { timeout: 25000 });
+        const timed = async (name, operation) => {
+          const now = Date.now();
+          try { return await operation(); }
+          finally {
+            const elapsed = Date.now() - now;
+            t.diagnostic(phase + ' ' + name + ' ' + elapsed + ' ms');
+            assert.ok(elapsed < 3000);
+          }
+        };
+        const status = await timed('status', () => cli.launcher.status('bird-dev'));
+        assert.deepEqual(status, { state: 'running', revision });
+        const entry = await timed('enter', () => cli.launcher.enter('bird-dev'));
+        assert.equal(entry.port, Number(new URL(first.url()).port));
+        await timed('stop', () => assert.rejects(cli.stopEvaluation(home, revision), /等待/u));
+        if (phase === 'reviewing') {
+          await page.bringToFront();
+          page.once('dialog', dialog => dialog.accept());
+          await button(bird, '停止').click();
+          await bird.getByRole('alert').filter({ hasText: /知识写入.*等待/u }).waitFor();
+          const tab = await open('再次进入');
+          assert.equal(new URL(tab.url()).origin, new URL(first.url()).origin);
+          assert.equal(await session(tab), original);
+          await button(tab, '展开会话').click();
+          await button(tab, 'Pause goal').waitFor();
+          assert.throws(() => store.submitProposalBatch(original, 'offline', entries), /locked/u);
+          if (count === 6) {
+            await button(tab, 'Pause goal').click();
+            await button(tab, 'Resume goal').waitFor();
+            await assert.rejects(cli.stopEvaluation(home, revision), /等待/u);
+          }
+          assert.equal(step, 2);
+          t.diagnostic('Reopened with native control in ' + (Date.now() - Number(await readFile(join(home, phase)))) + ' ms');
+          await tab.close();
+        }
+        await writeFile(join(home, phase + '.release'), '');
+        if (phase === 'reviewing' && count === 6) {
+          await first.getByText('Stopped', { exact: true }).first().waitFor();
+          await t.waitFor(() => assert.ok(!existsSync(join(store.catalogRoot, '.write-lock'))));
+          const [batch] = store.listProposalBatches();
+          assert.deepEqual(batch.counts, { 'automatic-applied': 1, unsubmitted: 5 });
+          applied = store.get('change', batch.items[0].changeId);
+          await input.fill('Replay the original submission');
+          await input.press('Enter');
+        }
+      }
+    } finally {
+      for (const phase of phases) await writeFile(join(home, phase + '.release'), '');
+    }
+    await first.getByText('Maintenance finished', { exact: true }).waitFor();
+    t.diagnostic('Maintenance with stalls ' + (Date.now() - startTime) + ' ms');
+    assert.equal(step, 4);
+    const [batch] = store.listProposalBatches();
+    assert.deepEqual(batch.counts, { 'automatic-applied': count });
+    if (applied) assert.deepEqual(store.get('change', batch.items[0].changeId), applied);
+    assert.equal(store.list('change').length, count);
+    assert.equal(store.list('field').length, count);
+    assert.deepEqual(await cli.launcher.status('bird-dev'), { state: 'running', revision });
+    await cli.stopEvaluation(home, revision);
+    assert.equal((await cli.launcher.status('bird-dev')).state, 'stopped');
+  });
+
+test('environment cards recover from timeout without replaying a command or resetting the other dataset',
+  { timeout: 90_000 }, async t => {
+    const { start } = await launcherFixture(t);
+    const formal = await start({ DEEPSEEK_API_KEY: 'fixture', DEEPSEEK_BASE_URL: 'http://127.0.0.1:1' }).ready;
+    await using browser = await chromium.launch({ channel: process.env.SEMANTIC_BROWSER_CHANNEL });
+    const page = await browser.newPage({ locale: 'en-US' });
+    const bird = { id: 'bird-dev', label: 'BIRD Dev', state: 'running', revision: crypto.randomUUID() };
+    const kaggle = { id: 'kaggledbqa', label: 'KaggleDBQA', state: 'stopped' };
+    const actions = [];
+    const finish = Promise.withResolvers();
+    let state = 'running';
+    await page.route('**/api/semantic-workbench.evaluation-environments', async route => {
+      if (route.request().method() === 'GET') {
+        if (state === 'offline') return route.abort();
+        const status = state === 'running' ? bird : { ...bird, state: 'failed', message: '状态响应超时' };
+        return route.fulfill({ json: [status, kaggle] });
+      }
+      const { action } = route.request().postDataJSON();
+      actions.push(action);
+      if (action === 'reset-last') return route.fulfill({ contentType: 'application/json', body: 'null' });
+      await finish.promise;
+      return route.fulfill({ status: 409, json: { code: 'CONTROL_TIMEOUT', message: '操作响应超时，请刷新' } });
+    });
+    await page.goto(formal.href);
+    await button(page, 'Continue').click();
+    await session(page);
+    await evaluation(page);
+    const list = page.getByRole('region', { name: '评测环境' });
+    const a = list.getByRole('article', { name: bird.label });
+    const b = list.getByRole('article', { name: kaggle.label });
+    await button(b, '初始化').click();
+    page.once('dialog', dialog => dialog.accept());
+    await button(a, '停止').click();
+    await a.getByText('停止中').waitFor();
+    await t.waitFor(() => assert.deepEqual(actions, ['stop']));
+    await button(b, '查看上次记录').click();
+    await b.getByText('尚无初始化记录。').waitFor();
+    state = 'timeout';
+    finish.resolve();
+    await a.getByText('操作响应超时，请刷新').waitFor();
+    await a.getByText('状态响应超时').waitFor();
+    assert.equal(await a.getByText('已停止').count(), 0);
+    state = 'offline';
+    await button(list, '刷新').click();
+    await button(list, '重试').waitFor();
+    assert.equal(await a.getByRole('alert').count(), 2);
+    state = 'running';
+    await a.getByText('运行中').waitFor();
+    await a.getByRole('alert').waitFor({ state: 'detached' });
+    await b.getByText('尚无初始化记录。').waitFor();
+    assert.deepEqual(actions, ['stop', 'reset-last']);
   });

@@ -1,14 +1,15 @@
 import { submissionReferences, type QueryEvidenceHost } from './query-evidence.ts';
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools';
-import type { ChangeRecord, KnowledgeStore } from 'dsh-semantic-core';
-import { batchTarget } from '../../semantic-core/src/catalog/store-batch.ts';
-import type { SubmissionExpectation } from '../../semantic-core/src/catalog/publication-verification.ts';
-import { restoreReferences } from '../../semantic-core/src/catalog/knowledge-references.ts';
-import { normalizeAliases, prepareEntry, withProposalSchema } from './proposal-input.ts';
-import { approvalConflict, boundedChecks, bindingLines, changeMeta, compactBatchDiagnostics, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
+import { Worker } from 'node:worker_threads';
+import { KnowledgeStorageError, type KnowledgeStore } from 'dsh-semantic-core';
+import { invalidMetadata } from '../../semantic-core/src/catalog/store-shared.ts';
+import { executeBatch, type BatchInput, type BatchChecks } from './proposal-batch-execution.ts';
+import type { BatchMessage, BatchWork } from './proposal-batch-worker.ts';
+import { withProposalSchema } from './proposal-input.ts';
+import { bindingLines, changeMeta, proposalReceiptProperties, verificationLines, proposalToolError, proposalWarnings, warningLines } from './proposal-tool-parameters.ts';
 import { proposalBatchLabels } from './review-api.ts';
 
-export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost) {
+export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidenceHost, worker?: URL) {
   return withProposalSchema(defineTool({
     name: 'submit_proposal_batch',
     description: 'Independent changes, published dependencies only. Verify each key before replay. New batch_key for corrections.',
@@ -91,61 +92,64 @@ export function proposalBatchTool(store: KnowledgeStore, queries?: QueryEvidence
       if (!session) throw new Error('submit_proposal_batch requires a DSH agent session');
       exec.signal.throwIfAborted();
       try {
-        const { evidenceChecks, candidate, authorize } = await submissionReferences(queries, exec, entries);
-        exec.signal.throwIfAborted();
-        const keyed = entries.map(entry => {
-          const ref = entry.candidate_ref ?? entry.read_ref;
-          return entry.key === undefined && typeof ref === 'string' ? { ...entry, key: ref } : entry;
-        });
-        const inputs = new Map(keyed.map(entry => [entry.key, entry]));
-        const targets = new Map<string, ReturnType<typeof batchTarget>>();
-        const before = new Map<string, unknown>();
-        const expand = (entry: Record<string, unknown>) => {
-          const resolved = candidate(entry);
-          const target = batchTarget(resolved.input);
-          if (target.operation === 'delete') before.set(entry.key as string, restoreReferences(resolved.input, []).before);
-          if (resolved.read && target.document) target.document.id = resolved.read[0].id;
-          targets.set(entry.key as string, target);
-          return resolved;
-        };
-        const approvals = new Map<string, ChangeRecord>();
-        const batch = store.submitProposalBatch(session, batch_key,
-          keyed.map(entry => entry.candidate_ref === undefined && entry.read_ref === undefined ? prepareEntry(entry, normalizeAliases) : entry), evidenceChecks, expand,
-          { authorize, restricted: exec.agent?.session.header?.origin === 'subagent', approvals });
-        const expected = new Map<string, SubmissionExpectation>();
-        const seen = new Set<string>();
-        const mismatched = new Set<string>();
-        for (const { status, changeId, key, document, operation, bindings } of batch.items) {
-          if (!changeId) continue;
-          const input = inputs.get(key)!;
-          // Replays skip acceptance. A missing event is not proof of a conflicting target.
-          if ((input.candidate_ref !== undefined || input.read_ref !== undefined) && !targets.has(key)) {
-            try { expand(input); } catch { /* no confirmed request target */ }
-          }
-          const target = targets.get(key) ?? batchTarget(bindings ? restoreReferences(input, bindings) : input);
-          if (seen.has(changeId) || (target.document && (target.document.type !== document?.type ||
-              target.document.id !== document.id || target.operation !== operation))) mismatched.add(changeId);
-          seen.add(changeId);
-          if (status === 'automatic-applied' && target.document) {
-            expected.set(changeId, { ...target, rationale: input.rationale, before: before.get(key),
-              evidence: input.evidence, record: approvals.get(changeId) });
-          }
-        }
-        for (const id of mismatched) expected.delete(id);
-        const checks = expected.size ? boundedChecks(store.verifyKnowledgeChanges([...expected.keys()], { sessionId: session, expected })) : [];
-        const byId = new Map(checks.map(item => [item.id, item]));
-        return { ...batch, items: compactBatchDiagnostics(batch.items).map(item => {
-          const id = item.changeId;
-          if (!id) return item;
-          if (mismatched.has(id)) return { ...item, verification: { id, verified: false, read: 'receipt_mismatch',
-            diagnostics: [{ code: 'RECEIPT_MISMATCH', message: '批次条目与变更 ID 或目标错配，请核对原请求和变更详情。' }] } };
-          const verification = item.status === 'automatic-applied' && (approvalConflict(id, item.diagnostics) ?? byId.get(id) ??
-            { id, verified: false, read: 'receipt_unavailable', detail_required: true });
-          return verification ? { ...item, verification } : item;
-        }) };
+        const checks = await submissionReferences(queries, exec, entries);
+        const input = { session, batchKey: batch_key, entries, restricted: exec.agent?.session.header?.origin === 'subagent' };
+        if (!worker) return executeBatch(store, input, checks, () => exec.signal.throwIfAborted());
+        return await runWorker(worker, store.catalogRoot, input, {
+          ...checks,
+          // A builder's grant can expire while earlier entries are being applied.
+          authorizeEntry(entry) {
+            const denial = queries?.guard?.(exec, { entries: [entry] });
+            if (denial !== undefined) throw invalidMetadata(exec.name, '/entries', denial, 'CANDIDATE_SCOPE');
+          },
+        }, exec.signal);
       } catch (error) {
         throw proposalToolError(error);
       }
     },
   }));
+}
+
+// Only the host can consult the live DSH session, tool guards and SQLite grant.
+// A worker has at most one outstanding check and waits off the event loop.
+async function runWorker(url: URL, root: string, input: BatchInput, checks: BatchChecks, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const flags = new Int32Array(new SharedArrayBuffer(8));
+  const workerData: BatchWork = { root, input, flags, guardedUser: !!checks.evidenceChecks.canCiteUser };
+  const worker = new Worker(url, { workerData, env: {} });
+  const cancel = () => Atomics.store(flags, 1, 1);
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    return await new Promise<ReturnType<typeof executeBatch>>((resolve, reject) => {
+      let receipt: ReturnType<typeof executeBatch> | undefined;
+      let failure: unknown;
+      worker.on('message', (request: BatchMessage) => {
+        if (request.type === 'result') { receipt = request.receipt; return; }
+        try {
+          let value;
+          switch (request.type) {
+            case 'candidate': value = checks.candidate(request.entry); break;
+            case 'entry': checks.authorizeEntry!(request.entry); break;
+            case 'authorize': checks.authorize(...request.args); break;
+            case 'query': value = checks.evidenceChecks.query(input.session, request.ref); break;
+            case 'user': value = checks.evidenceChecks.canCiteUser!(); break;
+          }
+          worker.postMessage({ value });
+        } catch (error) {
+          worker.postMessage({ failed: true, diagnostics: error instanceof KnowledgeStorageError ? error.diagnostics : undefined });
+        } finally {
+          Atomics.store(flags, 0, 1);
+          Atomics.notify(flags, 0);
+        }
+      });
+      worker.once('error', error => { failure = error; });
+      worker.once('exit', code => {
+        if (!code && receipt && !failure) resolve(receipt);
+        else reject(failure ?? new Error('批次执行中断，请先核对原批次和变更记录。'));
+      });
+    });
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    signal.throwIfAborted();
+  }
 }

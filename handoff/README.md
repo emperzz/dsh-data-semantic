@@ -5,7 +5,7 @@
 ## 先修复，再继续 BIRD Goal
 
 1. 恢复后保持目标暂停。打开 BIRD Dev 维护主会话 `session-477b3f20-c50e-4f82-803f-baebcb2d63a4`，核对 Goal `goal-903b7d92-4a6e-4d3b-a81c-62eb1077e95a` 为 `paused`，修订号 2。任务是重新阅读补全后的表文档，逐库核对知识缺漏和不一致。以原会话中的完整目标和权限为准。
-2. 先实施 [keep-evaluation-responsive-during-maintenance](../openspec/changes/keep-evaluation-responsive-during-maintenance/proposal.md)，按[任务清单](../openspec/changes/keep-evaluation-responsive-during-maintenance/tasks.md)在隔离目录复现和验收。本次交接尚未实现该修复。
+2. 交接快照生成后已实施 [keep-evaluation-responsive-during-maintenance](../openspec/changes/archive/2026-12-30-keep-evaluation-responsive-during-maintenance/proposal.md)。续做前核对[隔离验收记录](../openspec/changes/archive/2026-12-30-keep-evaluation-responsive-during-maintenance/verification.md)，确认运行的是包含修复的构建。
 3. 需要加载修复时，先正常停止空闲的评测环境，按[本地开发](../README.md#本地开发)重新构建并重启正式宿主，再重新进入 BIRD。仅重启正式页不会替换仍在运行的独立评测进程。
 4. 在 BIRD 实例单独配置原维护模型 `minimax-cn / MiniMax-M4`，确认原会话模型和[维护授权](../docs/evaluation.md#在评测环境维护知识)。源机启用了自动审批，恢复后默认关闭。需要对照自动审批负载时由所有者显式启用。先看最后一轮记录，确认没有在途子助手和未处理结果，再由用户在**原会话**执行 `/goal resume`，该操作会继续调用模型。
 5. 续做时重新核对已有知识、审批和批次，使用新机的数据库标识与证据。暂停前的 `doc-refresh-cards-thrombosis-1` 和 `doc-refresh-community-1` 已分别应用 45 和 6 条，无需整批重交。暂停记录后曾有子助手结束通知触发后续回合，源机已取消，主会话最后一条记录为序号 454 的 `turn/end`。观察后续维护时能否刷新、重新进入并打开原会话，区分工具总耗时及页面响应时间。

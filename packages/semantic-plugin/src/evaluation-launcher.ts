@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import type {} from '@deepseek-ai/dsh-host-webserver';
 import type {} from '@deepseek-ai/dsh-client-connection';
 import { evaluationControlPath, evaluationNonce, datasetsPath, environmentsPath, isDatasetId, type EvaluationEnvironment } from './evaluation-api.ts';
@@ -12,6 +13,45 @@ import { isStrategy } from '../../semantic-eval/src/strategies.ts';
 
 const headers = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers });
+
+// Admission and stop both run synchronously on the host. Cancellation does
+// not release an admission until the tool (including its worker) has settled.
+export class EvaluationWrites {
+  stopping = false;
+  #active = 0;
+  #drained = Promise.withResolvers<void>();
+
+  beginStop() {
+    if (this.stopping || this.#active) return false;
+    this.stopping = true;
+    return true;
+  }
+
+  async close() {
+    this.stopping = true;
+    if (this.#active) await this.#drained.promise;
+  }
+
+  async run<T>(operation: () => T | Promise<T>) {
+    if (this.stopping) throw new Error('评测环境正在停止。');
+    this.#active++;
+    try { return await operation(); }
+    finally {
+      this.#active--;
+      if (!this.#active && this.stopping) this.#drained.resolve();
+    }
+  }
+
+  tool(tool: ToolDefinition): ToolDefinition {
+    return { ...tool, execute: (args, exec) => this.run(() => tool.execute(args, exec)) };
+  }
+
+  async request(request: Request, operation: () => Response | Promise<Response>) {
+    if (request.method !== 'POST') return operation();
+    if (this.stopping) return json({ message: '评测环境正在停止。' }, 503);
+    return this.run(operation);
+  }
+}
 
 function localListener(ctx: Context) {
   const url = new URL(ctx.webServer.getOrigin());
@@ -78,7 +118,10 @@ export function registerEnvironmentList(ctx: Context) {
             return json({ stopped: true });
           }
           return invalid();
-        } catch (error) { return json({ message: diagnostic(error) }, 409); }
+        } catch (error) {
+          const timedOut = error instanceof Error && 'timeout' in error && error.timeout === true;
+          return json({ message: diagnostic(error), ...(timedOut && { code: 'CONTROL_TIMEOUT' }) }, 409);
+        }
       },
     });
   });

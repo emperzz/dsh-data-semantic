@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { evaluationControlPath, evaluationNonce, environmentsPath, type EvaluationEntry, type EvaluationEnvironment } from '../../semantic-plugin/src/evaluation-api.ts';
 import { datasetsPath, type DatasetStatus } from '../../semantic-plugin/src/evaluation-api.ts';
@@ -124,9 +124,26 @@ function ResetPanel({ item, busy, setBusy, close }: {
 export function EvaluationEnvironments({ active }: { active: boolean }) {
   const [list, setList] = useState<EvaluationEnvironment[]>();
   const [readError, setReadError] = useState('');
-  const [error, setError] = useState('');
-  const [pending, setPending] = useState<{ id: string; action: 'enter' | 'stop' | 'reset' }>();
-  const [reset, setReset] = useState('');
+  type Action = 'enter' | 'stop' | 'reset';
+  type Issue = { text: string; timeout: boolean };
+  const [errors, setErrors] = useState<Record<string, Issue | undefined>>({});
+  const [pending, setPending] = useState<Record<string, Action | undefined>>({});
+  const [reset, setReset] = useState<Record<string, boolean>>({});
+  const toggleReset = (id: string, open: boolean) => setReset(previous => ({ ...previous, [id]: open }));
+  const lifetime = useRef<AbortController>(undefined);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    return () => controller.abort();
+  }, []);
+  function setAction(id: string, action?: Action) {
+    if (action) setErrors(previous => ({ ...previous, [id]: undefined }));
+    setPending(previous => ({ ...previous, [id]: action }));
+  }
+  function report(id: string, cause: unknown) {
+    const issue = { text: message(cause), timeout: cause instanceof EvaluationError && cause.code === 'CONTROL_TIMEOUT' };
+    setErrors(previous => ({ ...previous, [id]: issue }));
+  }
   const [refresh, reload] = useState(0);
   const [resources, setResources] = useState<DatasetStatus[]>([]);
   const [resourceError, setResourceError] = useState('');
@@ -146,14 +163,26 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
   }, [active, refresh]);
 
   useEffect(() => {
-    if (!active || pending) return;
+    if (!active) return;
     return pollWhileVisible(async signal => {
       try {
         const result = await evaluationRequest<EvaluationEnvironment[]>({}, signal, undefined, environmentsPath);
-        if (!signal.aborted) { setList(result); setReadError(''); }
+        if (signal.aborted) return;
+        setList(previous => result.map(item => pending[item.id]
+          ? previous?.find(saved => saved.id === item.id) ?? item : item));
+        setReadError('');
+        setErrors(previous => {
+          const next = { ...previous };
+          for (const { id, state } of result) {
+            if (!pending[id] && (state === 'running' || state === 'stopped') && next[id]?.timeout) delete next[id];
+          }
+          return next;
+        });
         return result.some(item => item.state === 'starting' || item.state === 'stopping') ? 1000 : 5000;
       } catch (cause) {
-        if (!signal.aborted) { setList(undefined); setReadError(message(cause)); }
+        if (signal.aborted) return;
+        setReadError(message(cause));
+        if (!(cause instanceof EvaluationError && cause.status === 401)) return 5000;
       }
     });
   }, [active, pending, refresh]);
@@ -161,7 +190,7 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
   async function enter({ id, label }: EvaluationEnvironment, trigger: HTMLElement) {
     // Reserve the tab during user activation, before the host finishes starting.
     const tab = window.open('about:blank', '_blank');
-    if (!tab) { setError('浏览器拦截了新标签页。请允许弹出窗口后重新进入。'); return; }
+    if (!tab) { report(id, new EvaluationError(400, '浏览器拦截了新标签页。请允许弹出窗口后重新进入。')); return; }
     tab.opener = null;
     tab.document.title = label + ' 评测';
     const theme = getComputedStyle(trigger);
@@ -171,42 +200,44 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
     });
     tab.document.body.setAttribute('role', 'status');
     tab.document.body.textContent = '正在连接 ' + label + ' 评测环境…';
-    setError('');
-    setPending({ id, action: 'enter' });
+    setAction(id, 'enter');
     try {
-      const { port, ticket } = await evaluationRequest<EvaluationEntry>({}, undefined, { action: 'enter', id }, environmentsPath);
-      if (!Number.isInteger(port) || port < 1 || port > 65535 || !evaluationNonce.test(ticket)) {
+      const signal = lifetime.current?.signal;
+      const { port, ticket } = await evaluationRequest<EvaluationEntry>({}, signal, { action: 'enter', id }, environmentsPath);
+      signal?.throwIfAborted();
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof ticket !== 'string' || !evaluationNonce.test(ticket)) {
         throw new EvaluationError(400, '评测入口无效，请刷新后重试。');
       }
       if (tab.closed) throw new EvaluationError(400, '新标签页已关闭。请重新进入。');
       tab.location.replace('http://127.0.0.1:' + port + evaluationControlPath + '?ticket=' + ticket);
     } catch (cause) {
       tab.close();
-      setError(message(cause));
-    } finally { setPending(undefined); }
+      report(id, cause);
+    } finally { setAction(id); }
   }
 
   async function stop({ id, revision, label }: EvaluationEnvironment) {
     if (!window.confirm('停止 ' + label + '？所有评测标签页将断开，已保存的知识、会话和批次会保留。')) return;
-    setError('');
-    setPending({ id, action: 'stop' });
+    setAction(id, 'stop');
     try {
       await evaluationRequest({}, undefined, { action: 'stop', id, revision }, environmentsPath);
-    } catch (cause) { setError(message(cause)); }
-    finally { setPending(undefined); }
+    } catch (cause) { report(id, cause); }
+    finally { setAction(id); }
   }
 
   return <section className="sw-page sw-evaluation" aria-label="评测环境">
     <header className="sw-page-title">
       <h2>评测环境</h2>
-      <Button type="button" variant="outline" size="sm" disabled={!!pending}
-        onClick={() => { setError(''); setReadError(''); reload(value => value + 1); }}>{readError ? '重试' : '刷新'}</Button>
+      <Button type="button" variant="outline" size="sm"
+        onClick={refreshList}>{readError ? '重试' : '刷新'}</Button>
     </header>
     {resourceError && <p role="alert" className="sw-error">{resourceError}</p>}
     {!list && !readError && <p role="status">正在读取评测环境…</p>}
     {list?.map(item => {
-      const action = pending?.id === item.id && pending.action;
-      const state = action === 'stop' ? 'stopping' : action === 'enter' && item.state !== 'running' ? 'starting' : item.state;
+      const action = pending[item.id];
+      const error = errors[item.id];
+      const state = action === 'stop' ? 'stopping' : action === 'enter' && item.state !== 'running' ? 'starting'
+        : readError && !action ? 'failed' : item.state;
       const running = state === 'running';
       const resource = resources.find(entry => entry.id === item.id);
       return <article className="sw-index sw-eval-environment" key={item.id} aria-label={item.label}>
@@ -217,22 +248,23 @@ export function EvaluationEnvironments({ active }: { active: boolean }) {
             <span role="status" data-state={state}>{states[state]}</span>
           </div>
           <div className="sw-eval-actions">
-            {state === 'stopped' && reset !== item.id && <Button type="button" size="sm" variant="outline"
-              disabled={!!pending} onClick={() => { setError(''); setReset(item.id); }}>初始化</Button>}
-            {running && <Button type="button" size="sm" variant="outline" disabled={!!pending}
+            {state === 'stopped' && !reset[item.id] && <Button type="button" size="sm" variant="outline"
+              disabled={!!action} onClick={() => toggleReset(item.id, true)}>初始化</Button>}
+            {running && <Button type="button" size="sm" variant="outline" disabled={!!action}
               onClick={() => void stop(item)}>停止</Button>}
-            <Button type="button" size="sm" variant="primary" disabled={!!pending || state === 'starting' || state === 'stopping'}
-              onClick={event => { setReset(''); void enter(item, event.currentTarget); }}>
+            <Button type="button" size="sm" variant="primary" disabled={!!readError || !!action || state === 'starting' || state === 'stopping'}
+              onClick={event => { toggleReset(item.id, false); void enter(item, event.currentTarget); }}>
               {action === 'enter' ? '正在进入…' : running ? '再次进入' : state === 'failed' ? '重试进入' : '进入'}
             </Button>
           </div>
         </header>
         <small>{running ? '关闭标签页后作业会继续运行。初始化前请先暂停答题并停止环境。' : '在新标签页维护知识、运行评测并查看结果。重开时保留会话和批次。'}</small>
-        {state === 'stopped' && reset === item.id && <ResetPanel item={item} busy={!!pending} close={() => setReset('')}
-          setBusy={busy => setPending(busy ? { id: item.id, action: 'reset' } : undefined)} />}
-        {item.message && !error && <p className="sw-error" role="alert">{item.message}</p>}
+        {item.state === 'stopped' && reset[item.id] && <ResetPanel item={item} busy={!!action} close={() => toggleReset(item.id, false)}
+          setBusy={busy => setAction(item.id, busy ? 'reset' : undefined)} />}
+        {item.message && item.message !== error?.text && <p className="sw-error" role="alert">{item.message}</p>}
+        {error && <p className="sw-error" role="alert">{error.text}</p>}
       </article>;
     })}
-    {(readError || error) && <p className="sw-error" role="alert">{readError || error}</p>}
+    {readError && <p className="sw-error" role="alert">{readError}</p>}
   </section>;
 }

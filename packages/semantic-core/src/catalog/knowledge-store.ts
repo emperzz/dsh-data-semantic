@@ -75,26 +75,30 @@ export class KnowledgeStore {
   readonly #maintenance: MaintenanceStore;
   readonly #queries: KnowledgeQueryStore;
 
-  /** Canonical root bound once at startup, shared with read-only evaluation workers. */
+  /** Canonical root bound once at startup and shared with evaluation workers. */
   get catalogRoot() { return this.#core.root; }
 
-  constructor(catalogRoot: string, { bundle = getSchemaBundle() }: { bundle?: SchemaBundle } = {}) {
+  constructor(catalogRoot: string, { bundle = getSchemaBundle(), openExisting = false }:
+    { bundle?: SchemaBundle; openExisting?: boolean } = {}) {
     if (!catalogRoot.trim()) {
       throw storageError("catalog", catalogRoot, "STORAGE_ROOT", "An explicit catalog directory is required");
     }
     const root = resolve(catalogRoot);
     let resolved: string;
     try {
-      mkdirSync(root, { recursive: true });
+      if (!openExisting) mkdirSync(root, { recursive: true });
       resolved = realpathSync.native(root);
     } catch (error) {
       throw storageError("catalog", root, "STORAGE_ROOT", "Cannot initialize the catalog directory", error);
+    }
+    if (openExisting && resolved !== root) {
+      throw storageError("catalog", root, "STORAGE_ROOT", "The bound catalog directory has changed");
     }
     this.#core = new CatalogCore(resolved, bundle);
     for (const kind of knowledgeKinds) {
       const directory = this.#core.directory(kind);
       try {
-        mkdirSync(directory, { recursive: true });
+        if (!openExisting) mkdirSync(directory, { recursive: true });
       } catch (error) {
         throw storageError(kind, directory, "STORAGE_DIRECTORY", "Cannot initialize the resource directory", error);
       }

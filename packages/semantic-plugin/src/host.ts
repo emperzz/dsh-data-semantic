@@ -23,7 +23,7 @@ import { defaultSkillIds, managedSkillProvider, ManagedSkills, managedSkillsRequ
 import { managedSkillsPath } from './skill-api.ts';
 import { isDatasetId, type DatasetId, environmentPath, evaluationPath, evaluationSettingsPath } from './evaluation-api.ts';
 import { checkEvaluationHome, checkFormalPaths } from './evaluation-environment.ts';
-import { registerEvaluationControl, registerEnvironmentList } from './evaluation-launcher.ts';
+import { EvaluationWrites, registerEvaluationControl, registerEnvironmentList } from './evaluation-launcher.ts';
 import { evaluationSourceScope, builderTools, restrictEvaluationAgents } from './evaluation-access.ts';
 import { documentRevision, restoreDocuments } from './maintenance-documents.ts';
 import { BatchReportReader, EvaluationReader } from './evaluation-host.ts';
@@ -569,7 +569,7 @@ async function autoReviewPolicyRequest(request: Request, store: KnowledgeStore):
   }
 }
 
-function registerEvaluation(ctx: Context, home: string, catalogRoot: string, schemaDir: string, sqliteWorker: URL) {
+function registerEvaluation(ctx: Context, writes: EvaluationWrites, home: string, catalogRoot: string, schemaDir: string, sqliteWorker: URL) {
   const reports = new BatchReportReader(new URL('./evaluation-report-worker.js', import.meta.url));
   configureEvaluationSQLiteWorker(sqliteWorker);
   const registry = join(home, 'semantic-evaluation.json');
@@ -597,14 +597,13 @@ function registerEvaluation(ctx: Context, home: string, catalogRoot: string, sch
   const dshModels = new DshEvaluationModels(() => ctx.get('llm'), () => ctx.get('settings'), archiveSession);
   let evaluationJobs: EvaluationJobs | undefined;
   let startup: Promise<void> | undefined;
-  let stopping = false;
   let evaluation = new EvaluationReader(undefined, undefined, reports);
   const activateEvaluation = async () => {
     if (startup) return startup;
     if (evaluationJobs?.available) return;
     startup = (async () => {
       if (evaluationJobs) await evaluationJobs.close();
-      if (stopping) return;
+      if (writes.stopping) return;
       evaluationJobs = new EvaluationJobs(registry, home, {
         worker: new URL('./evaluation-worker.js', import.meta.url), sqliteWorker, dshModels,
         catalogRoot, schemaDir,
@@ -620,29 +619,19 @@ function registerEvaluation(ctx: Context, home: string, catalogRoot: string, sch
   };
   if (existsSync(registry)) void activateEvaluation().catch(() => {});
   ctx.effect(() => async () => {
-    stopping = true;
+    await writes.close();
     await startup?.catch(() => {});
     await evaluationJobs?.close();
   });
   const settings = new EvaluationSettingsService(registry, home, dshModels, activateEvaluation);
-  let writes = 0;
-  registerEvaluationControl(ctx, home, () => {
-    if (stopping || startup || writes || evaluationJobs?.busy) return false;
-    stopping = true;
-    return true;
-  });
-  async function write(operation: () => Promise<Response>) {
-    if (stopping) return json({ message: '评测环境正在停止。' }, 503);
-    writes++;
-    try { return await operation(); } finally { writes--; }
-  }
+  registerEvaluationControl(ctx, home, () => !startup && !evaluationJobs?.busy && writes.beginStop());
   ctx.connection.fetch.register({
     path: '/' + evaluationSettingsPath, methods: ['GET', 'POST'], requestBody: 'buffered',
-    fetch: request => request.method === 'POST' ? write(() => settings.request(request)) : settings.request(request),
+    fetch: request => writes.request(request, () => settings.request(request)),
   });
   ctx.connection.fetch.register({
     path: '/' + evaluationPath, methods: ['GET', 'POST'], requestBody: 'buffered',
-    fetch: async request => request.method === 'POST' ? write(() => evaluation.operate(request)) : evaluation.fetch(request),
+    fetch: async request => writes.request(request, () => request.method === 'POST' ? evaluation.operate(request) : evaluation.fetch(request)),
   });
 }
 
@@ -664,15 +653,17 @@ export function apply(ctx: Context, config: Config): void {
     path: '/' + environmentPath, methods: ['GET'], requestBody: 'buffered',
     fetch: async () => json({ environment: isEvaluation ? config.environment : 'formal' }),
   });
+  const writes = new EvaluationWrites();
   if (isEvaluation) {
     restrictEvaluationAgents(ctx, home);
-    registerEvaluation(ctx, home, store.catalogRoot, schemaDir, sqliteWorker);
+    registerEvaluation(ctx, writes, home, store.catalogRoot, schemaDir, sqliteWorker);
   } else registerEnvironmentList(ctx);
   const sqlite = new SQLiteSources(join(home, 'semantic-sqlite-source.json'), sqliteWorker, isEvaluation ? evaluationSourceScope(home) : undefined);
-  if (isEvaluation) void restoreDocuments(home, sqlite).catch(error => console.warn('维护资料准备失败', error.message));
+  if (isEvaluation) void writes.run(() => restoreDocuments(home, sqlite))
+    .catch(error => console.warn('维护资料准备失败', error.message));
   ctx.connection.fetch.register({
     path: '/' + sqlitePath, methods: ['GET', 'POST'], requestBody: 'buffered',
-    fetch: (request) => sqliteRequest(request, sqlite, isEvaluation ? home : undefined),
+    fetch: (request) => writes.request(request, () => sqliteRequest(request, sqlite, isEvaluation ? home : undefined)),
   });
   const batches = new Map();
   const targets = new SQLiteTargets(sqlite, batches);
@@ -707,18 +698,19 @@ export function apply(ctx: Context, config: Config): void {
     });
     scope.connection.fetch.register({
       path: '/' + managedSkillsPath, methods: ['GET', 'POST'], requestBody: 'buffered',
-      fetch: (request) => managedSkillsRequest(request, skills, () => {
+      fetch: (request) => writes.request(request, () => managedSkillsRequest(request, skills, () => {
         invalidate();
         // RC.5's native composer refreshes its cached slash catalog on this forwarded plugin event.
         scope.emit('plugin-manager/changed', { reason: 'plugin' });
-      }),
+      })),
     });
   });
 
-  ctx.tools.register(assetProposalTool(store, queries));
-  ctx.tools.register(proposalBatchTool(store, queries));
-  ctx.tools.register(metricProposalTool(store, queries));
-  for (const kind of ['field', 'domain'] as const) ctx.tools.register(knowledgeProposalTool(store, kind, queries));
+  ctx.tools.register(writes.tool(assetProposalTool(store, queries)));
+  ctx.tools.register(writes.tool(proposalBatchTool(store, queries,
+    isEvaluation ? new URL('./proposal-batch-worker.js', import.meta.url) : undefined)));
+  ctx.tools.register(writes.tool(metricProposalTool(store, queries)));
+  for (const kind of ['field', 'domain'] as const) ctx.tools.register(writes.tool(knowledgeProposalTool(store, kind, queries)));
   for (const tool of knowledgeDiscoveryTools(store, queries)) ctx.tools.register(tool);
   for (const [kind, path] of [['asset', assetCreationsPath], ['asset-update', assetUpdatesPath],
     ['metric', metricProposalsPath], ['field', knowledgeProposalPaths.field], ['domain', knowledgeProposalPaths.domain]] as const) {
@@ -726,14 +718,14 @@ export function apply(ctx: Context, config: Config): void {
       path: `/${path}`,
       methods: ['GET', 'POST'],
       requestBody: 'buffered',
-      fetch: (request) => reviewRequest(request, store, kind),
+      fetch: (request) => writes.request(request, () => reviewRequest(request, store, kind)),
     });
   }
   ctx.connection.fetch.register({
     path: `/${assetEditsPath}`,
     methods: ['GET', 'POST'],
     requestBody: 'buffered',
-    fetch: (request) => assetEditRequest(request, store),
+    fetch: (request) => writes.request(request, () => assetEditRequest(request, store)),
   });
   ctx.connection.fetch.register({
     path: `/${assetsPath}`,
@@ -769,20 +761,20 @@ export function apply(ctx: Context, config: Config): void {
     [assetImportsPath, assetImportRequest], [lineageAttachmentsPath, lineageAttachmentRequest]] as const) {
     ctx.connection.fetch.register({
       path: `/${path}`, methods: ['GET', 'POST'], requestBody: 'buffered',
-      fetch: (request) => handler(request, store, ctx),
+      fetch: (request) => writes.request(request, () => handler(request, store, ctx)),
     });
   }
   ctx.connection.fetch.register({
     path: `/${maintenancePath}`,
     methods: ['GET', 'POST'],
     requestBody: 'buffered',
-    fetch: (request) => maintenanceRequest(request, store),
+    fetch: (request) => writes.request(request, () => maintenanceRequest(request, store)),
   });
   ctx.connection.fetch.register({
     path: `/${knowledgeObjectsPath}`,
     methods: ['GET', 'POST'],
     requestBody: 'buffered',
-    fetch: (request) => knowledgeObjectsRequest(request, store),
+    fetch: (request) => writes.request(request, () => knowledgeObjectsRequest(request, store)),
   });
   ctx.connection.fetch.register({
     path: `/${knowledgeObjectValidationPath}`,

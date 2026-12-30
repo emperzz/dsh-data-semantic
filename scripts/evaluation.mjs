@@ -76,7 +76,8 @@ export function acquireHost(home, timeout = 0) {
 function failure(message) {
   return Object.assign(new Error(message), { code: 'EVAL_LAUNCH' });
 }
-const unverified = () => failure('无法确认评测进程身份，请刷新重试。若旧版实例仍在运行，请先从原终端退出。');
+const unverified = () => failure('无法确认评测实例身份或操作凭据，请核对实例后刷新重试。');
+const timeout = () => Object.assign(failure('评测控制响应超时，操作结果尚未确认。请稍等后刷新状态，再决定是否重试。'), { timeout: true });
 
 function current(home) {
   if (dirname(home) === parent) checkLocalPath(parent);
@@ -101,18 +102,25 @@ async function contact(home, { id, port }, action = 'status') {
   const challenge = randomUUID();
   const proof = action === 'status' ? undefined : join(home, '.' + action + '-' + id + '-' + challenge);
   if (proof) writeFileSync(proof, '', { mode: 0o600, flag: 'wx' });
+  const signal = AbortSignal.timeout(3000);
+  const deadline = performance.now() + 3000;
   try {
     const response = await new Promise((resolve, reject) => {
       const req = request({
         hostname: '127.0.0.1', port, path: evaluationControlPath, method: 'POST', agent: false,
         headers: { 'x-evaluation-instance': id, 'x-evaluation-action': action, 'x-evaluation-challenge': challenge },
-        signal: AbortSignal.timeout(3000),
+        signal,
       }, res => { res.resume(); resolve(res); });
       req.on('error', reject);
       req.end();
     });
+    if (signal.aborted || performance.now() >= deadline) throw timeout();
     if (response.headers['x-evaluation-instance'] !== id || (proof && existsSync(proof))) throw unverified();
-    if (response.statusCode === 409) throw failure('当前有评测作业或请求正在处理，请先暂停答题或等待完成，再停止环境。');
+    if (action !== 'stop') {
+      const live = current(home);
+      if (live?.id !== id || live.port !== port) throw unverified();
+    }
+    if (response.statusCode === 409) throw failure('当前有知识写入、评测作业或请求正在处理，请先暂停答题或等待完成，再停止环境。');
     if (response.statusCode !== 204) throw unverified();
     if (action === 'enter') {
       const ticket = response.headers['x-evaluation-ticket'];
@@ -121,6 +129,10 @@ async function contact(home, { id, port }, action = 'status') {
     }
   } catch (error) {
     if (error.code === 'EVAL_LAUNCH') throw error;
+    if (signal.aborted || error.code === 'ETIMEDOUT') throw timeout();
+    if (['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'EHOSTUNREACH'].includes(error.code)) {
+      throw failure('无法连接评测实例，请检查本机服务后刷新重试。');
+    }
     throw unverified();
   } finally {
     if (proof) rmSync(proof, { force: true });
@@ -136,7 +148,7 @@ export async function stopEvaluation(home = defaultEvaluationHome, revision) {
     await delay(100);
     if (current(home)?.id !== instance.id) return;
   }
-  throw failure('等待评测实例停止超时，请刷新状态后重试。');
+  throw timeout();
 }
 
 async function ensureRunning(dataset, home) {
@@ -204,7 +216,8 @@ export const launcher = {
     const state = instances[dataset];
     if (state.resetting) throw failure('正在检查或初始化评测环境，请稍后重试。');
     if (state.startup) throw failure('评测环境正在启动，请刷新后重试。');
-    state.stopping ??= stopEvaluation(state.home, revision).finally(() => { state.stopping = undefined; });
+    if (state.stopping) throw failure('评测环境正在停止，请稍后刷新状态。');
+    state.stopping = stopEvaluation(state.home, revision).finally(() => { state.stopping = undefined; });
     return state.stopping;
   },
 };

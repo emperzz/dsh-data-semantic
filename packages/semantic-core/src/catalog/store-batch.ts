@@ -111,6 +111,8 @@ export function proposalPayload(kind: ChangeDocumentType, operation: unknown, pa
 export interface BatchSubmission {
   authorize?: AuthorizeTarget;
   restricted?: boolean;
+  authorizeEntry?: (input: JsonObject) => void;
+  checkCancelled?: () => void;
   /** Output only. Keep this call's decisions separate from the persisted batch and tool response. */
   approvals?: Map<string, ChangeRecord>;
 }
@@ -212,7 +214,8 @@ export class ProposalBatchStore {
               return { ...saved, bindings: first.names.bind(resolved?.input ?? entry.input).bindings };
             }
             let requiresSession: boolean | undefined;
-            if (scope.restricted && namedKind(entry.input.kind) && entry.input.operation === "update") requiresSession = true;
+            const namedUpdate = namedKind(entry.input.kind) && entry.input.operation === "update";
+            if (scope.restricted && (scope.authorizeEntry || namedUpdate)) requiresSession = true;
             else if (hasUserEvidence(entry.input)) requiresSession = !!evidenceChecks?.canCiteUser;
             return { ...saved, ...first.names.bind(entry.input), requiresSession };
           } catch (error) {
@@ -368,12 +371,13 @@ export class ProposalBatchStore {
 
   #processBatch(batch: StoredProposalBatch, retry?: { key: string; verifiedSession?: string }, first?: ProposalContext,
     evidenceChecks?: ProposalContext["evidenceChecks"],
-    resolveCandidate?: CandidateResolver, { authorize, approvals }: BatchSubmission = {}): ProposalBatchResult {
+    resolveCandidate?: CandidateResolver, { authorize, authorizeEntry, approvals, checkCancelled }: BatchSubmission = {}): ProposalBatchResult {
     const settled = new Map<string, ChangeRecord>();
     const replay = !first;
     let interruptedWrite = false;
     for (const entry of batch.entries) {
       if ((retry && retry.key !== entry.key) || entry.accepted || entry.failure?.retryable === false) continue;
+      checkCancelled?.();
       const context = first ?? this.#core.proposalContext();
       first = undefined;
       const existing = context.changes.byId.get(entry.changeId)?.[0];
@@ -419,6 +423,9 @@ export class ProposalBatchStore {
         const record = this.#submitBatchEntry(batch.sessionId, input, {
           ...context, evidenceChecks, reservedId: entry.changeId,
           beforePublish: () => {
+            authorizeEntry?.(input);
+            // After this boundary always finish the decision and its receipt.
+            checkCancelled?.();
             publishing = true;
             // If the final receipt is interrupted, replay must not recompute warnings against the new catalog.
             if (!(entry.input.candidate_ref && entry.bindings?.length) && isDeepStrictEqual(entry.warnings ?? [], context.warnings)) return;
@@ -434,6 +441,8 @@ export class ProposalBatchStore {
           if (decision.status === "applied") settled.set(record.id, decision);
         }
       } catch (error) {
+        // An aborted host check must not become a permanent item failure.
+        if (!publishing) checkCancelled?.();
         if (publishing) interruptedWrite = true;
         const diagnostics = proposalDiagnostics(error);
         if (entry.accepted) entry.reviewDiagnostics = diagnostics;
