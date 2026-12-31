@@ -674,7 +674,7 @@ export function apply(ctx: Context, config: Config): void {
       : String(statSync(join(home, 'semantic-sqlite-source.json'), { throwIfNoEntry: false })?.mtimeMs ?? 'unconfigured'),
     currentSnapshot: (id: string) => sqlite.currentSnapshotId(id),
     changeSummary: maintenanceSummaryTool(store, () => ctx.get('sessionQuery')),
-    isEvaluation, summary: instanceSummary(store.catalogRoot, store, sqlite), builderTools, batches, targets,
+    isEvaluation, ...instanceSummary(store, sqlite), builderTools, batches, targets,
   });
   const sqliteDefinitions = sqliteTools(sqlite, { workbench: true, targets });
   for (const tool of sqliteDefinitions) ctx.tools.register(tool);

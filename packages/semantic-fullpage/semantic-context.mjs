@@ -28,12 +28,12 @@ function sentReferences(messages, previous, turn) {
 }
 
 export function apply(ctx) {
+  registerSemanticContext(ctx);
   const summaries = new WeakMap();
   ctx.systemPrompt.context({
     name: 'semantic:instance', order: 10,
     text: ({ agent }) => summaries.get(agent)?.text ?? '',
   });
-  // RC.5 refreshes context after pre-step, before the first request and retries.
   ctx.on('agent/pre-step', async ({ agent, turn, signal }, next) => {
     const decision = await next();
     if (decision.kind === 'reject' || signal.aborted) return decision;
@@ -49,13 +49,23 @@ export function apply(ctx) {
     summaries.set(agent, { turn, references, text });
     return decision;
   });
-
-  hideDeveloperContext(ctx);
 }
 
-// Shadow both halves of dsh-harness-dev-context only in the calling preset.
-export function hideDeveloperContext(ctx) {
-  // The reviewer preset can mount before the instance service becomes available.
+export function registerSemanticContext(ctx) {
+  const domains = new WeakMap();
+  ctx.systemPrompt.context({
+    name: 'semantic:domains', order: 12, interpolate: false,
+    text: ({ agent }) => domains.get(agent)?.text ?? '',
+  });
+  // RC.5 refreshes context after pre-step, before the first request and retries.
+  ctx.on('agent/pre-step', async ({ agent, turn, signal }, next) => {
+    const decision = await next();
+    if (decision.kind === 'reject' || signal.aborted || domains.get(agent)?.turn === turn) return decision;
+    // A preset can mount before the instance service becomes available.
+    const text = ctx.root.get('semanticInstance')?.domainSummary(agent.session.id);
+    domains.set(agent, { turn, text });
+    return decision;
+  });
   ctx.systemPrompt.context({
     name: 'semantic:maintenance', order: 11,
     text: () => ctx.root.get('semanticInstance')?.isEvaluation
@@ -64,6 +74,7 @@ export function hideDeveloperContext(ctx) {
         '仅在提案证据中按文件和题号定位，业务定义不可照搬问答、答案、提示或来源定位。复核时检查这些边界。'
       : '',
   });
+  // Shadow both halves of dsh-harness-dev-context only in the calling preset.
   for (const name of ['harness:source', 'app:web-surface']) {
     ctx.systemPrompt.section({ name, order: 0, text: '' });
     ctx.systemPrompt.context({ name, order: 0, text: '' });

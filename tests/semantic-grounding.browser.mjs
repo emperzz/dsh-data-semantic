@@ -11,6 +11,9 @@ import { seedDocument } from './support/seed-document.mjs';
 test('Semantic reads the instance and only sent references through native DSH', { timeout: 210_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const { root, sources, store, payment } = ordersFixture(home);
+  const card = { id: '01K00000000000000000000004', title: '订单归属', summary: '按 {{归属日}} 统计',
+    status: 'active', body: 'ORDER_DOMAIN_BODY' };
+  seedDocument(root, 'domain', card);
   const { databases: [{ id }] } = await sources.list();
   const requests = [];
   const calls = {
@@ -22,6 +25,7 @@ test('Semantic reads the instance and only sent references through native DSH', 
     lookup: ['search_knowledge', { kind: 'asset', query: 'orders' }],
     resolve: ['search_knowledge', { kind: 'field', queries: [{ key: 's', query: 'status' }] }],
     detail: ['get_knowledge', { kind: 'field', id: payment }],
+    domain: ['get_knowledge', { kind: 'domain', id: card.id }],
   };
   const model = await proposalModel(t, Object.fromEntries(Object.entries(calls).map(([key, [, args]]) => [key, args])),
     (key) => calls[key]?.[0], undefined, (body) => {
@@ -77,6 +81,10 @@ test('Semantic reads the instance and only sent references through native DSH', 
   await send();
   assert.match(latest(), /SQLite 已配置.*自动审批=关闭.*资产=1，字段=2.*引用（请核实）=asset:sales.orders/u);
   assert.doesNotMatch(requests[0], /从来源到行粒度|逐列核对业务含义/u);
+  for (const term of [card.id, card.title, card.summary, 'get_knowledge', '<available_skills>']) {
+    assert.ok(requests[0].includes(term), term);
+  }
+  assert.ok(!requests[0].includes(card.body));
   // A second tab has its own session and an unsent draft, on the same DSH instance.
   const other = await page.context().browser().newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } });
   await other.context().addCookies(await page.context().cookies());
@@ -109,8 +117,9 @@ test('Semantic reads the instance and only sent references through native DSH', 
   assert.equal(requests.at(-1).split('当前语义实例。').length, stable);
   await send('discover');
   assert.match(latest(), /库数.*=1/u);
-  for (const key of ['schema', 'grain', 'lookup', 'resolve', 'detail']) await send(key);
-  assert.equal(model.results.length, 8);
+  for (const key of ['schema', 'grain', 'lookup', 'resolve', 'detail', 'domain']) await send(key);
+  assert.equal(model.results.length, 9);
+  assert.ok(JSON.stringify(model.results.at(-1)).includes(card.body));
   for (const result of model.results) assert.ok(!result.is_error, JSON.stringify(result));
   const grain = model.results.find(result => result.tool_use_id === 'semantic-grain');
   assert.deepEqual(JSON.parse(grain.content[0].text).pairs, [['count(*)', 3], ['count(distinct order_id)', 2]]);
@@ -127,12 +136,14 @@ test('Semantic reads the instance and only sent references through native DSH', 
   assert.deepEqual(await snapshot(), before);
   seedDocument(root, 'field', { id: '01K00000000000000000000003', name: 'other_id',
     semantic_type: 'identifier' });
+  seedDocument(root, 'domain', { ...card, id: '01K00000000000000000000005', title: '跨期订单' });
   const updated = await snapshot();
   await page.reload();
   await composer.waitFor();
   assert.equal(await session(), current);
   await send('refresh');
   assert.match(latest(), /未知.*自动审批=开启.*字段=3.*指标=0/u);
+  assert.ok(requests.at(-1).split('当前语义实例。').at(-1).includes('跨期订单'));
   await assert.rejects(readFile(trace), { code: 'ENOENT' });
   await send('discover');
   assert.match(latest(), /库数.*=0/u);

@@ -1,5 +1,5 @@
 import { isReviewerTool } from 'dsh-semantic-plugin';
-import { hideDeveloperContext } from './semantic-context.mjs';
+import { registerSemanticContext } from './semantic-context.mjs';
 import { guardHandoff } from './semantic-batch.mjs';
 
 export const name = 'semantic-reviewer';
@@ -24,5 +24,5 @@ export function apply(ctx) {
     if (!isReviewerTool(name)) return '独立复核只允许读取。';
     if (agent?.session?.header.origin === 'subagent' && !active(agent)) return '复核委派已结束。';
   });
-  hideDeveloperContext(ctx);
+  registerSemanticContext(ctx);
 }

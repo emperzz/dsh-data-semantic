@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { hideDeveloperContext } from './semantic-context.mjs';
+import { registerSemanticContext } from './semantic-context.mjs';
 
 export const name = 'semantic-batch';
 export const inject = ['tools', 'agents', 'subagents', 'agentPresets', 'systemPrompt', 'semanticInstance', 'workingDirectory'];
@@ -235,7 +235,7 @@ export function guardHandoff(ctx, role) {
 function builder(ctx) {
   const { builderTools } = ctx.semanticInstance;
   const active = guardHandoff(ctx, builderRole);
-  hideDeveloperContext(ctx);
+  registerSemanticContext(ctx);
   const hidden = new Set();
   function restrict() {
     const deny = ctx.tools.definitions().map(tool => tool.name).filter(name => !builderTools.has(name) && !hidden.has(name));

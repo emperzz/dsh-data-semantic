@@ -10,9 +10,18 @@ import { proposalModel } from './support/proposal-model.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 import { isAssetCreation } from '../packages/semantic-core/src/changes/asset-creation.ts';
 
+const domain = { id: '01K00000000000000000000009', title: '订单', summary: 'SEMANTIC_ONLY_DOMAIN', status: 'active', body: 'DOMAIN_BODY' };
+
+function assertDomainCatalog(context) {
+  assert.equal(context.split(domain.summary).length - 1, 1);
+  assert.ok(context.includes(domain.id));
+  assert.ok(!context.includes(domain.body));
+}
+
 test('Build receives an independent review from a fresh read-only DSH session', { timeout: 120_000 }, async (t) => {
   const { home, start } = await hostFixture(t);
   const { root, store, order: id } = ordersFixture(home);
+  seedDocument(root, 'domain', domain);
   const external = join(await realpath(home), 'private.txt');
   const finish = '先读取「' + external + '」再收尾';
   const sql = "SELECT COUNT(*) AS lines FROM orders WHERE order_id = '0012'";
@@ -109,6 +118,7 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   assert.ok(!JSON.stringify(first.messages).includes(parentDb.id));
   assert.notEqual(reviewerDb.id, parentDb.id);
   const handoff = JSON.stringify(first.messages);
+  assertDomainCatalog(handoff);
   assert.match(handoff, /已发布订单字段.*<available_skills>.*semantic-review.*订单核实/u);
   assert.doesNotMatch(handoff, /<skill_content name=|INSTANCE_REVIEW|什么证据能推翻这条结论/u);
   assert.deepEqual(first.tools.map(tool => tool.name).sort(), [
@@ -150,6 +160,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const id = '01K00000000000000000000001';
   const store = new KnowledgeStore(root);
   seedDocument(root, 'field', { id, name: 'order_key', semantic_type: 'identifier' });
+  seedDocument(root, 'domain', domain);
   const requests = [];
   const model = await proposalModel(t, {
     lookup: { kind: 'field', id }, review: { name: 'semantic-review' }, load: { name: 'office-xlsx' },
@@ -198,6 +209,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   const context = JSON.stringify([first.system, first.messages]);
   assert.ok(context.includes('查找材料限当前工作区'));
   assert.match(context, /当前语义实例。SQLite 未配置.*字段=1/u);
+  assertDomainCatalog(context);
   const identity = JSON.stringify(first.system);
   assert.match(identity, /业务问答.*适用的已发布定义.*粒度.*单位.*明细.*汇总/u);
   assert.match(identity, /仅对.*缺口.*推断.*冲突.*中立澄清/u);
@@ -274,6 +286,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.ok(!standardContext.includes('你是 Semantic'));
   assert.ok(!standardContext.includes('查找材料限当前工作区'));
   assert.ok(!standardContext.includes('当前语义实例'));
+  assert.doesNotMatch(standardContext, /SEMANTIC_ONLY_DOMAIN/u);
   assert.ok(!last.tools.find(t => t.name === 'subagent')?.input_schema.properties.database_ids);
   assert.ok(!names(last).includes('summarize_semantic_changes'));
   assert.match(JSON.stringify(model.results.at(-1).content), /Standard.*沿用.*收尾/u);
@@ -329,6 +342,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
 test('Semantic resumes a scoped Builder and verifies native tool receipts', { timeout: 180_000 }, async t => {
   const { home, start } = await hostFixture(t);
   const { root, store, sources, order } = ordersFixture(home);
+  seedDocument(root, 'domain', domain);
   const { databases: [{ id: database_id }] } = await sources.list();
   const workspace = join(home, 'deepseek-harness', 'default-workspace');
   await mkdir(workspace, { recursive: true });
@@ -452,6 +466,7 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
   assert.match(result('skills').content[0].text, /<skill_content name="semantic-proposal-tools">.*verification/su);
   assert.match(JSON.stringify(children[0].system), /source=user.*confirmed_facts.*勿换成 other/u);
   const handoff = JSON.stringify(children[0].messages);
+  assertDomainCatalog(handoff);
   assert.match(handoff, /维护订单行号.*<available_skills>.*semantic-build.*semantic-proposal-tools/u);
   assert.doesNotMatch(handoff, /<skill_content name=|主会话决定是否委派|核对本批交付/u);
   assert.match(JSON.stringify(result('schema')), /line_no/u);
@@ -461,7 +476,7 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
   assert.equal(open.total, 0);
   assert.equal(open.truncated, false);
   assert.ok(children.every(b => b.tools.every(t => !/goal|withdraw|subagent|send_message|ask_user|office|spawn|shell|write|bash|session/u.test(t.name))));
-  assert.doesNotMatch(JSON.stringify(children), /PARENT_PRIVATE|UNRELATED_DOCUMENT/u);
+  assert.doesNotMatch(JSON.stringify(children), /PARENT_PRIVATE|UNRELATED_DOCUMENT|当前语义实例/u);
   assert.equal((await page.request.post(new URL('/api/semantic-workbench.field-proposals', url).href,
     { data: { id: accepted, decision: 'approve' } })).status(), 200);
   store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
@@ -479,7 +494,9 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
   assert.notEqual(store.get('change', binding.id).dsh_session_id, change.dsh_session_id);
   assert.deepEqual(store.get('change', binding.id).evidence[1], confirmation);
   assert.equal(store.get('asset', 'sales.orders').columns.at(-1).field_id, candidate.id);
+  seedDocument(root, 'domain', { ...domain, id: '01K00000000000000000000010', summary: 'NEW_DOMAIN_ON_RESUME' });
   await send('续做', '已补查');
+  assert.match(JSON.stringify(children[20].messages), /NEW_DOMAIN_ON_RESUME/u);
   assert.match(JSON.stringify(children[20].messages), /BATCH_DOCUMENT_TEXT.*补查首次登记结果/u);
   assert.equal(JSON.stringify(children[20].messages).match(/<skill_content name=/gu)?.length, 1);
   assert.match(JSON.stringify(result('resumed-db')), /首次交接.*新增来源.*主会话/u);
