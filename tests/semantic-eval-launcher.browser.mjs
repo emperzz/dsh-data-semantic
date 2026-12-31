@@ -189,7 +189,7 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       const kaggleHome = cli.createEvaluationHome(join(home, '..', 'kaggledbqa'));
       const { dbRoot, dataset } = await installKaggle(kaggleHome);
       const kg = await reportFixture({ dbRoot, dataset, directory: join(kaggleHome, 'semantic-eval'),
-        model: f.model, image: f.image, ids: [24, 0] }, join(kaggleHome, 'semantic-evaluation.json'), 'KaggleDBQA');
+        model: f.model, image: f.image, ids: [24, 0, 34] }, join(kaggleHome, 'semantic-evaluation.json'), 'KaggleDBQA');
       await button(list, '刷新').click();
       await kaggle.getByText('已就绪').waitFor();
       const tab = await openWorkbench(kaggle, '进入', true, 'KaggleDBQA 评测');
@@ -225,7 +225,15 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       await button(view, '返回评测').click();
       await view.getByLabel('评测批次', { exact: true }).selectOption(kg.batchId);
       await button(view, '查看 A 逐题结果').click();
-      await view.getByLabel('原始划分', { exact: true }).selectOption('fewshot');
+      const scope = view.getByRole('region', { name: '统计范围' });
+      const target = scope.getByLabel('目标库', { exact: true });
+      await target.selectOption('TheHistoryofBaseball');
+      await scope.getByText('当前范围 2 题 · EX1 已判定 0 题').waitFor();
+      await scope.getByLabel('原始划分', { exact: true }).selectOption('fewshot');
+      await scope.getByText('当前范围 1 题 · EX1 已判定 0 题').waitFor();
+      await target.selectOption('WorldSoccerDataBase');
+      await scope.getByText('当前范围 0 题 · EX1 已判定 0 题 · 无样本').waitFor();
+      await target.selectOption('');
       const table = view.getByRole('table', { name: '逐题结果' });
       assert.deepEqual(await table.getByRole('rowheader').allTextContents(), ['▸ #24']);
       await button(table, '#24').click();

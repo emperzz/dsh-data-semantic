@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
-import { reportTotals, comparisonVerdict, reviewLabels, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
-import { methodName, VerdictCounts } from './evaluation-report.tsx';
+import { reportTotals, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
+import { Judgment, methodName, VerdictCounts } from './evaluation-report.tsx';
 import type { EvaluationBatch, EvaluationComparison, EvaluationOverview } from '../../semantic-plugin/src/evaluation-api.ts';
 import { comparisonPairs, type ComparisonPair, strategies as definitions, strategyIds, type Strategy as StrategyId } from '../../semantic-eval/src/strategies.ts';
 import { type batchStrategies, type Drill } from './evaluation-strategies.ts';
@@ -35,7 +35,6 @@ const ratio = (n: number, d: number) => !d ? '—' : (100 * n / d).toFixed(1) + 
 export const rate = ({ numerator, denominator }: { numerator: number; denominator: number }) =>
   (denominator ? ratio(numerator, denominator) : '— 无有效题') + '（' + numerator + ' / ' + denominator + '）';
 type Entry = EvaluationOverview['entries'][number];
-type Pair = EvaluationComparison['rows'][number];
 export function Cost({ cost, strategy }: { cost: ReturnType<typeof reportTotals>['cost']; strategy?: StrategyId }) {
   return <details>
     <summary>{strategy && strategy + ' · '}每题平均与累计用量</summary>
@@ -299,15 +298,6 @@ export function BatchOverview({ parent, overview, strategies, drill, onDrill, pa
   </section>;
 }
 
-export function PairJudgment({ item, basis }: { item: Pair['left']; basis: ComparisonBasis }) {
-  const verdict = comparisonVerdict(item, basis);
-  const score = basis === 'bird' ? item.birdEx : item.ex;
-  return <>
-    <strong>{methodName(basis)}{!basis.startsWith('review:') && ' ' + (verdict ? score : '—')} · {verdict ? reviewLabels[verdict] : '无可用判定'}</strong>
-    <small>{basis !== 'bird' && <>EX0 {item.birdEx ?? '—'} · </>}EX1 {item.ex ?? '—'} · {item.reason.label}</small>
-  </>;
-}
-
 export function Comparison({ report, basis, filter, expanded, onExpand, renderDetail }: {
   report: Segment; basis: ComparisonBasis; filter: string; expanded?: number; onExpand: (id?: number) => void;
   renderDetail: (side: 'left' | 'right') => ReactNode;
@@ -330,8 +320,8 @@ export function Comparison({ report, basis, filter, expanded, onExpand, renderDe
             {(['left', 'right'] as const).map(key => {
               const item = row[key];
               if (!item) return <td key={key}>—</td>;
-              return <td key={key}><PairJudgment item={item} basis={basis} />
-                <small>{item.predictedDb ?? '未选库'} · {item.scorerVersion ?? '版本未知'}</small>
+              return <td key={key}><Judgment item={item} basis={basis} />
+                <small>{item.predictedDb ?? '未选库'}{item.scorerVersion && ' · ' + item.scorerVersion}</small>
               </td>;
             })}
             <td>{labels[row.outcome]}{row.reason && <small>{unpairedReason(row, report.pair)}</small>}</td>

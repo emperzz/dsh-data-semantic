@@ -8,7 +8,7 @@ import { activeJob, EvaluationControls, EvaluationError, evaluationRequest as re
   type EvaluationScreen } from './evaluation-controls.tsx';
 import { defaultPair, isStrategy, strategyIds, type ComparisonPair } from '../../semantic-eval/src/strategies.ts';
 import { comparisonVerdict, reportTotals, reviewFor, reviewLabels, type ComparisonBasis } from '../../semantic-eval/src/report-comparison.ts';
-import { BatchOverview, Comparison, Cost, ExecutionSelect, PairJudgment, Pairs } from './evaluation-comparison.tsx';
+import { BatchOverview, Comparison, Cost, ExecutionSelect, Pairs } from './evaluation-comparison.tsx';
 import { analyze, batchSegment, groupAnalysis, inMaintenanceGroup, inPairFilter, maintenanceText, type GroupSelection, type Segment } from './evaluation-groups.ts';
 import { batchStrategies, roundStrategies, type Drill } from './evaluation-strategies.ts';
 import { RoundOverview } from './evaluation-round.tsx';
@@ -17,7 +17,7 @@ import { RoundPlanner } from './evaluation-plan.tsx';
 import { revoked, unavailableSources, verifiedEntries, verifiedRound, type Revocations } from './evaluation-sources.ts';
 import { Conditions } from './evaluation-descriptions.tsx';
 import { EvaluationSettingsPane } from './evaluation-settings.tsx';
-import { AccuracyMetrics, MaintenanceFilter, methodName, VerdictCounts } from './evaluation-report.tsx';
+import { AccuracyMetrics, Judgment, MaintenanceFilter, methodName, VerdictCounts } from './evaluation-report.tsx';
 import type { ReplayTarget } from './evaluation-replay.tsx';
 import { ReviewPanel, ReviewMethod, profileLabel } from './evaluation-review.tsx';
 
@@ -29,7 +29,6 @@ const missing = '未取得';
 const reviewParams = { view: 'reviews' };
 const reviewInterval = ({ jobs }: { jobs: ReviewJob[] }) => jobs.some(activeJob) ? runningPollMs : undefined;
 const verdicts = { ...reviewLabels, ungraded: '未判定' };
-const states = { pending: '待答题', awaiting_score: '待评分', infrastructure_failure: '基础设施失败', graded: '已判定' };
 const attemptStates = { scored: '已发布评分', interrupted: '执行中断', host_error: '宿主故障', model_error: '模型故障' };
 const stages: Record<string, string> = { answer: '答题', score: '评分', prediction: '预测 SQL', reference: '参考 SQL', infrastructure: '基础设施' };
 const count = (value?: number) => value?.toLocaleString('zh-CN') ?? missing;
@@ -230,7 +229,8 @@ const filters = {
     text: (row: EvaluationRow) => row.reason.label },
 };
 type Filter = keyof typeof filters;
-const filterKeys = Object.keys(filters) as Filter[];
+const scopeKeys = ['target', 'split', 'difficulty'] as const;
+const detailKeys = ['verdict', 'reason'] as const;
 const emptyFilters = { target: '', split: '', difficulty: '', verdict: '', reason: '' };
 type ReportNavigation = {
   pair: ComparisonPair; drill: Drill; criteria: typeof emptyFilters; pairFilter: string; group: GroupSelection;
@@ -241,8 +241,13 @@ const initialNavigation: ReportNavigation = {
 };
 type RoundReturn = { id: string; navigation: ReportNavigation };
 
-function matchesFilters(row: EvaluationRow, criteria: typeof emptyFilters, basis: ComparisonBasis) {
-  return filterKeys.every(key => !criteria[key] || filters[key].value(row, basis) === criteria[key]);
+function inReportScope(row: EvaluationRow, criteria: typeof emptyFilters, membership: string) {
+  return inMaintenanceGroup(row, membership) &&
+    scopeKeys.every(key => !criteria[key] || filters[key].value(row) === criteria[key]);
+}
+
+function matchesDetail(row: EvaluationRow, criteria: typeof emptyFilters, basis: ComparisonBasis) {
+  return detailKeys.every(key => !criteria[key] || filters[key].value(row, basis) === criteria[key]);
 }
 
 type RenderReplay = (id: ReplayTarget, close: () => void, reject: (error: EvaluationError) => void) => ReactNode;
@@ -388,7 +393,7 @@ export function EvaluationPane({ dataset, active, renderReplay }: {
     single?.report && overview ? { ...single.report, batch: single.batch, observedAt: overview.observedAt } : undefined;
   const membership = screen !== 'model' && group.dimension === 'maintenance' ? group.key ?? '' : '';
   const expandedRow = visibleReport?.rows.find(row => row.questionId === expanded &&
-    inMaintenanceGroup(row, membership) && matchesFilters(row, criteria, basis));
+    inReportScope(row, criteria, membership) && matchesDetail(row, criteria, basis));
   const analysis = data ?? batchAnalysis;
   const groups = useMemo(() => analysis ? groupAnalysis(analysis, group.dimension) : [], [analysis, group.dimension]);
   const current = group.key && analysis ? groups.find(item => item.key === group.key) ?? analyze([], basis, pair) : analysis;
@@ -692,50 +697,61 @@ function Report({ report, membership, basis, onGroup, onBatch, criteria, onFilte
 }) {
   const round = 'resultId' in report ? report : undefined;
   const { rows, summary } = report;
-  const grouped = membership ? rows.filter(row => inMaintenanceGroup(row, membership)) : rows;
+  const grouped = rows.filter(row => inReportScope(row, criteria, membership));
   const totals = reportTotals({ rows: grouped }, basis);
-  const visible = grouped.filter(row => matchesFilters(row, criteria, basis));
+  const visible = grouped.filter(row => matchesDetail(row, criteria, basis));
+  const partition = rows[0]?.origin ? 'split' : 'difficulty';
+  function renderFilter(key: Filter, options: EvaluationRow[]) {
+    const filter = filters[key];
+    const values = new Map<string, string>();
+    for (const row of options) {
+      const value = filter.value(row, basis);
+      if (value && !values.has(value)) values.set(value, filter.text(row, basis));
+    }
+    if (criteria[key] && !values.has(criteria[key])) values.set(criteria[key], '当前筛选（无匹配）');
+    return <label key={key} className="sw-field">{filter.label}
+      <select aria-label={filter.label} value={criteria[key]} onChange={(event) => onFilter({ ...criteria, [key]: event.target.value })}>
+        <option value="">全部</option>
+        {[...values].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN')).map(([value, label]) =>
+          <option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>;
+  }
   const title = round ? '策略进度' : '批次进度';
   const published = round ? summary.graded : summary.published;
   return <>
     <section className="sw-index sw-eval-progress" aria-label={title}>
       <div><h3>{title}</h3><strong>{published} / {summary.planned}</strong> {round ? '题已正式判分' : '题已发布评分'}</div>
       <div><progress value={published} max={summary.planned || 1} aria-label="已发布评分题数" />
-        <p>有 EX {summary.graded} · 未完成 {summary.incomplete} · 基础设施失败 {summary.infrastructure}</p></div>
+        <p>EX1 已判定 {summary.graded} 题 · 未完成 {summary.incomplete} · 基础设施失败 {summary.infrastructure}</p></div>
       {'batch' in report && <small>{report.batch.conditions?.strategy ? '策略 ' + report.batch.conditions.strategy : '策略未知'}
         {' · '}{report.batch.executionId}</small>}
       {'batch' in report && report.batch.message && <small role="alert">{report.batch.message}</small>}
       {'mixedVersions' in report && report.mixedVersions && <small>各批次的模型设置、答题指令或评分规则存在版本差异。</small>}
       <small>观察时间 {date(report.observedAt)}</small>
     </section>
-    {onGroup && <div className="sw-index sw-eval-action-bar">
-      <MaintenanceFilter rows={rows} group={membership} onChange={onGroup} />
-      <small>当前范围 {grouped.length} 题 · 有效 {methodName(basis)} {totals.formal.endToEnd.denominator}{!grouped.length && ' · 无样本'}</small>
-      <Cost cost={totals.cost} />
-    </div>}
+    <section className="sw-index sw-eval-scope" aria-label="统计范围">
+      <div className="sw-eval-filters">
+        {onGroup && <MaintenanceFilter rows={rows} group={membership} onChange={onGroup} />}
+        {renderFilter('target', rows)}
+        {renderFilter(partition, rows)}
+      </div>
+      <div className="sw-eval-action-bar">
+        <small>当前范围 {grouped.length} 题 · {methodName(basis)} 已判定 {totals.formal.endToEnd.denominator} 题{!grouped.length && ' · 无样本'}</small>
+        {onGroup && <Cost cost={totals.cost} />}
+      </div>
+    </section>
     <AccuracyMetrics summary={totals.formal} basis={basis} />
     <section className="sw-index sw-eval-records" aria-label="逐题记录">
       <header><h3>逐题记录</h3><p role="status">{visible.length} / {grouped.length} 题</p></header>
       {basis.startsWith('review:') && <VerdictCounts counts={totals.verdicts} selected={criteria.verdict}
         filter={verdict => onFilter({ ...criteria, verdict })} />}
       <div className="sw-eval-filters">
-        {filterKeys.map((key) => {
-          if (key === (rows[0]?.origin ? 'difficulty' : 'split') || (basis !== 'current' && key === 'reason')) return null;
-          const filter = filters[key];
-          const values = new Map(grouped.flatMap((row) => filter.value(row, basis) ? [[filter.value(row, basis), filter.text(row, basis)] as const] : []));
-          if (criteria[key] && !values.has(criteria[key])) values.set(criteria[key], '当前筛选（无匹配）');
-          return <label key={key} className="sw-field">{filter.label}
-            <select aria-label={filter.label} value={criteria[key]} onChange={(event) => onFilter({ ...criteria, [key]: event.target.value })}>
-              <option value="">全部</option>
-              {[...values].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN')).map(([value, label]) =>
-                <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>;
-        })}
+        {detailKeys.map(key => (key !== 'reason' || basis === 'current') && renderFilter(key, grouped))}
       </div>
       {!visible.length ? <p className="sw-loading">没有符合筛选条件的题目。</p> :
         <table className="sw-eval-table" aria-label="逐题结果">
-          <thead><tr><th scope="col">题号</th><th scope="col">数据库</th><th scope="col">{rows[0]?.origin ? '原始划分' : '难度'}</th><th scope="col">判定</th><th scope="col">预测</th></tr></thead>
+          <thead><tr><th scope="col">题号</th><th scope="col">数据库</th><th scope="col">{filters[partition].label}</th><th scope="col">判定</th><th scope="col">预测</th></tr></thead>
           <tbody>{visible.map((row) => {
             const open = expanded === row.questionId;
             const detailId = 'sw-eval-question-' + row.questionId;
@@ -752,9 +768,7 @@ function Report({ report, membership, basis, onGroup, onBatch, criteria, onFilte
                 </small>}</th>
                 <td><code>{row.targetDb}</code>{row.predictedDb && <small>预测 {row.predictedDb}</small>}</td>
                 <td>{row.origin?.split ?? row.difficulty}{onGroup && <small>{maintenanceText(row.maintenance)}</small>}</td>
-                <td data-outcome={comparisonVerdict(row, basis) ?? row.state}>
-                  {basis === 'current' ? <><span>{row.reason.label}</span><small>EX0 {row.birdEx ?? '—'} · EX1 {row.ex ?? '—'}</small></> :
-                    <PairJudgment item={row} basis={basis} />}</td>
+                <td><Judgment item={row} basis={basis} /></td>
                 <td>{row.predictionSaved ? '已保存' : '未保存'}</td>
               </tr>
               {open && <tr><td colSpan={5} className="sw-eval-detail">
@@ -857,8 +871,7 @@ function Question({ detail, basis, view }: {
       <h5>题目提示（evidence）</h5>
       {question.questionEvidence ? <pre>{question.questionEvidence}</pre> : <p>无题目提示，按原题作答。</p>}
     </section>}
-    <p><PairJudgment item={question} basis={basis} /></p>
-    {question.state !== 'graded' && <p>{states[question.state]} · {question.reason.label}</p>}
+    <p><Judgment item={question} basis={basis} /></p>
     {result?.stage && <p>评分阶段 {stages[result.stage]}</p>}
     <QuestionReview key={[detail.executionId, question.questionId, basis].join('/')} question={question} basis={basis} view={view} />
     <div className="sw-eval-comparison">

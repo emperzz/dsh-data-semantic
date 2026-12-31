@@ -254,7 +254,7 @@ async function configureEvaluationModel(home, { baseURL }, maxTokens = 8192) {
     providers: { 'eval-fixture': { apiKeyEnv: 'EVAL_FIXTURE_API_KEY', api: 'openai-completions',
       baseURL, retryPolicy: { mode: 'normal', maxRetries: 0 }, models: [{ id: 'synthetic', contextWindow: 65_536, maxTokens }] } },
   } }]));
-  await writeFile(join(home, '.credentials.yaml'), 'version: 1\nrefs:\n  EVAL_FIXTURE_API_KEY: locked-eval-test-key\n');
+  await writeFile(join(home, '.credentials.yaml'), 'version: 1\nrefs:\n  EVAL_FIXTURE_API_KEY: locked-eval-test-key\n', { mode: 0o600 });
 }
 
 async function managedEvaluationHost(t, fixture, questions, options) {
@@ -1723,6 +1723,9 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
     await button('B 待答题 1').click();
     assert.equal(await table.getByRole('rowheader').count(), 1);
     await button('#5').waitFor();
+    const pending = await table.getByRole('cell').nth(1).innerText();
+    assert.match(pending, /待答题/u);
+    assert.doesNotMatch(pending, /版本未知/u);
     await view.getByLabel('判定方法').selectOption('bird');
     assert.equal(await button('B 待答题 1').getAttribute('aria-pressed'), 'true');
     assert.equal(await table.getByRole('rowheader').count(), 1);
@@ -1749,8 +1752,8 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
         await view.getByRole('region', { name: side + ' 详情' }).getByText(basis + ' ' + judgment, { exact: true }).waitFor();
       }
     };
-    await checkPair('EX0', '0 · 错误', '1 · 正确', '仅 B 对');
-    await answerRow.getByText(/EX1 1 · 正确/).first().waitFor();
+    await checkPair('EX0', '错误', '正确', '仅 B 对');
+    assert.equal(await answerRow.getByText('EX1 正确', { exact: true }).count(), 2);
     if (evidence) {
       await page.setViewportSize({ width: 1440, height: 2400 });
       await view.getByRole('region', { name: '差异明细' }).screenshot({ path: join(evidence, 'p1-bird-basis.png'), animations: 'disabled' });
@@ -1759,7 +1762,7 @@ test('locked DSH drills into unequal A/B coverage and uses only the selected que
     await button('全部 6').click();
     assert.equal(await button('#37').getAttribute('aria-expanded'), 'true');
     await view.getByLabel('判定方法').selectOption('current');
-    await checkPair('EX1', '1 · 正确', '1 · 正确', '双方都对');
+    await checkPair('EX1', '正确', '正确', '双方都对');
     await view.getByText(/同题用量变化.*输入 token \+10.*输出 token —/).waitFor();
     await view.getByLabel('判定方法').selectOption('bird');
     await button('仅 B 对 2').click();
@@ -1868,7 +1871,9 @@ test('locked DSH reviews one question and a whole round with a separate model, r
     await endToEnd.getByText('100.0%', { exact: true }).waitFor();
     await button(`#${tailQuestion}`).click();
     await view.getByRole('heading', { name: `题目 #${tailQuestion}`, exact: true }).waitFor();
-    await view.getByText(/EX0 0 · EX1 1/u).first().waitFor();
+    const judgment = id => view.getByRole('row').filter({ has: page.getByRole('button', { name: '#' + id, exact: true }) })
+      .getByRole('cell').nth(2);
+    assert.equal(await judgment(tailQuestion).innerText(), 'EX1 正确\nEX0 错误');
     await chooseBatch.selectOption(first);
     await region('策略 B').getByText('未创建执行').waitFor();
     await button('查看 A 逐题结果').click();
@@ -1880,6 +1885,7 @@ test('locked DSH reviews one question and a whole round with a separate model, r
     const method = view.getByLabel('判定方法', { exact: true });
     await method.selectOption('bird');
     await endToEnd.getByText('0.0%', { exact: true }).waitFor();
+    assert.equal(await judgment(firstQuestion).innerText(), 'EX0 错误\nEX1 正确');
     await button('#' + firstQuestion).click();
     await button('Agent 复核').click();
     assert.equal(await view.getByLabel('复核题号', { exact: true }).inputValue(), String(firstQuestion));
@@ -1936,6 +1942,11 @@ test('locked DSH reviews one question and a whole round with a separate model, r
     await profile.waitFor({ state: 'attached' });
     await method.selectOption(await profile.getAttribute('value'));
     await endToEnd.getByText('100.0%', { exact: true }).waitFor();
+    const difficulty = region('统计范围').getByLabel('难度');
+    await difficulty.selectOption('simple');
+    await button('参考错误提交正确 1').waitFor();
+    assert.equal(await judgment(37).innerText(), 'Agent 复核 参考错误提交正确\nEX0 错误 · EX1 正确');
+    await difficulty.selectOption('');
     await button('参考错误提交正确 2').click();
     await button('#' + firstQuestion).click();
     const attempts = view.getByLabel('复核历史', { exact: true });
@@ -2044,7 +2055,7 @@ test('locked DSH reviews one question and a whole round with a separate model, r
     t.diagnostic('After review, the two-question round retained the single-question history and original EX.');
   } catch (error) {
     throw new Error(String(error) + '\n' + reviewer.errors.map(String).join('\n') +
-      '\n' + await page.getByRole('region', { name: 'BIRD Dev 评测' }).innerText(), { cause: error });
+      '\n' + await page.getByRole('region', { name: 'BIRD Dev 评测' }).allInnerTexts(), { cause: error });
   } finally {
     await browser.close();
     await host.stop();
@@ -2156,10 +2167,16 @@ test('locked DSH groups by environment maintenance membership and withdraws stal
     await button('维护集').click();
     assert.equal(await button('#' + member).getAttribute('aria-expanded'), 'false');
     await button('A 逐题结果').click();
-    const membership = view.getByLabel('维护集归属', { exact: true });
+    const scope = view.getByRole('region', { name: '统计范围' });
+    const membership = scope.getByLabel('维护集归属', { exact: true });
     assert.equal(await membership.inputValue(), 'maintenance');
+    await scope.getByLabel('目标库').selectOption('db0');
+    await view.getByText('EX1 错误（SQL 结果不一致）', { exact: true }).waitFor();
+    await scope.getByLabel('难度').selectOption(held === 37 ? 'simple' : 'moderate');
+    await scope.getByText('当前范围 0 题 · EX1 已判定 0 题 · 无样本').waitFor();
+    await view.getByRole('region', { name: '端到端准确率' }).getByText('—', { exact: true }).waitFor();
     await membership.selectOption({ label: '留出集' });
-    await view.getByText('当前范围 1 题 · 有效 EX1 1').waitFor();
+    await view.getByText('当前范围 1 题 · EX1 已判定 1 题').waitFor();
     for (const name of ['选库准确率', '选对库后的 SQL 准确率', '端到端准确率']) {
       await view.getByRole('region', { name, exact: true }).getByText(/ \/ 1 ·/u).waitFor();
     }
@@ -2464,7 +2481,7 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     const first = button('#' + order[0]);
     await first.click();
     await round.getByText('SELECT 99, value FROM sample', { exact: true }).waitFor();
-    await round.getByRole('region', { name: 'B 详情' }).getByText('EX0 1 · 正确').waitFor();
+    await round.getByRole('region', { name: 'B 详情' }).getByText('EX0 正确', { exact: true }).waitFor();
     assert.deepEqual(requests.splice(0).sort(), ['A', 'B'].map(key => ['GET', 'question', batches[0][key]]).sort());
     await page.setViewportSize({ width: 390, height: 850 });
     const narrow = () => page.waitForFunction(() => {
@@ -2535,7 +2552,12 @@ test('locked DSH compares an eight-question round by matched scope and returns t
     await button('定位缺少 B 的批次').waitFor();
     await button('返回评测总览').click();
     await button('查看 A 逐题结果').click();
-    await view.getByLabel('目标库', { exact: true }).selectOption('db0');
+    const scope = view.getByRole('region', { name: '统计范围' });
+    await scope.getByLabel('目标库').selectOption('db0');
+    await scope.getByLabel('难度').selectOption('题组 ' + order[7]);
+    await scope.getByText('当前范围 1 题 · EX0 已判定 1 题').waitFor();
+    await scope.getByText('每题平均与累计用量').click();
+    assert.deepEqual(await scope.getByRole('row', { name: /输入 token/ }).getByRole('cell').allTextContents(), ['10', '10', '1']);
     await button('#' + order[7]).click();
     await view.getByRole('heading', { name: '题目 #' + order[7] }).waitFor();
     await button('批次 ' + batches[2].batchId.slice(6, 14)).click();
@@ -3332,24 +3354,28 @@ test('locked DSH opens a managed execution, refreshes published scores and prote
     await runBatch(path, async () => ({ status: 'host_error', code: 'snapshot_version_timeout', evidence: {} }));
     await view.getByRole('button', { name: '刷新评测' }).click();
     await table.getByRole('row').filter({ has: page.getByRole('button', { name: '#1', exact: true }) })
-      .getByText('宿主故障 · Docker 版本检查（docker version）连续两次超时。', { exact: true }).waitFor();
+      .getByText('基础设施失败 · 宿主故障 · Docker 版本检查（docker version）连续两次超时。', { exact: true }).waitFor();
     await runBatch(path, async () => ({ status: 'model_error', code: 'model_http_429', evidence: {} }));
     setExecutionState(options.directory, executionId, 'completed_with_failures');
     const failureQuestion = table.getByRole('button', { name: '#1', exact: true });
     await table.getByRole('row').filter({ has: page.getByRole('button', { name: '#1', exact: true }) }).getByText('模型故障 · model_http_429', { exact: false }).waitFor();
     await failureQuestion.press('Enter');
-    await table.getByText('基础设施失败 · 模型故障', { exact: false }).waitFor();
+    await table.locator('.sw-eval-detail').getByText('基础设施失败 · 模型故障', { exact: false }).waitFor();
     const target = view.getByLabel('目标库', { exact: true });
     const difficulty = view.getByLabel('难度', { exact: true });
     const verdict = view.getByLabel('判定', { exact: true });
     const reason = view.getByLabel('失败原因', { exact: true });
     await target.selectOption('db0');
-    await difficulty.selectOption('simple');
     await verdict.selectOption('ungraded');
+    await difficulty.selectOption('simple');
     await view.getByText('没有符合筛选条件的题目。', { exact: true }).waitFor();
+    await strategy('统计范围').getByText('当前范围 1 题 · EX1 已判定 1 题').waitFor();
+    await strategy('端到端准确率').getByText('100.0%').waitFor();
     await difficulty.selectOption('moderate');
     await reason.selectOption('model_http_429');
-    await table.getByText('基础设施失败 · 模型故障', { exact: false }).waitFor();
+    await strategy('统计范围').getByText('当前范围 1 题 · EX1 已判定 0 题').waitFor();
+    await strategy('端到端准确率').getByText('—', { exact: true }).waitFor();
+    await table.locator('.sw-eval-detail').getByText('基础设施失败 · 模型故障', { exact: false }).waitFor();
 
     outage = true;
     await view.getByRole('button', { name: '刷新评测' }).click();
@@ -3376,7 +3402,8 @@ test('locked DSH opens a managed execution, refreshes published scores and prote
     assert.equal(await failureQuestion.getAttribute('aria-expanded'), 'true');
 
     await progress.getByText('1 / 2', { exact: true }).waitFor();
-    await progress.getByText('有 EX 1 · 未完成 0 · 基础设施失败 1', { exact: true }).waitFor();
+    await progress.getByText('EX1 已判定 1 题 · 未完成 0 · 基础设施失败 1', { exact: true }).waitFor();
+    await difficulty.selectOption('');
     for (const name of ['选库准确率', '选对库后的 SQL 准确率', '端到端准确率']) {
       assert.equal(await strategy(name).locator('strong').textContent(), '100.0%');
       assert.match(await strategy(name).locator('small').textContent(), /^1 \/ 1 · /u);

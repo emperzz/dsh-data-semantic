@@ -1,9 +1,28 @@
-import { reviewLabels, type ComparisonBasis, type reportTotals } from '../../semantic-eval/src/report-comparison.ts';
+import { comparisonVerdict, reviewLabels, type ComparisonBasis, type reportTotals } from '../../semantic-eval/src/report-comparison.ts';
 import type { EvaluationReport, EvaluationRow } from '../../semantic-plugin/src/evaluation-api.ts';
 import { maintenanceNames } from './evaluation-groups.ts';
 
 export function methodName(basis: ComparisonBasis) {
   return basis === 'current' ? 'EX1' : basis === 'bird' ? 'EX0' : 'Agent 复核';
+}
+
+export function Judgment({ item, basis }: { item: EvaluationRow; basis: ComparisonBasis }) {
+  function result(method: ComparisonBasis) {
+    const verdict = comparisonVerdict(item, method);
+    const label = verdict ? reviewLabels[verdict] : '未判定';
+    const reason = method === 'current' && item.ex === 0 ? '（' + item.reason.label + '）' : '';
+    return methodName(method) + ' ' + label + reason;
+  }
+  return <>
+    <strong>{result(basis)}</strong>
+    <small>{basis === 'current' ? result('bird') : basis === 'bird' ? result('current') :
+      result('bird') + ' · ' + result('current')}</small>
+    {item.unknownScorer && <small>评分版本未知</small>}
+    {item.ex === null && <small>
+      {item.state === 'infrastructure_failure' && item.reason.status !== 'infrastructure_failure' && '基础设施失败 · '}
+      {item.reason.label}
+    </small>}
+  </>;
 }
 
 export function VerdictCounts({ counts, selected, filter }: {
