@@ -27,9 +27,8 @@ const denied = '当前操作不在建设批次的有效授权范围内。将缺�
 const sessionReference = /dsh-session:|[qr]_[0-9]{12}|[cf]_[0-9a-f]{24}/iu;
 
 function validate(args) {
-  const text = JSON.stringify(args);
-  if (!args || typeof args.prompt !== 'string' || !args.prompt.trim() || Buffer.byteLength(text) > 8192 ||
-      sessionReference.test(text)) throw new Error('批次参数需要明确范围，交接上限 8 KiB，不接受会话、读取引用、查询引用或候选引用。');
+  if (typeof args?.prompt !== 'string' || !args.prompt.trim()) throw new Error('请在 prompt 中说明委派任务。');
+  if (sessionReference.test(JSON.stringify(args))) throw new Error('批次参数不接受会话、读取引用、查询引用或候选引用。');
   for (const [key, value] of Object.entries(args)) {
     const spec = parameters.properties[key];
     if (!Object.hasOwn(parameters.properties, key) || (spec.type === 'string' ? typeof value !== 'string' || (spec.enum && !spec.enum.includes(value))
@@ -164,9 +163,8 @@ async function spawn(ctx, args, exec) {
 async function send(ctx, exec, next) {
   const { agent, arguments: args, signal } = exec;
   parent(ctx, agent);
-  if (!args.message?.trim() || sessionReference.test(args.message) || Buffer.byteLength(args.message) > 8192) {
-    throw new Error('补充任务须为简短文本，不可传入会话或证据引用。');
-  }
+  if (!args.message?.trim()) throw new Error('补充任务不能为空。');
+  if (sessionReference.test(args.message)) throw new Error('补充任务不可传入会话或证据引用。');
   const id = await ctx.subagents.resolveName(agent, args.agent, signal);
   const instance = ctx.semanticInstance;
   const grant = await instance.delegatedTask(exec, id);
@@ -300,7 +298,7 @@ export function apply(ctx, config = {}) {
       if (source.kind !== 'subagent-settled') return message;
       const text = content.map(b => b.text).join('\n');
       const reason = source.stopReason !== 'completed' ? '任务未正常结束'
-        : sessionReference.test(text) ? '含会话引用' : Buffer.byteLength(text) > 8192 ? '超过 8 KiB' : '';
+        : sessionReference.test(text) ? '含会话引用' : '';
       if (!reason) return message;
       return { ...message, content: [{ type: 'text', text: source.summary +
         ' 宿主已拦截报告（' + reason + '）。请核实变更和缺口，补查时只索取不含会话引用的简短结论。' }] };

@@ -349,7 +349,11 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
   await writeFile(join(workspace, 'sales.md'), 'BATCH_DOCUMENT_TEXT');
   await writeFile(join(workspace, 'other.md'), 'UNRELATED_DOCUMENT');
   const query = { database_id, sql: 'SELECT COUNT(*) AS BATCH_RAW_SQL, COUNT(DISTINCT order_id) AS orders FROM orders' };
-  const args = { name: 'orders', prompt: '维护订单行号', database_ids: [database_id], files: ['sales.md'], create: ['field'] };
+  // Each handoff exceeds the former 8 KiB limit independently.
+  const updates = Array.from({ length: 320 }, (_, i) => 'asset:sales.orders_archive_' + i);
+  const steering = '核对订单明细。'.repeat(420) + '同时说明待审状态';
+  const report = '明细已核对。'.repeat(480) + 'MODEL_CLAIMS_PUBLISHED';
+  const args = { name: 'orders', prompt: '维护订单行号', database_ids: [database_id], files: ['sales.md'], create: ['field'], updates };
   const nextBatch = '下一批。我确认订单行号表示订单内的明细序号。';
   const confirmation = { source: 'user', detail: '行号为订单内的明细序号' };
   const parents = [], children = [], reports = [];
@@ -386,7 +390,7 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
         case 12:
           accepted = store.listWorkbenchChanges()[0]?.id;
           return call('verify', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
-        case 13: return { answer: 'MODEL_CLAIMS_PUBLISHED' };
+        case 13: return { answer: report };
         case 14: return call('prior', 'get_knowledge_change', { ids: [accepted], view: 'verify' });
         case 15: return call('stale', 'submit_asset_proposal', { ...patch([]), rationale: '旧读数' });
         case 16: return call('reread', 'get_knowledge', { kind: 'asset', id: 'sales.orders' });
@@ -401,19 +405,19 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
         case 21: return call('still-scoped', 'read', { file_path: 'other.md' });
         case 22: return call('resumed-check', 'get_knowledge_change', { id: accepted });
         case 23: return call('resumed-db', 'get_sqlite_schema', { database_id: 'd_123456789123' });
-        case 24: return { answer: '禁止传回 ' + ownRef };
+        case 24: return { answer: report + '禁止传回 ' + ownRef };
       }
     }
     parents.push(body);
     if (blocks.some(block => block.text === 'PARENT_PRIVATE')) return call('load', 'skill', { name: 'semantic-build' });
     if (last?.tool_use_id === 'semantic-load') return call('first', 'subagent', args);
     if (last?.tool_use_id === 'semantic-first') return call('steer', 'send_message',
-      { agent: 'orders', message: '补充要求：同时说明待审状态' });
+      { agent: 'orders', message: steering });
     if (blocks.some(block => block.text === nextBatch)) return call('second', 'subagent',
       { ...args, name: 'binding', prompt: '核实已批准共享字段并绑定 ' + accepted, updates: ['asset:sales.orders'],
         confirmed_facts: '订单行号表示订单内的明细序号。' });
     if (blocks.some(block => block.text === '续做')) return call('resume', 'send_message', { agent: 'orders', message: '补查首次登记结果，另核实 d_123456789123' });
-    if (JSON.stringify(blocks).includes('MODEL_CLAIMS_PUBLISHED')) return call('pending-total', 'summarize_semantic_changes', {});
+    if (JSON.stringify(blocks).includes(report)) return call('pending-total', 'summarize_semantic_changes', {});
     if (last?.tool_use_id === 'semantic-pending-total') {
       reports.push(value());
       return { answer: '等待所有者' };
@@ -446,7 +450,7 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
   await send('PARENT_PRIVATE', '等待所有者');
   const result = key => model.results.find(b => b.tool_use_id === 'semantic-' + key);
   assert.equal(result('steer').is_error, false);
-  assert.match(JSON.stringify(children[12].messages), /同时说明待审状态/u);
+  assert.ok(JSON.stringify(children[12].messages).includes(steering));
   const first = reports[0];
   assert.equal(first.items[0]?.id, accepted, JSON.stringify(first));
   assert.equal(first.submitted.pending, 1, JSON.stringify(first));
@@ -466,6 +470,7 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
   assert.match(result('skills').content[0].text, /<skill_content name="semantic-proposal-tools">.*verification/su);
   assert.match(JSON.stringify(children[0].system), /source=user.*confirmed_facts.*勿换成 other/u);
   const handoff = JSON.stringify(children[0].messages);
+  assert.ok(updates.every(id => handoff.includes(id)));
   assertDomainCatalog(handoff);
   assert.match(handoff, /维护订单行号.*<available_skills>.*semantic-build.*semantic-proposal-tools/u);
   assert.doesNotMatch(handoff, /<skill_content name=|主会话决定是否委派|核对本批交付/u);
