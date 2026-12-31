@@ -506,14 +506,14 @@ export async function runBatch(run: string, answerer: Answerer,
     if (!prepareMaterial) throw new BatchExecutionError('material_mismatch', '缺少答题资料来源。');
     const data = stagedMaterial && usesTextMaterials(strategy) ? stagedMaterial.material : await prepareMaterial(plan);
     try {
-      if (Array.isArray(data) !== usesSemantic(strategy)) throw new Error('答题资料类型不符。');
+      if (('domains' in data) !== usesSemantic(strategy)) throw new Error('答题资料类型不符。');
       if (stagedMaterial?.material !== data) {
         // A newer catalog may be published while an earlier question still has its file mounted.
         if (stagedMaterial?.users === 0) stagedMaterial.close();
         stagedMaterial = { ...temporaryMaterial(run, data), users: 0 };
       }
       const binding = stagedMaterial.checked();
-      return usesSemantic(strategy) ? { semantic: binding } : binding;
+      return 'domains' in data ? { semantic: { ...binding, domains: data.domains } } : binding;
     } catch (error) {
       throw new BatchExecutionError('material_mismatch', '无法准备或核验临时答题资料。', error);
     }

@@ -8,15 +8,17 @@ import { observedSuccessfulQuery } from './telemetry.ts';
 
 export const snapshotMount = '/databases';
 export type Candidate = { id: string; path: string };
+type SemanticBinding = DescriptionBinding & { domains: string };
 export type AnswerInput = { question: string; snapshot: string; snapshotFiles: readonly SnapshotFile[]; paths: Candidate[];
-  privatePaths: Record<string, string>; promptVersion?: string; descriptions?: DescriptionBinding; semantic?: DescriptionBinding; questionEvidence?: string };
+  privatePaths: Record<string, string>; promptVersion?: string; descriptions?: DescriptionBinding;
+  semantic?: SemanticBinding; questionEvidence?: string };
 export type AnswerOutcome = { evidence: Record<string, unknown> } & (
   { status: 'completed'; text: string; submission?: Submission | null } | { status: 'host_error' | 'model_error'; code: string }
 );
 export type Answerer = (input: AnswerInput) => Promise<AnswerOutcome>;
 
 export async function captureAnswer(question: string, grading: Discovery, privatePaths: AnswerInput['privatePaths'], answer: Answerer,
-  snapshotFiles: readonly SnapshotFile[], version = promptVersion, material?: DescriptionBinding | { semantic: DescriptionBinding }, questionEvidence?: string, largeResults = false,
+  snapshotFiles: readonly SnapshotFile[], version = promptVersion, material?: DescriptionBinding | { semantic: SemanticBinding }, questionEvidence?: string, largeResults = false,
   onValidated?: (prediction: ValidatedPrediction) => void) {
   const mapping = grading.databases.map(({ path, database_id }) => ({ path, scoring_database_id: database_id,
     answer_database_id: sqliteDiscoveryId({ kind: 'directory', path: snapshotMount }, path) }));

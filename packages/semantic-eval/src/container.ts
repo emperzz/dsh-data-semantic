@@ -17,7 +17,7 @@ import { dockerSnapshotMount, dockerSnapshotSubpath, prepareDockerSnapshot, Snap
 import { usesSemantic, type Strategy } from './strategies.ts';
 
 const dshAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-native-v5';
-export const semanticAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-semantic-v7';
+export const semanticAnswerImage = 'dsh-semantic-eval:0.2.2-rc.5-semantic-v9';
 export const answerImageTag = (strategy: Strategy) => usesSemantic(strategy) ? semanticAnswerImage : dshAnswerImage;
 
 export const answerTimeoutMs = 600_000;
@@ -162,7 +162,8 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
   const material = input.semantic ?? input.descriptions;
   const mount = input.semantic ? semanticMount : descriptionMount;
   if (declaredTools.includes('read') !== Boolean(input.descriptions) ||
-      declaredTools.includes('get_knowledge') !== Boolean(input.semantic)) {
+      declaredTools.includes('get_knowledge') !== Boolean(input.semantic) ||
+      (input.semantic && typeof input.semantic.domains !== 'string')) {
     return { status: 'host_error', code: 'material_mismatch', evidence: {} };
   }
   const queryRefKey = randomBytes(32).toString('hex');
@@ -291,7 +292,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     try {
       if (!evidence.access || !session) throw new Error('missing_probe_or_session');
       const payload: unknown = JSON.parse(body);
-      nativeRequest = checkDshModelRequest(payload, model, session, question, forwarded === 0, contract, summaries);
+      nativeRequest = checkDshModelRequest(payload, model, session, question, forwarded === 0, contract, summaries, input.semantic?.domains);
       for (const message of nativeRequest.messages) {
         if (message.role !== 'assistant') continue;
         for (const block of message.content) {
@@ -318,7 +319,7 @@ export async function answerInContainer(input: AnswerInput, model: DshModelDescr
     await send({ question, candidates: input.paths.map(db => db.path), model: model.name, provider: model.provider, prompt: contract.prompt, privatePaths, queryRefKey,
       // The image echoes its version field in the read-only probe. Use the exact file digest.
       ...(input.descriptions && { descriptions: { ...input.descriptions, version: input.descriptions.sha256, file: descriptionMount } }),
-      ...(input.semantic && { semantic: { ...input.semantic, version: input.semantic.sha256, file: semanticMount } }),
+      ...(input.semantic && { semantic: { sha256: input.semantic.sha256, version: input.semantic.sha256, file: semanticMount } }),
       contextWindow: model.contextWindow, maxTokens: model.maxTokens, retryPolicy: model.retryPolicy });
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
     for await (const line of lines) {

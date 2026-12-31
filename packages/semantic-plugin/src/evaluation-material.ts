@@ -15,7 +15,7 @@ async function inspect(strategy: Strategy, plan: Plan, config: () => Config, sem
   if (usesSemantic(strategy)) {
     try {
       const result = inspectSemantic(semantic(plan), previous);
-      return { ...result, usable: result.material.length > 0 };
+      return { ...result, usable: result.material.documents.length > 0 };
     } catch (error) {
       if (error instanceof EvaluationError) throw error;
       if (error instanceof SemanticSourceError) throw new EvaluationError(error.code);

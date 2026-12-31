@@ -104,14 +104,31 @@ test('native DSH relay binds the route and accepts only the evaluation prompt, q
   assert.equal(answerContract('bird-sqlite-v6-semantic-v1'), undefined);
   assert.equal(answerContract('bird-sqlite-v6-semantic-v2'), undefined);
   assert.equal(answerContract('bird-sqlite-v6-semantic-v3'), undefined);
+  assert.equal(answerContract('bird-sqlite-v6-semantic-v4'), undefined);
+  assert.equal(answerContract('bird-sqlite-v6-semantic-v5'), undefined);
   assert.ok(c.prompt.startsWith(prompt + '\n'));
   assert.match(c.prompt, /expand=references.*expand=referenced_by.*recursive=true.*view=full/u);
   assert.match(c.prompt, /use applicable published definitions.*grain.*units/iu);
   assert.match(c.prompt, /rules disagree.*submit_answer.*"abstain":true/u);
-  assert.deepEqual(c.toolNames, [...tools, 'get_knowledge', 'search_knowledge', 'match_metric'].sort());
+  assert.deepEqual(c.toolNames, [...tools, 'get_knowledge', 'list_knowledge', 'search_knowledge', 'match_metric'].sort());
   const withKnowledge = { ...valid, messages: [{ role: 'system', content: text(c.prompt) }, valid.messages[1]],
     tools: c.toolNames.map(name => ({ name, description: name, parameters: {} })) };
   assert.doesNotThrow(() => checkDshModelRequest(withKnowledge, route, 'session-1', question, true, c));
+  const domains = '本题领域卡';
+  const snapshot = { role: 'user', source: { kind: 'runtime-context', form: 'snapshot',
+    sections: [{ name: 'semantic:domains', text: domains }] },
+    content: text('<system-reminder>\nThe following information describes your current session:\n\n' + domains + '\n</system-reminder>') };
+  const checkCatalog = (...history) => checkDshModelRequest({ ...withKnowledge,
+    messages: [...withKnowledge.messages, ...history] }, route, 'session-1', question, true, c, undefined, domains);
+  assert.deepEqual(checkCatalog(snapshot).messages, [...withKnowledge.messages, snapshot]);
+  assert.throws(() => checkCatalog(), /model_messages/);
+  assert.throws(() => checkCatalog(snapshot, snapshot), /model_messages/);
+  assert.throws(() => checkCatalog({ ...snapshot, content: text('other catalog') }), /model_messages/);
+  assert.throws(() => checkCatalog({ ...snapshot, source: { ...snapshot.source, sections: [] } }), /model_messages/);
+  for (const [request, contract] of [[valid, answerContract()], [withDocs, b], [withKnowledge, c]]) {
+    assert.throws(() => checkDshModelRequest({ ...request, messages: [...request.messages, snapshot] },
+      route, 'session-1', question, false, contract), /model_messages/);
+  }
   assert.throws(() => checkDshModelRequest({ ...withKnowledge, tools: [...withKnowledge.tools,
     { name: 'submit_field_proposal', description: 'write', parameters: {} }] }, route, 'session-1', question, false, c));
   const hint = 'Use the label\nfrom column x.';

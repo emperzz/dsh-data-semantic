@@ -221,7 +221,7 @@ docker build -t dsh-semantic-eval:0.2.2-rc.5-native-v5 -f packages/semantic-eval
 使用 C 时，另外构建支持批量字段检索与双向引用查询的 Semantic 答题镜像。新版 C 提示不能用于旧执行的续答。要用新版回答剩余题目，请按题号另建固定批次。复用上一步的基础镜像。下面这一步不需要实例知识或网络。
 
 ```sh
-docker build --network=none --pull=false -t dsh-semantic-eval:0.2.2-rc.5-semantic-v7 -f packages/semantic-eval/headless/Dockerfile.semantic .
+docker build --network=none --pull=false -t dsh-semantic-eval:0.2.2-rc.5-semantic-v9 -f packages/semantic-eval/headless/Dockerfile.semantic .
 ```
 
 在「评测 → 评测设置」核对受管数据并选择 DSH 模型。建议先[用固定批次跑一道题](docs/evaluation.md#先跑一道题)，再[设置并行题数](docs/evaluation.md#同时评测多道题)、[用 B 对照额外文本资料](docs/evaluation.md#在已有批次对照额外文本资料)、[用 C 查本地 Semantic 知识](docs/evaluation.md#使用本地-semantic-知识)或[安排评测](docs/evaluation.md#安排评测)。确认启动后会请求模型，可能产生费用。

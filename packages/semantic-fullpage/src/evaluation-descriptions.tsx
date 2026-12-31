@@ -42,7 +42,7 @@ export function SemanticCoverage({ counts }: SemanticPreview) {
   return <>
     <p>已发布知识 · 资产 {counts.asset} · 字段 {counts.field} · 指标 {counts.metric} · 领域卡 {counts.domain}</p>
     <small>每道新题使用答题时已发布的知识，题间发布的修订可供后续题目查询。</small>
-    <p>每题只发送原题。模型可按需读取本实例全部已发布定义，不提供原生说明、题目提示或变更记录。请确认这些知识可向所选模型提供。</p>
+    <p>每题保留原题，自动提供可用领域卡的 ID、标题和摘要。模型可按需读取本实例全部已发布定义，不提供原生说明、题目提示或变更记录。请确认这些知识可向所选模型提供。</p>
   </>;
 }
 

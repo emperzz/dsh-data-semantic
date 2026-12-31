@@ -72,7 +72,7 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
       const native = (nativeOnly || simpleNative || compareNative) && names.includes('read');
       if (nativeOnly) assert.ok(native, 'An A request reached a B-only evaluation');
       if (semantic) {
-        assert.deepEqual(names, ['get_knowledge', 'get_sqlite_schema', 'list_sqlite_databases', 'match_metric',
+        assert.deepEqual(names, ['get_knowledge', 'get_sqlite_schema', 'list_knowledge', 'list_sqlite_databases', 'match_metric',
           'query_sqlite', 'search_knowledge', 'submit_answer']);
         assert.match(messages[0].content, /use applicable published definitions/iu);
         const read = tools.find(t => t.function.name === 'get_knowledge').function;
@@ -81,7 +81,8 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
         assert.deepEqual(read.parameters.properties.view.enum, ['summary', 'full']);
         assert.equal(read.parameters.properties.recursive.type, 'boolean');
         assert.equal(messages[1].content, questions[0].question);
-        assert.doesNotMatch(raw, /dev\.json|LIVE_EDIT|OPERATOR_ONLY|ONLY_IN_CSV/);
+        assert.match(messages[2].content, /01K00000000000000000000004.*Sample.*规则/u);
+        assert.doesNotMatch(raw, /dev\.json|LIVE_EDIT|OPERATOR_ONLY|ONLY_IN_CSV|按行统计/);
       } else assert.deepEqual(names, ['get_sqlite_schema', 'list_sqlite_databases', 'query_sqlite',
         ...(native ? ['read'] : []), 'submit_answer']);
       const questionId = Number(messages[1].content.split('\n\nEvidence:\n')[0].split(' ').at(-1));
@@ -89,7 +90,7 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
       assert.equal(messages[1].content, native && row.evidence?.trim()
         ? 'Question:\n' + row.question + '\n\nEvidence:\n' + row.evidence : row.question);
       counts.set(questionId, (counts.get(questionId) ?? 0) + 1);
-      const step = (messages.length - 2) / 2;
+      const step = messages.filter(message => message.role === 'tool').length;
       if ((compareNative || simpleNative) && !step) {
         first.push({ names, system: messages[0].content, user: messages[1].content });
         assert.doesNotMatch(raw, /ONLY_IN_CSV|wrong-source|SCORE_ONLY/);
@@ -117,7 +118,7 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
       let delta;
       if (step === 0) delta = tool('list_sqlite_databases', {});
       if (step > 0) {
-        const listed = JSON.parse(messages[3].content);
+        const listed = JSON.parse(messages.find(message => message.role === 'tool').content);
         assert.equal(listed.databases.length, 11);
         const id = name => listed.databases.find(({ path }) => path === name + '/' + name + '.sqlite').id;
         const scopes = native && compareNative && questionId === 37
@@ -536,6 +537,7 @@ test('locked DSH strategy C consults the isolated current Semantic catalog and s
     await button('预检执行计划').click();
     const planner = view.getByRole('region', { name: '评测执行计划' });
     await planner.getByText(/已发布知识 · 资产 1 · 字段 3/).waitFor();
+    await planner.getByText(/自动提供可用领域卡/u).waitFor();
     await planner.getByText(/待答 1 题.*待评分 0 题/).waitFor();
     assert.equal(model.counts.size, 0);
     await batch.selectOption(batchId);

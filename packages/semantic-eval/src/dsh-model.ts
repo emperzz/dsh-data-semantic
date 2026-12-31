@@ -51,7 +51,7 @@ function repeatReminder(source: unknown, content: unknown, tools: readonly strin
 }
 
 export function checkDshModelRequest(value: unknown, model: DshModelDescriptor, session: string, question: string,
-  first: boolean, contract = answerContract()!, summaries?: ReadonlySet<string>): DshModelRequest {
+  first: boolean, contract = answerContract()!, summaries?: ReadonlySet<string>, domains?: string): DshModelRequest {
   if (!isRecord(value) || value.provider !== model.provider || value.model !== model.name ||
       value.sessionId !== session || 'system' in value || 'toolHistory' in value) {
     throw new Error('model_envelope');
@@ -81,14 +81,33 @@ export function checkDshModelRequest(value: unknown, model: DshModelDescriptor, 
     }
     request.purpose = 'compaction';
   } else if ('purpose' in value) throw new Error('model_envelope');
-  if (!first && user?.role === 'user' && isRecord(user.source) && user.source.kind === 'compact-checkpoint' &&
+  const checkpoint = !first && user?.role === 'user' && isRecord(user.source) && user.source.kind === 'compact-checkpoint' &&
       typeof user.source.compactionId === 'string' && Array.isArray(user.content) &&
       hash('sha256', text(user.content.slice(0, 1)) ?? '') === checkpointOpening &&
       summaries?.has(hash('sha256', text(user.content.slice(1, -1)) ?? '')) &&
-      text(user.content.slice(-1)) === '</compacted-summary>') {
+      text(user.content.slice(-1)) === '</compacted-summary>';
+  if (checkpoint) {
     // The checkpoint replaces the original user message. Keep the frozen question visible.
     request.messages = [request.messages[0], { role: 'user', content: [{ type: 'text', text: question }] }, ...request.messages.slice(1)];
   } else if (user?.role !== 'user' || text(user.content) !== question) throw new Error('model_messages');
+  // A second compaction can summarize only the authenticated checkpoint.
+  if (domains && !(checkpoint && request.purpose === 'compaction' && !history.length)) {
+    // RC.5 appends a fresh snapshot after compaction. Validate it in place,
+    // keeping the original context in the messages forwarded to the model.
+    const index = history.findIndex(message => isRecord(message.source) && message.source.kind === 'runtime-context');
+    if (!contract.toolNames.includes('get_knowledge') || index < 0) throw new Error('model_messages');
+    const [context] = history.splice(index, 1);
+    const source = context.source;
+    const intro = checkpoint
+      ? 'The following information describes your current session. It replaces earlier versions of this context, including any retained in conversation summaries.'
+      : 'The following information describes your current session:';
+    if (context.role !== 'user' || !isRecord(source) || source.form !== 'snapshot' ||
+        !Array.isArray(source.sections) || source.sections.length !== 1 ||
+        source.sections[0]?.name !== 'semantic:domains' || source.sections[0].text !== domains ||
+        text(context.content) !== `<system-reminder>\n${intro}\n\n${domains}\n</system-reminder>`) {
+      throw new Error('model_messages');
+    }
+  }
   if (first && history.length) throw new Error('model_messages');
   for (const { role, content, source } of history) {
     if (role === 'user' && repeatReminder(source, content, contract.toolNames)) continue;

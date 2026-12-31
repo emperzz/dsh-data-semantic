@@ -3,7 +3,6 @@
 ## Purpose
 
 评估各数据集的开放选库与 SQL 执行准确率，支持独立离线评分和基于冻结题单的策略执行，保留可查询的逐题成绩，并为受管执行提供基于原快照的业务复核。
-
 ## Requirements
 
 批次准确率的分子、分母及零分母显示规则见[工作台报告指标](../evaluation-web/spec.md#requirement-display-current-evaluation-progress-and-question-diagnostics)。
@@ -77,13 +76,13 @@
 
 ### Requirement: Single-question restricted DSH run
 
-工作台 SHALL 为每题新建独立的 DSH headless 会话，通过 DSH 宿主模型运行时调用模型。会话 MUST 只收到本策略固定版本的答题指令和单条用户消息。A、C 仅获原始题干。仅在 BIRD Dev 中，B 可在题干后附上冻结的本题非空 evidence。题号、目标库标识、参考 SQL、难度、其他题目以及 A、C 的 evidence 字段 MUST 留在答题进程之外。A 的模型请求 MUST 仅声明 `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` 和 `submit_answer`。三种策略的 get_sqlite_schema SHALL 支持正式工具的可选 table 参数，只返回 SQLite 结构。B SHALL 仅增加普通 read，凭固定索引读取绑定的候选库文档，文件读取范围限于该只读目录。提示词 MUST 说明如何发现库、查看结构、执行最终查询并提交，要求最终 SQL 只输出题目所问字段和指标。执行 SHALL 使用对应策略的现行指令契约。
+工作台 SHALL 为每题新建独立的 DSH headless 会话，通过 DSH 宿主模型运行时调用模型。会话 MUST 只收到本策略固定版本的答题指令和单条用户输入，另允许 C 以独立的 DSH 运行时快照提供本题领域卡摘要。A、C 仅获原始题干。仅在 BIRD Dev 中，B 可在题干后附上冻结的本题非空 evidence。题号、目标库标识、参考 SQL、难度、其他题目以及 A、C 的 evidence 字段 MUST 留在答题进程之外。A 的模型请求 MUST 仅声明 `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` 和 `submit_answer`。三种策略的 get_sqlite_schema SHALL 支持正式工具的可选 table 参数，只返回 SQLite 结构。B SHALL 仅增加普通 read，凭固定索引读取绑定的候选库文档，文件读取范围限于该只读目录。提示词 MUST 说明如何发现库、查看结构、执行最终查询并提交，要求最终 SQL 只输出题目所问字段和指标。执行 SHALL 使用对应策略的现行指令契约。
 
 #### Scenario: Answer with open database selection
 
 - **WHEN** 操作者请求运行一个有效的 BIRD Dev 题号
 - **THEN** 新会话 SHALL 获得全部 11 个候选库的只读快照，可列举候选库、自主查看库结构及试查，并引用成功试查来提交 SQL 或主动弃答
-- **AND** A、C 第一条模型请求的用户消息只含选中题干，工具只包含本次答题契约允许的工具
+- **AND** A、C 第一条模型请求的原始用户输入只含选中题干，工具只包含本次答题契约允许的工具
 
 #### Scenario: Project only requested final columns
 
@@ -366,7 +365,7 @@ B SHALL 按需查阅原生说明，仅 BIRD Dev 随题提供本题非空 evidenc
 
 ### Requirement: Query current published Semantic knowledge for each C question
 
-C 在基础工具上只能增加 `search_knowledge`、`get_knowledge` 和 `match_metric`。C SHALL 沿用基础指令，按正式业务问答原则优先核实和使用适用的已发布定义，并以与 A 相同的选库、试查、提交和评分规则答题。每次模型请求 MUST 核对指令、工具和原题。C 不接收题目提示、原生说明、变更或写入工具。
+C 在基础工具上只能增加 `list_knowledge`、`search_knowledge`、`get_knowledge` 和 `match_metric`。C SHALL 沿用基础指令，按正式业务问答原则优先核实和使用适用的已发布定义，并以与 A 相同的选库、试查、提交和评分规则答题。每次模型请求 MUST 核对指令、工具、原题和本题领域卡目录。C 不接收题目提示、原生说明、变更或写入工具。
 
 #### Scenario: Select only settled definitions
 
@@ -386,10 +385,26 @@ C 在基础工具上只能增加 `search_knowledge`、`get_knowledge` 和 `match
 - **THEN** C 的专用说明与实际参数支持解析字段、按 references 查绑定与计算、按 referenced_by 查使用位置，单看绑定用摘要，核实口径直接用 recursive=true 和 view=full。指引模型核对并复用相关定义，区分明细和汇总，只对无法确定的部分从数据推断
 - **AND** 一次未命中、工具失败或冲突不能证明定义不存在。关键歧义无法解决时按已有协议弃答，不强制某一调用序列
 
-#### Scenario: 使用与展开能力匹配的 C 版本
+#### Scenario: 使用与领域卡目录匹配的 C 版本
 
 - **WHEN** 新建 C 执行或尝试用旧 C 提示续答
-- **THEN** 新执行绑定更新后的独立提示和支持字段批查与双向引用的独立版本镜像，旧提示不能混用续答。A/B 工具、提示、资料和评分保持不变
+- **THEN** 新执行绑定更新后的独立提示和支持领域卡目录的独立版本镜像，旧提示不能混用续答。A/B 工具、提示、资料和评分保持不变
+
+#### Scenario: 首次答题与按需读取
+
+- **WHEN** BIRD Dev 或 KaggleDBQA 的 C 会话开始答题
+- **THEN** 在首轮工具调用前按工作台通用领域卡目录规则展示本题只读知识中的可用卡片 ID、标题和摘要，不注入正文、依据或已废弃卡。仅作定位，按需用 get_knowledge 核实，未列全时提示 list_knowledge。无可列项且目录完整时省略目录
+- **AND** 同一题的目录与工具读取保持一致，后续新题使用各自的资料。A、B 不附加领域卡目录
+
+#### Scenario: 按需盘点本题知识
+
+- **WHEN** C 需要浏览已发布定义或补查截断的目录
+- **THEN** 可用工作台通用工具 list_knowledge 按类型分页盘点本题只读快照，资产可按逻辑库名筛选。工具不提供变更或写入能力，不向 A、B 开放
+
+#### Scenario: 约束答题中继
+
+- **WHEN** C 答题请求缺少应有目录，或消息夹带与本题不符、重复或额外的运行时上下文
+- **THEN** 宿主拒绝转发。保持压缩检查和题干校验。仅压缩既有检查点的请求可不带目录，恢复答题须核对本题目录。目录文本不得被当作模板或授权
 
 ### Requirement: KaggleDBQA 完整题集与私有评分
 

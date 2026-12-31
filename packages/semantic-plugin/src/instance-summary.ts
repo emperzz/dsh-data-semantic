@@ -9,7 +9,10 @@ function read(value: () => string) {
   try { return value(); } catch { return '未知（读取失败）'; }
 }
 
-function domainList(page: ReturnType<KnowledgeStore['listKnowledge']>) {
+export const domainPageLimit = 50;
+
+export function domainList(page: Pick<ReturnType<KnowledgeStore['listKnowledge']>,
+  'items' | 'applying_changes' | 'truncated' | 'unresolved'>) {
   const applying = new Set(page.applying_changes?.flatMap(change => change.matched_documents.map(ref => ref.id)));
   let incomplete = page.truncated || page.unresolved > 0;
   let rows = '';
@@ -56,7 +59,7 @@ export function instanceSummary(store: Pick<KnowledgeStore, 'catalogRoot' | 'get
   function domainSummary(sessionId: string) {
     try {
       if (count('domain') === '0') return '';
-      return domainList(store.listKnowledge('domain', { sessionId, limit: 50 }));
+      return domainList(store.listKnowledge('domain', { sessionId, limit: domainPageLimit }));
     } catch {
       return '领域卡目录读取失败，用 list_knowledge 传 kind=domain 核对。';
     }

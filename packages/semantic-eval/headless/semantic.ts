@@ -8,14 +8,16 @@ import type { DescriptionBinding } from './descriptions.ts';
 import { loadSemantic, semanticTools } from './semantic-material.ts';
 
 export const name = 'eval-semantic';
-export const inject = ['tools'];
+export const inject = ['tools', 'systemPrompt'];
 
 // Only the frozen JSON file crosses the mount boundary. The store's working copy
 // lives in this question's private tmpfs, with no change records or write tools.
 export function apply(ctx: Context, binding: DescriptionBinding) {
   const root = '/state/semantic';
   const store = new KnowledgeStore(root);
-  for (const { kind, fileName, document } of loadSemantic(binding)) {
+  const { documents, domains } = loadSemantic(binding);
+  ctx.systemPrompt.context({ name: 'semantic:domains', order: 12, required: true, interpolate: false, text: domains });
+  for (const { kind, fileName, document } of documents) {
     if (!['asset', 'field', 'metric', 'domain'].includes(kind) || basename(fileName) !== fileName ||
         !/^[^.].*\.ya?ml$/iu.test(fileName)) throw new Error('invalid_semantic_entry');
     writeFileSync(join(root, catalogDirectories[kind], fileName), JSON.stringify(document), { flag: 'wx', mode: 0o400 });

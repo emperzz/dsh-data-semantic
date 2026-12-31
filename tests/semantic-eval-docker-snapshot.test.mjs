@@ -153,19 +153,30 @@ test('Docker accepts one complete copy per evaluation snapshot version', {
   assert.equal((await prepare(manifest)).reused, true);
 });
 
-test('DSH can continue past 24 calls with native reminders, compaction and a verified submission', {
+for (const strategy of ['A', 'C']) test(strategy + ' DSH can continue past 24 calls with native reminders, compaction and a verified submission', {
   skip: process.env.EVAL_TEST_CONTAINER !== '1', timeout: 120_000,
 }, async t => {
-  const { dbRoot, dataset, run, model } = await birdFixture(t);
+  const { dbRoot, dataset, run, model, directory } = await birdFixture(t);
   const grading = await candidateDatabases(dbRoot, ['db0']);
   const { manifest } = await fingerprintSnapshot(grading);
-  const identity = await identifyAnswerContainer((await localAnswerImage()).id);
+  let material;
+  if (strategy === 'C') {
+    const { catalogRoot } = new KnowledgeStore(join(directory, 'knowledge'));
+    seedDocument(catalogRoot, 'domain', { id: '01K00000000000000000000002', title: '单位', summary: '按样本统计',
+      status: 'active', body: 'DOMAIN_DETAIL' });
+    const staged = temporaryMaterial(directory, inspectSemantic({ catalogRoot }).material);
+    t.after(staged.close);
+    material = { semantic: { ...staged.checked(), domains: staged.material.domains } };
+  }
+  const identity = await identifyAnswerContainer((await localAnswerImage(material && semanticAnswerImage)).id);
   t.after(() => retireAnswerContainer(identity));
   const question = 'List sample values.';
   let steps = 0, summaries = 0, reminded = false, resumed = false, archive;
   let dbId;
   async function* stream({ messages, purpose }) {
     assert.equal(messages[1].content[0].text, question);
+    if (strategy === 'C' && !purpose) assert.equal(messages.filter(m => m.source?.kind === 'runtime-context' &&
+      m.content[0].text.includes('按样本统计')).length, 1);
     if (purpose === 'compaction') {
       summaries++;
       const text = 'The sample table is in db0.';
@@ -200,7 +211,7 @@ test('DSH can continue past 24 calls with native reminders, compaction and a ver
   }
   const captured = await captureAnswer(question, grading, { dataset, source: dbRoot, score: run },
     input => answerInContainer(input, { ...model, contextWindow: 100_000 }, stream, identity,
-      new AbortController().signal, async s => { archive = s; }), manifest);
+      new AbortController().signal, async s => { archive = s; }), manifest, strategyPrompt(strategy).version, material);
   assert.equal(captured.status, 'scored', JSON.stringify({ code: captured.code, steps, summaries, reminded, resumed }));
   assert.equal(captured.submission.sql, 'SELECT value FROM sample');
   assert.ok(reminded && resumed && summaries > 0, JSON.stringify({ steps, summaries, reminded, resumed }));
@@ -249,9 +260,14 @@ test('KaggleDBQA runs isolated A/B/C sessions with eight candidates, no demonstr
   const source = { catalogRoot: join(directory, 'knowledge') };
   new KnowledgeStore(source.catalogRoot);
   seedDocument(source.catalogRoot, 'field', { id: '01K00000000000000000000001', name: 'sample_value', semantic_type: 'identifier' });
+  const card = { id: '01K00000000000000000000002', title: '统计单位', summary: '按 {{样本}} 统计',
+    status: 'active', body: 'DOMAIN_DETAIL\n## 依据\ndev.json PRIVATE_SOURCE' };
+  seedDocument(source.catalogRoot, 'domain', card);
+  const other = { ...card, id: '01K00000000000000000000001', title: '日期', summary: '按自然日' };
+  seedDocument(source.catalogRoot, 'domain', other);
   const c = temporaryMaterial(directory, inspectSemantic(source).material);
   t.after(c.close);
-  const semantic = c.checked();
+  const semantic = { ...c.checked(), domains: c.material.domains };
   const b = temporaryMaterial(directory, (await inspectDescriptions(dbRoot, manifest, 'kaggledbqa')).material);
   t.after(b.close);
   const descriptions = b.checked();
@@ -265,12 +281,12 @@ test('KaggleDBQA runs isolated A/B/C sessions with eight candidates, no demonstr
       observations.push({ messages, names: tools.map(tool => tool.name) });
       sessions.add(sessionId);
       const latest = () => JSON.parse(messages.at(-1).content[0].text);
-      const extra = strategy !== 'A';
-      const queryStep = strategy === 'B' ? 3 : extra ? 2 : 1;
+      const queryStep = { A: 1, B: 3, C: 5 }[strategy];
       let name, args;
       if (step === 0) { name = 'list_sqlite_databases'; args = {}; }
       else {
-        const db = JSON.parse(messages[3].content[0].text).databases.find(d => d.path.startsWith('TheHistoryofBaseball/'));
+        const list = messages.find(message => message.role === 'tool');
+        const db = JSON.parse(list.content[0].text).databases.find(d => d.path.startsWith('TheHistoryofBaseball/'));
         if (step === 1 && strategy === 'B') {
           name = 'read'; args = { file_path: '/runtime/package.json' };
         } else if (step === 2 && strategy === 'B') {
@@ -278,6 +294,19 @@ test('KaggleDBQA runs isolated A/B/C sessions with eight candidates, no demonstr
           name = 'read'; args = { file_path: '/state/work/documents/index.md' };
         } else if (step === 1 && strategy === 'C') {
           name = 'search_knowledge'; args = { kind: 'field', query: 'sample_value' };
+        } else if (step === 2 && strategy === 'C') {
+          name = 'list_knowledge'; args = { kind: 'domain', limit: 1 };
+        } else if (step === 3 && strategy === 'C') {
+          const page = latest();
+          assert.equal(page.items[0].id, other.id);
+          assert.ok(page.truncated && page.next_cursor);
+          name = 'list_knowledge'; args = { kind: 'domain', limit: 1, cursor: page.next_cursor };
+        } else if (step === 4 && strategy === 'C') {
+          const page = latest();
+          assert.equal(page.truncated, false);
+          assert.equal(page.items[0].id, card.id);
+          assert.doesNotMatch(JSON.stringify(messages), /DOMAIN_DETAIL/u);
+          name = 'get_knowledge'; args = { kind: 'domain', id: page.items[0].id };
         } else if (step === queryStep) {
           name = 'query_sqlite'; args = { database_id: db.id, sql: 'SELECT value FROM sample' };
         } else {
@@ -300,12 +329,26 @@ test('KaggleDBQA runs isolated A/B/C sessions with eight candidates, no demonstr
       assert.equal(captured.evidence.question_only_verified, true);
       const [first, listed, consulted] = observations;
       assert.equal(first.messages[1].content[0].text, question);
+      assert.equal(first.messages.length, strategy === 'C' ? 3 : 2);
+      assert.doesNotMatch(JSON.stringify(first), /DOMAIN_DETAIL|PRIVATE_SOURCE/u);
+      for (const { messages } of observations) {
+        const contexts = messages.filter(message => message.source?.kind === 'runtime-context');
+        assert.equal(contexts.length, Number(strategy === 'C'));
+        if (strategy === 'C') {
+          for (const term of [card.id, card.title, card.summary]) assert.ok(contexts[0].content[0].text.includes(term));
+        } else assert.ok(!JSON.stringify(messages).includes(card.id));
+      }
       assert.doesNotMatch(JSON.stringify(first), /TheHistoryofBaseball|fewshot|SELECT value|question_id|examples\//u);
       assert.equal(first.names.includes('read'), strategy === 'B');
       assert.equal(first.names.includes('get_knowledge'), strategy === 'C');
+      assert.equal(first.names.includes('list_knowledge'), strategy === 'C');
       assert.equal(JSON.parse(listed.messages.at(-1).content[0].text).databases.length, 8);
       if (strategy === 'B') assert.match(observations[3].messages.at(-1).content[0].text, /Overview TheHistoryofBaseball/u);
-      if (strategy === 'C') assert.match(consulted.messages.at(-1).content[0].text, /sample_value/u);
+      if (strategy === 'C') {
+        assert.match(consulted.messages.at(-1).content[0].text, /sample_value/u);
+        assert.match(observations[5].messages.at(-1).content[0].text, /DOMAIN_DETAIL/u);
+        assert.doesNotMatch(JSON.stringify(observations), /PRIVATE_SOURCE/u);
+      }
     } finally { await retireAnswerContainer(identity); }
   }
   assert.equal(sessions.size, 3);

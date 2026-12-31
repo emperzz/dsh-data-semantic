@@ -482,7 +482,7 @@ test('a missing or foreign C binding cannot use a populated catalog in batch or 
 
 test('C rejects private content and crossed targets, then answers with current knowledge after restart', async t => {
   const seen = [];
-  const f = await fixture(t, true, undefined, input => seen.push(loadSemantic(input.semantic)));
+  const f = await fixture(t, true, undefined, input => seen.push(loadSemantic(input.semantic).documents));
   const { jobs, directory, runRoot } = f;
   const dataset = JSON.parse(await readFile(f.dataset));
   dataset[0].evidence = 'Count every second row.';
@@ -538,7 +538,7 @@ test('C rejects private content and crossed targets, then answers with current k
   const run = jobs.batchPath(exec.id);
   const plan = readPlan(run);
   assert.ok(!('material_version' in plan.execution));
-  assert.equal(plan.prompt.version, 'bird-sqlite-v6-semantic-v4');
+  assert.equal(plan.prompt.version, 'bird-sqlite-v6-semantic-v6');
   await assert.rejects(access(join(runRoot, 'semantic')), { code: 'ENOENT' });
   await update('第三版');
   const reopened = await f.restart();
@@ -561,7 +561,7 @@ test('round plan checks C independently and sees changes before confirmation, wh
   const seen = [];
   const f = await fixture(t, true, undefined, input => {
     if (input.semantic) {
-      seen.push(loadSemantic(input.semantic).map(s => s.document.name));
+      seen.push(loadSemantic(input.semantic).documents.map(s => s.document.name));
       if (seen.length === 1) seed(4);
     }
   });
@@ -598,7 +598,7 @@ test('round plan checks C independently and sees changes before confirmation, wh
 
 test('C pause uses a newly approved field on resume, then scores offline with no catalog or registered model', async t => {
   const seen = [];
-  const f = await fixture(t, true, undefined, input => seen.push(loadSemantic(input.semantic).map(s => s.document.name)));
+  const f = await fixture(t, true, undefined, input => seen.push(loadSemantic(input.semantic).documents.map(s => s.document.name)));
   const { directory, runRoot, jobs } = f;
   const store = new KnowledgeStore(join(directory, 'knowledge'));
   seedDocument(store.catalogRoot, 'field', { id: '01K00000000000000000000001', name: 'value', semantic_type: 'identifier' });
