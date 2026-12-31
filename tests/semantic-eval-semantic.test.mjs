@@ -35,8 +35,13 @@ test('C inspects only published definitions, protects source material and refuse
   await rename(hidden, changes);
   const file = join(catalogRoot, 'domain', card.id + '.yaml');
   assert.match(await readFile(file, 'utf8'), /dev\.json/);
-  await writeFile(file, JSON.stringify({ ...card, body: '口径说明\nEvidence: use age > 65' }));
-  assert.throws(inspect, /semantic_private/);
+  const description = 'A missing value is not evidence of inactivity.';
+  await writeFile(file, JSON.stringify({ ...card, body: description }));
+  assert.equal(inspect().material[0].document.body, description);
+  for (const marker of ['Evidence:', 'evidence ：']) {
+    await writeFile(file, JSON.stringify({ ...card, body: '口径说明\n' + marker + ' use age > 65' }));
+    assert.throws(inspect, /semantic_private/);
+  }
   await writeFile(file, JSON.stringify(card));
   const change = join(catalogRoot, 'changes', proposal.id + '.yaml');
   await writeFile(change, JSON.stringify({ ...proposal, status: 'applying' }));

@@ -15,6 +15,15 @@ import { seedDocument } from './support/seed-document.mjs';
 const button = (page, name) => page.getByRole('button', { name, exact: true }).last();
 const session = async page => (await page.waitForFunction(() => JSON.parse(localStorage.getItem('dsh.sessions.current'))?.sessionId)).jsonValue();
 const evaluation = page => button(page.getByRole('navigation', { name: '语义工作台导航' }), '评测').click();
+const composer = page => page.locator('[data-composer-input][contenteditable="true"]').first();
+
+async function maintenanceDraft(page) {
+  await button(page, '新建 Semantic').click();
+  await button(page, 'Semantic').waitFor();
+  const input = composer(page);
+  await input.filter({ hasText: '请维护当前已授权数据库的 Semantic 知识' }).waitFor();
+  return input.innerText();
+}
 
 test('the formal workbench opens BIRD and KaggleDBQA independently without replacing the owner session',
   { timeout: 300_000 }, async t => {
@@ -43,7 +52,8 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       await button(page, '新建 Semantic').click();
       await button(page, 'Semantic').waitFor();
       const original = await session(page);
-      const input = page.locator('[data-composer-input][contenteditable="true"]').first();
+      const input = composer(page);
+      assert.doesNotMatch(await input.innerText(), /请维护当前已授权数据库/u);
       await input.fill('正式会话未发送的草稿');
       await button(page, '收起会话').click();
       await button(page.locator('.sw-native-sidebar'), '语义工作台').click();
@@ -134,11 +144,14 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       await first.getByText(/已有 evidence/u).waitFor();
       assert.deepEqual(await birdCounts.locator('tfoot td').allTextContents(), ['1', '1']);
       await capture(first, 'bird-maintenance');
-      await button(first, '新建 Semantic').click();
-      await button(first, 'Semantic').waitFor();
+      const draft = await maintenanceDraft(first);
       const birdSession = await session(first);
-      await first.getByText(/请维护当前已授权数据库的 Semantic 知识/u).first().waitFor();
-      await first.getByText(/如已开放维护问答.*仅作查证线索.*影响维护决定且数据能回答/u).first().waitFor();
+      assert.match(draft, /如已开放维护问答.*题意和提示中明确的业务说明可作为依据.*参考 SQL 用于核对.*核实适用范围/su);
+      assert.match(draft, /影响维护决定且数据能回答.*获准的 SQLite 只读查询/u);
+      await composer(first).fill('仅核实已有定义');
+      await button(first, '收起会话').click();
+      await button(first, '展开会话').click();
+      assert.equal(await composer(first).innerText(), '仅核实已有定义');
       assert.notEqual(birdSession, original);
       await first.close();
       await page.bringToFront();
@@ -239,6 +252,7 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       await button(table, '#24').click();
       await table.getByText('examples/TheHistoryofBaseball.json · 第 25 条 · fewshot').waitFor();
       await capture(tab, 'kaggle-report');
+      assert.equal(await maintenanceDraft(tab), draft);
       await tab.close();
       await page.bringToFront();
       await bird.getByText('运行中').waitFor();

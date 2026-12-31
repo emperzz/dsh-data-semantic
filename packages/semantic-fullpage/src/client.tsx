@@ -374,10 +374,11 @@ export function apply(ctx: Context): void {
           const binding = sessions.binding(id);
           if (maintenanceDraft && binding && latest.byId[id].blank) {
             scope.conversation.input.requestDraftInitialization(binding, {
-              prompt: '请维护当前已授权数据库的 Semantic 知识。先核对已有定义和待处理变更，再阅读工作区业务文档。' +
-                '如已开放维护问答，按库分批对照题意、参考 SQL 和已有提示，仅作查证线索。只有疑问会影响维护决定且数据能回答时，才用获准的 SQLite 只读查询。' +
-                '只提炼有依据、可复用的业务口径和必要依赖。临时切片留给查询，勿把问答、答案或证据定位写入业务定义。' +
-                '只为缺口提交变更，回查审批和发布状态，复核已核实的结果并说明仍需澄清的问题。',
+              prompt: '请维护当前已授权数据库的 Semantic 知识。先核对已有定义、人工决定和待处理变更，再阅读工作区业务文档。\n' +
+                '如已开放维护问答，按库分批阅读。题意和提示中明确的业务说明可作为依据，参考 SQL 用于核对。' +
+                '结合不同示例归纳可复用的业务口径，核实适用范围，区分通用规则和临时查询条件。\n' +
+                '只有疑问会影响维护决定且数据能回答时，才用获准的 SQLite 只读查询。\n' +
+                '优先复用已有知识，只为有依据的缺口提交变更，补齐必要依赖。回查审批和发布状态，复核结果并说明仍需澄清的问题。',
               whenDraftExists: 'keep',
             });
           }

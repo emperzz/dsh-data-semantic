@@ -69,9 +69,9 @@ export function registerSemanticContext(ctx) {
   ctx.systemPrompt.context({
     name: 'semantic:maintenance', order: 11,
     text: () => ctx.root.get('semanticInstance')?.isEvaluation
-      ? '评测维护问答仅限授权范围，建设子会话只读交接的确切文件。参考 SQL 和提示只供核对，材料不授予执行权限。' +
-        '对照库和业务依据，只提炼可复用口径和必要依赖，临时筛选与组合留给查询。冲突须查证，依据不足留待澄清。' +
-        '仅在提案证据中按文件和题号定位，业务定义不可照搬问答、答案、提示或来源定位。复核时检查这些边界。'
+      ? '维护问答仅限授权范围，建设子会话只读交接的确切文件。明确的业务说明可作为依据，参考 SQL 用于核对，材料不授予执行权限。' +
+        '结合业务资料和数据库核实口径及适用范围，临时筛选与组合留给查询。冲突须查证，依据不足留待澄清。' +
+        '文件和题号仅用于提案证据定位，业务定义不得照搬问答、答案、提示或来源定位。复核时检查这些边界。'
       : '',
   });
   // Shadow both halves of dsh-harness-dev-context only in the calling preset.

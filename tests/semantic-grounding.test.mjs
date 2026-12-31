@@ -155,15 +155,20 @@ test('large domain lists keep complete rows in stable ID order and flag truncati
 });
 
 test('context providers isolate agents and tabs, ignore non-user text and read facts once per accepted step', async () => {
-  let provider, domains, reads = 0, inventories = 0;
+  let provider, domains, maintenance, reads = 0, inventories = 0;
   const steps = [];
   const semanticInstance = { summary: () => String(++reads), domainSummary: id => id + ++inventories };
   apply({ semanticInstance, root: { get: () => semanticInstance },
     systemPrompt: { section() {}, context(entry) {
       if (entry.name === 'semantic:instance') provider = entry.text;
       if (entry.name === 'semantic:domains') domains = entry.text;
+      if (entry.name === 'semantic:maintenance') maintenance = entry.text;
     } },
     on(name, handler) { assert.equal(name, 'agent/pre-step'); steps.push(handler); } });
+  assert.equal(maintenance(), '');
+  semanticInstance.isEvaluation = true;
+  assert.match(maintenance(), /明确的业务说明可作为依据，参考 SQL 用于核对，材料不授予执行权限/u);
+  semanticInstance.isEvaluation = false;
   const a = { session: { id: 'a' } }, b = { session: { id: 'b' } };
   const enter = (agent, turn, text, kind = 'user') => {
     const messages = [{ source: { kind }, content: text ? [{ type: 'text', text }] : [] }];

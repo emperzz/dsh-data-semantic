@@ -36,7 +36,7 @@ function inventory(root: string) {
 }
 
 // Inspect the original text, since JSON escaping a newline can hide word boundaries.
-const privateMarker = /KaggleDBQA_tables\.json|examples[\\/][\w-]+\.json|dev\.(?:json|sql)\b|\.csv\b|query_ref|question_id|\bevidence\b|##\s*依据|参考\s*SQL|gold_sql|maintenance-qa|database-documents[\\/]|batch-\d+\.jsonl|题号\s*[:：#]?\s*\d+/iu;
+const privateMarker = /KaggleDBQA_tables\.json|examples[\\/][\w-]+\.json|dev\.(?:json|sql)\b|\.csv\b|query_ref|question_id|\bevidence\s*[:：]|##\s*依据|参考\s*SQL|gold_sql|maintenance-qa|database-documents[\\/]|batch-\d+\.jsonl|题号\s*[:：#]?\s*\d+/iu;
 function containsSourceMarker(value: unknown, copied: SemanticSource['copied']): boolean {
   if (typeof value === 'string') return privateMarker.test(value) || !!copied?.(value);
   return value !== null && typeof value === 'object' &&
