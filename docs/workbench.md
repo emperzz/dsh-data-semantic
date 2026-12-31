@@ -133,21 +133,23 @@ Semantic 主助手可直接办理，或用 `subagent` 委派独立任务。授�
 
 | 任务 | 工具 | 关键输入或结果 |
 | --- | --- | --- |
-| 核对本会话维护 | `summarize_semantic_changes` | Semantic 主会话跨轮核实直接提交和建设批次，区分仅回查和实际提交。默认给全范围统计及异常和待办，按需用 `view=all` 展开全部明细。传同一视图的 `cursor` 续查，统计不累加。按目标另核对复用和遗漏。 |
+| 核对本会话维护 | `summarize_semantic_changes` | Semantic 主会话跨轮核实直接提交和建设批次，区分仅回查和实际提交。`submitted.revised` 单列连续修订的旧版，不计入当前匹配。默认给全范围统计及异常和待办，用 `view=all` 追溯正常修订。传同一视图的 `cursor` 续查，统计不累加。按目标另核对复用和遗漏。 |
 | 找库、看结构、查数据 | `list_sqlite_databases`、`get_sqlite_schema`、`query_sqlite` | 用本会话发现的 `id` 或建设正式交接的库标识。独立复核按授权路径或库名重新发现，核对 `snapshot_id`。结构查询传区分大小写的表或视图原名 `table`，省略时返回全库结构。查询另传 `sql`，可设 `max_rows` 为 1 至 500。 |
 | 盘点知识 | `list_knowledge` | 按 `kind` 列出资产、字段、指标或领域卡摘要。只有资产可按逻辑库名 `database` 精确筛选。带 `diagnostics` 的摘要仅用于定位。目录和展开都按 `scope`、`total` 核对范围。`truncated` 为真时，同一会话按原条件将 `next_cursor` 传给 `cursor`，失效从首页重查。`unresolved` 统计所有页中缺失、失败、超大或待结算的对象。 |
 | 查找候选 | `search_knowledge`、`match_metric` | 多列用 `kind=field` 与 `queries` 批查，每项给唯一 `key` 和 `query`。核对命中依据、绑定列和表内说明。`exact` 仅表示检索命中，支付状态和发货状态都可能叫 status。 |
-| 查引用与影响 | `get_knowledge` | 四类对象都能用 `expand=references` 查它引用谁，或用 `expand=referenced_by` 查谁引用它。默认一层摘要，加 `recursive=true` 追踪多层。根在 `items` 最前，每处 `via.from` 或 `via.to` 标明对端，`path` 在引用者文档中，列绑定另带 `column`。只计已发布的结构化引用，开放变更需另查。 |
+| 查引用与影响 | `get_knowledge` | 四类对象都能用 `expand=references` 查它引用谁，或用 `expand=referenced_by` 查谁引用它。默认一层摘要，加 `recursive=true` 追踪多层。摘要和全文的根在 `items` 最前，每处 `via.from` 或 `via.to` 标明对端，`path` 在引用者文档中，列绑定另带 `column`。只计已发布的结构化引用，开放变更需另查。 |
+| 委派前定位 | `get_knowledge` | 展开时加 `view=ids`，从 `items` 的 `kind:id` 清单选择明确获准的 `updates`。异常和待结算另看 `exceptions`、`applying_changes`。清单不提供读取引用或写权限。 |
 | 核实完整口径 | `get_knowledge` | 从资产或指标直接传 `expand=references`、`recursive=true`、`view=full`，核对完整定义里的公式、父指标、窗口、计算与筛选。仅看绑定时用默认摘要。未查完、诊断未解决或回执超限时不能断言已查全。 |
 | 比对定义 | `get_knowledge` | 同一 `kind` 传 `id` 单读或 `ids` 批读 1–20 个不同 ID。不展开默认全文，定位可选 `view=summary`。批读按 `items` 区分可读、缺失和失败，`too_large` 改用单读。出现 `applying_changes` 时按变更 ID 核对，即使文件完整，也要由所有者[继续原记录](#审阅与恢复)。 |
 | 查待审与待结算 | `list_knowledge_changes` | 默认只查待审。按对象追溯历史传 `status=all`、`kind` 和 `document_id`。传 `status=open` 同查待结算，或用 `applying` 单查待结算。按 `kind` 和 `document_id` 可找到联合包，查看 `matched_documents`。若 `truncated` 为真，用原条件将 `next_cursor` 传给 `cursor` 续查，游标失效从首页重查。 |
 | 核实变更和后续修订 | `get_knowledge_change` | 用 `view=verify` 和 `ids` 批查 1–50 个变更。`status` 是处理状态，`comparison` 是现状比对。`revised` 说明差异可追溯至后续修订，按 `exceptions` 中的成员和 `later` 查后继。`unverified` 表示无法核实。遇 `omitted` 缩小批次或查对象历史。用单个 `id` 查看理由、证据与批准快照。 |
-| 准备候选 | `get_knowledge_schema`、`validate_knowledge_candidate` | 只传 `kind` 看概要。加 `path`（如 `/columns/0`）查局部约束，或用 `view=example` 看示例、`view=full` 取原完整契约。单项和独立批次预检新字段、领域卡和指标可省略 `id`。成功时返回 `candidate_ref` 和实际 ID，按需设 `include_candidate: true` 查看完整候选。 |
+| 批量复核修改 | `get_knowledge_change` | 用 `view=review` 和 `ids` 批查 1–50 条变更的差异、理由和证据。`basis` 区分提案和决定快照，`approval_edits` 标出审批改动。省略的查询结果或超限明细用单个 `id` 查阅。 |
+| 准备候选 | `get_knowledge_schema`、`validate_knowledge_candidate` | 只传 `kind` 看概要。加 `path`（如 `/columns/0`）查局部约束，或用 `view=example` 看示例、`view=full` 取原完整契约。批量预检用 `entries`，每项必填唯一 `key`。预检新字段、领域卡和指标可省略 `id`。成功时返回 `candidate_ref` 和实际 ID，按需设 `include_candidate: true` 查看完整候选。 |
 | 创建资产 | `submit_asset_proposal` | 引用的字段或指标均已发布，先预检完整资产，核对相似提示、ID 和绑定，提交单项 `candidate_ref`。 |
 | 联合建档 | `validate_knowledge_candidate`、`submit_asset_proposal` | 按 `kind=asset`、`operation=create` 预检，新资产 `asset` 附至少一个新字段 `fields` 和可选新指标 `metrics`，不能放入独立批次。提交整包的 `candidate_ref`。 |
 | 更新资产 | `submit_asset_proposal` | 传 `read_ref`，普通更新附 `proposal`，定向列更新附 `column_patch`。原会话可用 `replaces`、新的 `request_id` 和直接补丁提交替代。原样重试沿用原请求键。 |
 | 字段、指标、领域卡 | `submit_field_proposal`、`submit_metric_proposal`、`submit_domain_proposal` | 更新传 `read_ref` 和 `proposal`。创建先用 `kind`、`operation=create` 和同名键的完整定义预检，核对警告和正式 ID 后传 `candidate_ref`。 |
-| 批量提交独立变更 | `submit_proposal_batch` | 多项独立更新优先一次批提。顶层传 `batch_key` 和 `entries`。逐项给理由和可用证据。可混用 `read_ref` 加补丁和已核实的 `candidate_ref`。删除只用批次，传 `operation=delete`、完整读取的 `read_ref`、`rationale` 和非空 `evidence`。引用项省略 `key` 时以引用本身为键，键不能重复。 |
+| 批量提交独立变更 | `submit_proposal_batch` | 多项独立更新优先一次批提。顶层传 `batch_key` 和 `entries`。逐项给理由和可用证据。可混用 `read_ref` 加补丁和已核实的 `candidate_ref`。删除只用批次，传 `operation=delete`、完整读取的 `read_ref`、`rationale` 和非空 `evidence`。引用项默认省略 `key`，以引用本身为键。显式沿用批量预检键须匹配原项，键不能重复。 |
 
 联合预检时，例如把新字段的 `id` 写成 `@status`，绑定它的列或指标条件也写 `"field_id": "@status"`。`@` 后可用 1–64 个字母、数字、下划线、点或短横线，区分大小写，字段和指标之间也不能重名。按路径修正错误，用 `local_ids` 核对正式 ID 和相似提示。短名只在当次预检生效，重新预检会重新分配。
 

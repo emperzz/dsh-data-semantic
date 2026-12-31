@@ -67,7 +67,7 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(proposal.content, /正式名称.*id:正式ID.*name:正式名称.*bindings.*before/u);
   assert.match(proposal.content, /不能单独证明.*核心缺证.*自动审批[\s\S]*粒度、条件和可见结果/u);
   assert.match(proposal.content, /普通更新默认直接提交[\s\S]*创建先预检[\s\S]*已预检用引用/u);
-  assert.match(proposal.content, /可混合直接更新.*read_ref.*candidate_ref.*可省略 key/u);
+  assert.match(proposal.content, /可混合直接更新.*read_ref.*candidate_ref.*预检每项必填 key.*默认省略 key.*匹配原项/u);
   assert.match(proposal.content, /删除失效知识.*条件式授权.*保留原定义.*referenced_by.*迁移资产列、指标.*核实已发布/u);
   assert.match(proposal.content, /删除 asset.*仅用 submit_proposal_batch.*operation=delete.*read_ref.*非空 evidence/u);
   assert.match(proposal.content, /明确未受理.*路径[\s\S]*回执不明.*先查/u);
@@ -83,11 +83,13 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(buildGuide, /逻辑含义归字段.*表内差异归资产.*计算归指标/u);
   assert.match(buildGuide, /semantic-metric-modeling.*必要依赖.*改变判断.*反例.*汇总粒度.*快照计数.*证据或答复/u);
   assert.match(buildGuide, /create.*field.*metric.*domain.*专项/u);
+  assert.match(buildGuide, /view=ids.*共享对象.*updates.*授权.*完整定义/u);
   assert.match(buildGuide, /完成 Goal 前[^。]*semantic-reviewer/u);
   assert.match(buildGuide, /sources.*库名.*snapshot_id.*不要传父会话短 ID/u);
   const review = catalog.find(({ locator }) => locator === 'review');
   assert.match(review.description, /语义知识复核.*纠错/u);
   const reviewGuide = (await provider.get(review)).content;
+  assert.match(reviewGuide, /view=review.*basis=proposal.*approval_edits/u);
   assert.match(reviewGuide, /缺证就只报告.*不另补结构属性或备注/u);
   assert.match(reviewGuide, /只读复核不提交删除.*按变更 ID 核实批准、前像及现状/u);
   assert.match(reviewGuide, /等价修正[^。]*不重复预检或提交/u);

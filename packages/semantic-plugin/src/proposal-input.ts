@@ -102,27 +102,35 @@ function batchParameters(parameters: { properties: Record<string, JsonSchemaNode
   const readColumn = structuredClone(column);
   delete readColumn.description;
   delete readColumn.items!.properties!.before;
+  const read = {
+    ...branch({ read_ref: text, proposal, column_patch: readColumn }, 'read_ref'),
+    oneOf: [{ required: ['proposal'] }, { required: ['column_patch'] }],
+  };
   const explicit = {
     kind: { type: 'string', enum: CHANGE_DOCUMENT_TYPES }, operation: { type: 'string', enum: ['create', 'update'] },
-    asset: { type: 'object' }, domain: { type: 'object' }, metric: { type: 'object', properties: metricInputs },
+    asset: { type: 'object' }, domain: { type: 'object' },
+    metric: submit ? { type: 'object', properties: metricInputs } : { $ref: '#/properties/metric' },
     ...Object.fromEntries(CHANGE_DOCUMENT_TYPES.map(kind => [kind + '_id', text])),
-    // Keep the string type next to codes on creation. Numeric inputs lose leading zeros.
-    field: { type: 'object', properties: { enum_values: enumValues } },
+    field: submit ? { type: 'object', properties: { enum_values: { $ref: '#/$defs/codes' } } } : { $ref: '#/properties/field' },
     before: submit ? { ...beforeParameter, properties: { aliases: aliasPatch } } : { $ref: '#/properties/before' },
     column_patch: submit ? column : { $ref: '#/properties/column_patch' }, proposal,
   };
   const items = { oneOf: [
-    ...(submit ? [branch({ candidate_ref: text }, 'candidate_ref'),
+    read,
+    ...(submit ? [
+      branch({ candidate_ref: text }, 'candidate_ref'),
       branch({ read_ref: text, operation: { const: 'delete' }, evidence: { type: 'array', minItems: 1 } },
-        'read_ref', 'operation', 'evidence')] : []),
-    branch({ read_ref: text, proposal }, 'read_ref', 'proposal'),
-    branch({ read_ref: text, column_patch: readColumn }, 'read_ref', 'column_patch'),
+        'read_ref', 'operation', 'evidence'),
+    ] : []),
     branch(explicit, 'kind', 'operation', ...(submit ? ['key'] : [])),
   ] };
   return {
     ...parameters, properties: { ...properties, entries: { ...properties.entries, items } },
     ...(submit && { $defs: {
-      proposal: { type: 'object', properties: { enum_values: enumPatch, aliases: aliasPatch, ...metricPatch } },
+      codes: enumValues,
+      proposal: { type: 'object', properties: {
+        enum_values: { oneOf: [{ $ref: '#/$defs/codes' }, { type: 'null' }] }, aliases: aliasPatch, ...metricPatch,
+      } },
     } }),
   };
 }

@@ -51,7 +51,7 @@ function historyLink(updates: ChangeRecord[], at: string, approved: object, curr
   if (later.length && isDeepStrictEqual(previous, current)) return later;
 }
 
-function snapshot(core: CatalogCore) {
+export function publicationSnapshot(core: CatalogCore) {
   // Release the managed writer lock before checking the immutable in-memory copy.
   const baseline = withWriteLock(core.root, () => core.proposalBaseline());
   const indexes = new Map<KnowledgeKind, Index>();
@@ -72,7 +72,7 @@ export function verifyPublications(core: CatalogCore, ids: readonly string[], su
   lookup: (kind: KnowledgeKind, id: string, index: Index) => CatalogEntry, sessions?: ReadonlySet<string>) {
   let indexes: Map<KnowledgeKind, Index>;
   try {
-    indexes = snapshot(core);
+    indexes = publicationSnapshot(core);
   } catch (error) {
     return { items: ids.map(id => ({ id, verified: false, ...failure(error) })), ...(sessions && { incomplete: true }) };
   }

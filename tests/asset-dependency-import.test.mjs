@@ -691,8 +691,41 @@ test("publication checks isolate damaged files, compare every approved member an
   const absent = await check();
   assert.equal(absent.status, "applied");
   assert.equal(absent.exceptions[0].comparison, "not_found");
+  const historical = (await tool.execute({ view: "review", ids: [id] }, ctx)).items[0];
+  assert.equal(historical.basis, "apply");
+  assert.deepEqual(historical.diff[0].after, applied.apply.after);
+  assert.deepEqual(historical.members.fields, applied.apply.fields_after);
   mkdirSync(join(root, ".write-lock"));
   assert.equal((await check()).diagnostics[0].code, "CATALOG_BUSY");
+});
+
+test("batch review keeps final import members and identifies approval edits by member ID", async t => {
+  const { store, request, metric } = setup(t);
+  const record = store.submitAssetImport(request([metric]));
+  const tool = knowledgeDiscoveryTools(store).find(tool => tool.name === "get_knowledge_change");
+  const ctx = { agent: { session: { id: "reviewer" } }, signal: new AbortController().signal };
+  const read = async () => (await tool.execute({ view: "review", ids: [record.id] }, ctx)).items[0];
+  const pending = await read();
+  assert.equal(pending.basis, "proposal");
+  assert.deepEqual(pending.members.fields, [fresh, another]);
+  const candidate = candidateFor(record);
+  candidate.asset.columns[2].field_id = existing.id;
+  candidate.fields[0].description = "Published ID";
+  const { confirmation } = store.previewAssetImport(record.id, candidate);
+  const approved = store.reviewAssetImport(record.id, "approve", { ...review, candidate, confirmation });
+  const result = await read();
+  assert.equal(result.review.outcome, "approved_with_edits");
+  assert.deepEqual(result.diff, [{ path: "", after: approved.apply.after }]);
+  assert.deepEqual(result.members, { fields: [candidate.fields[0]], metrics: [metric] });
+  assert.deepEqual(result.approval_edits.diff, [
+    { path: "/columns/2/field_id", columnName: "shop", before: another.id, after: existing.id },
+  ]);
+  assert.deepEqual(result.approval_edits.members, [
+    { type: "field", id: fresh.id, diff: [{ path: "/description", after: "Published ID" }] },
+    { type: "field", id: another.id, removed: true },
+  ]);
+  assert.equal(result.rationale, record.rationale);
+  assert.equal(result.basis, "apply");
 });
 
 test("long evidence stays in the audit without displacing verification or later IDs", async t => {
@@ -707,6 +740,17 @@ test("long evidence stays in the audit without displacing verification or later 
   assert.equal(receipt.items[0].status, "pending");
   assert.equal(receipt.items[0].evidence, undefined);
   assert.ok(Buffer.byteLength(tool.output.render(args, receipt)[0].text) < 1024);
+  const batch = { ids: [id, ...Array.from({ length: 49 }, (_, i) => "absent-" + i)], view: "review" };
+  const limited = await tool.execute(batch, ctx);
+  assert.deepEqual(limited.items.map(row => row.id), batch.ids);
+  assert.equal(limited.items[0].detail_required, true);
+  assert.deepEqual(limited.items[0].omitted, ["evidence"]);
+  assert.equal(limited.items[0].rationale, request().rationale);
+  assert.deepEqual(limited.items[0].diff[0].after, request().asset);
+  assert.equal(limited.items.at(-1).read, "not_found");
+  const text = tool.output.render(batch, limited)[0].text;
+  assert.ok(text.length < 49984 && Buffer.byteLength(text) <= 64 * 1024);
+  assert.match(text, /省略.*id 单查/u);
   assert.equal((await tool.execute({ id }, ctx)).change.evidence[0].detail, detail);
 });
 

@@ -78,7 +78,7 @@ async function controlledEvaluationModel(questions, { outputLimit, truncateId, c
         const read = tools.find(t => t.function.name === 'get_knowledge').function;
         assert.match(read.description, /expand=references.*expand=referenced_by/u);
         assert.deepEqual(read.parameters.properties.expand.enum, ['references', 'referenced_by']);
-        assert.deepEqual(read.parameters.properties.view.enum, ['summary', 'full']);
+        assert.deepEqual(read.parameters.properties.view.enum, ['summary', 'full', 'ids']);
         assert.equal(read.parameters.properties.recursive.type, 'boolean');
         assert.equal(messages[1].content, questions[0].question);
         assert.match(messages[2].content, /01K00000000000000000000004.*Sample.*规则/u);

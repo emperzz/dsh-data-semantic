@@ -3,6 +3,7 @@ import { defineTool, ToolArgsError, type InferValue, type ToolRunContext } from 
 import type { KnowledgeStore } from 'dsh-semantic-core';
 import { pageCursor } from '../../semantic-core/src/catalog/open-changes.ts';
 import { isPlainObject } from '../../semantic-core/src/document.ts';
+import { inlineChangeItems, publicationComparison } from './change-verification.ts';
 import type { QueryEvidenceHost } from './query-evidence.ts';
 import { completedTools, priorTools } from './session-tools.ts';
 
@@ -133,7 +134,8 @@ async function scope(view: SessionObservation, exec: ToolRunContext, query: Quer
 function summarize(store: KnowledgeStore, selection: Awaited<ReturnType<typeof scope>>, view: 'issues' | 'all', limit: number, cursor?: string) {
   const { parent, sessions, ids, writes, conflicts, receipt_issues } = selection;
   const { items, incomplete } = store.verifySessionChanges(sessions, [...ids]);
-  const submitted = { total: 0, create: 0, update: 0, delete: 0, deleted: 0, published: 0, pending: 0, applying: 0, closed: 0, unverified: 0 };
+  const submitted = { total: 0, create: 0, update: 0, delete: 0, deleted: 0, published: 0, revised: 0,
+    pending: 0, applying: 0, closed: 0, unverified: 0 };
   const objects = new Set<string>(), published = new Set<string>(), members = new Set<string>();
   let checks = 0, unknown = 0, missing_receipts = 0;
   const rows = items.map(item => {
@@ -151,9 +153,17 @@ function summarize(store: KnowledgeStore, selection: Awaited<ReturnType<typeof s
       unknown++;
       return { id, read: 'receipt_mismatch', source: 'unknown', verified: false, publication_verified: item.verified };
     }
+    const { comparison, exceptions } = publicationComparison(item);
+    // Only hand off member identities and change links, never child diagnostics or evidence.
+    const result = { id, status, document, operation, comparison,
+      ...(exceptions.length && { exceptions: exceptions.map(member => ({
+        type: member.type, id: member.id, comparison: member.comparison,
+        ...(member.applying && { applying: member.applying }),
+        ...('later' in member && member.later && { later: member.later }),
+      })) }) };
     if (!item.submitted) {
       checks++;
-      return { id, source: 'check', status, verified: item.verified, document, operation };
+      return { ...result, source: 'check', verified: item.verified };
     }
     if (!expected) missing_receipts++;
     let issue = conflicts.has(id) ? 'receipt_mismatch' : undefined;
@@ -164,8 +174,11 @@ function summarize(store: KnowledgeStore, selection: Awaited<ReturnType<typeof s
     submitted.total++;
     submitted[operation]++;
     if (status === 'pending' || status === 'applying') submitted[status]++;
-    else if (status === 'applied') submitted[!verified ? 'unverified' : operation === 'delete' ? 'deleted' : 'published']++;
-    else submitted.closed++;
+    else if (status === 'applied') {
+      if (verified) submitted[operation === 'delete' ? 'deleted' : 'published']++;
+      else if (!issue && comparison === 'revised') submitted.revised++;
+      else submitted.unverified++;
+    } else submitted.closed++;
     const joint = [];
     for (const ref of item.targets) {
       const key = ref.type + ':' + ref.id;
@@ -176,21 +189,22 @@ function summarize(store: KnowledgeStore, selection: Awaited<ReturnType<typeof s
         members.add(key);
       }
     }
-    return { id, source: session === parent ? 'main' : 'builder', status, verified, document, operation,
+    return { ...result, source: session === parent ? 'main' : 'builder', verified,
       ...(issue && { read: issue, publication_verified: item.verified }),
       ...(expected ? { first_receipt_turn: expected.turn } : { receipt_missing: true }),
       ...(joint.length && { members: joint }) };
   });
-  const issues = rows.filter(row => !row.verified || 'receipt_missing' in row);
+  const issues = rows.filter(row => 'read' in row || 'receipt_missing' in row || (!row.verified && row.comparison !== 'revised'));
   const visible = view === 'all' ? rows : issues;
   // Offsets count visible rows. Even a hidden publication changes the whole-session totals.
   const { offset, token } = pageCursor(rows, [parent, view, receipt_issues, incomplete], cursor, row => row);
   const end = offset + limit;
-  const details = visible.slice(offset, end).map(row => {
-    if (Buffer.byteLength(JSON.stringify(row)) <= 1024) return row;
-    const { document, members, ...result }: typeof row & { members?: unknown } = row;
-    return { ...result, detail_required: true };
-  });
+  const details = inlineChangeItems(visible.slice(offset, end).map(row => {
+    if (!('document' in row)) return [row];
+    const { document, members, exceptions, ...result }: typeof row & { members?: unknown } = row;
+    const brief = { ...result, detail_required: true };
+    return Buffer.byteLength(JSON.stringify(row)) <= 1024 ? [brief, row] : [brief];
+  }));
   return { scope: 'current_session', coverage: 'not_assessed', submitted, checks, unknown,
     objects: { distinct: objects.size, joint_members: members.size, published: published.size },
     receipt_issues: { ...receipt_issues, mismatched: conflicts.size }, missing_receipts, catalog_incomplete: !!incomplete,
@@ -202,9 +216,9 @@ const schema = { type: 'object', additionalProperties: true } as const;
 export function maintenanceSummaryTool(store: KnowledgeStore, sessions: QueryEvidenceHost['sessions']) {
   return defineTool({
     name: 'summarize_semantic_changes',
-    description: 'Recheck this session and its Builders across turns. Counts cover all pages. Assess task coverage separately. Checks exclude writes. Failures include replay. submitted.delete counts proposals, deleted counts verified removals, excluded from published. publication_verified checks only the approved snapshot. Page within the same view, restart if stale.',
+    description: 'Recheck this session and Builders. Counts span pages, not task coverage. Checks exclude writes. Failures include replay. published=current matches, revised=linked older versions, deleted=verified removals. publication_verified checks only the snapshot. Page within view, restart if stale.',
     parameters: {
-      view: { type: 'string', enum: ['issues', 'all'], description: 'Default issues: unverified or missing receipts. Use all for full itemization.' },
+      view: { type: 'string', enum: ['issues', 'all'], description: 'Default issues skips normal revisions. Use all for later IDs. For omitted details use get_knowledge_change with view=verify.' },
       limit: { type: 'integer', description: '1–50, default 50.' }, cursor: { type: 'string' },
     },
     presentCall: () => ({ card: 'generic', kind: 'read', title: '核实本会话维护变更' }),

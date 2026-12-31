@@ -10,7 +10,8 @@ description: 检查已有定义或交付成果是否可靠、是否误导使用�
 
 - 查词用 search_knowledge，盘点才用 list_knowledge，指定库传 kind=asset 和逻辑库名 database，其余类型全局共享。已知目标直接 get_knowledge，同类用 ids 合查。字段和指标用正式名或 ID，冲突、改名和历史用稳定 ID。
 - 四类对象均可用 expand=references 查引用、expand=referenced_by 查使用处。默认一层摘要，按 via 的列名或路径核对，勿把搜索样本当成全部引用。核实定义直接用 view=full，追计算或多层影响加 recursive=true，复用完整定义。按 scope、total、unresolved 查范围，truncated 用 next_cursor，失效重查。too_large 用 id 单读。精确 ID 的 not_found 是缺失，error 保留未知，无新线索不重查。
-- list_knowledge_changes 用 status=open 查相关页与联合成员。历史只能逐对象查，同时给 status=all、kind、document_id。按变更 ID 用 get_knowledge_change 的 view=verify 和 ids 核对现状及后续修订，查原证据和批准快照用 id 单读。未结算不可引用。缺历史只能判断现状，不能断定改前内容或修订效果。
+- list_knowledge_changes 用 status=open 查相关页与联合成员。查历史给 status=all、kind、document_id。按变更 ID 用 get_knowledge_change 的 ids 和 view=review 批看差异、理由和证据。basis=proposal 只代表拟议修改，apply 看实际决定和最终成员。approval_edits 标出审批改动，原证据未必支持这些改动。
+- 核实现状及后续修订用 view=verify。需查 omitted、原始查询结果、完整快照或恢复详情时用 id 单读。未结算不可引用。缺历史只能判断现状，不能断定改前内容或修订效果。
 - 独立复核需查库时用 list_sqlite_databases 按获准路径或唯一库名定位，忽略父会话短 ID，用自己的 id。比对历史 SQL、条件、可见结果、截断及 snapshot_id。证据足够就复用，必要补查时核对返回的 snapshot_id。库名有歧义先停止，快照变化不能用新结果证明旧观察。
 
 ## 哪些结论值得保留？

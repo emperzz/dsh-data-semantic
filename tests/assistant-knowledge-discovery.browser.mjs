@@ -44,6 +44,7 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
     'read-batch': ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id] }],
     inventory: ['list_knowledge', { kind: 'asset', database: 'analytics' }],
     expand: ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id], expand: 'references', view: 'full' }],
+    locate: ['get_knowledge', { kind: 'asset', ids: [candidate.id, asset.id], expand: 'references', view: 'ids' }],
     impact: ['get_knowledge', { kind: 'field', id: field.name, expand: 'referenced_by', recursive: true }],
     'find-settled': ['list_knowledge_changes', { ...pending, status: 'open' }],
     'read-history': ['list_knowledge_changes', { ...pending, status: 'all' }],
@@ -171,6 +172,11 @@ test('locked DSH discovers and submits knowledge, then a new Semantic session fi
   assert.match(expanded.items[1].read_ref, /^r_/u);
   assert.deepEqual(expanded.applying_changes, actual.applying_changes);
   assert.deepEqual(expanded.items.map(item => item.document), [byName(candidate), byName(asset), field]);
+  const located = json(await send('locate', /待结算变更/u));
+  assert.deepEqual(located.items, ['asset:' + asset.id, 'field:' + field.id]);
+  assert.equal(located.total, 3);
+  assert.deepEqual(located.applying_changes, actual.applying_changes);
+  assert.doesNotMatch(JSON.stringify(located), /read_ref|read_meta|via/u);
   const impact = json(await send('impact', /待结算变更/u));
   assert.deepEqual(impact.applying_changes, actual.applying_changes);
   assert.equal(impact.scope.view, 'summary');

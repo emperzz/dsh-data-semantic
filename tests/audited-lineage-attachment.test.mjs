@@ -197,6 +197,12 @@ test("reports each member of an interrupted intent, preserves divergence and res
   assert.equal(detail.change.status, "applying");
   assert.deepEqual(detail.change, first.record);
   assert.ok(detail.diagnostics.some(({ code }) => code === "CHANGE_NOT_SETTLED"));
+  const { items: [preview] } = await tool.execute({ ids: [input.id], view: "review" },
+    { agent: { session: { id: "check" } }, signal: AbortSignal.timeout(5000) });
+  assert.equal(preview.basis, "lineage_attachment");
+  assert.equal(preview.status, "applying");
+  assert.deepEqual(preview.members.map(member => member.id), [returns.id, shipments.id]);
+  assert.ok(preview.members.every(member => member.diff.some(change => change.after === upstream)));
   assert.deepEqual(first.members.map(({ status }) => status), ["published", "pending"]);
   for (const documentId of [input.upstreamId, returns.id, shipments.id]) {
     const { changes: [change], total } = live.listPendingChanges({ status: "open", kind: "asset", documentId });

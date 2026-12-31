@@ -4,8 +4,8 @@ type Check = ReturnType<KnowledgeStore['verifyKnowledgeChanges']>['items'][numbe
 
 // The store compares every approved member. Show the exceptions, never infer
 // a revision from a newer timestamp or a matching document ID alone.
-function project(item: Check) {
-  const { id, read, verified } = item;
+export function publicationComparison(item: Check) {
+  const { read, verified } = item;
   const status = 'status' in item ? item.status : undefined;
   const approved = 'approved' in item ? item.approved : undefined;
   const exceptions = approved?.filter(member => !['match', 'deleted'].includes(member.comparison) || member.applying) ?? [];
@@ -17,6 +17,12 @@ function project(item: Check) {
     exceptions.every(member => member.comparison === 'different' && 'later' in member && member.later?.length)) {
     comparison = 'revised';
   }
+  return { comparison, exceptions, approved, status };
+}
+
+function project(item: Check) {
+  const { id, read, verified } = item;
+  const { comparison, exceptions, approved, status } = publicationComparison(item);
   const base = { id, read, ...(status && { status }), verified, comparison,
     ...(approved && { compared: approved.length }),
     ...((comparison === 'unverified' || comparison === 'unsettled') && { detail_required: true }) };
@@ -31,31 +37,34 @@ function project(item: Check) {
     ...('diagnostics' in item && item.diagnostics && { diagnostics: item.diagnostics }),
     ...('detail_required' in item && item.detail_required === true && { detail_required: true, reason: 'check_snapshot' }),
   };
-  return {
-    brief: { ...base, detail_required: true, omitted: 'details_and_metadata' },
-    issues: { ...base, ...details, detail_required: true, omitted: 'metadata' },
-    full: { ...base, ...details, ...metadata },
-  };
+  return [
+    { ...base, detail_required: true, omitted: 'details_and_metadata' },
+    { ...base, ...details, detail_required: true, omitted: 'metadata' },
+    { ...base, ...details, ...metadata },
+  ];
 }
 
-export function verificationReceipt({ items }: ReturnType<KnowledgeStore['verifyKnowledgeChanges']>) {
-  const rows = items.map(project);
+// Reserve all IDs and decisions first, then add each view's details in priority order.
+export function inlineChangeItems<Row extends object[]>(rows: Row[]) {
   // rc.5 spills a text block above 12,500 estimated tokens (four chars/token).
   // Bound UTF-8 bytes more conservatively, including room for the summary.
   const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-  type Row = typeof rows[number];
-  const result: Row[keyof Row][] = rows.map(row => row.brief);
+  const result: Row[number][] = rows.map(row => row[0]);
   let remaining = 48 * 1024 - size({ items: result });
-  // Reserve all IDs and decisions first, then prefer exception chains to metadata.
-  for (const level of ['issues', 'full'] as const) {
+  for (let level = 1; rows.some(row => row.length > level); level++) {
     rows.forEach((row, index) => {
+      if (!row[level]) return;
       const extra = size(row[level]) - size(result[index]);
       if (extra > remaining) return;
       remaining -= extra;
       result[index] = row[level];
     });
   }
-  return { items: result };
+  return result;
+}
+
+export function verificationReceipt({ items }: ReturnType<KnowledgeStore['verifyKnowledgeChanges']>) {
+  return { items: inlineChangeItems(items.map(project)) };
 }
 
 export function verificationSummary({ items }: ReturnType<typeof verificationReceipt>) {

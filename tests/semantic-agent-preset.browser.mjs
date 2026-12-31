@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import Ajv2020 from 'ajv/dist/2020.js';
 import { KnowledgeStore } from 'dsh-semantic-core';
 import { openWorkbenchPage } from './support/workbench.mjs';
 import { hostFixture } from './support/dev-host.mjs';
@@ -243,6 +244,18 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(description('validate_knowledge_candidate'), /entries alone.*business meaning.*unverified claims in either direction/u);
   const preflight = first.tools.find(tool => tool.name === 'validate_knowledge_candidate').input_schema;
   assert.match(preflight.properties.include_candidate.description, /Omit by default.*inspect/u);
+  assert.match(preflight.properties.entries.description, /key required.*read_ref/u);
+  const ajv = new Ajv2020({ strict: false });
+  const check = ajv.compile(preflight);
+  const patch = { read_ref: 'r_123456789012', proposal: { aliases: ['订单编号'] } };
+  assert.ok(check({ entries: [{ key: 'order', ...patch }] }));
+  assert.ok(!check({ entries: [patch] }));
+  const batch = first.tools.find(tool => tool.name === 'submit_proposal_batch');
+  assert.match(batch.description, /Omit key.*preflight key must match/u);
+  const submit = ajv.compile(batch.input_schema);
+  const candidate = { candidate_ref: 'c_' + '1'.repeat(24), rationale: '登记' };
+  assert.ok(submit({ batch_key: 'mix', entries: [{ ...patch, rationale: '补充' }, candidate] }));
+  assert.ok(!submit({ batch_key: 'mix', entries: [{ ...candidate, ...patch }] }));
   assert.deepEqual(names(first), [
     'ask_user_question', 'create_goal', 'get_goal', 'get_knowledge', 'get_knowledge_change', 'get_knowledge_schema', 'get_sqlite_schema',
     'glob', 'grep', 'interrupt_agent', 'list_agents', 'list_knowledge', 'list_knowledge_changes', 'list_sqlite_databases', 'match_metric', 'query_sqlite', 'read',

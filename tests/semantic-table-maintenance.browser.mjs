@@ -233,6 +233,16 @@ test('locked DSH follows one maintenance request through a published orders impo
         assert.equal(checked.compared, 1 + fields.length);
         assert.equal(missing.read, 'not_found');
       }],
+      ['review', 'get_knowledge_change', () => ({ ids: [changeId, 'missing'], view: 'review' }), (result) => {
+        const [row, missing] = toolJson(result).items;
+        assert.equal(row.review.automatic, true);
+        assert.equal(row.basis, 'apply');
+        assert.deepEqual(row.diff[0].after, asset);
+        assert.deepEqual(row.members.fields, fields);
+        assert.equal(row.evidence[1].query.rows, undefined);
+        assert.deepEqual(row.omitted, ['query_results']);
+        assert.equal(missing.read, 'not_found');
+      }],
       ['read-change', 'get_knowledge_change', () => ({ id: changeId }), (result) => {
         const { change, candidate, diagnostics } = toolJson(result);
         assert.equal(change.id, changeId);

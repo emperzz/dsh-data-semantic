@@ -122,6 +122,15 @@ test('published references use exact field names and normalized metric names, ne
   assert.deepEqual(expanded.items.map(item => [item.id, item.status]), [[undefined, 'error'], [collision.id, 'ok']]);
   assert.equal(expanded.items[0].reference, count.name);
   assert.ok(!expanded.items[0].read_ref && expanded.items[1].read_ref);
+  const locate = { ids: [count.name, collision.id], expand: 'references', view: 'ids', limit: 1 };
+  const first = await read(locate);
+  assert.deepEqual(first.items, []);
+  assert.equal(first.exceptions[0].reference, count.name);
+  assert.equal(first.exceptions[0].diagnostics[0].code, 'AMBIGUOUS_KNOWLEDGE_REFERENCE');
+  const next = await read({ ...locate, cursor: first.next_cursor });
+  assert.deepEqual(next.items, ['metric:' + collision.id]);
+  assert.equal(next.unresolved, 1);
+  assert.equal(next.truncated, false);
   assert.deepEqual(store.list('change'), []);
 });
 
@@ -386,7 +395,7 @@ test('session summary separates reads, retries, failures and writes, verifies cu
   store.reviewKnowledgeProposal('field', created, { by: 'owner' }, 'approved');
   await assert.rejects(summarize({ cursor: pending.next_cursor }), /stale cursor/u);
   let report = await summarize();
-  assert.deepEqual(report.submitted, { total: 2, create: 1, update: 1, delete: 0, deleted: 0, published: 2, pending: 0, applying: 0, closed: 0, unverified: 0 });
+  assert.deepEqual(report.submitted, { total: 2, create: 1, update: 1, delete: 0, deleted: 0, published: 2, revised: 0, pending: 0, applying: 0, closed: 0, unverified: 0 });
   assert.equal(report.objects.published, 2);
   assert.equal(report.missing_receipts, 0);
   assert.equal(report.issues, 1);
@@ -424,6 +433,111 @@ test('session summary separates reads, retries, failures and writes, verifies cu
   assert.equal(host.released, host.observations);
   host.sessions = () => undefined;
   await assert.rejects(summarize(), /会话记录不可用/u);
+});
+
+test('session summary traces revisions without counting old snapshots as current or hiding receipt problems', async t => {
+  const { store, root, track, summarize, view, payment } = await queryFixture(t);
+  store.saveAutoReviewPolicy({ enabled: true }, null, { by: 'owner', owner: true });
+  const edit = async description => {
+    const { read_ref } = await track('get_knowledge', { kind: 'field', id: payment });
+    return track('submit_field_proposal', { read_ref, proposal: { description }, rationale });
+  };
+  const first = await edit('支付记录');
+  const receipt = view.events.at(-1);
+  const second = await edit('订单支付记录');
+  const before = store.get('field', payment);
+  const owner = store.editKnowledgeObject({ id: id(82), kind: 'field', documentId: payment, by: 'owner',
+    before, after: { ...before, description: '下单时的支付记录' } });
+  await track('get_knowledge_change', { id: owner.id });
+  const last = await edit('下单时的支付状态');
+  const ids = [first.id, second.id, owner.id, last.id];
+  const checked = await track('get_knowledge_change', { ids, view: 'verify' });
+  assert.deepEqual(checked.items.map(row => row.comparison), ['revised', 'revised', 'revised', 'match']);
+  const summary = await summarize({ limit: 1 });
+  assert.equal(summary.submitted.revised, 2);
+  assert.equal(summary.submitted.unverified, 0);
+  assert.equal(summary.submitted.published, 1);
+  assert.equal(summary.objects.published, 1);
+  assert.equal(summary.checks, 1);
+  assert.equal(summary.issues, 0);
+  assert.deepEqual(summary.items, []);
+  assert.equal(summary.next_cursor, null);
+  const all = await summarize({ view: 'all', limit: 2 });
+  const tail = await summarize({ view: 'all', cursor: all.next_cursor });
+  assert.deepEqual(tail.submitted, summary.submitted);
+  assert.deepEqual([...all.items, ...tail.items].map(({ id, comparison, verified, exceptions }) =>
+    [id, comparison, verified, exceptions]), checked.items.map(({ id, comparison, verified, exceptions }) =>
+    [id, comparison, verified, exceptions]));
+  receipt.data.meta.changes[0].read = 'receipt_mismatch';
+  const conflict = await summarize();
+  assert.equal(conflict.items[0].read, 'receipt_mismatch');
+  assert.equal(conflict.submitted.unverified, 1);
+  assert.equal(conflict.submitted.revised, 1);
+  view.events.splice(view.events.indexOf(receipt), 1);
+  assert.equal((await summarize()).items[0].receipt_missing, true);
+  unlinkSync(join(root, 'changes', owner.id + '.yaml'));
+  const broken = await summarize();
+  assert.equal(broken.submitted.revised, 0);
+  assert.equal(broken.submitted.unverified, 2);
+  assert.equal(broken.unknown, 1);
+});
+
+test('joint revisions leave issues only while every difference is linked and settled', async t => {
+  const { store, root, track, summarize, wrongBinding } = await queryFixture(t);
+  const fields = entries.map(entry => entry.field);
+  const asset = { ...wrongBinding, columns: extra };
+  const pack = await track('submit_asset_proposal', { asset, fields, rationale });
+  store.reviewAssetImport(pack.id, 'approve', { by: 'owner' });
+  const before = fields[0];
+  const revision = store.editKnowledgeObject({ id: id(71), kind: 'field', documentId: before.id, by: 'owner',
+    before, after: { ...before, description: '行号' } });
+  const summary = await summarize();
+  assert.equal(summary.submitted.revised, 1);
+  assert.equal(summary.objects.published, 0);
+  assert.equal(summary.issues, 0);
+  const path = join(root, 'changes', revision.id + '.yaml');
+  writeFileSync(path, stringify({ ...revision, status: 'applying' }));
+  const pending = await summarize();
+  assert.equal(pending.submitted.unverified, 1);
+  assert.equal(pending.items[0].comparison, 'unsettled');
+  assert.deepEqual(pending.items[0].exceptions[0].applying, [revision.id]);
+  writeFileSync(path, stringify(revision));
+  writeFileSync(join(root, 'fields', fields[1].id + '.yaml'), stringify({ ...fields[1], description: '未记录的修改' }));
+  const partial = await summarize();
+  assert.equal(partial.submitted.revised, 0);
+  assert.equal(partial.submitted.unverified, 1);
+  assert.deepEqual(partial.items[0].exceptions.map(row => row.later), [[revision.id], undefined]);
+
+  // Only the links of a hidden revision change between the two issue pages.
+  writeFileSync(join(root, 'fields', fields[1].id + '.yaml'), stringify(fields[1]));
+  await track('get_knowledge_change', { ids: [id(68), id(69)], view: 'verify' });
+  const page = await summarize({ limit: 1 });
+  assert.equal(page.issues, 2);
+  assert.equal(page.submitted.revised, 1);
+  const current = store.get('field', before.id);
+  store.editKnowledgeObject({ id: id(72), kind: 'field', documentId: before.id, by: 'owner',
+    before: current, after: { ...current, description: '明细行号' } });
+  await assert.rejects(summarize({ cursor: page.next_cursor }), /stale cursor/u);
+  assert.deepEqual((await summarize()).submitted, page.submitted);
+});
+
+test('the summary keeps every decision inline when a full page of revision links exceeds the host budget', async t => {
+  const { store, summarize } = await queryFixture(t);
+  const items = Array.from({ length: 50 }, (_, i) => {
+    const document = { type: 'field', id: id(i) };
+    const later = Array.from({ length: 24 }, (_, j) => '01K' + String(1000 + 24 * i + j).padStart(23, '0'));
+    return { id: id(100 + i), read: 'ok', operation: 'update', status: 'applied', verified: false,
+      submitted: true, dsh_session_id: 'query-session', document, targets: [document],
+      approved: [{ ...document, comparison: 'different', later }] };
+  });
+  store.verifySessionChanges = () => ({ items, incomplete: false });
+  const page = await summarize({ view: 'all' });
+  assert.ok(JSON.stringify(page).length < 50_000);
+  assert.deepEqual(page.items.map(row => row.id), items.map(row => row.id));
+  assert.equal(page.submitted.revised, 50);
+  assert.ok(page.items.every(row => row.comparison === 'revised' && row.receipt_missing &&
+    (row.exceptions?.[0].later.length === 24 || row.detail_required)));
+  assert.ok(page.items.some(row => row.exceptions));
 });
 
 test('oversized summary rows keep association conflicts separate from publication checks', async t => {
@@ -488,6 +602,14 @@ test('summary flags missing Builder receipts without attributing unlinked sessio
   assert.equal(missing.items[0].read, 'receipt_missing');
   assert.equal(missing.items[0].publication_verified, true);
   assert.equal(missing.submitted.published, 0);
+  const before = store.get('field', change.document.id);
+  store.editKnowledgeObject({ id: id(74), kind: 'field', documentId: before.id, by: 'owner',
+    before, after: { ...before, description: '备注' } });
+  const revised = await summarize();
+  assert.equal(revised.items[0].read, 'receipt_missing');
+  assert.equal(revised.items[0].comparison, 'revised');
+  assert.equal(revised.submitted.unverified, 1);
+  assert.equal(revised.submitted.revised, 0);
   result.data.meta = 'another';
   const invalid = await summarize();
   assert.equal(invalid.total, 0);
@@ -502,7 +624,11 @@ test('owner replacements retain session provenance but do not count as assistant
     requestId: 'owner', dshSessionId: 'query-session', before: { description: null }, proposal: { description: '订单表经所有者修订后的说明' }, rationale }, owner);
   store.approveAssetUpdate(next.id, owner);
   assert.equal((await summarize()).total, 1);
-  await track('get_knowledge_change', { id: next.id });
+  const { items: [prior, replacement] } = await track('get_knowledge_change', { ids: [first.id, next.id], view: 'review' });
+  assert.equal(prior.status, 'superseded');
+  assert.equal(prior.superseded_by, next.id);
+  assert.equal(prior.basis, 'proposal');
+  assert.equal(replacement.basis, 'apply');
   const report = await summarize();
   assert.equal(report.submitted.closed, 1);
   assert.equal(report.submitted.published, 0);
@@ -1187,6 +1313,80 @@ test('compact maintenance receipts retain candidates, diagnostic paths and origi
   const list = await read('list_knowledge_changes', { status: 'open' });
   assert.equal(list.changes[0].id, id);
   assert.deepEqual((await read('get_knowledge_change', { id })).change.evidence, evidence);
+});
+
+test('batch review separates proposed, applied and reviewer changes on a rebased column patch', async t => {
+  const { track, store, root, query, view } = await queryFixture(t);
+  const { read_ref, document } = await track('get_knowledge', { kind: 'asset', id: asset_id });
+  const sql = 'SELECT order_id, status FROM orders ORDER BY line_no';
+  const evidence = [queryLog(await query(sql, 1)), { source: 'documentation', locator: '订单  §3', detail: '支付状态' }];
+  const request = { read_ref, column_patch: [{ name: 'status', property: 'notes', after: '支付情况' }], rationale, evidence };
+  const receipt = await track('submit_asset_proposal', request);
+  const review = ids => track('get_knowledge_change', { view: 'review', ids });
+  const { items: [pending] } = await review([receipt.id]);
+  const patch = { path: '/columns/1/notes', columnName: 'status', after: '支付情况' };
+  assert.deepEqual(pending.diff, [patch]);
+  assert.equal(pending.basis, 'proposal');
+  assert.equal(pending.review, undefined);
+  const before = store.get('asset', document.id);
+  const description = '人工补充订单明细的业务说明';
+  const owner = store.editAsset({ id: id(86), assetId: asset_id, before, after: { ...before, description }, by: 'owner' });
+  const draftBase = store.preflightAssetUpdate(receipt.id).candidate;
+  const candidate = structuredClone(draftBase);
+  candidate.columns[1].notes = '下单时支付状态';
+  const { basis } = store.preflightAssetUpdate(receipt.id, candidate, draftBase);
+  const applied = store.approveAssetUpdate(receipt.id, { by: 'owner', candidate, draftBase, basis, note: '明确时点' });
+  const corrupt = id(87);
+  writeFileSync(join(root, 'changes', corrupt + '.yaml'), 'id: [');
+  const ids = [receipt.id, corrupt, 'missing', owner.id];
+  const batch = await review(ids);
+  assert.deepEqual(batch.items.map(row => row.id), ids);
+  assert.deepEqual(batch.items.map(row => row.read), ['ok', 'error', 'not_found', 'ok']);
+  assert.equal(batch.items[1].diagnostics[0].code, 'CATALOG_YAML');
+  const [result, , , manual] = batch.items;
+  assert.equal(manual.origin, 'human');
+  assert.deepEqual(manual.diff, [{ path: '/description', after: description }]);
+  assert.equal(result.basis, 'apply');
+  assert.equal(result.review.outcome, 'approved_with_edits');
+  assert.equal(result.review_note, '明确时点');
+  assert.deepEqual(result.diff, [{ ...patch, after: candidate.columns[1].notes }]);
+  assert.deepEqual(result.approval_edits.diff, [{ ...patch, before: patch.after, after: candidate.columns[1].notes }]);
+  assert.equal(result.rationale, rationale);
+  assert.deepEqual(result.evidence[1], evidence[1]);
+  assert.equal(result.evidence[0].query.sql, sql);
+  assert.equal(result.evidence[0].query.max_rows, 1);
+  assert.equal(result.evidence[0].query.snapshot_id, applied.evidence[0].query.snapshot_id);
+  assert.equal(result.evidence[0].query.truncated, true);
+  assert.equal(result.evidence[0].query.rows, undefined);
+  assert.deepEqual(result.omitted, ['query_results']);
+  assert.equal(result.verified, undefined);
+  assert.deepEqual(JSON.parse(view.events.at(-1).data.message.content[0].text.split('\n').at(-1)), batch);
+  const detail = await track('get_knowledge_change', { id: receipt.id });
+  assert.deepEqual(detail.change.evidence, applied.evidence);
+  assert.deepEqual(detail.change.apply.after, candidate);
+  writeFileSync(join(root, 'changes', receipt.id + '.yaml'), stringify({ ...applied, status: 'applying' }));
+  const { items: [unsettled] } = await review([receipt.id]);
+  assert.equal(unsettled.diagnostics[0].code, 'CHANGE_NOT_SETTLED');
+  assert.equal(unsettled.detail_required, true);
+  assert.equal(unsettled.status, 'applying');
+});
+
+test('an oversized review diff is omitted as a unit without displacing another decision', async t => {
+  const { store, track, order, payment } = await queryFixture(t);
+  const edit = (documentId, n, description) => {
+    const before = store.get('field', documentId);
+    return store.editKnowledgeObject({ kind: 'field', documentId, by: 'owner', id: id(n), before, after: { ...before, description } });
+  };
+  const wide = edit(order, 86, '文'.repeat(22000));
+  const small = edit(payment, 87, '订单支付时的状态');
+  const { items: [large, other] } = await track('get_knowledge_change', { ids: [wide.id, small.id], view: 'review' });
+  assert.equal(large.status, 'applied');
+  assert.deepEqual(large.document, wide.document);
+  assert.equal(large.detail_required, true);
+  assert.ok(large.omitted.includes('diff'));
+  assert.equal(large.diff, undefined);
+  assert.equal(other.diff[0].after, small.apply.after.description);
+  assert.deepEqual((await track('get_knowledge_change', { id: wide.id })).change.apply, wide.apply);
 });
 
 test('a new session traces field history through an approved import to its original query evidence', async t => {
@@ -2062,7 +2262,9 @@ test('complete batch and expanded reads support mixed keyless submissions and re
   const { items: [asset, b] } = await track('get_knowledge', { kind: 'asset', id: asset_id, expand: 'references', view: 'full', limit: 2 });
   assert.equal(b.id, order);
   assert.ok(asset.read_ref && b.read_ref);
-  const { candidate_ref } = await validate({ read_ref: a.read_ref, proposal: { aliases: ['支付状态'] } });
+  const patch = { read_ref: a.read_ref, proposal: { aliases: ['支付状态'] } };
+  await assert.rejects(validate({ entries: [patch] }), /key/u);
+  const { items: [{ candidate_ref }] } = await validate({ entries: [{ key: 'payment', ...patch }] });
   const { items: [column, bad] } = await validate({ entries: [
     { key: 'note', read_ref: asset.read_ref, column_patch: [{ name: 'status', property: 'notes', after: '订单支付状态' }] },
     { key: 'bad', read_ref: 'r_invalid', proposal: { name: 'x' } },
@@ -2077,6 +2279,7 @@ test('complete batch and expanded reads support mixed keyless submissions and re
     { candidate_ref: 'c_invalid', rationale },
   ];
   const submit = entries => run('submit_proposal_batch', { batch_key: 'read', entries });
+  await assert.rejects(submit([submissions[0], submissions[0]]), /key/u);
   const { items } = await submit(submissions);
   assert.deepEqual(items.map(x => x.status), ['pending', 'pending', 'failed']);
   assert.deepEqual(items.map(x => x.key), [candidate_ref, b.read_ref, 'c_invalid']);
@@ -2146,13 +2349,22 @@ test('batch deletion uses full reads for all four kinds and keeps one decision p
   assert.equal(validateCatalog(root).ok, true);
   const check = ids => track('get_knowledge_change', { view: 'verify', ids });
   assert.deepEqual((await check([asset.changeId, field.changeId])).items.map(row => row.comparison), ['deleted', 'not_applied']);
+  const { items: [removed, retained] } = await track('get_knowledge_change', {
+    view: 'review', ids: [asset.changeId, field.changeId],
+  });
+  assert.deepEqual(removed.diff, [{ path: '', before: pending.proposal_base }]);
+  assert.equal(removed.basis, 'apply');
+  assert.equal(retained.basis, 'proposal');
+  assert.equal(retained.status, 'rejected');
+  assert.deepEqual(retained.diff, [{ path: '', before: netAmount }]);
   const metricId = receipt.items[1].changeId;
   seedDocument(root, 'metric', atomic);
   assert.equal((await check([metricId])).items[0].verified, false);
   const recheck = await track('submit_proposal_batch', batch);
   assert.equal(recheck.items[1].verification.verified, false);
-  const { submitted, objects } = await summarize();
-  assert.deepEqual(submitted, { total: 6, create: 1, update: 1, delete: 4, deleted: 2, published: 2,
+  const { submitted, objects, items: issues } = await summarize();
+  assert.equal(issues.find(item => item.id === metricId).exceptions[0].comparison, 'identity_changed');
+  assert.deepEqual(submitted, { total: 6, create: 1, update: 1, delete: 4, deleted: 2, published: 2, revised: 0,
     pending: 0, applying: 0, closed: 1, unverified: 1 });
   assert.equal(objects.published, 2);
   host.sessions = () => undefined;

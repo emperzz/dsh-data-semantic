@@ -9,6 +9,7 @@ import { checkRepairBindings, repairImport, repairReference } from './import-rep
 import { referencedReceipt } from './candidate-reference.ts';
 import { assetParameter, beforeParameter, columnPatchParameter, compactBatchDiagnostics } from './proposal-tool-parameters.ts';
 import { verificationReceipt, verificationSummary } from './change-verification.ts';
+import { reviewReceipt } from './change-review.ts';
 
 const kind = { type: 'string', enum: CHANGE_DOCUMENT_TYPES } as const;
 const requiredKind = { ...kind, required: true } as const;
@@ -47,12 +48,33 @@ function diagnostic(item: CatalogDiagnostic) {
   };
 }
 
-function knowledgeReceipt<T extends { items: object[] }>(batch: T) {
-  const items = batch.items.map(item => 'diagnostics' in item && Array.isArray(item.diagnostics)
-    ? { ...item, diagnostics: item.diagnostics.map(diagnostic) } : item);
-  const receipt = { ...batch, items };
+function boundedReceipt<T extends object>(receipt: T) {
   if (Buffer.byteLength(JSON.stringify(receipt)) > 64 * 1024) throw new RangeError('Use a smaller page or ids batch, or a single id');
   return receipt;
+}
+
+function knowledgeItem<T extends object>(item: T) {
+  return 'diagnostics' in item && Array.isArray(item.diagnostics)
+    ? { ...item, diagnostics: item.diagnostics.map(diagnostic) } : item;
+}
+
+function knowledgeReceipt<T extends { items: object[] }>(batch: T) {
+  return boundedReceipt({ ...batch, items: batch.items.map(knowledgeItem) });
+}
+
+function idReceipt({ items: rows, ...page }: ReturnType<KnowledgeStore['expandKnowledge']>) {
+  const pending = new Set(page.applying_changes?.flatMap(change =>
+    change.matched_documents.map(ref => ref.type + ':' + ref.id)));
+  const items: string[] = [], exceptions = [];
+  for (const row of rows) {
+    if (row.status !== 'ok' || row.diagnostics?.length) {
+      exceptions.push(knowledgeItem(row));
+      continue;
+    }
+    const key = row.kind + ':' + row.id;
+    if (!pending.has(key)) items.push(key);
+  }
+  return boundedReceipt({ ...page, items, ...(exceptions.length && { exceptions }) });
 }
 
 function formatDiagnostic(item: CatalogDiagnostic) {
@@ -199,8 +221,8 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         expand: { type: 'string', enum: ['references', 'referenced_by'],
           description: 'references follows outgoing links, referenced_by finds uses. Includes roots.' },
         recursive: { type: 'boolean', description: 'Only with expand. Follow all levels instead of one.' },
-        view: { type: 'string', enum: ['summary', 'full'],
-          description: 'Default full, summary with expand. For calculations use references + recursive=true + full.' },
+        view: { type: 'string', enum: ['summary', 'full', 'ids'],
+          description: 'Default full, summary with expand. With expand, ids lists settled kind:id for selection only. Check exceptions and applying_changes. For calculations use references + recursive=true + full.' },
         limit: { type: 'integer', description: 'Only with expand. Page size 1–50, default 50.' }, cursor },
       (args, exec) => {
         const { kind, id, ids, expand, recursive, view = expand === undefined ? 'full' : 'summary', limit, cursor } = args;
@@ -210,19 +232,23 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         }
         // The headless evaluator has no proposal session or event resolver.
         const snapshot = host && view === 'full' ? store.beginKnowledgeRead() : undefined;
-        if (expand === undefined && id !== undefined) {
-          const result = store.getPublishedKnowledge(kind, id, view, snapshot);
+        if (expand === undefined) {
+          if (view === 'ids') throw new RangeError('Use view=ids only with expand');
+          const result = id !== undefined ? store.getPublishedKnowledge(kind, id, view, snapshot)
+            : knowledgeReceipt(store.getPublishedKnowledgeBatch(kind, ids!, view, snapshot));
           return snapshot ? readReceipt(exec, args, result, snapshot) : result;
         }
-        const targets = ids ?? [id!];
-        const batch = expand === undefined ? store.getPublishedKnowledgeBatch(kind, targets, view, snapshot)
-          : store.expandKnowledge(kind, targets, expand, { recursive, view, limit, cursor, sessionId: exec.agent!.session.id }, snapshot);
+        const batch = store.expandKnowledge(kind, ids ?? [id!], expand,
+          { recursive, view, limit, cursor, sessionId: exec.agent!.session.id }, snapshot);
+        if (view === 'ids') return idReceipt(batch);
         const result = knowledgeReceipt(batch);
         return snapshot ? readReceipt(exec, args, result, snapshot) : result;
       }, result => {
-        if (host) return ('scope' in result ? result.unresolved :
-          'items' in result && result.items.some(item => item.status !== 'ok')) ? unresolvedHint : '';
-        if ('scope' in result) return pageSummary(result);
+        if ('scope' in result) {
+          if (!host && result.scope.view !== 'ids') return pageSummary(result);
+          return result.unresolved ? unresolvedHint : '';
+        }
+        if (host) return 'items' in result && result.items.some(item => item.status !== 'ok') ? unresolvedHint : '';
         if (!('items' in result)) return `已读取 ${result.id}。`;
         const count = result.items.filter(item => item.status === 'ok').length;
         return `已读取 ${count}/${result.items.length} 份定义。` + (count < result.items.length ? unresolvedHint : '');
@@ -242,18 +268,21 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
       ({ changes }) => changes.some(item => item.status === 'applying')
         ? '存在待结算变更，请用 get_knowledge_change 核对原记录。' : '', { search: true }),
     readTool('get_knowledge_change', '读取变更详情',
-      'Change IDs only. id for full audit. ids + view=verify compares approved members, listing exceptions and linked revisions (later). Only verified=true confirms a current match. deleted confirms removal, never reuse it. Owner resumes applying.',
+      'Change IDs only. id for full audit and omitted details. ids + review for recorded diffs, rationale and evidence. verify compares approved members and later revisions. Only verified=true confirms a current match. Never reuse deleted objects. Owner resumes applying.',
       { id: { type: 'string', description: 'One change ID.' },
-        ids: { type: 'array', items: { type: 'string' }, description: '1–50 distinct change IDs. Requires view=verify.' },
-        view: { type: 'string', enum: ['verify'] } },
+        ids: { type: 'array', items: { type: 'string' }, description: '1–50 distinct change IDs. Requires view.' },
+        view: { type: 'string', enum: ['verify', 'review'] } },
       ({ id, ids, view }) => {
         if (id === undefined && ids && view === 'verify') return verificationReceipt(store.verifyKnowledgeChanges(ids));
-        if (id === undefined || ids !== undefined || view !== undefined) throw new RangeError('Use id alone or ids with view=verify');
+        if (id === undefined && ids && view === 'review') return reviewReceipt(store.reviewKnowledgeChanges(ids), diagnostic);
+        if (id === undefined || ids !== undefined || view !== undefined) throw new RangeError('Use id alone or ids with view=verify or review');
         const { diagnostics, ...detail } = store.getKnowledgeChange(id);
         return { ...detail, diagnostics: diagnostics.map(diagnostic) };
-      }, result => 'items' in result
-        ? verificationSummary(result)
-        : `变更 ${result.change.id} · ${result.change.document.id} · ${result.change.status}`),
+      }, result => {
+        if ('view' in result) return 'diff 按 basis 区分原提案 proposal 与决定快照 apply，approval_edits 为审批改动。依据来自原记录。省略项用 id 单查，现状用 verify。待结算勿引用。';
+        if ('items' in result) return verificationSummary(result);
+        return `变更 ${result.change.id} · ${result.change.document.id} · ${result.change.status}`;
+      }),
     readTool('get_knowledge_schema', '读取知识契约',
       'For modeling, prefer kind alone (summary), view=example for a template or path for one constraint. Reserve view=full for cases requiring the entire schema and model.',
       { kind: requiredKind, view: { type: 'string', enum: ['summary', 'example', 'full'] },
@@ -274,7 +303,7 @@ export function knowledgeDiscoveryTools(store: KnowledgeStore, host?: QueryEvide
         asset_id: { type: 'string' }, field_id: { type: 'string' }, domain_id: { type: 'string' }, metric_id: { type: 'string' },
         proposal: { ...object, description: 'Top-level dimension patch. null removes an optional dimension.' },
         read_ref: readParameter, before: beforeParameter, column_patch: columnPatchParameter,
-        entries: { type: 'array', description: '1–50 independent checks. Put key and inputs inside each item. Published dependencies only.',
+        entries: { type: 'array', description: '1–50 independent checks. Unique key required per item, even with read_ref. No rationale or evidence. Published dependencies only.',
           items: { ...object, properties: { key: { type: 'string', required: true } } } },
         include_candidate: { type: 'boolean', description: 'Omit by default. True only to inspect the normalized document.' },
       },

@@ -14,7 +14,7 @@ export interface KnowledgePageQuery {
 
 export type Expansion = "references" | "referenced_by";
 export type KnowledgeView = "summary" | "full";
-export type ExpansionQuery = KnowledgePageQuery & { recursive?: boolean; view?: KnowledgeView };
+export type ExpansionQuery = KnowledgePageQuery & { recursive?: boolean; view?: KnowledgeView | "ids" };
 type Location = Omit<DocumentReference, "target">;
 type Via = Location & ({ from: KnowledgeTarget } | { to: KnowledgeTarget });
 type Applying = { id: string; status: "applying"; matched_documents: ChangeDocumentRef[] };
@@ -90,7 +90,7 @@ export function incomingReferences(kind: ChangeDocumentType, load: (source: Chan
   return incoming;
 }
 
-export function expandedRows(kind: ChangeDocumentType, ids: readonly string[], recursive: boolean,
+export function expandedRows(kind: ChangeDocumentType, ids: readonly string[], { recursive, view }: Pick<ExpansionQuery, "recursive" | "view">,
   incoming: ReturnType<typeof incomingReferences> | undefined,
   lookup: (target: KnowledgeTarget) => { result: Definition; entry?: CatalogEntry }) {
   const targets = new Map<string, KnowledgeTarget & { via: Via[] }>();
@@ -101,7 +101,7 @@ export function expandedRows(kind: ChangeDocumentType, ids: readonly string[], r
       target = { ...node, via: [] };
       targets.set(k, target);
     }
-    if (via) target.via.push(via);
+    if (via && view !== "ids") target.via.push(via);
   }
 
   // Map iteration visits appended targets once. Later parents can still add
@@ -112,13 +112,14 @@ export function expandedRows(kind: ChangeDocumentType, ids: readonly string[], r
     const { result: definition, entry } = lookup(target);
     const { result, bytes } = boundedDefinition(definition, discoveryLimit.documentBytes);
     const document = entry?.schemaValid ? entry.document : undefined;
-    const item = { ...target,
-      ...(target.kind === "asset" && document && { column_count: (document.columns as unknown[]).length }),
-      ...result };
+    const node = { kind: target.kind, id: target.id };
+    // Omit locations before budgeting the page. A single shared field can have thousands of bindings.
+    const item = view === "ids"
+      ? { ...node, status: result.status, ...("diagnostics" in result && result.diagnostics && { diagnostics: result.diagnostics }) }
+      : { ...target, ...(target.kind === "asset" && document && { column_count: (document.columns as unknown[]).length }), ...result };
     rows.push({ item, bytes, unresolved: item.status !== "ok" || !!item.diagnostics?.length,
       revision: document });
     if (!recursive && rows.length > ids.length) continue;
-    const node = { kind: target.kind, id: target.id };
     if (incoming) {
       // A missing target can still have known references in published documents.
       for (const { from, ...location } of incoming.get(key(node.kind, node.id)) ?? []) {

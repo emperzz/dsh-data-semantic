@@ -207,6 +207,10 @@ export class KnowledgeStore {
     return this.#queries.verifyKnowledgeChanges(ids, submission);
   }
 
+  reviewKnowledgeChanges(ids: readonly string[]) {
+    return this.#queries.reviewKnowledgeChanges(ids);
+  }
+
   verifySessionChanges(sessions: ReadonlySet<string>, ids: readonly string[]) {
     return this.#queries.verifySessionChanges(sessions, ids);
   }

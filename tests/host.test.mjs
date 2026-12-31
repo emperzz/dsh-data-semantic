@@ -444,11 +444,25 @@ test('DSH tools find only published knowledge, explain binding matches and read 
   assert.equal(change.status, 'pending');
   assert.equal(store.list('change').length, 1);
   const update = await run('submit_asset_proposal', { asset_id: discoveryAsset.id, before: { description: discoveryAsset.description ?? null }, proposal: { description: 'Candidate description' }, rationale: 'Review first' });
+  const review = ids => run('get_knowledge_change', { view: 'review', ids });
+  const beforeReview = changeScans();
+  const preview = await review([receipt.id, 'absent', update.id]);
+  assert.equal(changeScans() - beforeReview, 1);
+  assert.deepEqual(preview.items.map(row => row.read), ['ok', 'not_found', 'ok']);
+  assert.deepEqual(preview.items[0].diff, [{ path: '', after: pending }]);
+  assert.equal(preview.items[2].basis, 'proposal');
+  assert.equal(preview.items[2].diff[0].after, 'Candidate description');
+  await assert.rejects(review([receipt.id, receipt.id]), /distinct/u);
+  await assert.rejects(review(Array.from({ length: 51 }, (_, i) => String(i))), /50/u);
+  await assert.rejects(run('get_knowledge_change', { id: receipt.id, view: 'review' }), /id alone/u);
+  await assert.rejects(run('get_knowledge_change', { id: receipt.id, ids: [receipt.id], view: 'review' }), /id alone/u);
   await writeFile(join(catalogRoot, 'assets', assetFileName(discoveryAsset.kind, discoveryAsset.id)),
     stringify({ ...discoveryAsset, description: 'Later catalog edit' }));
   const lock = join(catalogRoot, '.write-lock');
   await mkdir(lock);
   const detail = await run('get_knowledge_change', { id: update.id });
+  const busy = await review([receipt.id, update.id]);
+  assert.deepEqual(busy.items.map(row => row.diagnostics[0].code), ['CATALOG_BUSY', 'CATALOG_BUSY']);
   assert.equal(detail.candidate.description, 'Candidate description');
   assert.ok(detail.diagnostics.some(({ code }) => code === 'ASSET_UPDATE_BASE_CONFLICT'));
   assert.deepEqual(await readdir(lock), []);
@@ -623,6 +637,17 @@ test('DSH expands actual bindings once across assets and follows each metric inp
   const last = await read({ ...expanded, cursor, limit: 50 });
   assert.equal(last.truncated, false);
   const items = [...first.items, ...last.items];
+  const ids = { ...expanded, view: 'ids' };
+  const compact = await read(ids);
+  const tail = await read({ ...ids, limit: 50, cursor: compact.next_cursor });
+  assert.deepEqual(compact.scope, { ...first.scope, view: 'ids' });
+  assert.deepEqual([...compact.items, ...tail.items], items.map(item => item.kind + ':' + item.id));
+  assert.equal(tail.next_cursor, null);
+  assert.equal(compact.total, items.length);
+  assert.equal(compact.exceptions, undefined);
+  assert.equal(tools.get('get_knowledge').output.presentationMeta(ids, compact), null);
+  await assert.rejects(read({ ...ids, cursor }), /cursor/u);
+  await assert.rejects(read({ kind: 'asset', id: a.id, view: 'ids' }), /expand/u);
   const shown = id => items.find(item => item.kind === 'metric' && item.id === id).document;
   assert.deepEqual(shown(window.id).calculation.window, { partition_by: [brand.name], order_by: { field_id: city.name, direction: 'ASC' } });
   assert.equal(shown(nested.id).where.conditions[0].conditions[0].field_id, brand.name);
@@ -648,6 +673,7 @@ test('DSH expands actual bindings once across assets and follows each metric inp
   }
   await writeFile(join(catalogRoot, 'fields', brand.id + '.yaml'), stringify({ ...brand, description: 'Changed brand code' }));
   await assert.rejects(read({ ...expanded, cursor }), /cursor/u);
+  await assert.rejects(read({ ...ids, cursor: compact.next_cursor }), /cursor/u);
   const conflict = { ...b, id: 'other.orders' };
   seedDocument(catalogRoot, 'asset', conflict);
   const mixed = await read({ ...args, ids: [conflict.id, b.id] });
@@ -686,6 +712,8 @@ test('reverse reads page every use across roots and follow only incoming links w
   const all = await read({ ...args, recursive: true, view: 'full' });
   assert.equal(all.unresolved, 0);
   assert.equal(all.total, first.total + 3);
+  const ids = await read({ ...args, recursive: true, view: 'ids' });
+  assert.deepEqual(ids.items, all.items.map(item => item.kind + ':' + item.id));
   assert.ok(all.items.every(item => item.document && item.read_ref && item.id !== atomic.id));
   assert.deepEqual(all.items.find(item => item.id === combined.id).via.map(v => v.to.id).sort(), [branded.id, urban.id]);
   assert.deepEqual(all.items.find(item => item.id === resultAsset.id).via,
@@ -751,6 +779,12 @@ test('expanded reads stop cycles and distinguish missing, damaged and independen
   assert.deepEqual(item(brand.id).document, brand);
   assert.equal(item(city.id).diagnostics[0].code, 'CATALOG_YAML');
   assert.equal(item(city.id).diagnostics[0].source, city.id + '.yaml');
+  const ids = await tools.get('get_knowledge').execute({ ...page.scope, view: 'ids' }, exec);
+  assert.equal(ids.unresolved, 5);
+  assert.deepEqual(ids.items, ['metric:' + atomic.id, 'field:' + brand.id]);
+  assert.deepEqual(ids.exceptions.map(item => item.id), page.items.filter(item => item.status !== 'ok').map(item => item.id));
+  assert.equal(ids.exceptions.find(row => row.id === city.id).diagnostics[0].code, 'CATALOG_YAML');
+  assert.doesNotMatch(JSON.stringify(ids), /"via"|"document"|"read_ref"/u);
   for (const member of cycle) {
     assert.equal(item(member.id).status, 'error');
     assert.ok(item(member.id).diagnostics.some(d => d.code === 'METRIC_DEPENDENCY_CYCLE'));
@@ -807,6 +841,12 @@ test('expanded pages defer whole documents, keep oversized references, and count
   assert.deepEqual(summary.items.map(item => item.status), ['ok', 'ok', 'ok']);
   assert.equal(summary.unresolved, 1);
   assert.deepEqual(summary.applying_changes, first.applying_changes);
+  const ids = await tools.get('get_knowledge').execute({ ...args, view: 'ids', limit: 2 }, exec);
+  assert.deepEqual(ids.items, ['asset:' + asset.id]);
+  assert.deepEqual(ids.applying_changes, first.applying_changes);
+  const tail = await tools.get('get_knowledge').execute({ ...args, view: 'ids', cursor: ids.next_cursor }, exec);
+  assert.deepEqual(tail.items, ['field:' + city.id]);
+  assert.equal(tail.unresolved, 1);
   assert.ok(summary.items.every(item => !item.document && !item.read_ref));
   assert.deepEqual((await tools.get('get_knowledge').execute({ kind: 'asset', id: asset.id }, exec)).document,
     { ...asset, columns: asset.columns.map(c => ({ ...c, field_id: c.name })) });
@@ -851,6 +891,9 @@ test('expanded pages budget reference locations as well as definition bytes', as
   const page = await tools.get('get_knowledge').execute(reverse, exec);
   assert.ok(page.truncated && page.next_cursor);
   await assert.rejects(tools.get('get_knowledge').execute({ ...reverse, cursor: page.next_cursor }, exec), /64 KiB/u);
+  const compact = await tools.get('get_knowledge').execute({ ...reverse, view: 'ids' }, exec);
+  assert.deepEqual(compact.items, ['field:' + brand.id, 'asset:' + discoveryAsset.id]);
+  assert.equal(compact.truncated, false);
 });
 
 test('DSH contract views derive modeling rules, local constraints and examples from the full contract', async (t) => {
@@ -940,6 +983,10 @@ test('DSH advertises field codes, alias lists and metric calculations and formul
     assert.ok(valid({ ...keys, ...patch }));
     assert.ok(valid({ ...read, column_patch: [column] }));
     assert.equal(valid({ ...keys, candidate_ref: 'c_1' }), submit);
+    const remove = { ...read, operation: 'delete', evidence: [{ source: 'user', detail: '确认失效' }] };
+    assert.equal(valid(remove), submit);
+    assert.equal(valid({ ...remove, evidence: [] }), false);
+    assert.equal(valid({ ...remove, proposal: {} }), false);
     for (const invalid of [
       patch, { ...read, kind: 'field', proposal: {} }, { ...read, before: {}, proposal: {} }, read,
       { ...read, column_patch: [column], proposal: {} }, { ...read, column_patch: [{ ...column, before: null }] },

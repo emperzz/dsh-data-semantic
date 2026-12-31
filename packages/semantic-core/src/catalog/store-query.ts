@@ -29,7 +29,7 @@ import { boundedDefinition, expandedRows, incomingReferences, knowledgePage, typ
 import { KnowledgeNames, mapReferences, namedKind, type ReadSnapshot } from "./knowledge-references.ts";
 import { changePage, changeTargets, openChangePage, type OpenChangeQuery } from "./open-changes.ts";
 import { changeCandidate } from "./proposal-comparison.ts";
-import { verifyPublications, type SubmissionCheck } from "./publication-verification.ts";
+import { publicationSnapshot, verifyPublications, type SubmissionCheck } from "./publication-verification.ts";
 import { readDiagnostics } from "./read-diagnostics.ts";
 import type { CatalogBaseline, CatalogEntry } from "./scan.ts";
 import type { AssetCreationStore } from "./store-asset-creation.ts";
@@ -57,6 +57,14 @@ function requireQuery(query: string) {
 
 function requireKnowledgeId(id: string) {
   if (!id.trim() || /[/\\]/u.test(id)) throw new RangeError("id must be a stable knowledge ID");
+}
+
+function requireChangeIds(ids: readonly string[]) {
+  if (!ids.length || ids.length > 50 || new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== "string" || Buffer.byteLength(id) > 128)) {
+    throw new RangeError("ids must contain 1 to 50 distinct change IDs, each at most 128 bytes");
+  }
+  ids.forEach(requireKnowledgeId);
 }
 
 function requireView(view: KnowledgeView) {
@@ -92,6 +100,13 @@ function resolveRoots(names: KnowledgeNames, kind: ChangeDocumentType, refs: rea
   });
   if (ids.length) requireIds(ids);
   return { ids, roots };
+}
+
+function readFailure(error: unknown) {
+  if (!(error instanceof KnowledgeStorageError)) throw error;
+  const [issue] = error.diagnostics;
+  if ("code" in issue && issue.code === "KNOWLEDGE_NOT_FOUND") return { status: "not_found" as const };
+  return { status: "error" as const, diagnostics: error.diagnostics };
 }
 
 function checkShared(diagnostics: CatalogDiagnostic[]) {
@@ -317,17 +332,14 @@ export class KnowledgeQueryStore {
       const { entry } = this.#discoveryEntry(kind, id, catalog);
       return { status: "ok" as const, ...presentDefinition(kind, entry, names, view, snapshot) };
     } catch (error) {
-      if (!(error instanceof KnowledgeStorageError)) throw error;
-      const [issue] = error.diagnostics;
-      if ("code" in issue && issue.code === "KNOWLEDGE_NOT_FOUND") return { status: "not_found" as const };
-      return { status: "error" as const, diagnostics: error.diagnostics };
+      return readFailure(error);
     }
   }
 
   expandKnowledge(kind: ChangeDocumentType, ids: readonly string[], expand: Expansion,
     { limit = 50, recursive = false, view = "summary", ...page }: ExpansionQuery, snapshot?: ReadSnapshot) {
     requireIds(ids);
-    requireView(view);
+    if (view !== "ids") requireView(view);
     boundedLimit(limit, discoveryLimit.search);
     if (!CHANGE_DOCUMENT_TYPES.includes(kind)) throw new RangeError("Invalid knowledge kind");
     if (typeof recursive !== "boolean") throw new RangeError("recursive must be a boolean");
@@ -343,9 +355,9 @@ export class KnowledgeQueryStore {
       requireIdentifiableEntries(documents, indexes.get(source)!.diagnostics);
       return documents;
     }) : undefined;
-    const rows = expandedRows(kind, targets, recursive, incoming, target => {
+    const rows = expandedRows(kind, targets, { recursive, view }, incoming, target => {
       const index = indexes.get(target.kind)!;
-      const result = this.#definition(target.kind, target.id, index, names, view, snapshot);
+      const result = this.#definition(target.kind, target.id, index, names, view === "ids" ? "summary" : view, snapshot);
       // An identity conflict cannot establish which object owns the references.
       if (result.status === "error" && result.diagnostics.some(issue => issue.path === "/id")) return { result };
       const matches = index.byId.get(target.id);
@@ -355,7 +367,7 @@ export class KnowledgeQueryStore {
     // without attributing dependencies or applying changes to it.
     let position = 0;
     const ordered = roots.map(root => typeof root === "string" ? rows[position++]
-      : { item: { kind, ...root, via: [] }, unresolved: true });
+      : { item: { kind, ...root, ...(view !== "ids" && { via: [] }) }, unresolved: true });
     const scope = { kind, ids: roots.map(root => typeof root === "string" ? root : root.reference), expand, recursive, view };
     return knowledgePage<typeof ordered[number]["item"], typeof scope>(scope, ordered.concat(rows.slice(position)),
       this.#core.root, { ...page, limit }, targets => this.#applyingHints(targets, snapshot?.changes));
@@ -427,28 +439,48 @@ export class KnowledgeQueryStore {
   }
 
   verifyKnowledgeChanges(ids: readonly string[], submission?: SubmissionCheck) {
-    if (!ids.length || ids.length > 50 || new Set(ids).size !== ids.length ||
-        ids.some(id => typeof id !== "string" || Buffer.byteLength(id) > 128)) {
-      throw new RangeError("ids must contain 1 to 50 distinct change IDs, each at most 128 bytes");
-    }
-    ids.forEach(requireKnowledgeId);
+    requireChangeIds(ids);
     return this.#verify(ids, submission);
+  }
+
+  reviewKnowledgeChanges(ids: readonly string[]) {
+    requireChangeIds(ids);
+    const failure = (id: string, error: unknown) => {
+      const { status, diagnostics } = readFailure(error);
+      return { id, read: status, change: undefined, diagnostics: diagnostics ?? [] };
+    };
+    // Review recorded decisions only. Live approval plans belong to the single-change detail.
+    let index: DiscoveryIndex;
+    try {
+      index = publicationSnapshot(this.#core).get("change")!;
+    } catch (error) {
+      return ids.map(id => failure(id, error));
+    }
+    return ids.map(id => {
+      try {
+        const { entry, unsettled } = this.#batchChange(id, index);
+        return { id, read: "ok" as const, change: asChange(entry), diagnostics: unsettled };
+      } catch (error) {
+        return failure(id, error);
+      }
+    });
   }
 
   verifySessionChanges(sessions: ReadonlySet<string>, ids: readonly string[]) {
     return this.#verify(ids, undefined, sessions);
   }
 
+  #batchChange(id: string, index: DiscoveryIndex) {
+    const result = this.#discoveryEntry("change", id, index);
+    const record = asChange(result.entry);
+    if (isAssetCreation(record) && record.status === "applied") this.#deps.creations.validateApprovalSnapshot(result.entry, record);
+    this.#validateApplyingSnapshot(result.entry, record);
+    return result;
+  }
+
   #verify(ids: readonly string[], submission?: SubmissionCheck, sessions?: ReadonlySet<string>) {
-    return verifyPublications(this.#core, ids, submission, (kind, id, index) => {
-      const { entry } = this.#discoveryEntry(kind, id, index);
-      if (kind === "change") {
-        const record = asChange(entry);
-        if (isAssetCreation(record) && record.status === "applied") this.#deps.creations.validateApprovalSnapshot(entry, record);
-        this.#validateApplyingSnapshot(entry, record);
-      }
-      return entry;
-    }, sessions);
+    return verifyPublications(this.#core, ids, submission, (kind, id, index) =>
+      (kind === "change" ? this.#batchChange(id, index) : this.#discoveryEntry(kind, id, index)).entry, sessions);
   }
 
   getKnowledgeChange(id: string) {

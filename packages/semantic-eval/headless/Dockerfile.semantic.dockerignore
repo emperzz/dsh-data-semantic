@@ -10,6 +10,8 @@
 !packages/semantic-plugin/src/proposal-tool-parameters.ts
 !packages/semantic-plugin/src/import-repair.ts
 !packages/semantic-plugin/src/change-verification.ts
+!packages/semantic-plugin/src/change-review.ts
+!packages/semantic-plugin/src/review-diff.ts
 !packages/semantic-plugin/src/query-evidence.ts
 !packages/semantic-plugin/src/session-tools.ts
 !packages/semantic-eval/headless/semantic*.ts
