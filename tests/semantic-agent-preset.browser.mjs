@@ -211,7 +211,10 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(context, /当前语义实例。SQLite 未配置.*字段=1/u);
   assertDomainCatalog(context);
   const identity = JSON.stringify(first.system);
+  assert.match(identity, /Domain.*适用范围.*Asset.*字段绑定.*Field.*编码.*Metric.*固定条件.*依赖/u);
   assert.match(identity, /业务问答.*适用的已发布定义.*粒度.*单位.*明细.*汇总/u);
+  assert.match(identity, /关键含义.*补查.*解释或按定义取数回答.*无需逐类查阅/u);
+  assert.match(identity, /问题或适用定义.*筛选、去重/u);
   assert.match(identity, /仅对.*缺口.*推断.*冲突.*中立澄清/u);
   assert.match(identity, /一次未命中.*search_knowledge/u);
   assert.match(identity, /list_knowledge.*database.*expand=references.*expand=referenced_by.*view=full.*recursive=true.*不绕查知识文件/u);
