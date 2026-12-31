@@ -78,8 +78,12 @@ test('reopening rejects a foreign identity, unmarked directories and linked stat
   assert.throws(() => createEvaluationHome(other));
   await writeFile(join(other, marker), await readFile(join(home, marker)));
   assert.throws(() => checkEvaluationHome(other), /不符/u);
-  await symlink(other, join(home, 'knowledge'), 'junction');
-  assert.throws(() => createEvaluationHome(home), /链接/u);
+  for (const name of ['knowledge', 'semantic-eval']) {
+    const path = join(home, name);
+    await symlink(other, path, 'junction');
+    assert.throws(() => createEvaluationHome(home), /链接/u);
+    await unlink(path);
+  }
 });
 
 test('evaluation host rejects a shared DSH home-level configuration before loading the host', async t => {

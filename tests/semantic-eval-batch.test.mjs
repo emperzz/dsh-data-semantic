@@ -444,8 +444,10 @@ test('snapshot drift stops parallel admission, drains active attempts and cannot
   const file = join(batchSnapshotDirectory(options.run, readPlan(options.run)), 'db0', 'db0.sqlite');
   const original = await readFile(file);
   const changed = Promise.withResolvers();
+  let started = 0;
   const result = runBatch(options.run, async input => {
-    if (input.question.startsWith('Question 0 ')) {
+    // chmod alone changes ctime. Wait for both attempts to pass admission before triggering drift.
+    if (++started === 2) {
       await chmod(file, 0o600);
       await appendFile(file, 'changed while answering');
       changed.resolve();
@@ -459,6 +461,7 @@ test('snapshot drift stops parallel admission, drains active attempts and cannot
   for (const failed of items.slice(0, 2)) {
     assert.equal(failed.answer, undefined);
     assert.equal(failed.attempts[0].end.stage, 'answer');
+    assert.equal(failed.attempts[0].end.code, 'snapshot_mismatch');
   }
   await writeFile(file, original);
   await runBatch(options.run, async input => complete(input, 0), { limit: 1 });

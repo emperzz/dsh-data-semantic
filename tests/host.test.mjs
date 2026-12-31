@@ -39,8 +39,6 @@ test('only the owner can add evaluation settings while preserving an existing re
     datasets: [retained, { id: 'bird-dev-web', label: 'Existing', datasetFile: fixture.dataset, dbRoot: fixture.dbRoot }],
     models: [{ id: 'registered', label: 'Registered', ...fixture.model }],
   };
-  await writeFile(file, JSON.stringify(registry));
-  await writeFile(registry.runRoot, 'blocked run directory');
   await root.plugin((ctx) => {
     const llm = new LlmRuntime(ctx);
     class FixtureAdapter extends LlmAdapter {
@@ -50,6 +48,8 @@ test('only the owner can add evaluation settings while preserving an existing re
     llm.registerAdapter([fixture.model.provider], new FixtureAdapter());
   }).await();
   await mount().await();
+  // An existing registry starts the worker at mount. Keep the run root unopened until save.
+  await writeFile(file, JSON.stringify(registry));
   const path = 'http://127.0.0.1/api/semantic-workbench.evaluation-settings';
   const request = (body, peer = connection.browserPeer) => shared.fetch(new Request(path, body && {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -84,7 +84,10 @@ test('only the owner can add evaluation settings while preserving an existing re
   assert.equal((await request(input)).status, 422);
   await writeFile(invalidDb, originalDb);
   await publishFixture(fixture.dbRoot);
-  assert.equal((await request(input)).status, 503);
+  await writeFile(registry.runRoot, 'blocked run directory', { flag: 'wx' });
+  const blocked = await request(input);
+  assert.equal(blocked.status, 503);
+  assert.match((await blocked.json()).message, /评测运行目录不可用/u);
   assert.equal(await readFile(file, 'utf8'), JSON.stringify(registry));
   await unlink(registry.runRoot);
   await mkdir(registry.runRoot);
