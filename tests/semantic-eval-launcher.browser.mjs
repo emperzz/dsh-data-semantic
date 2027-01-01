@@ -147,7 +147,8 @@ test('the formal workbench opens BIRD and KaggleDBQA independently without repla
       const draft = await maintenanceDraft(first);
       const birdSession = await session(first);
       assert.match(draft, /如已开放维护问答.*题意和提示中明确的业务说明可作为依据.*参考 SQL 用于核对.*核实适用范围/su);
-      assert.match(draft, /影响维护决定且数据能回答.*获准的 SQLite 只读查询/u);
+      assert.match(draft, /只出现一次.*临时.*遗漏/su);
+      assert.match(draft, /复用.*证据.*影响维护决定且数据能回答.*获准的 SQLite 只读查询.*最少/u);
       await composer(first).fill('仅核实已有定义');
       await button(first, '收起会话').click();
       await button(first, '展开会话').click();

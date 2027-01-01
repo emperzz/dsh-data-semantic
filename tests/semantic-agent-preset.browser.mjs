@@ -116,6 +116,7 @@ test('Build receives an independent review from a fresh read-only DSH session', 
   assert.doesNotMatch(JSON.stringify(children), /BUILD_PRIVATE_REASONING|建设阶段结束|先确定交付范围|OUTSIDE_CONTENT|你是 Semantic|当前语义实例/u);
   const first = children[0];
   assert.match(JSON.stringify(first.system), /始终只读.*关联影响.*list_sqlite_databases.*父会话短 ID.*snapshot_id/u);
+  assert.match(JSON.stringify(first.system), /材料.*简单.*漏.*反例.*假设/u);
   assert.ok(!JSON.stringify(first.messages).includes(parentDb.id));
   assert.notEqual(reviewerDb.id, parentDb.id);
   const handoff = JSON.stringify(first.messages);
@@ -222,6 +223,7 @@ test('Semantic uses the native session, scoped instructions and lazy Office tool
   assert.match(identity, /not_found.*缺失.*error.*读取失败.*无新线索.*替代定义/u);
   assert.match(identity, /少量多库更新.*直接办.*串行建设.*subagent.*send_message/u);
   assert.match(identity, /分开核实数据现状和业务规则.*反例必须满足同一前提/u);
+  assert.match(identity, /简单计数.*假设.*最小.*反例.*暂停/u);
   assert.match(identity, /规则缺证.*正反两种结论都保留未知/u);
   assert.match(identity, /只读对象不算回查变更/u);
   assert.match(identity, /本表列说明.*column_patch.*notes.*不改共享字段/u);
@@ -485,6 +487,7 @@ test('Semantic resumes a scoped Builder and verifies native tool receipts', { ti
   assert.match(JSON.stringify(result('local')), /BATCH_DOCUMENT_TEXT/u);
   assert.match(result('skills').content[0].text, /<skill_content name="semantic-proposal-tools">.*verification/su);
   assert.match(JSON.stringify(children[0].system), /source=user.*confirmed_facts.*勿换成 other/u);
+  assert.match(JSON.stringify(children[0].system), /简单计数.*假设.*反例.*暂停/u);
   const handoff = JSON.stringify(children[0].messages);
   assert.ok(updates.every(id => handoff.includes(id)));
   assertDomainCatalog(handoff);

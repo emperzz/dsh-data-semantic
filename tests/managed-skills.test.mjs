@@ -50,12 +50,18 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(metricGuide, /两个不同.*\{"kind":"number","value":"\+100"\}/u);
   assert.match(metricGuide, /百分比展示.*原比率/u);
   assert.match(metricGuide, /普通问答.*只读.*明示假设.*澄清/u);
+  assert.match(metricGuide, /只出现一次.*没有结果列.*不能.*跳过/u);
+  assert.match(metricGuide, /订单数.*去重.*平均.*耗时.*固定条件.*临时/u);
   assert.match(metricGuide, /点赞.*写入授权.*审批/u);
   assert.match(metricGuide, /必要依赖.*无需.*独立用途/u);
   assert.match(metricGuide, /复用.*已发布定义.*新增.*存疑/u);
   assert.match(metricGuide, /实质影响.*未决.*不预检或提交/u);
   const source = await provider.get(catalog.find(({ locator }) => locator === 'source-library'));
-  assert.match(source.content, /SQL.*正式.*适用范围.*探索/u);
+  assert.match(source.content, /SQL.*正式.*适用范围.*探索.*明确的业务定义.*独立采信/u);
+  assert.match(source.content, /反例.*不能.*规则失效.*确认.*实际差异/u);
+  const profiling = await provider.get(catalog.find(({ locator }) => locator === 'source-profiling'));
+  assert.match(profiling.content, /改变决定.*证据.*数据能回答.*跳过 query_sqlite/u);
+  assert.match(profiling.content, /一个反例.*不查.*总量/u);
   const field = await provider.get(catalog.find(({ locator }) => locator === 'field-modeling'));
   assert.match(field.content, /新建和补充.*跳过行数、空值和取值统计/u);
   assert.match(field.content, /业务对象.*单位、口径.*表粒度、物理类型.*留给资产/u);
@@ -77,7 +83,8 @@ test('bundled skills use stable native names and respect disabled instance overr
   const build = catalog.find(({ locator }) => locator === 'build');
   const buildGuide = (await provider.get(build)).content;
   assert.match(buildGuide, /整体维护.*资产、字段、指标和领域卡.*证据/u);
-  assert.match(buildGuide, /规划和委派前.*关注.*不列为建设目标.*零指标[\s\S]*send_message/u);
+  assert.match(buildGuide, /规划和委派前.*关注.*不列为建设目标[\s\S]*send_message/u);
+  assert.match(buildGuide, /从.*材料.*口径.*复用.*待审.*受阻.*不新增指标/u);
   assert.match(build.description, /主会话.*交付验收/u);
   assert.match(buildGuide, /执行方按任务自选技能.*不传技能正文/u);
   assert.match(buildGuide, /逻辑含义归字段.*表内差异归资产.*计算归指标/u);
@@ -94,6 +101,8 @@ test('bundled skills use stable native names and respect disabled instance overr
   assert.match(reviewGuide, /只读复核不提交删除.*按变更 ID 核实批准、前像及现状/u);
   assert.match(reviewGuide, /等价修正[^。]*不重复预检或提交/u);
   assert.match(reviewGuide, /指标.*必要依赖.*冗余.*缺证/u);
+  assert.match(reviewGuide, /从.*材料.*反查.*没有.*变更/u);
+  assert.match(reviewGuide, /反例.*名称.*筛选.*分母/u);
   assert.match(reviewGuide, /先核必要性、依据和归属[\s\S]*未检验、缺业务依据和已有反例/u);
   assert.match(reviewGuide, /摘要.*正文.*用法/u);
   assert.match(reviewGuide, /分组.*同组.*拆分/u);

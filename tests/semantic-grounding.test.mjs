@@ -13,10 +13,10 @@ import { interruptStoreWrite } from './support/interrupt-store-write.mjs';
 import { ordersFixture } from './support/orders-fixture.mjs';
 import { seedDocument } from './support/seed-document.mjs';
 
-test('profiling skill queries distinguish counts, key violations, truncated groups and conditional counterexamples', async (t) => {
+test('profiling skill queries distinguish a single exception, key violations, truncated groups and conditional counts', async (t) => {
   const skill = fs.readFileSync(new URL('../packages/semantic-plugin/skills/source-profiling.md', import.meta.url), 'utf8');
-  const [counts, distribution, condition] = Array.from(skill.matchAll(/^```sql\s+([\s\S]*?)^```/gmu), match => match[1]);
-  assert.ok(counts && distribution && condition);
+  const [outside, counts, distribution, condition] = Array.from(skill.matchAll(/^```sql\s+([\s\S]*?)^```/gmu), match => match[1]);
+  assert.ok(outside && counts && distribution && condition);
   const { home } = await hostFixture(t);
   const path = join(home, 'readings.sqlite');
   const seed = (sql) => {
@@ -35,6 +35,8 @@ test('profiling skill queries distinguish counts, key violations, truncated grou
   assert.deepEqual(empty.columns, ['n', 'id_nulls', 'day_nulls', 'duplicate_groups']);
   assert.deepEqual(empty.rows, [[0, 0, 0, 0]]);
   seed("INSERT INTO daily_readings VALUES ('007','Mon','on'),('007','Tue','on'),('7','Mon',NULL)");
+  // A missing value does not contradict a codebook for populated values.
+  assert.deepEqual((await query(outside)).rows, []);
   assert.deepEqual((await query(counts)).rows, [[3, 0, 0, 0]]);
   assert.deepEqual(await query(distribution, { max_rows: 1 }), {
     columns: ['state', 'n'], rows: [['on', 2]], returned_rows: 1, truncated: true, truncation_reason: 'row_limit',
@@ -44,6 +46,11 @@ test('profiling skill queries distinguish counts, key violations, truncated grou
   // Equal totals for Monday and 'on' hide a violation and an unknown on Monday.
   seed("INSERT INTO daily_readings VALUES ('008','Mon','off'),('009','Tue','on')");
   assert.deepEqual((await query(condition)).rows, [[3, 1, 1]]);
+  // Both the empty string and an unlisted code contradict it. One flag suffices.
+  seed("INSERT INTO daily_readings VALUES ('010','Wed','unknown')");
+  const exception = await query(outside);
+  assert.deepEqual(exception.rows, [[1]]);
+  assert.equal(exception.truncated, false);
 });
 
 test('exact by binding can pass catalog validation despite conflicting shipment semantics', async (t) => {
