@@ -23,7 +23,7 @@ import { collectMetricFieldReferences, type MetricDocument } from "../metrics/me
 import { readKnowledgeContract, type ContractQuery } from "../validation/knowledge-contract.ts";
 import { validateCandidate, type KnowledgeKind } from "../validation/candidate.ts";
 import { createKnowledgeSearch, discoveryLimit, inventoryRows, knowledgeSummary, normalizeKnowledgeQuery,
-  requireIdentifiableEntries, type FieldQuery, type KnowledgeMatch } from "./knowledge-discovery.ts";
+  requireIdentifiableEntries, type FieldQuery } from "./knowledge-discovery.ts";
 import { boundedDefinition, expandedRows, incomingReferences, knowledgePage, type Expansion, type ExpansionQuery,
   type KnowledgePageQuery, type KnowledgeView } from "./knowledge-page.ts";
 import { KnowledgeNames, mapReferences, namedKind, type ReadSnapshot } from "./knowledge-references.ts";
@@ -265,8 +265,8 @@ export class KnowledgeQueryStore {
   searchKnowledge(kind: ChangeDocumentType, query: string, limit = 20) {
     boundedLimit(limit, discoveryLimit.search);
     requireQuery(query);
-    const result = this.#publishedKnowledgeSearch(kind)(query, limit);
-    return { ...result, ...this.#matchHints(result.matches) };
+    const { targets, ...result } = this.#publishedKnowledgeSearch(kind)(query, limit);
+    return { ...result, ...this.#applyingHints(targets) };
   }
 
   listKnowledge(kind: ChangeDocumentType, { database, limit = 20, ...page }: KnowledgePageQuery & { database?: string }) {
@@ -293,11 +293,13 @@ export class KnowledgeQueryStore {
       boundedLimit(limit, discoveryLimit.fieldCandidates);
     }
     const search = this.#publishedKnowledgeSearch("field");
+    const targets: ChangeDocumentRef[] = [];
     const items = queries.map(({ key, query, limit = 5 }) => {
-      const { matches, ...result } = search(query, limit);
+      const { matches, targets: found, ...result } = search(query, limit);
+      targets.push(...found);
       return { key, query, ...result, candidates: matches };
     });
-    return { items, ...this.#matchHints(items.flatMap(item => item.candidates)) };
+    return { items, ...this.#applyingHints(targets) };
   }
 
   getPublishedKnowledge(kind: ChangeDocumentType, id: string, view: KnowledgeView = "full", snapshot?: ReadSnapshot) {
@@ -371,14 +373,6 @@ export class KnowledgeQueryStore {
     const scope = { kind, ids: roots.map(root => typeof root === "string" ? root : root.reference), expand, recursive, view };
     return knowledgePage<typeof ordered[number]["item"], typeof scope>(scope, ordered.concat(rows.slice(position)),
       this.#core.root, { ...page, limit }, targets => this.#applyingHints(targets, snapshot?.changes));
-  }
-
-  #matchHints(matches: KnowledgeMatch[]) {
-    return this.#applyingHints(matches.flatMap(({ kind, id, bindings }) => [
-      { type: kind, id },
-      ...(bindings ?? []).map(({ assetId, fieldId }) => kind === "field"
-        ? { type: "asset" as const, id: assetId } : { type: "field" as const, id: fieldId }),
-    ]));
   }
 
   #applyingHints(targets: ChangeDocumentRef[], changes: readonly CatalogEntry[] = this.#core.read("change").entries) {

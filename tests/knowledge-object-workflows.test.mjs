@@ -28,6 +28,70 @@ function catalog(t) {
   return { root, store };
 }
 
+test("field searches rank column and logical hits ahead of table-only matches before clipping", (t) => {
+  const { root, store } = catalog(t);
+  const columns = ["a", "b", "c", "d", "e", "order_id"].map((name, i) => {
+    const item = { ...field, id: id(i + 1), name };
+    seedDocument(root, "field", item);
+    return { name, field_id: item.id, data_type: "bigint" };
+  });
+  seedDocument(root, "field", { ...field, id: id(7), name: "order_date" });
+  seedDocument(root, "asset", { ...asset, columns });
+  const { items: [byWord, byTable, byPath] } = store.resolveKnowledgeFields([
+    { key: "word", query: "order" }, { key: "table", query: "orders", limit: 10 },
+    { key: "path", query: "analytics.orders.e" },
+  ]);
+  assert.deepEqual(byWord.candidates.map(m => m.name), ["order_id", "order_date", "a", "b", "c"]);
+  assert.equal(byWord.truncated, true);
+  assert.equal(byWord.status, "candidates");
+  assert.deepEqual(store.searchKnowledge("field", "order", 5).matches, byWord.candidates);
+  assert.deepEqual(byTable.candidates.map(m => m.name), columns.map(c => c.name));
+  assert.equal(byPath.status, "exact");
+  assert.equal(byPath.candidates[0].name, "e");
+});
+
+test("asset searches keep table order but only cite matching columns, including qualified fragments", (t) => {
+  const { root, store } = catalog(t);
+  const other = { ...field, id: id(2), name: "customer_id" };
+  seedDocument(root, "field", other);
+  seedDocument(root, "field", field);
+  const columns = Array.from({ length: 11 }, (_, i) => ({ name: "a" + i, field_id: other.id, data_type: "bigint" }));
+  seedDocument(root, "asset", { ...asset, columns: [...columns, { ...asset.columns[0], notes: "订单号" }] });
+  seedDocument(root, "asset", { ...asset, id: "analytics.orders_archive", table_name: "orders_archive", columns });
+  seedDocument(root, "asset", { ...asset, id: "analytics.shipments", table_name: "shipments" });
+  assert.deepEqual(store.searchKnowledge("asset", "order").matches.map(m => m.id),
+    [asset.id, "analytics.orders_archive", "analytics.shipments"]);
+  for (const query of ["orders", asset.id]) {
+    const { matches: [table], status } = store.searchKnowledge("asset", query);
+    assert.equal(status, "exact");
+    assert.equal(table.bindings, undefined);
+    assert.equal(table.bindings_truncated, true);
+  }
+  for (const query of ["order", "orders.order", "analytics.orders.order_id"]) {
+    const { matches: [table] } = store.searchKnowledge("asset", query);
+    assert.equal(table.id, asset.id);
+    assert.deepEqual(table.bindings.map(b => [b.column, b.notes]), [["order_id", "订单号"]]);
+    assert.equal(table.bindings_truncated, true);
+  }
+  const ambiguous = store.searchKnowledge("asset", "order_id", 1);
+  assert.equal(ambiguous.status, "candidates");
+  assert.equal(ambiguous.matches[0].match.exact, true);
+  assert.equal(ambiguous.truncated, true);
+});
+
+test("asset searches still warn about unsettled fields when table-only bindings are omitted", (t) => {
+  const { root, store } = catalog(t);
+  seedDocument(root, "field", field);
+  seedDocument(root, "asset", asset);
+  const edit = { kind: "field", documentId: field.id, id: id(101), before: field,
+    after: { ...field, description: "订单号" }, by: "owner" };
+  interruptStoreWrite(root, 2, "editKnowledgeObject", edit);
+  const result = store.searchKnowledge("asset", asset.table_name);
+  assert.equal(result.matches[0].bindings, undefined);
+  assert.deepEqual(result.applying_changes, [{ id: edit.id, status: "applying",
+    matched_documents: [{ type: "field", id: field.id }] }]);
+});
+
 test("field proposals preserve evidence, enforce uniqueness and retain live asset binding after a human update", (t) => {
   const { root, store } = catalog(t);
   const pending = store.submitKnowledgeProposal({ ...metadata, kind: "field", operation: "create", document: field });

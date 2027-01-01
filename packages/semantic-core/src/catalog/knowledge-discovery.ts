@@ -1,5 +1,5 @@
 import { asString, isPlainObject, type JsonObject } from "../document.ts";
-import type { ChangeDocumentType } from "../changes/types.ts";
+import type { ChangeDocumentRef, ChangeDocumentType } from "../changes/types.ts";
 import type { CatalogEntry } from "./scan.ts";
 import { KnowledgeStorageError } from "./store-shared.ts";
 import { readDiagnostics } from "./read-diagnostics.ts";
@@ -113,6 +113,8 @@ export function inventoryRows(kind: ChangeDocumentType, entries: readonly Catalo
     });
 }
 
+const bindingLimit = 10;
+
 export function createKnowledgeSearch(kind: ChangeDocumentType, entries: readonly CatalogEntry[],
   assets: readonly CatalogEntry[], fields: readonly CatalogEntry[]) {
   const fieldTerms = new Map(fields.map(({ id, document }) => [id, [id, asString(document.name), ...aliases(document)]]));
@@ -127,7 +129,8 @@ export function createKnowledgeSearch(kind: ChangeDocumentType, entries: readonl
     ] as const;
     const bindings = (bindingsById.get(id) ?? []).map((binding) => ({
       binding: { ...binding, fieldName: kind === "field" ? name : fieldTerms.get(binding.fieldId)?.[1] },
-      terms: [binding.column, `${binding.assetId}.${binding.column}`,
+      path: normalizeKnowledgeQuery(`${binding.assetId}.${binding.column}`),
+      terms: [binding.column,
         ...(kind === "asset" ? fieldTerms.get(binding.fieldId) ?? [] : [])].map(normalizeKnowledgeQuery),
     }));
     return { id, name, summary, bindings, terms: terms.map(([by, values]) => ({
@@ -143,26 +146,44 @@ export function createKnowledgeSearch(kind: ChangeDocumentType, entries: readonl
         if (values.some((value) => value.includes(needle))) return [{ by, exact: false, rank: index + 5 }];
         return [];
       });
-      const bindingHits = bindings.flatMap(({ binding, terms }) => {
-        if (terms.includes(needle)) return [{ binding, rank: 3 }];
-        if (terms.some((term) => term.includes(needle))) return [{ binding, rank: 4 }];
-        return [];
-      });
-      const exactBinding = bindingHits.some(({ rank }) => rank === 3);
-      if (bindingHits.length) direct.push({ by: "binding", exact: exactBinding, rank: exactBinding ? 3 : 4 });
+      const bindingHits = bindings.flatMap(({ binding, path, terms }) => {
+        const exact = terms.includes(needle) || path === needle;
+        if (exact || terms.some(term => term.includes(needle))) return [{ binding, exact, tableOnly: false }];
+        const start = path.lastIndexOf(needle);
+        if (start < 0) return [];
+        // A qualified fragment may also occur earlier in a dotted database name.
+        return [{ binding, exact, tableOnly: start + needle.length <= binding.assetId.length }];
+      }).sort((left, right) => Number(right.exact) - Number(left.exact));
+      const columns = bindingHits.filter(hit => !hit.tableOnly);
+      if (columns.length) {
+        const { exact } = columns[0];
+        direct.push({ by: "binding", exact, rank: exact ? 3 : 4 });
+      } else if (bindingHits.length) {
+        // Keep the asset's position but put table-only fields after all direct matches.
+        direct.push(kind === "asset" ? { by: "id", exact: false, rank: 4 } : { by: "binding", exact: false, rank: 9 });
+      }
       const best = direct.sort((left, right) => left.rank - right.rank)[0];
       if (!best) return [];
       const { by, exact, rank } = best;
-      const evidence = bindingHits.length ? bindingHits.sort((left, right) => left.rank - right.rank).map(({ binding }) => binding) :
-        kind === "field" ? bindings.map(({ binding }) => binding) : [];
-      const shown = evidence.slice(0, 10);
+      // Keep the original bounded settlement checks even when table matches leave the receipt.
+      const context = bindingHits.slice(0, bindingLimit).filter(hit => hit.tableOnly).map(hit => hit.binding);
+      const matched = columns.slice(0, bindingLimit).map(hit => hit.binding);
+      const related = kind === "field" && !bindingHits.length
+        ? bindings.slice(0, bindingLimit).map(item => item.binding) : matched.concat(context);
+      const shown = kind === "field" ? related.slice(0, bindingLimit) : matched;
       const match: KnowledgeMatch = { kind, id, name, match: { by, exact },
         ...(summary ? { summary: excerpt(summary, 240) } : {}), ...(shown.length ? { bindings: shown } : {}),
-        ...(shown.length && shown.length < bindings.length ? { bindings_truncated: true } : {}) };
-      return [{ rank, match }];
+        ...(related.length && shown.length < bindings.length ? { bindings_truncated: true } : {}) };
+      return [{ rank, match, related }];
     }).sort((left, right) => left.rank - right.rank || compare(left.match.id, right.match.id));
     const exact = ranked.filter(({ match }) => match.match.exact).length;
     const status = exact === 1 ? "exact" as const : ranked.length ? "candidates" as const : "no_match" as const;
-    return { status, matches: ranked.slice(0, limit).map(({ match }) => match), ...(ranked.length > limit ? { truncated: true } : {}) };
+    const selected = ranked.slice(0, limit);
+    const targets = selected.flatMap(({ match, related }): ChangeDocumentRef[] => [
+      { type: kind, id: match.id },
+      ...related.map(({ assetId, fieldId }) => kind === "field"
+        ? { type: "asset" as const, id: assetId } : { type: "field" as const, id: fieldId }),
+    ]);
+    return { status, matches: selected.map(({ match }) => match), targets, ...(ranked.length > limit ? { truncated: true } : {}) };
   };
 }
